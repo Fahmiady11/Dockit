@@ -4,7 +4,8 @@ import subprocess
 from pathlib import Path
 
 from fpdf import FPDF
-from pypdf import PdfWriter
+from pypdf import PdfReader, PdfWriter
+from pypdf.generic import ArrayObject, ByteStringObject
 
 GROUND_TRUTH = {
     "text": {
@@ -28,6 +29,16 @@ GROUND_TRUTH = {
 
 _FIXED_DATE = "D:20260101000000Z"
 
+# FPDF._default_file_id() (fpdf.py:6113-6126) derives the trailer /ID by
+# hashing the page-content buffer *plus* self.creation_date at second
+# granularity, and pypdf's clone_from copies that /ID verbatim. So two
+# generations that land in different wall-clock seconds get different /ID
+# bytes even though every visible byte of content is identical. Pin the ID
+# explicitly rather than relying on the clone -- do not remove this as
+# "redundant" with Producer/CreationDate/ModDate below; it is a distinct
+# trailer entry fpdf derives from wall-clock time, not from those fields.
+_FIXED_ID = ByteStringObject(b"dockit-fixtures-fixed-id-00000000")
+
 
 def _new_pdf() -> FPDF:
     pdf = FPDF(orientation="P", unit="pt", format="A4")
@@ -36,7 +47,9 @@ def _new_pdf() -> FPDF:
     # datetime. FPDF.__init__ already stamps self.creation_date with
     # datetime.now(timezone.utc), which is the same non-deterministic value
     # set_creation_date(None) used to produce, so we simply don't call it.
-    # Determinism rests entirely on _strip_variable_metadata below, per design.
+    # Determinism rests on _strip_variable_metadata below pinning Producer,
+    # CreationDate, ModDate, AND the trailer /ID (see _FIXED_ID) -- fpdf's
+    # wall-clock-derived /ID is not covered by the date/producer pins alone.
     pdf.set_auto_page_break(auto=True, margin=40)
     return pdf
 
@@ -49,13 +62,30 @@ def _finish(pdf: FPDF, path: Path) -> Path:
 
 
 def _strip_variable_metadata(path: Path) -> None:
-    """Pin producer and dates so repeated generation is byte-identical."""
+    """Pin producer, dates and trailer ID so repeated generation is
+    byte-identical.
+
+    Pinning Producer/CreationDate/ModDate alone is not enough: fpdf derives
+    the trailer /ID from a hash that includes wall-clock time (see the note
+    by _FIXED_ID above), and pypdf's clone_from carries that /ID through
+    verbatim. Without also pinning /ID here, two generations that straddle a
+    second boundary produce byte-different files despite identical content
+    and identical Producer/date fields.
+    """
     writer = PdfWriter(clone_from=str(path))
     writer.add_metadata({"/Producer": "dockit-fixtures",
                          "/CreationDate": _FIXED_DATE,
                          "/ModDate": _FIXED_DATE})
+    writer._ID = ArrayObject((_FIXED_ID, _FIXED_ID))
     with open(path, "wb") as handle:
         writer.write(handle)
+    reader = PdfReader(str(path))
+    trailer_id = reader.trailer["/ID"]
+    fixed = bytes(_FIXED_ID)
+    got = (trailer_id[0].get_original_bytes(), trailer_id[1].get_original_bytes())
+    assert got == (fixed, fixed), (
+        f"trailer /ID pin did not take effect: got {got!r}, expected {fixed!r}"
+    )
 
 
 def make_text_pdf(path) -> Path:
