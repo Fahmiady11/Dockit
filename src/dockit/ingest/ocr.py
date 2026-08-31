@@ -6,10 +6,9 @@ import subprocess
 
 from .. import backends
 from ..errors import DockitError
-from .roles import HEADING_MAX_LINES
+from .roles import HEADING_MAX_LINES, HEADING_SIZE_RATIO
 
 LOW_CONFIDENCE = 0.80
-HEADING_SIZE_RATIO = 1.15
 
 
 def available_languages() -> list[str]:

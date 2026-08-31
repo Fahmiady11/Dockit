@@ -2,13 +2,29 @@
 
 import statistics
 
-from .roles import HEADING_MAX_LINES
+from .roles import HEADING_MAX_LINES, HEADING_SIZE_RATIO
 
 LINE_TOLERANCE = 3.0      # points of vertical wobble still counted one line
-BLOCK_GAP_FACTOR = 1.6    # a gap this many line-heights apart starts a block
-HEADING_SIZE_RATIO = 1.15
 GUTTER_MIN_WIDTH = 18.0   # points of empty vertical band that marks a column
 STYLE_SIZE_TOLERANCE = 0.5  # points of font-size change that starts a block
+
+# BLOCK_GAP_FACTOR (retired): the original rule compared a line's gap from
+# its predecessor against median(line height) * 1.6. On real documents that
+# threshold is nearly always too big to ever fire: three genuine academic
+# transcripts measured median line-to-line GAPS of 1.85pt, -2.82pt (rows
+# whose bounding boxes actually overlap) and 3.92pt, against derived
+# thresholds of 14.4pt, 12.0pt and 9.6pt -- gaps are simply not the same
+# quantity as heights, and deriving one from the other silently swallowed
+# entire tables and titles into single giant blocks.
+#
+# The fix self-calibrates on the page's OWN observed gaps instead (see
+# _gap_threshold): a median gap plus a multiple of the gaps' own median
+# absolute deviation. BLOCK_GAP_MAD_FACTOR is that multiple; MIN_GAP_SPREAD
+# floors the deviation term so a page of perfectly uniform gaps (spread ==
+# 0) doesn't collapse the threshold onto the median itself, which would
+# split on every single line (the reviewer's "uniform table" guard).
+BLOCK_GAP_MAD_FACTOR = 4.0
+MIN_GAP_SPREAD = 2.0     # points; floor under a page's gap-MAD
 
 
 def _columns(words, page_width: float) -> list[list[dict]]:
@@ -52,6 +68,39 @@ def _line_size(line) -> float:
     return statistics.median([float(w.get("size") or 0.0) for w in line] or [0.0])
 
 
+def _gap_threshold(gaps: list[float]) -> float:
+    """Self-calibrate a block-break threshold from THIS page's own observed
+    line-to-line gaps (see the retired BLOCK_GAP_FACTOR note above).
+
+    center is the gaps' own median: robust to the handful of large,
+    genuine section-break gaps that would drag a plain mean upward, and
+    unbothered by a negative median (overlapping row bounding boxes are
+    real and common in tightly-set tables -- there is nothing to
+    special-case here, "gap > threshold" behaves correctly either side of
+    zero).
+
+    spread is the median absolute deviation of the gaps around that
+    center -- the same robustness applied to "how much do gaps normally
+    wobble". A real section break is then whatever clears center by more
+    than BLOCK_GAP_MAD_FACTOR spreads.
+
+    Guard: a page of perfectly uniform gaps (an evenly-pitched table, or
+    any fixture built from multi_cell's constant leading) has spread == 0
+    by construction. Without a floor, threshold would sit exactly on the
+    repeating gap value, and ordinary floating-point noise between
+    "equal" gaps would split some lines and not others essentially at
+    random. MIN_GAP_SPREAD floors the spread so a uniform page's
+    threshold sits comfortably above its one gap value instead of on top
+    of it, and a page with too few lines to have any gaps at all never
+    reaches a comparison (see extract_blocks).
+    """
+    if not gaps:
+        return float("inf")
+    center = statistics.median(gaps)
+    spread = statistics.median([abs(gap - center) for gap in gaps])
+    return center + BLOCK_GAP_MAD_FACTOR * max(spread, MIN_GAP_SPREAD)
+
+
 def _starts_new_block(line, previous, gap_limit: float) -> bool:
     """A block breaks on a vertical gap OR on a font-size change.
 
@@ -77,8 +126,9 @@ def extract_blocks(page, page_no: int) -> list[dict]:
     blocks, order = [], 0
     for column in _columns(words, float(page.width)):
         lines = _lines(column)
-        heights = [ln[0]["bottom"] - ln[0]["top"] for ln in lines] or [12.0]
-        gap_limit = statistics.median(heights) * BLOCK_GAP_FACTOR
+        gaps = [lines[i][0]["top"] - lines[i - 1][0]["bottom"]
+                for i in range(1, len(lines))]
+        gap_limit = _gap_threshold(gaps)
         group: list[list[dict]] = []
         for line in lines:
             if group and _starts_new_block(line, group[-1], gap_limit):

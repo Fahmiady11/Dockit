@@ -25,3 +25,12 @@ round is about.
 # score might otherwise misread as a heading (the reviewer's repro: a body
 # block whose first line is a single tall word).
 HEADING_MAX_LINES = 3
+
+# A block scores "heading" when its size is at least this many times the
+# page's body-size baseline. Was a duplicated literal in both textlayer.py
+# and ocr.py; fix 3 (the block-segmentation gap-threshold round) moved it
+# here for the same reason HEADING_MAX_LINES lives here -- two fix rounds
+# in a row proved these files must change together whenever heading
+# classification is adjusted, and a constant split across two files is an
+# invitation for someone to tune only one of them later, silently.
+HEADING_SIZE_RATIO = 1.15
