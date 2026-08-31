@@ -15,7 +15,7 @@
 - Project root is `/var/www/project-ai`. All paths below are relative to it.
 - Python **3.14.4**. Dependencies resolved by **`uv`** into `uv.lock`. There is no `pip3` and no `ensurepip` on this machine — never invoke them.
 - **No AGPL in the default install path.** Do not add PyMuPDF/`fitz`. Do not invoke `gs`/Ghostscript, even though it is installed. This is a hard rule; a task that reaches for either is wrong.
-- Every CLI command prints exactly **one JSON receipt** on stdout and nothing else. Receipts are capped at **4096 bytes** by default.
+- Every CLI command prints exactly **one JSON receipt** on stdout and nothing else. Receipts are capped at **4096 bytes** by default. This includes **argparse-level failures** — an unknown subcommand, a missing required argument, or an invalid `choices` value must emit a `BAD_INPUT` receipt on stdout, never argparse's usage text on stderr alone. `cli.ReceiptArgumentParser` (Task 1) enforces this by overriding `error()`, so every subcommand added in a later task inherits it for free. `--help` is the single exception and keeps its human-readable usage text, because it is documentation rather than a command result.
 - Only the four retrieval commands (`outline`, `grep`, `slice`, `table`) may include document text, in a `content` field, bounded by `--max-tokens` (default **1500**). Every other command is text-free.
 - Every `SKILL.md`: `name` is lowercase/digits/hyphens, ≤64 chars, no leading, trailing or doubled hyphen, and **matches its directory name**; `description` is 1–1024 chars; body is **under 500 lines**.
 - tesseract 5.5.0 has exactly these languages: `eng`, `ind`, `osd`. Default `--lang eng`.
