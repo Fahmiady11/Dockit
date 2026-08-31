@@ -22,7 +22,7 @@
 - PHP is 8.5.4 with `gd`, `mbstring`, `zlib`. TCPDF/FPDF libraries are **not** installed; codegen verification is conditional on `--lib-path` and skips with a warning otherwise.
 - Page numbers are 1-based and zero-padded to 4 digits in filenames (`pages/0001.md`).
 - Token estimates use `ceil(len(text) / 4)` throughout. It is an estimate and is documented as one.
-- No `git` commands. The user declined git initialization; do not run `git init`, `git add` or `git commit`. Where a task's final step says "Commit", instead run the stated verification command and move on.
+- Git is **local only**. Commit each task on the `dockit-implementation` branch as the task's final step. There is no remote and none may be added: never run `git push`, `git remote add`, or any command that contacts a network. Commit messages are written in normal prose, not caveman.
 
 ---
 
