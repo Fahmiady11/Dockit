@@ -56,6 +56,7 @@ def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
         candidates = []
         for table in raw:
             rows = _clean(table.extract())
+            rows = [r for r in rows if any(r)]  # Discard entirely-blank rows
             ok, reason = _usable(rows)
             if ok:
                 candidates.append((table, rows))

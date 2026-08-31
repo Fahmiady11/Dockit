@@ -29,6 +29,11 @@ def borderless_table_pdf(tmp_path):
 
 
 @pytest.fixture
+def airy_borderless_table_pdf(tmp_path):
+    return fixtures.make_airy_borderless_table_pdf(tmp_path / "airy_borderless_table.pdf")
+
+
+@pytest.fixture
 def image_pdf(tmp_path):
     return fixtures.make_image_pdf(tmp_path / "image.pdf")
 

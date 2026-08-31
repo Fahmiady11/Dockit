@@ -34,6 +34,13 @@ GROUND_TRUTH = {
                  ["Gadget", "1", "45.00", "45.00"],
                  ["Sprocket", "7", "2.50", "17.50"]],
     },
+    "airy_borderless_table": {
+        "header": ["Product", "Stock", "Price"],
+        "rows": [["Notebook", "450", "8.50"],
+                 ["Pen", "1200", "1.25"],
+                 ["Pencil", "800", "0.75"],
+                 ["Eraser", "320", "2.00"]],
+    },
 }
 
 _FIXED_DATE = "D:20260101000000Z"
@@ -161,6 +168,32 @@ def make_borderless_table_pdf(path) -> Path:
     x0, y0 = 40, 70
     rows = [GROUND_TRUTH["borderless_table"]["header"]] + \
         GROUND_TRUTH["borderless_table"]["rows"]
+    for r, row in enumerate(rows):
+        pdf.set_font("helvetica", "B" if r == 0 else "", 11)
+        x = x0
+        for width, cell in zip(widths, row):
+            pdf.set_xy(x, y0 + r * y_gap)
+            pdf.cell(width, y_gap, cell, border=0)
+            x += width
+    return _finish(pdf, path)
+
+
+def make_airy_borderless_table_pdf(path) -> Path:
+    """A dense borderless table with wide row pitch (20pt) that triggers
+    pdfplumber's stream strategy phantom-row artifact. The large gap between
+    rows causes text-based row clustering to insert entirely-blank rows
+    between real ones. This fixture is used to regression-test that those
+    phantom rows are filtered out after extraction.
+    """
+    pdf = _new_pdf()
+    pdf.add_page()
+    pdf.set_font("helvetica", "B", 12)
+    pdf.cell(0, 20, "Inventory", new_x="LMARGIN", new_y="NEXT")
+    widths = [150, 80, 100]
+    y_gap = 20  # Wide pitch triggers phantom rows in stream extraction
+    x0, y0 = 40, 70
+    rows = [GROUND_TRUTH["airy_borderless_table"]["header"]] + \
+        GROUND_TRUTH["airy_borderless_table"]["rows"]
     for r, row in enumerate(rows):
         pdf.set_font("helvetica", "B" if r == 0 else "", 11)
         x = x0

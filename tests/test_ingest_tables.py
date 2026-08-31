@@ -45,6 +45,41 @@ def test_borderless_table_is_found_by_stream(borderless_table_pdf, tmp_path):
     assert manifest["warnings"] == []
 
 
+def test_airy_borderless_table_has_correct_row_count(airy_borderless_table_pdf, tmp_path):
+    """Regression test for phantom blank rows in stream extraction.
+    The airy table has 4 data rows + 1 header = 5 total rows. pdfplumber's
+    stream strategy can insert phantom all-blank rows due to wide row pitch,
+    which would inflate the count. Verify the row_count is 5, not higher."""
+    manifest = ingest(airy_borderless_table_pdf, tmp_path / "dp")
+    assert len(manifest["tables"]) == 1
+    entry = manifest["tables"][0]
+    assert entry["header"] == fixtures.GROUND_TRUTH["airy_borderless_table"]["header"]
+    assert entry["row_count"] == 5, (
+        f"Expected 5 rows (1 header + 4 data), got {entry['row_count']}. "
+        "Phantom blank rows may not have been filtered."
+    )
+    assert entry["strategy"] == "stream"
+    assert entry["confidence"] == 0.6
+    assert manifest["warnings"] == []
+
+
+def test_airy_borderless_table_csv_has_no_blank_rows(airy_borderless_table_pdf, tmp_path):
+    """Verify that the extracted CSV contains no entirely-blank rows.
+    Phantom rows would appear as completely empty rows in the CSV."""
+    ingest(airy_borderless_table_pdf, tmp_path / "dp")
+    rows = DocPack.open(tmp_path / "dp").table_rows("p0001_t01")
+
+    # Check header
+    assert rows[0] == fixtures.GROUND_TRUTH["airy_borderless_table"]["header"]
+
+    # Check data rows
+    assert rows[1:] == fixtures.GROUND_TRUTH["airy_borderless_table"]["rows"]
+
+    # Explicitly verify no entirely-blank rows exist in the CSV
+    for i, row in enumerate(rows):
+        assert any(row), f"Row {i} is entirely blank: {row}"
+
+
 class _FakeTable:
     """Stand-in for pdfplumber's Table, exposing just what extract_tables
     reads: .extract() and .bbox."""
@@ -72,14 +107,15 @@ class _FakePage:
 
 
 def test_sparse_candidate_rejected_with_fill_ratio_warning():
-    # 4 rows x 4 cols = 16 cells, only 4 filled: ratio 0.25, below the 0.5
-    # gate. Legitimate MIN_ROWS/MIN_COLS shape, so only the fill ratio
-    # trips.
+    # 4 rows x 4 cols = 16 cells, 7 filled: ratio 0.4375, below the 0.5
+    # gate. Entirely-blank rows are filtered out, so we test sparsity with
+    # rows that have some content but the table overall remains sparse.
+    # Legitimate MIN_ROWS/MIN_COLS shape, so only the fill ratio trips.
     sparse_rows = [
         ["Region", "Q1", "Q2", "Q3"],
         ["North", "", "", ""],
-        ["", "", "", ""],
-        ["", "", "", ""],
+        ["South", "", "", ""],
+        ["East", "", "", ""],
     ]
     page = _FakePage([[], [_FakeTable(sparse_rows)]])  # lattice: none, stream: sparse
     found, warnings = tables_mod.extract_tables(page, 3)
