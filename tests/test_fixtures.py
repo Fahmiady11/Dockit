@@ -37,6 +37,7 @@ _DETERMINISTIC_GENERATORS = [
     fixtures.make_table_pdf,
     fixtures.make_image_pdf,
     fixtures.make_invoice_pdf,
+    fixtures.make_inline_bold_pdf,
 ]
 
 

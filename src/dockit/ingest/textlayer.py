@@ -50,26 +50,25 @@ def _line_size(line) -> float:
     return statistics.median([float(w.get("size") or 0.0) for w in line] or [0.0])
 
 
-def _line_style(line) -> tuple[float, bool]:
-    """A line's (size, bold). Blocks are kept homogeneous in both."""
-    name = (line[0].get("fontname") or "").lower()
-    return _line_size(line), "bold" in name
+def _line_style(line) -> float:
+    """A line's font size."""
+    return _line_size(line)
 
 
 def _starts_new_block(line, previous, gap_limit: float) -> bool:
-    """A block breaks on a vertical gap OR on a change of type style.
+    """A block breaks on a vertical gap OR on a font-size change.
 
     Gap alone is not enough. A heading sitting one leading above its body
     text falls inside gap_limit, so the two merge into one block and the
     heading's size is then lost to the median in _make_block -- which is
-    exactly how a heading silently becomes body text. Splitting on style
-    keeps every block homogeneous, so its size and weight mean something.
+    exactly how a heading silently becomes body text. Splitting on size
+    keeps every block homogeneous, so its size means something.
     """
     if line[0]["top"] - previous[0]["bottom"] > gap_limit:
         return True
-    size_now, bold_now = _line_style(line)
-    size_prev, bold_prev = _line_style(previous)
-    return abs(size_now - size_prev) > STYLE_SIZE_TOLERANCE or bold_now != bold_prev
+    size_now = _line_style(line)
+    size_prev = _line_style(previous)
+    return abs(size_now - size_prev) > STYLE_SIZE_TOLERANCE
 
 
 def extract_blocks(page, page_no: int) -> list[dict]:
@@ -101,6 +100,9 @@ def _make_block(group, page_no: int, order: int, body_size: float) -> dict:
     # Blocks are style-homogeneous (see _starts_new_block), so the first
     # line's size speaks for the block. Taking a median across every word
     # would let a long body run outvote the line that defines the block.
+    # Note: consecutive-line size checks allow up to STYLE_SIZE_TOLERANCE
+    # drift per line, so a long block may drift past group[0]'s size, but
+    # the first line still anchors its semantic role (heading vs body).
     size = _line_size(group[0])
     name = words[0].get("fontname") or ""
     bold = "bold" in name.lower()

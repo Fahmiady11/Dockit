@@ -25,6 +25,9 @@ GROUND_TRUTH = {
         "total": "1250.00",
         "vendor": "Sevima Nusantara",
     },
+    "inline_bold": {
+        "paragraph": "This is regular text that comes before important bold information that continues for a long run to force it to wrap across to a new line and more bold and then regular text again.",
+    },
 }
 
 _FIXED_DATE = "D:20260101000000Z"
@@ -169,6 +172,24 @@ def make_invoice_pdf(path) -> Path:
     pdf.ln(6)
     pdf.set_font("helvetica", "B", 12)
     pdf.cell(0, 20, f"Total: {truth['total']}", new_x="LMARGIN", new_y="NEXT")
+    return _finish(pdf, path)
+
+
+def make_inline_bold_pdf(path) -> Path:
+    """A single page with one paragraph containing bolded words mid-flow."""
+    pdf = _new_pdf()
+    pdf.add_page()
+    pdf.set_font("helvetica", "", 11)
+    pdf.set_xy(40, 60)
+    # Use write() so text flows on the same line/wraps naturally, not multi_cell
+    # which starts a new line each call. Create a long bold run that wraps,
+    # so the second line starts with bold text. The buggy bold-check code would
+    # break this into multiple blocks.
+    pdf.write(14, "This is regular text that comes before ")
+    pdf.set_font("helvetica", "B", 11)
+    pdf.write(14, "important bold information that continues for a long run to force it to wrap across to a new line and more bold")
+    pdf.set_font("helvetica", "", 11)
+    pdf.write(14, " and then regular text again.")
     return _finish(pdf, path)
 
 

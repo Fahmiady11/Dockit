@@ -34,5 +34,10 @@ def invoice_pdf(tmp_path):
 
 
 @pytest.fixture
+def inline_bold_pdf(tmp_path):
+    return fixtures.make_inline_bold_pdf(tmp_path / "inline_bold.pdf")
+
+
+@pytest.fixture
 def scanned_pdf(tmp_path, text_pdf):
     return fixtures.make_scanned(text_pdf, tmp_path / "scanned.pdf")

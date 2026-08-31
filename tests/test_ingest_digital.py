@@ -62,3 +62,20 @@ def test_toc_is_built_from_headings(text_pdf, tmp_path):
     assert [entry["text"] for entry in manifest["toc"]] == [
         fixtures.GROUND_TRUTH["text"]["heading"],
         fixtures.GROUND_TRUTH["text"]["page2_heading"]]
+
+
+def test_inline_bold_does_not_fragment_a_paragraph(inline_bold_pdf, tmp_path):
+    """Bolded words mid-paragraph should not trigger block breaks.
+
+    Regression test: an earlier version split blocks on bold-state changes,
+    causing inline bold text to fragment a paragraph into multiple blocks.
+    """
+    ingest(inline_bold_pdf, tmp_path / "dp")
+    blocks = DocPack.open(tmp_path / "dp").page_blocks(1)
+    body_blocks = [b for b in blocks if b["role"] == "body"]
+    assert len(body_blocks) == 1, f"Expected 1 body block, got {len(body_blocks)}"
+    # Verify the block contains both regular and bold text by checking that
+    # the entire paragraph is present, including both regular and bold runs.
+    block_text = body_blocks[0]["text"]
+    assert "regular text" in block_text  # regular text that bookends the paragraph
+    assert "bold information" in block_text  # the bold section in the middle
