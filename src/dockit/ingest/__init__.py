@@ -10,7 +10,7 @@ from .. import backends
 from ..docpack import DocPack
 from ..errors import DockitError
 from ..tokens import est_tokens
-from . import detect, textlayer
+from . import detect, tables, textlayer
 
 
 def parse_pages(spec: str | None, total: int) -> list[int]:
@@ -59,7 +59,7 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess=(),
         raise DockitError("NOT_FOUND", f"no such file: {src}")
 
     pack = DocPack.create(out)
-    page_index, toc, kinds, full_text = [], [], [], []
+    page_index, table_index, toc, kinds, full_text = [], [], [], [], []
 
     try:
         pdf = pdfplumber.open(src, password=password or "")
@@ -89,9 +89,18 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess=(),
                            None)
             if heading:
                 toc.append({"page": n, "level": 1, "text": heading})
+            page_tables = tables.extract_tables(page, n)
+            for entry in page_tables:
+                pack.write_table(entry["id"], entry["rows"])
+                table_index.append({
+                    "id": entry["id"], "page": n, "rows": len(entry["rows"]),
+                    "cols": len(entry["header"]), "header": entry["header"],
+                    "strategy": entry["strategy"],
+                    "confidence": entry["confidence"],
+                })
             page_index.append({
                 "n": n, "chars": len(markdown), "est_tokens": est_tokens(markdown),
-                "tables": 0, "images": 0, "heading": heading, "ocr_conf": None,
+                "tables": len(page_tables), "images": 0, "heading": heading, "ocr_conf": None,
             })
 
     pack.write_text("\n\n".join(full_text))
@@ -99,6 +108,6 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess=(),
     kind = unique.pop() if len(unique) == 1 else "mixed"
     manifest = pack.build_manifest(source=src.name, sha256=_sha256(src),
                                    kind=kind, ocr=None, toc=toc,
-                                   pages=page_index, tables=[])
+                                   pages=page_index, tables=table_index)
     pack.write_manifest(manifest)
     return manifest

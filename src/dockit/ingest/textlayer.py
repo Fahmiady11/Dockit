@@ -50,11 +50,6 @@ def _line_size(line) -> float:
     return statistics.median([float(w.get("size") or 0.0) for w in line] or [0.0])
 
 
-def _line_style(line) -> float:
-    """A line's font size."""
-    return _line_size(line)
-
-
 def _starts_new_block(line, previous, gap_limit: float) -> bool:
     """A block breaks on a vertical gap OR on a font-size change.
 
@@ -66,8 +61,8 @@ def _starts_new_block(line, previous, gap_limit: float) -> bool:
     """
     if line[0]["top"] - previous[0]["bottom"] > gap_limit:
         return True
-    size_now = _line_style(line)
-    size_prev = _line_style(previous)
+    size_now = _line_size(line)
+    size_prev = _line_size(previous)
     return abs(size_now - size_prev) > STYLE_SIZE_TOLERANCE
 
 
