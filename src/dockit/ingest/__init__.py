@@ -133,6 +133,7 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess_steps=(),
                     "strategy": entry["strategy"],
                     "confidence": entry["confidence"],
                     "continues": entry.get("continues"),
+                    "suspect": entry.get("suspect"),
                 })
             if page_tables:
                 last = page_tables[-1]

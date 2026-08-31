@@ -60,6 +60,23 @@ def _clean(rows) -> list[list[str]]:
             for row in rows]
 
 
+def _duplicate_header_values(header) -> list[str]:
+    """Return the distinct non-empty values that appear more than once in
+    `header`, in first-seen order. Empty-string cells are common in real
+    headers (merged sub-header columns) and must never count as
+    duplicates -- only a repeated *non-empty* name is a real signal that
+    the table is, e.g., two side-by-side tables merged into one."""
+    seen: set[str] = set()
+    dupes: list[str] = []
+    for value in header:
+        if not value:
+            continue
+        if value in seen and value not in dupes:
+            dupes.append(value)
+        seen.add(value)
+    return dupes
+
+
 def _usable(rows) -> tuple[bool, str | None]:
     """Return (ok, reason). reason is None when ok, else a short human
     explanation with the observed numbers, for the caller to turn into a
@@ -107,14 +124,26 @@ def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
                     f"({reason})")
         if candidates:
             for index, (table, rows) in enumerate(candidates, start=1):
-                found.append({
-                    "id": f"p{page_no:04d}_t{index:02d}",
+                table_id = f"p{page_no:04d}_t{index:02d}"
+                header = rows[0]
+                entry = {
+                    "id": table_id,
                     "page": page_no,
                     "rows": rows,
-                    "header": rows[0],
+                    "header": header,
                     "strategy": strategy,
                     "confidence": confidence,
                     "bbox": [round(v, 2) for v in table.bbox],
-                })
+                }
+                dupes = _duplicate_header_values(header)
+                if dupes:
+                    entry["suspect"] = "duplicate_header"
+                    warnings.append(
+                        f"page {page_no}: table {table_id} header contains "
+                        f"duplicate column name(s) ({', '.join(dupes)}) -- "
+                        "this table may be two side-by-side tables merged "
+                        "into one; read the page directly rather than "
+                        "trusting its row/column structure")
+                found.append(entry)
             break  # lattice results win outright; never mix strategies
     return found, warnings

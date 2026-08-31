@@ -195,6 +195,46 @@ def test_is_continuation_requires_both_signals():
     assert not tables_mod.is_continuation(low_entry, page_height, prev_cols=3)
 
 
+def test_duplicate_header_produces_suspect_warning_but_table_is_kept():
+    """Finding D: a lattice table whose header repeats non-empty column
+    names (e.g. a 6-column layout printed twice, side by side, with no
+    ruled boundary between the halves) must not be trusted structurally,
+    but must still be returned -- this is advisory, not a rejection."""
+    dup_header_rows = [
+        ["No", "Mata Kuliah", "SKS", "Nilai", "", "Nilai x SKS",
+         "No", "Mata Kuliah", "SKS", "Nilai", "", "Nilai x SKS"],
+        ["1", "Kalkulus", "3", "A", "", "12",
+         "7", "Fisika", "3", "B", "", "9"],
+    ]
+    page = _FakePage([[_FakeTable(dup_header_rows)]])  # lattice hit
+    found, warnings = tables_mod.extract_tables(page, 5)
+
+    assert len(found) == 1
+    assert found[0]["header"] == dup_header_rows[0]
+    assert found[0]["suspect"] == "duplicate_header"
+
+    assert any(
+        "page 5" in w and "p0005_t01" in w and "duplicate" in w.lower()
+        for w in warnings
+    ), warnings
+
+
+def test_header_without_duplicates_produces_no_suspect_warning():
+    """Negative case: a normal single header row, including an empty-string
+    cell (common for merged sub-header columns), must not be flagged --
+    only repeated *non-empty* values are a real signal."""
+    clean_header_rows = [
+        ["No", "Mata Kuliah", "SKS", "Nilai", "", "Nilai x SKS"],
+        ["1", "Kalkulus", "3", "A", "", "12"],
+    ]
+    page = _FakePage([[_FakeTable(clean_header_rows)]])  # lattice hit
+    found, warnings = tables_mod.extract_tables(page, 5)
+
+    assert len(found) == 1
+    assert "suspect" not in found[0]
+    assert not any("duplicate" in w.lower() for w in warnings)
+
+
 def test_find_tables_exception_on_real_page_is_recorded_as_a_warning(
     table_pdf,
 ):
