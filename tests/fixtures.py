@@ -41,6 +41,10 @@ GROUND_TRUTH = {
                  ["Pencil", "800", "0.75"],
                  ["Eraser", "320", "2.00"]],
     },
+    "tight_ledger": {
+        "header_lines": 14,
+        "table_lines": 30,
+    },
 }
 
 _FIXED_DATE = "D:20260101000000Z"
@@ -201,6 +205,47 @@ def make_airy_borderless_table_pdf(path) -> Path:
             pdf.set_xy(x, y0 + r * y_gap)
             pdf.cell(width, y_gap, cell, border=0)
             x += width
+    return _finish(pdf, path)
+
+
+def make_tight_ledger_pdf(path) -> Path:
+    """Fix 3 regression fixture (gap-based block segmentation, textlayer
+    path): real academic transcripts pack lines a fraction of a point
+    apart -- sometimes with bounding boxes that even overlap slightly (see
+    a reviewer's measurements on genuine documents in textlayer.py's
+    BLOCK_GAP_FACTOR retirement note) -- and separate genuine sections
+    with a gap dramatically smaller than the OLD line-height-derived
+    threshold (14.4-16pt for a 10pt font) would ever catch. fpdf's own
+    multi_cell leading is far too generous to reproduce this, so lines are
+    placed by hand with set_xy/cell at a fixed row pitch, exactly like the
+    existing borderless-table fixtures already do at a looser pitch.
+
+    row_h=11.5 against a 10pt font yields a measured 1.5pt line-to-line
+    gap (close to doc1's measured 1.85pt median). Two clusters of 14 and
+    30 lines -- same font size throughout, so STYLE_SIZE_TOLERANCE
+    contributes nothing and only the gap logic is under test -- are
+    separated by one enlarged gap (break_extra=10, measured ~11.5pt):
+    bigger than the 1.5pt intra-cluster gap, but smaller than the old
+    height*1.6 threshold for this font (16.0pt), so the OLD code swallows
+    the whole page into one 44-line block (confirmed by hand before this
+    fixture existed). The new gap-self-calibrated threshold must split at
+    that one gap while leaving each cluster intact.
+    """
+    pdf = _new_pdf()
+    pdf.add_page()
+    pdf.set_font("helvetica", "", 10)
+    row_h = 11.5
+    break_extra = 10
+    x0, y0 = 40, 60
+    n1 = GROUND_TRUTH["tight_ledger"]["header_lines"]
+    n2 = GROUND_TRUTH["tight_ledger"]["table_lines"]
+    for i in range(n1):
+        pdf.set_xy(x0, y0 + i * row_h)
+        pdf.cell(300, row_h, f"Field {i}: value {i}", border=0)
+    y1 = y0 + n1 * row_h + break_extra
+    for i in range(n2):
+        pdf.set_xy(x0, y1 + i * row_h)
+        pdf.cell(300, row_h, f"Row {i} col-a col-b col-c", border=0)
     return _finish(pdf, path)
 
 

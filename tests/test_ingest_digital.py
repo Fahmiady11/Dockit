@@ -3,6 +3,7 @@ import pdfplumber
 from dockit.docpack import DocPack
 from dockit.ingest import ingest
 from dockit.ingest import detect
+from dockit.ingest import textlayer
 from tests import fixtures
 
 
@@ -150,6 +151,70 @@ def test_wrapped_two_line_heading_still_classified_as_heading(
     heading_block = next(b for b in blocks if "Wrapped Heading" in b["text"])
     assert heading_block["text"].count("\n") + 1 > 1  # sanity: genuinely wraps
     assert heading_block["role"] == "heading"
+
+
+def test_gap_threshold_tolerates_real_document_gap_texture():
+    """Fix 3 regression, unit level: these are the literal measured gaps
+    (rounded to 2dp) from a real academic transcript's page-1 header
+    cluster (see textlayer.py's BLOCK_GAP_FACTOR retirement note) --
+    fifteen 1.55pt gaps and thirty-four 1.85pt gaps, two ordinary line
+    pitches within the SAME visual block (not noise, not a break), plus a
+    couple of still-unremarkable 2.9pt and 4.0pt gaps, followed by the
+    document's very next real gap: a genuine 13.1pt section break.
+
+    Because the 1.85pt pitch is an outright majority of this cluster, its
+    raw median absolute deviation is EXACTLY zero -- this is the "uniform
+    table" case this task warns about, arising here not from a contrived
+    all-identical list but from ordinary real-document repetition. Without
+    MIN_GAP_SPREAD, the threshold collapses onto the median (1.85) itself,
+    so the unremarkable 2.9pt and 4.0pt gaps would spuriously exceed it
+    and split -- confirmed by hand: dropping the floor took one real
+    transcript's page-1 block count from 3 to 47 and shattered this
+    repo's own tight_ledger fixture's 14-line header cluster into
+    fragments.
+    """
+    cluster = [1.55] * 15 + [1.85] * 34 + [2.9, 2.9, 4.0]
+    threshold = textlayer._gap_threshold(cluster + [13.1])
+    assert all(gap <= threshold for gap in cluster), (
+        f"threshold {threshold} split an ordinary, non-break cluster gap")
+    assert 13.1 > threshold, "the real section break must still split"
+
+
+def test_tight_leading_table_no_longer_collapses_into_one_block(
+        tight_ledger_pdf, tmp_path):
+    """Fix 3 regression, textlayer path: a page with two tightly-leaded
+    clusters of lines (same font size throughout, so STYLE_SIZE_TOLERANCE
+    contributes nothing) separated by one real section-break gap that is
+    nonetheless smaller than the old height-derived threshold. The old
+    BLOCK_GAP_FACTOR-based logic swallowed the whole 44-line page into a
+    single block (confirmed by hand before this fixture existed); the new
+    gap-self-calibrated threshold must split on the section break.
+
+    Both directions are asserted: the split must happen (no
+    under-segmentation -- this is the whole point of the fix) AND each
+    tight cluster must stay intact as one block (no over-segmentation --
+    the opposite failure mode this task explicitly warns is just as
+    damaging).
+    """
+    ingest(tight_ledger_pdf, tmp_path / "dp")
+    blocks = DocPack.open(tmp_path / "dp").page_blocks(1)
+    n1 = fixtures.GROUND_TRUTH["tight_ledger"]["header_lines"]
+    n2 = fixtures.GROUND_TRUTH["tight_ledger"]["table_lines"]
+
+    assert len(blocks) >= 2, (
+        f"expected the section break to split the page, got {len(blocks)} "
+        f"block(s) -- under-segmentation regressed")
+    largest = max(b["text"].count("\n") + 1 for b in blocks)
+    assert largest < n1 + n2, (
+        f"largest block has {largest} lines out of {n1 + n2} total -- "
+        f"the page did not split at all")
+
+    header_block = next(b for b in blocks if "Field 0:" in b["text"])
+    assert header_block["text"].count("\n") + 1 == n1, (
+        "header cluster fragmented -- over-segmentation regressed")
+    table_block = next(b for b in blocks if "Row 0 " in b["text"])
+    assert table_block["text"].count("\n") + 1 == n2, (
+        "table cluster fragmented -- over-segmentation regressed")
 
 
 def test_full_page_image_with_a_stamped_page_number_is_scanned():

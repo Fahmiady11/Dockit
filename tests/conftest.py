@@ -34,6 +34,11 @@ def airy_borderless_table_pdf(tmp_path):
 
 
 @pytest.fixture
+def tight_ledger_pdf(tmp_path):
+    return fixtures.make_tight_ledger_pdf(tmp_path / "tight_ledger.pdf")
+
+
+@pytest.fixture
 def image_pdf(tmp_path):
     return fixtures.make_image_pdf(tmp_path / "image.pdf")
 
