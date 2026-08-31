@@ -10,7 +10,7 @@ from .. import backends
 from ..docpack import DocPack
 from ..errors import DockitError
 from ..tokens import est_tokens
-from . import detect, tables, textlayer
+from . import detect, images, raster, tables, textlayer
 
 
 def parse_pages(spec: str | None, total: int) -> list[int]:
@@ -101,11 +101,16 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess=(),
                     "strategy": entry["strategy"],
                     "confidence": entry["confidence"],
                 })
+            page_images = images.extract_images(src, n)
+            for name, data in page_images:
+                pack.write_image(name, data)
             page_index.append({
                 "n": n, "chars": len(markdown), "est_tokens": est_tokens(markdown),
-                "tables": len(page_tables), "images": 0, "heading": heading, "ocr_conf": None,
+                "tables": len(page_tables), "images": len(page_images), "heading": heading, "ocr_conf": None,
             })
 
+    if render:
+        raster.render_pages(src, pack.root / "render", dpi=200, pages=selected)
     pack.write_text("\n\n".join(full_text))
     unique = set(kinds)
     kind = unique.pop() if len(unique) == 1 else "mixed"
