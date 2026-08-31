@@ -39,6 +39,23 @@ def _cmd_doctor(args) -> int:
     return 0
 
 
+def _cmd_ingest(args) -> int:
+    from .ingest import ingest as run_ingest
+
+    manifest = run_ingest(
+        args.src, args.out, ocr=args.ocr, lang=args.lang, pages=args.pages,
+        preprocess=tuple(args.preprocess.split(",")) if args.preprocess else (),
+        render=args.render, password=args.password)
+    receipt.emit(
+        "ingest", out=[str(args.out)],
+        stats={"pages": manifest["pages"], "kind": manifest["kind"],
+               "tables": len(manifest["tables"]),
+               "est_tokens_full": manifest["totals"]["est_tokens_full"],
+               "est_tokens_manifest": manifest["totals"]["est_tokens_manifest"]},
+        next_=f"read {args.out}/manifest.json")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = ReceiptArgumentParser(prog="dockit")
     parser.add_argument("--max-tokens", type=int, default=1500,
@@ -47,6 +64,19 @@ def build_parser() -> argparse.ArgumentParser:
                                 parser_class=ReceiptArgumentParser)
     sub.add_parser("doctor", help="report backend availability").set_defaults(
         func=_cmd_doctor)
+
+    ingest_parser = sub.add_parser("ingest", help="PDF or image -> docpack")
+    ingest_parser.add_argument("src")
+    ingest_parser.add_argument("-o", "--out", required=True)
+    ingest_parser.add_argument("--ocr", choices=("auto", "force", "never"),
+                               default="auto")
+    ingest_parser.add_argument("--lang", default="eng")
+    ingest_parser.add_argument("--pages", default=None)
+    ingest_parser.add_argument("--preprocess", default="")
+    ingest_parser.add_argument("--render", action="store_true")
+    ingest_parser.add_argument("--password", default=None)
+    ingest_parser.set_defaults(func=_cmd_ingest)
+
     return parser
 
 
