@@ -101,20 +101,10 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess=(),
                     "strategy": entry["strategy"],
                     "confidence": entry["confidence"],
                 })
-            page_images = images.extract_images(src, n)
+            page_images, image_warnings = images.extract_images(src, n)
+            warnings.extend(image_warnings)
             for name, data in page_images:
                 pack.write_image(name, data)
-            # Check if any images were skipped due to conversion failures
-            # We need to count images in pikepdf to detect when extraction failed silently
-            import pikepdf
-            with pikepdf.open(str(src)) as pikepdf_obj:
-                pikepdf_page = pikepdf_obj.pages[n - 1]
-                actual_image_count = len(pikepdf_page.get_images())
-            extracted_image_count = len(page_images)
-            if actual_image_count > extracted_image_count:
-                warnings.append(
-                    f"page {n}: image extraction skipped {actual_image_count - extracted_image_count} "
-                    f"of {actual_image_count} images (likely unsupported color space or filter)")
             page_index.append({
                 "n": n, "chars": len(markdown), "est_tokens": est_tokens(markdown),
                 "tables": len(page_tables), "images": len(page_images), "heading": heading, "ocr_conf": None,
