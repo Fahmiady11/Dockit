@@ -110,7 +110,7 @@ class DocPack:
     # -- manifest assembly ----------------------------------------------
 
     def build_manifest(self, *, source, sha256, kind, ocr, toc, pages,
-                       tables) -> dict:
+                       tables, warnings=None) -> dict:
         manifest = {
             "version": DOCPACK_VERSION,
             "source": str(source),
@@ -121,6 +121,7 @@ class DocPack:
             "toc": toc,
             "pages_index": pages,
             "tables": tables,
+            "warnings": list(warnings) if warnings else [],
         }
         full = sum(p["est_tokens"] for p in pages)
         manifest["totals"] = {

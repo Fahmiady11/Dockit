@@ -24,6 +24,11 @@ def table_pdf(tmp_path):
 
 
 @pytest.fixture
+def borderless_table_pdf(tmp_path):
+    return fixtures.make_borderless_table_pdf(tmp_path / "borderless_table.pdf")
+
+
+@pytest.fixture
 def image_pdf(tmp_path):
     return fixtures.make_image_pdf(tmp_path / "image.pdf")
 

@@ -1351,7 +1351,7 @@ Expected: a receipt with `"kind":"digital"`, `"pages":2`, and `est_tokens_manife
 
 **Interfaces:**
 - Consumes: `DocPack.write_table`.
-- Produces: `tables.extract_tables(page, page_no: int) -> list[dict]`, each entry `{"id": "p0003_t01", "page": 3, "rows": list[list[str]], "header": list[str], "strategy": "lattice"|"stream", "confidence": float, "bbox": [x0, top, x1, bottom]}`.
+- Produces: `tables.extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]` returning (tables, warnings). Each table entry is `{"id": "p0003_t01", "page": 3, "rows": list[list[str]], "header": list[str], "strategy": "lattice"|"stream", "confidence": float, "bbox": [x0, top, x1, bottom]}`. `rows` always means row DATA; the manifest's `row_count` always means a count.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -1368,7 +1368,7 @@ def test_bordered_table_is_found_by_lattice(table_pdf, tmp_path):
     entry = manifest["tables"][0]
     assert entry["id"] == "p0001_t01"
     assert entry["header"] == fixtures.GROUND_TRUTH["table"]["header"]
-    assert entry["rows"] == 4
+    assert entry["row_count"] == 4
     assert entry["cols"] == 4
     assert entry["strategy"] == "lattice"
 
@@ -1462,7 +1462,7 @@ Import `tables` alongside `detect, textlayer`, then inside the per-page loop, af
             for entry in page_tables:
                 pack.write_table(entry["id"], entry["rows"])
                 table_index.append({
-                    "id": entry["id"], "page": n, "rows": len(entry["rows"]),
+                    "id": entry["id"], "page": n, "row_count": len(entry["rows"]),
                     "cols": len(entry["header"]), "header": entry["header"],
                     "strategy": entry["strategy"],
                     "confidence": entry["confidence"],

@@ -112,7 +112,7 @@ docpack/
     {"n": 1, "chars": 2140, "est_tokens": 535, "tables": 0, "images": 1,
      "heading": "Executive Summary", "ocr_conf": null}
   ],
-  "tables": [{"id": "p0003_t01", "page": 3, "rows": 14, "cols": 5,
+  "tables": [{"id": "p0003_t01", "page": 3, "row_count": 14, "cols": 5,
               "header": ["Region", "Q1", "Q2", "Q3", "YoY"]}],
   "totals": {"est_tokens_full": 41200, "est_tokens_manifest": 900}
 }

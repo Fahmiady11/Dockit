@@ -52,6 +52,7 @@ def _cmd_ingest(args) -> int:
                "tables": len(manifest["tables"]),
                "est_tokens_full": manifest["totals"]["est_tokens_full"],
                "est_tokens_manifest": manifest["totals"]["est_tokens_manifest"]},
+        warnings=manifest["warnings"],
         next_=f"read {args.out}/manifest.json")
     return 0
 

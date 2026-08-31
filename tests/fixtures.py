@@ -28,6 +28,12 @@ GROUND_TRUTH = {
     "inline_bold": {
         "paragraph": "This is regular text that comes before important bold information that continues for a long run to force it to wrap across to a new line and more bold and then regular text again.",
     },
+    "borderless_table": {
+        "header": ["Item", "Qty", "Unit Price", "Total"],
+        "rows": [["Widget", "3", "10.00", "30.00"],
+                 ["Gadget", "1", "45.00", "45.00"],
+                 ["Sprocket", "7", "2.50", "17.50"]],
+    },
 }
 
 _FIXED_DATE = "D:20260101000000Z"
@@ -134,6 +140,34 @@ def make_table_pdf(path) -> Path:
         for width, cell in zip(widths, row):
             pdf.cell(width, 20, cell, border=1)
         pdf.ln(20)
+    return _finish(pdf, path)
+
+
+def make_borderless_table_pdf(path) -> Path:
+    """A table laid out by whitespace alignment only -- no ruling lines --
+    so lattice detection finds nothing and only the stream strategy (0.6
+    confidence) can find it. Row height must closely track the text's own
+    line height: a 20pt gap (as in make_table_pdf, which draws real
+    borders) leaves enough vertical whitespace that pdfplumber's text-based
+    row clustering inserts phantom blank rows between the real ones. 14pt
+    keeps rows tight enough that only the real rows are detected.
+    """
+    pdf = _new_pdf()
+    pdf.add_page()
+    pdf.set_font("helvetica", "B", 12)
+    pdf.cell(0, 20, "Line Items", new_x="LMARGIN", new_y="NEXT")
+    widths = [140, 80, 110, 110]
+    y_gap = 14
+    x0, y0 = 40, 70
+    rows = [GROUND_TRUTH["borderless_table"]["header"]] + \
+        GROUND_TRUTH["borderless_table"]["rows"]
+    for r, row in enumerate(rows):
+        pdf.set_font("helvetica", "B" if r == 0 else "", 11)
+        x = x0
+        for width, cell in zip(widths, row):
+            pdf.set_xy(x, y0 + r * y_gap)
+            pdf.cell(width, y_gap, cell, border=0)
+            x += width
     return _finish(pdf, path)
 
 

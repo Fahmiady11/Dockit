@@ -60,6 +60,7 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess=(),
 
     pack = DocPack.create(out)
     page_index, table_index, toc, kinds, full_text = [], [], [], [], []
+    warnings: list[str] = []
 
     try:
         pdf = pdfplumber.open(src, password=password or "")
@@ -89,11 +90,13 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess=(),
                            None)
             if heading:
                 toc.append({"page": n, "level": 1, "text": heading})
-            page_tables = tables.extract_tables(page, n)
+            page_tables, table_warnings = tables.extract_tables(page, n)
+            warnings.extend(table_warnings)
             for entry in page_tables:
                 pack.write_table(entry["id"], entry["rows"])
                 table_index.append({
-                    "id": entry["id"], "page": n, "rows": len(entry["rows"]),
+                    "id": entry["id"], "page": n,
+                    "row_count": len(entry["rows"]),
                     "cols": len(entry["header"]), "header": entry["header"],
                     "strategy": entry["strategy"],
                     "confidence": entry["confidence"],
@@ -108,6 +111,7 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess=(),
     kind = unique.pop() if len(unique) == 1 else "mixed"
     manifest = pack.build_manifest(source=src.name, sha256=_sha256(src),
                                    kind=kind, ocr=None, toc=toc,
-                                   pages=page_index, tables=table_index)
+                                   pages=page_index, tables=table_index,
+                                   warnings=warnings)
     pack.write_manifest(manifest)
     return manifest
