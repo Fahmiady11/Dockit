@@ -220,32 +220,58 @@ def make_tight_ledger_pdf(path) -> Path:
     placed by hand with set_xy/cell at a fixed row pitch, exactly like the
     existing borderless-table fixtures already do at a looser pitch.
 
-    row_h=11.5 against a 10pt font yields a measured 1.5pt line-to-line
-    gap (close to doc1's measured 1.85pt median). Two clusters of 14 and
-    30 lines -- same font size throughout, so STYLE_SIZE_TOLERANCE
-    contributes nothing and only the gap logic is under test -- are
-    separated by one enlarged gap (break_extra=10, measured ~11.5pt):
-    bigger than the 1.5pt intra-cluster gap, but smaller than the old
-    height*1.6 threshold for this font (16.0pt), so the OLD code swallows
-    the whole page into one 44-line block (confirmed by hand before this
-    fixture existed). The new gap-self-calibrated threshold must split at
-    that one gap while leaving each cluster intact.
+    Round 4 fix: intra-cluster gaps now ALTERNATE between two close row
+    pitches (11.55pt and 11.85pt, yielding measured line-to-line gaps of
+    1.55pt and 1.85pt -- the exact texture asserted in the unit test
+    test_gap_threshold_tolerates_real_document_gap_texture) instead of
+    being bit-identical. A round-3 reviewer found that a perfectly uniform
+    fixture makes spread == 0 by construction, which sits the
+    self-calibrated threshold exactly on the median regardless of whether
+    MIN_GAP_SPREAD is applied -- since _starts_new_block compares with a
+    strict ">", a zero-spread cluster never splits either way, so the old
+    bit-identical fixture proved nothing about the floor. Real documents
+    never produce bit-identical gaps (see the module docstring's measured
+    1.85pt/-2.82pt/3.92pt medians on genuine transcripts); alternating two
+    close pitches is what makes this fixture -- and the integration test
+    built on it -- actually exercise MIN_GAP_SPREAD. Confirmed by hand:
+    removing the floor collapses the threshold onto this cluster's median
+    (1.55) and both 1.85pt gaps then exceed it, fragmenting the header
+    cluster.
+
+    Two clusters of 14 and 30 lines -- same font size throughout, so
+    STYLE_SIZE_TOLERANCE contributes nothing and only the gap logic is
+    under test -- are separated by one enlarged gap (break_extra=10,
+    measured ~11.5pt): bigger than either intra-cluster gap, but smaller
+    than the old height*1.6 threshold for this font (16.0pt), so the OLD
+    code swallows the whole page into one 44-line block (confirmed by
+    hand before this fixture existed). The new gap-self-calibrated
+    threshold must split at that one gap while leaving each cluster
+    intact.
     """
     pdf = _new_pdf()
     pdf.add_page()
     pdf.set_font("helvetica", "", 10)
-    row_h = 11.5
+    row_h_a, row_h_b = 11.55, 11.85  # alternating pitches -> 1.55pt/1.85pt gaps
     break_extra = 10
     x0, y0 = 40, 60
     n1 = GROUND_TRUTH["tight_ledger"]["header_lines"]
     n2 = GROUND_TRUTH["tight_ledger"]["table_lines"]
-    for i in range(n1):
-        pdf.set_xy(x0, y0 + i * row_h)
-        pdf.cell(300, row_h, f"Field {i}: value {i}", border=0)
-    y1 = y0 + n1 * row_h + break_extra
-    for i in range(n2):
-        pdf.set_xy(x0, y1 + i * row_h)
-        pdf.cell(300, row_h, f"Row {i} col-a col-b col-c", border=0)
+
+    def _row_ys(y_start: float, n: int) -> list[float]:
+        ys = [y_start]
+        for i in range(1, n):
+            ys.append(ys[-1] + (row_h_a if i % 2 else row_h_b))
+        return ys
+
+    header_ys = _row_ys(y0, n1)
+    for i, y in enumerate(header_ys):
+        pdf.set_xy(x0, y)
+        pdf.cell(300, 11.5, f"Field {i}: value {i}", border=0)
+    y1 = header_ys[-1] + row_h_a + break_extra
+    table_ys = _row_ys(y1, n2)
+    for i, y in enumerate(table_ys):
+        pdf.set_xy(x0, y)
+        pdf.cell(300, 11.5, f"Row {i} col-a col-b col-c", border=0)
     return _finish(pdf, path)
 
 
