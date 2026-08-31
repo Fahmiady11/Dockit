@@ -32,6 +32,32 @@ page (or a page whose image is incidental, like a small figure) stays
 Do not "simplify" this back to a bare character-count floor -- that
 reintroduces a real ingest defect (see Task 6): it broke ingestion of any
 digital page containing a small embedded image plus a short caption.
+
+The sandwich-scan asymmetry (deliberate, Task 7)
+-------------------------------------------------
+Image coverage is consulted only when the character count is BELOW
+MIN_CHARS_DIGITAL. At or above the floor, ``page_kind`` returns "digital"
+unconditionally -- it never looks at image coverage at all, no matter how
+much of the page a raster covers. This is asymmetric on purpose: it means a
+"sandwich" scan (a full-page scanned image with a pre-existing OCR text
+layer of, say, 30 characters, produced by some prior scan-and-OCR tool)
+is classified "digital", and ingest uses that existing text layer rather
+than re-rasterizing the page and running our own OCR over it a second
+time.
+
+That is the intended outcome, not an oversight: a text layer that is
+already there -- however it got there -- is strictly better to read than
+to discard and reconstruct. Re-OCRing throws away whatever accuracy the
+original layer has (which may itself be hand-corrected or from a better
+OCR engine) and replaces it with a fresh guess, at the cost of a render
+plus a tesseract pass, for no accuracy benefit. This mirrors what
+``pdftotext`` and other text-layer-first tools do, and Task 7's OCR path
+relies on this rule to decide when it may skip rendering a page at all.
+
+Do not "fix" this by making page_kind check image coverage above the
+floor too -- that would send every sandwich scan through OCR a second
+time, silently discarding a perfectly good existing text layer for a
+strictly worse, re-guessed one.
 """
 
 MIN_CHARS_DIGITAL = 20  # low-text floor; only decisive together with image coverage

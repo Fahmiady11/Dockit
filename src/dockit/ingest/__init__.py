@@ -10,7 +10,8 @@ from .. import backends
 from ..docpack import DocPack
 from ..errors import DockitError
 from ..tokens import est_tokens
-from . import detect, images, raster, tables, textlayer
+from . import detect, images, preprocess, raster, tables, textlayer
+from . import ocr as ocr_mod
 
 
 def parse_pages(spec: str | None, total: int) -> list[int]:
@@ -51,16 +52,21 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess=(),
+def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess_steps=(),
            render=False, password=None) -> dict:
     backends.require("pdfplumber")
     src, out = Path(src), Path(out)
     if not src.is_file():
         raise DockitError("NOT_FOUND", f"no such file: {src}")
 
+    if ocr in ("auto", "force"):
+        # Fail fast on an unavailable language before creating any output.
+        ocr_mod.check_language(lang)
+
     pack = DocPack.create(out)
     page_index, table_index, toc, kinds, full_text = [], [], [], [], []
     warnings: list[str] = []
+    ocr_used, ocr_confs, low_conf_pages = False, [], []
 
     try:
         pdf = pdfplumber.open(src, password=password or "")
@@ -77,12 +83,48 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess=(),
             page = pdf.pages[n - 1]
             kind = detect.page_kind(page)
             kinds.append(kind)
-            if kind == "scanned" and ocr != "never":
+
+            if kind == "scanned" and ocr == "never":
                 raise DockitError(
-                    "UNSUPPORTED",
-                    f"page {n} has no text layer and OCR is not wired up yet",
-                    hint="this arrives in Task 7")
-            blocks = textlayer.extract_blocks(page, n)
+                    "NO_TEXT_LAYER", f"page {n} has no text layer",
+                    hint="drop --ocr never, or pass --ocr force")
+
+            use_ocr = ocr == "force" or (kind == "scanned" and ocr == "auto")
+            if use_ocr:
+                image = raster.render_page_image(src, n, dpi=300)
+                image = preprocess.apply(image, preprocess_steps or ("deskew",))
+                blocks, conf = ocr_mod.ocr_page(image, n, lang=lang)
+                if ocr == "auto" and kind == "scanned" and page.chars:
+                    # This page was classified "scanned" only because a
+                    # raster image covers most of it AND its char count is
+                    # below the low-text floor -- not because it has no
+                    # text layer at all (see detect.page_kind). A large
+                    # figure with a short caption is the common shape: the
+                    # caption is genuine, extractable text, but OCR run
+                    # over the surrounding figure can return noise (e.g.
+                    # garbled chart-axis labels) for the rest of the page.
+                    # Keep the known-good text-layer block(s) rather than
+                    # letting OCR's guess replace them; OCR's blocks are
+                    # appended (renumbered) so anything real it finds in
+                    # the raster is still captured. Force mode is exempt
+                    # on purpose: --ocr force means "OCR everything," so it
+                    # should not be quietly softened by this heuristic.
+                    existing = textlayer.extract_blocks(page, n)
+                    if existing:
+                        offset = len(existing)
+                        for extra_order, block in enumerate(blocks, start=offset):
+                            block["order"] = extra_order
+                            block["id"] = f"p{n:04d}_b{extra_order + 1:02d}"
+                        blocks = existing + blocks
+                ocr_used = True
+                ocr_confs.append(conf)
+                if conf < ocr_mod.LOW_CONFIDENCE:
+                    low_conf_pages.append(n)
+                page_conf = round(conf, 3)
+            else:
+                blocks = textlayer.extract_blocks(page, n)
+                page_conf = None
+
             markdown = textlayer.blocks_to_markdown(blocks)
             pack.write_page(n, markdown, blocks)
             full_text.append(markdown)
@@ -107,7 +149,8 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess=(),
                 pack.write_image(name, data)
             page_index.append({
                 "n": n, "chars": len(markdown), "est_tokens": est_tokens(markdown),
-                "tables": len(page_tables), "images": len(page_images), "heading": heading, "ocr_conf": None,
+                "tables": len(page_tables), "images": len(page_images), "heading": heading,
+                "ocr_conf": page_conf,
             })
 
     if render:
@@ -115,8 +158,19 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess=(),
     pack.write_text("\n\n".join(full_text))
     unique = set(kinds)
     kind = unique.pop() if len(unique) == 1 else "mixed"
+
+    ocr_meta = None
+    if ocr_used:
+        ocr_meta = {"engine": "tesseract", "lang": lang,
+                    "mean_conf": round(sum(ocr_confs) / len(ocr_confs), 3),
+                    "low_conf_pages": low_conf_pages}
+        if low_conf_pages:
+            warnings.append(
+                f"low OCR confidence (< {ocr_mod.LOW_CONFIDENCE:.0%}) on "
+                f"page(s) {', '.join(str(p) for p in low_conf_pages)}")
+
     manifest = pack.build_manifest(source=src.name, sha256=_sha256(src),
-                                   kind=kind, ocr=None, toc=toc,
+                                   kind=kind, ocr=ocr_meta, toc=toc,
                                    pages=page_index, tables=table_index,
                                    warnings=warnings)
     pack.write_manifest(manifest)

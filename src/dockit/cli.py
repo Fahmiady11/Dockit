@@ -44,7 +44,7 @@ def _cmd_ingest(args) -> int:
 
     manifest = run_ingest(
         args.src, args.out, ocr=args.ocr, lang=args.lang, pages=args.pages,
-        preprocess=tuple(args.preprocess.split(",")) if args.preprocess else (),
+        preprocess_steps=tuple(args.preprocess.split(",")) if args.preprocess else (),
         render=args.render, password=args.password)
     receipt.emit(
         "ingest", out=[str(args.out)],

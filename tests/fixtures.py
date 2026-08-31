@@ -41,6 +41,9 @@ GROUND_TRUTH = {
                  ["Pencil", "800", "0.75"],
                  ["Eraser", "320", "2.00"]],
     },
+    "large_figure": {
+        "caption": "Chart 1",
+    },
 }
 
 _FIXED_DATE = "D:20260101000000Z"
@@ -257,6 +260,27 @@ def make_inline_bold_pdf(path) -> Path:
     pdf.write(14, "important bold information that continues for a long run to force it to wrap across to a new line and more bold")
     pdf.set_font("helvetica", "", 11)
     pdf.write(14, " and then regular text again.")
+    return _finish(pdf, path)
+
+
+def make_large_figure_pdf(path) -> Path:
+    """A page dominated by a large raster figure (full-page coverage) with
+    a short caption underneath -- the residual case documented in
+    detect.py: a raster covering most of the page plus a char count below
+    MIN_CHARS_DIGITAL classifies the page "scanned", even though the
+    caption itself is genuine, already-extractable vector text.
+    """
+    from PIL import Image
+
+    caption = GROUND_TRUTH["large_figure"]["caption"]
+    png = Path(path).with_suffix(".fixture.png")
+    Image.new("RGB", (400, 300), (60, 120, 200)).save(png)
+    pdf = _new_pdf()
+    pdf.add_page()
+    pdf.image(str(png), x=0, y=0, w=pdf.w, h=pdf.h)
+    pdf.set_font("helvetica", "", 11)
+    pdf.set_xy(40, pdf.h - 60)
+    pdf.cell(0, 20, caption)
     return _finish(pdf, path)
 
 
