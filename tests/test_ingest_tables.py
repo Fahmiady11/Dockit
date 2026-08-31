@@ -305,3 +305,28 @@ def test_page_gap_without_page_selection_produces_no_warning(
     assert not any("cannot verify" in w and "page 1" in w and "page 3" in w
                    for w in warning_texts), \
         f"Unexpected gap warning in full-document ingest: {warning_texts}"
+
+
+def test_page_gap_with_contiguous_full_selection_produces_no_warning(
+    gapped_table_pdf, tmp_path
+):
+    """Regression test for a false positive: an explicit --pages selection
+    that is contiguous and covers the *entire* document (nothing actually
+    skipped) must not trigger the gap warning just because it was supplied
+    at all. Page 2 genuinely has no table on it, but it *was* processed --
+    unlike test_page_gap_with_matching_columns_and_page_selection_produces_warning
+    above (--pages 1,3), which really does skip page 2."""
+    manifest = ingest(gapped_table_pdf, tmp_path / "dp", pages="1,2,3")
+    entries = manifest["tables"]
+    assert len(entries) == 2
+    page1, page3 = entries
+    assert page1["page"] == 1
+    assert page3["page"] == 3
+    # Same column count by design, but no gap warning: page 2 was processed.
+    assert page1["cols"] == page3["cols"] == 4
+
+    warning_texts = manifest["warnings"]
+    assert not any("cannot verify" in w and "page 1" in w and "page 3" in w
+                   for w in warning_texts), \
+        f"Unexpected gap warning for a contiguous full-document --pages " \
+        f"selection: {warning_texts}"

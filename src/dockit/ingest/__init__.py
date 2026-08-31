@@ -82,6 +82,7 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess_steps=(),
 
     with pdf:
         selected = parse_pages(pages, len(pdf.pages))
+        selected_set = set(selected)
         for n in selected:
             page = pdf.pages[n - 1]
             kind = detect.page_kind(page)
@@ -126,15 +127,24 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess_steps=(),
                 first["header"] = prev_table["header"]
             elif (page_tables and prev_table is not None
                     and n != prev_table["page"] + 1
-                    and pages is not None
-                    and len(page_tables[0]["header"]) == prev_table["cols"]):
-                # Page gap due to page selection, with matching column count.
-                # Continuation might have been possible if pages were contiguous,
-                # so warn the agent to manually verify this table's header.
+                    and len(page_tables[0]["header"]) == prev_table["cols"]
+                    and any(p not in selected_set
+                            for p in range(prev_table["page"] + 1, n))):
+                # A real gap: at least one page between the two tables was
+                # actually excluded from processing (not merely non-
+                # contiguous page numbers -- those pages may simply lack a
+                # table, e.g. a --pages selection that is itself contiguous
+                # and covers the whole document). Continuation might have
+                # been possible if the excluded page(s) were processed, so
+                # warn the agent to manually verify this table's header.
+                gap_start, gap_end = prev_table["page"] + 1, n - 1
+                if gap_start == gap_end:
+                    gap_desc = f"page {gap_start} was not processed"
+                else:
+                    gap_desc = f"pages {gap_start} through {gap_end} were not processed"
                 warnings.append(
                     f"page {n}: table {page_tables[0]['id']} has same column "
-                    f"count as the table on page {prev_table['page']}, but pages "
-                    f"{prev_table['page'] + 1} through {n - 1} were not processed "
+                    f"count as the table on page {prev_table['page']}, but {gap_desc} "
                     f"(due to --pages selection); cannot verify if this is a "
                     f"continuation -- read the page directly to confirm the header "
                     f"row is correct")
