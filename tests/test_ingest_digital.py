@@ -1,5 +1,8 @@
+import pdfplumber
+
 from dockit.docpack import DocPack
 from dockit.ingest import ingest
+from dockit.ingest import detect
 from tests import fixtures
 
 
@@ -79,3 +82,58 @@ def test_inline_bold_does_not_fragment_a_paragraph(inline_bold_pdf, tmp_path):
     block_text = body_blocks[0]["text"]
     assert "regular text" in block_text  # regular text that bookends the paragraph
     assert "bold information" in block_text  # the bold section in the middle
+
+
+# --- page_kind boundary: sparse text is not, by itself, a scan -------------
+#
+# Regression coverage for Task 6: page_kind used to treat MIN_CHARS_DIGITAL
+# as an absolute floor, so a page with an embedded image and a short caption
+# (few characters) was misclassified "scanned" even though its text layer
+# was perfectly readable. The fix only calls a sparse-text page "scanned"
+# when a raster image also covers most of the page.
+
+
+def test_image_with_caption_page_classifies_as_digital(image_pdf, tmp_path):
+    """A figure page (small embedded image + an 8-char 'Figure 1' caption)
+    is genuinely digital: the image is incidental, not page-covering, and the
+    caption is real extractable text, not an OCR artifact."""
+    with pdfplumber.open(image_pdf) as pdf:
+        assert detect.page_kind(pdf.pages[0]) == "digital"
+
+    manifest = ingest(image_pdf, tmp_path / "dp")  # defaults: ocr="auto"
+    assert manifest["kind"] == "digital"
+    pack = DocPack.open(tmp_path / "dp")
+    assert "Figure 1" in pack.page_md(1)
+
+
+def test_full_page_scan_still_classifies_as_scanned(scanned_pdf):
+    """Must not regress: a full-page raster with no text layer at all is
+    still 'scanned'. This is what makes OCR fire in Task 7."""
+    with pdfplumber.open(scanned_pdf) as pdf:
+        assert detect.page_kind(pdf.pages[0]) == "scanned"
+
+
+class _FakePage:
+    """Minimal stand-in for a pdfplumber Page, exposing only what
+    detect.page_kind reads (chars, images, width, height). Cheaper than
+    building a real stamped-scan PDF fixture just to pin this boundary."""
+
+    def __init__(self, num_chars, images, width, height):
+        self.chars = [{}] * num_chars
+        self.images = images
+        self.width = width
+        self.height = height
+
+
+def test_full_page_image_with_a_stamped_page_number_is_scanned():
+    """A page that looks like a real scan: a full-page raster image with
+    only a handful of characters on it (e.g. a page number a scanner
+    stamped on). Unlike the caption case above, the image dominates the
+    page here, so this is 'scanned'."""
+    page = _FakePage(
+        num_chars=3,  # e.g. a stamped page number, well under MIN_CHARS_DIGITAL
+        images=[{"x0": 0, "x1": 595, "top": 0, "bottom": 842}],
+        width=595,
+        height=842,
+    )
+    assert detect.page_kind(page) == "scanned"

@@ -26,7 +26,7 @@ def test_render_is_off_by_default(text_pdf, tmp_path):
 
 
 def test_embedded_images_are_extracted(image_pdf, tmp_path):
-    manifest = ingest(image_pdf, tmp_path / "dp", ocr="never")
+    manifest = ingest(image_pdf, tmp_path / "dp")
     files = sorted(p.name for p in (tmp_path / "dp" / "images").glob("*"))
     assert len(files) == 1
     assert files[0].startswith("p0001_i01")

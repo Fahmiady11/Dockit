@@ -15,7 +15,7 @@ def extract_images(pdf_path, page_no: int) -> list[tuple[str, bytes]]:
     out: list[tuple[str, bytes]] = []
     with pikepdf.open(str(Path(pdf_path))) as pdf:
         page = pdf.pages[page_no - 1]
-        for index, (_, raw) in enumerate(page.images.items(), start=1):
+        for index, (_, raw) in enumerate(page.get_images().items(), start=1):
             try:
                 pil = pikepdf.PdfImage(raw).as_pil_image()
             except Exception:
