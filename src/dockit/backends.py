@@ -1,8 +1,11 @@
 """Detect which backends are available and what their absence costs."""
 
+import copy
 import importlib
 import shutil
 import subprocess
+
+_probe_cache: dict[str, dict] | None = None
 
 _PY = {
     "pypdf":      ("split, merge, insert, page metadata", "uv sync"),
@@ -41,7 +44,17 @@ def _bin_version(name: str) -> str | None:
     return ((done.stdout or done.stderr).strip().splitlines() or ["unknown"])[0]
 
 
+def reset_probe_cache() -> None:
+    """Clear the cached probe result. Used for testing."""
+    global _probe_cache
+    _probe_cache = None
+
+
 def probe() -> dict[str, dict]:
+    global _probe_cache
+    if _probe_cache is not None:
+        return copy.deepcopy(_probe_cache)
+
     report: dict[str, dict] = {}
     for name, (provides, install) in _PY.items():
         version = _py_version(name)
@@ -51,7 +64,8 @@ def probe() -> dict[str, dict]:
         version = _bin_version(name)
         report[name] = {"present": version is not None, "version": version,
                         "provides": provides, "install": install}
-    return report
+    _probe_cache = report
+    return copy.deepcopy(_probe_cache)
 
 
 def require(*names: str) -> None:

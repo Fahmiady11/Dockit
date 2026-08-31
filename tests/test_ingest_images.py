@@ -31,3 +31,33 @@ def test_embedded_images_are_extracted(image_pdf, tmp_path):
     assert len(files) == 1
     assert files[0].startswith("p0001_i01")
     assert manifest["pages_index"][0]["images"] == 1
+
+
+def test_warning_when_image_extraction_fails(image_pdf, tmp_path, monkeypatch):
+    """When image conversion fails silently, a warning should be added to the manifest."""
+    import pikepdf
+
+    call_count = [0]
+
+    original_as_pil = pikepdf.PdfImage.as_pil_image
+
+    def failing_as_pil(self):
+        call_count[0] += 1
+        if call_count[0] == 1:
+            # Fail on first image
+            raise Exception("Unsupported color space")
+        return original_as_pil(self)
+
+    monkeypatch.setattr(pikepdf.PdfImage, "as_pil_image", failing_as_pil)
+
+    manifest = ingest(image_pdf, tmp_path / "dp")
+
+    # Should have a warning about the failed extraction
+    warning_found = False
+    for warning in manifest.get("warnings", []):
+        if "page 1" in warning and "image extraction skipped" in warning and "1 of 1" in warning:
+            warning_found = True
+            break
+    assert warning_found, f"Expected warning not found. Warnings: {manifest.get('warnings', [])}"
+    # The image count in the index should be 0 since extraction failed
+    assert manifest["pages_index"][0]["images"] == 0
