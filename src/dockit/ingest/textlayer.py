@@ -26,6 +26,41 @@ STYLE_SIZE_TOLERANCE = 0.5  # points of font-size change that starts a block
 BLOCK_GAP_MAD_FACTOR = 4.0
 MIN_GAP_SPREAD = 2.0     # points; floor under a page's gap-MAD
 
+# Round 4 fix: a column with too few gaps can never split under the
+# self-calibrated rule above, no matter how large the one real gap is.
+# With a single gap, median(gaps) == that gap and MAD == 0 (floored to
+# MIN_GAP_SPREAD), so threshold = gap + BLOCK_GAP_MAD_FACTOR * MIN_GAP_SPREAD
+# is *always* bigger than the gap itself -- verified by hand with gaps of
+# 5, 20, 50, 100, and 300pt: none split. Two or three gaps fail the same
+# way whenever they have no clear majority "normal" value: e.g. gaps of
+# [5, 300] give a median of 152.5 and a MAD of 147.5 (half their own
+# difference), so the derived threshold (152.5 + 4*147.5 = 742.5) chases
+# whatever produced it and can never be exceeded either. MAD only becomes
+# a trustworthy dispersion estimate once a genuine "normal" value has more
+# than one supporting sample -- with 1 sample it is undefined (0, floored
+# away); with 2 it is by construction half the very spread it's supposed
+# to describe; with 3 it can still be set entirely by one extreme, with no
+# second sample to confirm the shape. MIN_GAPS_FOR_SPREAD=4 is the
+# smallest count that guarantees at least one gap can neither be the
+# strict min nor the strict max, giving MAD a chance to reflect actual
+# central tendency instead of the extremes that define it in smaller
+# samples.
+#
+# Below that floor, fall back to a threshold derived from the column's own
+# median line height -- the same idea as the retired BLOCK_GAP_FACTOR
+# rule, but tuned tighter: GAP_FALLBACK_HEIGHT_FACTOR (1.3) is below the
+# retired 1.6 specifically so this fallback does not resurrect the
+# original bug (a real, tight section-break gap sitting just under a
+# height*1.6 threshold). This only ever applies to a short column (<=4
+# lines), where a handful of ordinary reading-order gaps are reliably
+# smaller than 1.3x the line height (confirmed against every existing
+# fixture with a short column: the largest such gap observed is 9.45pt
+# against a fallback threshold of 14.3-18.85pt), while a genuine
+# cover-page-style gap (a title, then unrelated text far below it) is an
+# order of magnitude larger than line height and clears it easily.
+MIN_GAPS_FOR_SPREAD = 4
+GAP_FALLBACK_HEIGHT_FACTOR = 1.3
+
 
 def _columns(words, page_width: float) -> list[list[dict]]:
     """Split words into columns when a clear vertical gutter exists."""
@@ -68,7 +103,11 @@ def _line_size(line) -> float:
     return statistics.median([float(w.get("size") or 0.0) for w in line] or [0.0])
 
 
-def _gap_threshold(gaps: list[float]) -> float:
+def _line_height(line) -> float:
+    return max(w["bottom"] for w in line) - min(w["top"] for w in line)
+
+
+def _gap_threshold(gaps: list[float], line_heights: list[float] | None = None) -> float:
     """Self-calibrate a block-break threshold from THIS page's own observed
     line-to-line gaps (see the retired BLOCK_GAP_FACTOR note above).
 
@@ -93,9 +132,23 @@ def _gap_threshold(gaps: list[float]) -> float:
     threshold sits comfortably above its one gap value instead of on top
     of it, and a page with too few lines to have any gaps at all never
     reaches a comparison (see extract_blocks).
+
+    Fallback: with fewer than MIN_GAPS_FOR_SPREAD gaps, the statistic
+    above is unreliable by construction (see the constant's docstring) and
+    would always sit above the gap it's meant to judge, so a sparse
+    column could never split regardless of how large its one real gap
+    is. In that case, if line_heights is available, use
+    GAP_FALLBACK_HEIGHT_FACTOR * median(line height) instead -- a much
+    tighter, non-self-referential threshold derived from the column's own
+    text size. line_heights is optional so this function stays directly
+    unit-testable on gaps alone (see
+    test_gap_threshold_tolerates_real_document_gap_texture); callers
+    that don't pass it get the pre-fallback statistic-only behavior.
     """
     if not gaps:
         return float("inf")
+    if len(gaps) < MIN_GAPS_FOR_SPREAD and line_heights:
+        return statistics.median(line_heights) * GAP_FALLBACK_HEIGHT_FACTOR
     center = statistics.median(gaps)
     spread = statistics.median([abs(gap - center) for gap in gaps])
     return center + BLOCK_GAP_MAD_FACTOR * max(spread, MIN_GAP_SPREAD)
@@ -128,7 +181,8 @@ def extract_blocks(page, page_no: int) -> list[dict]:
         lines = _lines(column)
         gaps = [lines[i][0]["top"] - lines[i - 1][0]["bottom"]
                 for i in range(1, len(lines))]
-        gap_limit = _gap_threshold(gaps)
+        line_heights = [_line_height(line) for line in lines]
+        gap_limit = _gap_threshold(gaps, line_heights)
         group: list[list[dict]] = []
         for line in lines:
             if group and _starts_new_block(line, group[-1], gap_limit):

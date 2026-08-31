@@ -217,6 +217,57 @@ def test_tight_leading_table_no_longer_collapses_into_one_block(
         "table cluster fragmented -- over-segmentation regressed")
 
 
+class _FakeTextPage:
+    """Minimal stand-in for a pdfplumber Page exposing only what
+    textlayer.extract_blocks reads (extract_words, width). Driving
+    extract_blocks with hand-built word dicts is cheaper and more precise
+    here than authoring a real PDF fixture: it pins the title's and
+    address's top/bottom coordinates exactly, so the ~200pt gap under
+    test is exact rather than at the mercy of a font's rendered metrics.
+    """
+
+    def __init__(self, words, width=595.0):
+        self._words = words
+        self.width = width
+
+    def extract_words(self, extra_attrs=None):
+        return self._words
+
+
+def test_cover_page_with_one_huge_gap_still_splits(tmp_path):
+    """Fix 4 regression: a two-line cover page -- a title, then an
+    address block ~200pt below it -- must still split into two blocks.
+
+    This is the concrete harm from the round-3 self-calibrating gap
+    threshold: with only one gap in the column, median(gaps) == the gap
+    itself and MAD floors to MIN_GAP_SPREAD, so
+    threshold = gap + BLOCK_GAP_MAD_FACTOR * MIN_GAP_SPREAD is always
+    bigger than the gap -- the column could never split, regardless of
+    how large the real gap is (verified by hand for gaps of 5, 20, 50,
+    100, and 300pt). The old, retired height-based rule split this exact
+    shape of page correctly; the self-calibrated rule regressed it.
+    """
+    # Both lines share one font size so STYLE_SIZE_TOLERANCE contributes
+    # nothing (mirrors the tight_ledger fixture's same discipline) --
+    # only the gap logic is under test here, not the size-change rule.
+    title = {"text": "Cover Title", "x0": 50.0, "x1": 200.0,
+              "top": 40.0, "bottom": 54.0,
+              "fontname": "Helvetica", "size": 12.0}
+    address = {"text": "123 Main St, Springfield", "x0": 50.0, "x1": 260.0,
+               "top": 240.0, "bottom": 253.0,
+               "fontname": "Helvetica", "size": 12.0}
+    gap = address["top"] - title["bottom"]
+    assert 150.0 <= gap <= 250.0, f"sanity: gap {gap} out of the intended range"
+
+    blocks = textlayer.extract_blocks(_FakeTextPage([title, address]), page_no=1)
+
+    assert len(blocks) == 2, (
+        f"expected the ~{gap}pt gap to split title from address, got "
+        f"{len(blocks)} block(s) -- the too-few-gaps regression is back")
+    assert blocks[0]["text"] == "Cover Title"
+    assert blocks[1]["text"] == "123 Main St, Springfield"
+
+
 def test_full_page_image_with_a_stamped_page_number_is_scanned():
     """A page that looks like a real scan: a full-page raster image with
     only a handful of characters on it (e.g. a page number a scanner
