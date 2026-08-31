@@ -51,8 +51,3 @@ def inline_bold_pdf(tmp_path):
 @pytest.fixture
 def scanned_pdf(tmp_path, text_pdf):
     return fixtures.make_scanned(text_pdf, tmp_path / "scanned.pdf")
-
-
-@pytest.fixture
-def large_figure_pdf(tmp_path):
-    return fixtures.make_large_figure_pdf(tmp_path / "large_figure.pdf")

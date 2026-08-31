@@ -91,31 +91,10 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess_steps=(),
 
             use_ocr = ocr == "force" or (kind == "scanned" and ocr == "auto")
             if use_ocr:
-                image = raster.render_page_image(src, n, dpi=300)
+                ocr_dpi = 300
+                image = raster.render_page_image(src, n, dpi=ocr_dpi)
                 image = preprocess.apply(image, preprocess_steps or ("deskew",))
-                blocks, conf = ocr_mod.ocr_page(image, n, lang=lang)
-                if ocr == "auto" and kind == "scanned" and page.chars:
-                    # This page was classified "scanned" only because a
-                    # raster image covers most of it AND its char count is
-                    # below the low-text floor -- not because it has no
-                    # text layer at all (see detect.page_kind). A large
-                    # figure with a short caption is the common shape: the
-                    # caption is genuine, extractable text, but OCR run
-                    # over the surrounding figure can return noise (e.g.
-                    # garbled chart-axis labels) for the rest of the page.
-                    # Keep the known-good text-layer block(s) rather than
-                    # letting OCR's guess replace them; OCR's blocks are
-                    # appended (renumbered) so anything real it finds in
-                    # the raster is still captured. Force mode is exempt
-                    # on purpose: --ocr force means "OCR everything," so it
-                    # should not be quietly softened by this heuristic.
-                    existing = textlayer.extract_blocks(page, n)
-                    if existing:
-                        offset = len(existing)
-                        for extra_order, block in enumerate(blocks, start=offset):
-                            block["order"] = extra_order
-                            block["id"] = f"p{n:04d}_b{extra_order + 1:02d}"
-                        blocks = existing + blocks
+                blocks, conf = ocr_mod.ocr_page(image, n, dpi=ocr_dpi, lang=lang)
                 ocr_used = True
                 ocr_confs.append(conf)
                 if conf < ocr_mod.LOW_CONFIDENCE:

@@ -1,12 +1,14 @@
 """tesseract invocation. Produces the same block shape as the text layer,
 so every downstream stage is indifferent to how a page was read."""
 
+import statistics
 import subprocess
 
 from .. import backends
 from ..errors import DockitError
 
 LOW_CONFIDENCE = 0.80
+HEADING_SIZE_RATIO = 1.15
 
 
 def available_languages() -> list[str]:
@@ -26,8 +28,37 @@ def check_language(lang: str) -> None:
                  f"add more with `sudo apt install tesseract-ocr-<lang>`")
 
 
-def ocr_page(image, page_no: int, lang: str = "eng", psm: int = 3):
-    """Return (blocks, mean_confidence). Confidence is 0.0-1.0."""
+def ocr_page(image, page_no: int, dpi: int, lang: str = "eng", psm: int = 3):
+    """Return (blocks, mean_confidence). Confidence is 0.0-1.0.
+
+    `dpi` must be the resolution `image` was rendered at -- the caller
+    (ingest/__init__.py) passes the exact value it used to rasterize the
+    page, so the render and the OCR pass can never drift apart. image.info's
+    "dpi" metadata is deliberately not consulted as a source of scale:
+    pdftoppm's PNGs happen to carry it today and PIL preserves it through
+    preprocessing, but nothing enforces that for a hypothetical future
+    caller, and a wrong scale here would silently corrupt every block's
+    bbox -- coordinates that Task 14's PHP codegen consumes directly.
+
+    Role heuristic
+    --------------
+    Mirrors textlayer._make_block/_line_size rather than comparing a
+    block-wide max() word height to a page-wide median of individual word
+    heights. That combination is biased in the wrong direction: a short
+    word with no ascender/descender ("the", "and") drags the page median
+    down, while a long multi-line body block is very likely to contain at
+    least one word combining an ascender and a descender (e.g.
+    "throughput,") that pushes the block's max height up -- so long body
+    paragraphs read as headings, and the effect gets worse the longer the
+    paragraph. Instead:
+      - a LINE's height is the median of its words' heights (cancels
+        per-word ascender/descender noise, same idea as textlayer._line_size)
+      - a BLOCK is represented by its FIRST line's median height, never a
+        block-wide max (mirrors textlayer._make_block's
+        `_line_size(group[0])`)
+      - the PAGE baseline is the median of the per-line medians, not of
+        individual word heights
+    """
     backends.require("pytesseract", "tesseract")
     import pytesseract
 
@@ -35,7 +66,7 @@ def ocr_page(image, page_no: int, lang: str = "eng", psm: int = 3):
         image, lang=lang, config=f"--psm {psm}",
         output_type=pytesseract.Output.DICT)
 
-    scale = 72.0 / (image.info.get("dpi", (200, 200))[0] or 200)
+    scale = 72.0 / dpi
     grouped: dict[tuple, list[dict]] = {}
     confidences: list[float] = []
 
@@ -56,18 +87,31 @@ def ocr_page(image, page_no: int, lang: str = "eng", psm: int = 3):
             "h": data["height"][index] * scale,
         })
 
-    sizes = [w["h"] for words in grouped.values() for w in words]
-    body = sorted(sizes)[len(sizes) // 2] if sizes else 1.0
-
-    blocks = []
-    for order, (_, words) in enumerate(sorted(grouped.items())):
+    # Split every block into its lines (same line_num key the text join
+    # below uses) up front, so we can take each line's median height. The
+    # page baseline is the median of ALL lines' medians on the page; a
+    # block's own size is its FIRST line's median -- never a block-wide
+    # max, which is exactly what let a long body block outgrow a heading.
+    block_lines: dict[tuple, list[list[dict]]] = {}
+    all_line_medians: list[float] = []
+    for key, words in grouped.items():
         lines: dict[int, list[dict]] = {}
         for word in words:
             lines.setdefault(word["line"], []).append(word)
+        ordered = [group for _, group in sorted(lines.items())]
+        block_lines[key] = ordered
+        for group in ordered:
+            all_line_medians.append(statistics.median([w["h"] for w in group]))
+
+    body = statistics.median(all_line_medians) if all_line_medians else 1.0
+
+    blocks = []
+    for order, (key, words) in enumerate(sorted(grouped.items())):
+        ordered_lines = block_lines[key]
         text = "\n".join(
             " ".join(w["text"] for w in sorted(group, key=lambda w: w["x0"]))
-            for _, group in sorted(lines.items()))
-        height = max(w["h"] for w in words)
+            for group in ordered_lines)
+        size = statistics.median([w["h"] for w in ordered_lines[0]])
         blocks.append({
             "id": f"p{page_no:04d}_b{order + 1:02d}",
             "page": page_no,
@@ -75,9 +119,9 @@ def ocr_page(image, page_no: int, lang: str = "eng", psm: int = 3):
                      round(min(w["top"] for w in words), 2),
                      round(max(w["x1"] for w in words), 2),
                      round(max(w["bottom"] for w in words), 2)],
-            "role": "heading" if height >= body * 1.15 else "body",
+            "role": "heading" if size >= body * HEADING_SIZE_RATIO else "body",
             "text": text,
-            "font": {"name": "ocr", "size": round(height, 2)},
+            "font": {"name": "ocr", "size": round(size, 2)},
             "order": order,
         })
 
