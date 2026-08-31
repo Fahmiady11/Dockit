@@ -67,6 +67,20 @@ GROUND_TRUTH = {
         "page2_rows": [["9", "X1", "Something", "10"],
                        ["10", "X2", "Something Else", "20"]],
     },
+    "gapped_table": {
+        # A 3-page PDF with tables on pages 1 and 3 only (page 2 has just text).
+        # Page 3's table has the same column count as page 1's, creating a
+        # scenario where continuation detection would normally fire if the
+        # pages were contiguous. Used to test the warning when pages are
+        # selected with gaps (e.g., --pages 1,3) and continuation cannot be
+        # verified due to the missing middle page.
+        "page1_header": ["No", "Kode", "Nama", "Nilai"],
+        "page1_rows": [["1", "ABC101", "Course One", "A"],
+                       ["2", "ABC102", "Course Two", "B"]],
+        "page3_header": ["No", "Kode", "Nama", "Nilai"],
+        "page3_rows": [["3", "ABC103", "Course Three", "C"],
+                       ["4", "ABC104", "Course Four", "B"]],
+    },
 }
 
 _FIXED_DATE = "D:20260101000000Z"
@@ -243,6 +257,46 @@ def make_unrelated_same_cols_table_pdf(path) -> Path:
     pdf.ln(90)
     rows2 = [truth["page2_header"]] + truth["page2_rows"]
     for index, row in enumerate(rows2):
+        pdf.set_font("helvetica", "B" if index == 0 else "", 10)
+        for width, cell in zip(widths, row):
+            pdf.cell(width, 18, cell, border=1)
+        pdf.ln(18)
+    return _finish(pdf, path)
+
+
+def make_gapped_table_pdf(path) -> Path:
+    """A 3-page PDF with bordered tables on pages 1 and 3 only (page 2 has
+    only text). Page 3's table has the same column count as page 1's,
+    creating a scenario where continuation detection could potentially fire
+    if the pages were contiguous. When ingested with pages="1,3", the gap
+    means the continuation logic cannot verify that page 3 truly continues
+    page 1 -- a warning should be emitted to alert the agent that it should
+    manually verify page 3's header is correct.
+    """
+    pdf = _new_pdf()
+    pdf.add_page()
+    pdf.set_font("helvetica", "B", 12)
+    pdf.cell(0, 20, "Grades Page 1", new_x="LMARGIN", new_y="NEXT")
+    widths = [40, 90, 200, 60]
+    truth = GROUND_TRUTH["gapped_table"]
+    rows = [truth["page1_header"]] + truth["page1_rows"]
+    for index, row in enumerate(rows):
+        pdf.set_font("helvetica", "B" if index == 0 else "", 10)
+        for width, cell in zip(widths, row):
+            pdf.cell(width, 18, cell, border=1)
+        pdf.ln(18)
+    pdf.add_page()
+    # Page 2: just text, no table
+    pdf.set_font("helvetica", "", 11)
+    pdf.multi_cell(0, 14, "This is page 2 with only text content. "
+                   "It separates the two tables and when ingested with "
+                   "--pages 1,3, this gap prevents continuation detection.")
+    pdf.add_page()
+    # Page 3: another table with same column count as page 1
+    pdf.set_font("helvetica", "B", 12)
+    pdf.cell(0, 20, "Grades Page 3", new_x="LMARGIN", new_y="NEXT")
+    rows3 = [truth["page3_header"]] + truth["page3_rows"]
+    for index, row in enumerate(rows3):
         pdf.set_font("helvetica", "B" if index == 0 else "", 10)
         for width, cell in zip(widths, row):
             pdf.cell(width, 18, cell, border=1)

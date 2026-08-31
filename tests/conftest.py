@@ -77,3 +77,8 @@ def tall_body_pdf(tmp_path):
 @pytest.fixture
 def wrapped_heading_pdf(tmp_path):
     return fixtures.make_wrapped_heading_pdf(tmp_path / "wrapped_heading.pdf")
+
+
+@pytest.fixture
+def gapped_table_pdf(tmp_path):
+    return fixtures.make_gapped_table_pdf(tmp_path / "gapped_table.pdf")

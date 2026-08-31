@@ -124,6 +124,20 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess_steps=(),
                 first = page_tables[0]
                 first["continues"] = prev_table["id"]
                 first["header"] = prev_table["header"]
+            elif (page_tables and prev_table is not None
+                    and n != prev_table["page"] + 1
+                    and pages is not None
+                    and len(page_tables[0]["header"]) == prev_table["cols"]):
+                # Page gap due to page selection, with matching column count.
+                # Continuation might have been possible if pages were contiguous,
+                # so warn the agent to manually verify this table's header.
+                warnings.append(
+                    f"page {n}: table {page_tables[0]['id']} has same column "
+                    f"count as the table on page {prev_table['page']}, but pages "
+                    f"{prev_table['page'] + 1} through {n - 1} were not processed "
+                    f"(due to --pages selection); cannot verify if this is a "
+                    f"continuation -- read the page directly to confirm the header "
+                    f"row is correct")
             for entry in page_tables:
                 pack.write_table(entry["id"], entry["rows"])
                 table_index.append({
