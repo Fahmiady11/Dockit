@@ -153,6 +153,49 @@ def test_wrapped_two_line_heading_still_classified_as_heading(
     assert heading_block["role"] == "heading"
 
 
+def test_multiline_heading_renders_as_one_markdown_heading_and_single_line_toc(
+        wrapped_heading_pdf, tmp_path):
+    """Finding E: a heading block whose raw text spans multiple physical
+    lines (pdfplumber correctly grouped them into one block, joined with
+    real '\\n' separators -- see _make_block) must still render as ONE
+    coherent markdown heading, and must contribute a single-line string to
+    the manifest's toc and pages_index[n]["heading"]. Before the fix,
+    blocks_to_markdown emitted f"## {block['text']}" verbatim: the
+    embedded newline broke out of the "## " prefix and the second (and any
+    further) line fell out as an orphaned bare paragraph, while the toc/
+    heading-index entries carried the raw "\\n" through to consumers that
+    assume one line per entry.
+
+    wrapped_heading_pdf (tests/fixtures.py) already produces exactly this
+    condition -- a real heading wrapping across two physical lines -- so
+    it is reused here rather than building a new fixture.
+    """
+    manifest = ingest(wrapped_heading_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    blocks = pack.page_blocks(1)
+    heading_block = next(b for b in blocks if "Wrapped Heading" in b["text"])
+    assert heading_block["text"].count("\n") >= 1  # sanity: still genuinely multi-line at the source
+
+    md = pack.page_md(1)
+    heading_lines = [line for line in md.splitlines() if line.startswith("## ")]
+    assert len(heading_lines) == 1, "must render as exactly one markdown heading line"
+    rendered_heading = heading_lines[0]
+    # No orphaned line: every word from the raw (multi-line) block text
+    # must appear as part of that single rendered heading line, not as a
+    # separate bare paragraph below it.
+    for word in heading_block["text"].split():
+        assert word in rendered_heading, (
+            f"{word!r} from the heading fell out of the rendered '## ' line -- "
+            "it likely rendered as an orphaned paragraph instead")
+    assert "\n" not in rendered_heading
+
+    toc_entry = next(e for e in manifest["toc"] if e["page"] == 1)
+    assert "\n" not in toc_entry["text"]
+
+    page_entry = next(p for p in manifest["pages_index"] if p["n"] == 1)
+    assert "\n" not in page_entry["heading"]
+
+
 def test_gap_threshold_tolerates_real_document_gap_texture():
     """Fix 3 regression, unit level: these are the literal measured gaps
     (rounded to 2dp) from a real academic transcript's page-1 header

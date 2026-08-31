@@ -229,11 +229,31 @@ def _make_block(group, page_no: int, order: int, body_size: float) -> dict:
     }
 
 
+def normalize_heading_text(text: str) -> str:
+    """Collapse a block's raw multi-line text into one line.
+
+    A heading block that pdfplumber correctly grouped from several
+    physical lines (e.g. a two-line title) still carries its raw '\\n'
+    separators in block["text"] -- and that raw text must be preserved
+    untouched at the source (other consumers, like anchor search, expect
+    real line structure). But two contexts need a single logical line out
+    of it: rendering as a markdown '##' heading (a literal newline inside
+    one '##' line breaks the heading, spilling the rest out as an
+    orphaned paragraph) and a TOC/heading-index entry (any consumer that
+    assumes one line per entry). Both call sites want the exact same
+    transform, so it lives here once: split on any whitespace run
+    (including the embedded newlines and each line's own leading/trailing
+    space) and rejoin with single spaces, producing one coherent title
+    instead of a heading followed by stray text.
+    """
+    return " ".join(text.split())
+
+
 def blocks_to_markdown(blocks: list[dict]) -> str:
     parts = []
     for block in blocks:
         if block["role"] == "heading":
-            parts.append(f"## {block['text']}")
+            parts.append(f"## {normalize_heading_text(block['text'])}")
         elif block["role"] == "figure":
             parts.append(f"![{block['text'] or 'figure'}]({block['id']})")
         else:

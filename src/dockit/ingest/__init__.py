@@ -110,6 +110,7 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess_steps=(),
             heading = next((b["text"] for b in blocks if b["role"] == "heading"),
                            None)
             if heading:
+                heading = textlayer.normalize_heading_text(heading)
                 toc.append({"page": n, "level": 1, "text": heading})
             page_tables, table_warnings = tables.extract_tables(page, n)
             warnings.extend(table_warnings)
