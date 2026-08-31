@@ -34,6 +34,17 @@ def airy_borderless_table_pdf(tmp_path):
 
 
 @pytest.fixture
+def continued_table_pdf(tmp_path):
+    return fixtures.make_continued_table_pdf(tmp_path / "continued_table.pdf")
+
+
+@pytest.fixture
+def unrelated_same_cols_table_pdf(tmp_path):
+    return fixtures.make_unrelated_same_cols_table_pdf(
+        tmp_path / "unrelated_same_cols_table.pdf")
+
+
+@pytest.fixture
 def tight_ledger_pdf(tmp_path):
     return fixtures.make_tight_ledger_pdf(tmp_path / "tight_ledger.pdf")
 

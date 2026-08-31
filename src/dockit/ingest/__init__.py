@@ -67,6 +67,9 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess_steps=(),
     page_index, table_index, toc, kinds, full_text = [], [], [], [], []
     warnings: list[str] = []
     ocr_used, ocr_confs, low_conf_pages = False, [], []
+    prev_table = None  # last table entry seen (post-continuation-fix), for
+    # detecting a table that continues onto the next page with no repeated
+    # header -- see tables.is_continuation.
 
     try:
         pdf = pdfplumber.open(src, password=password or "")
@@ -114,6 +117,13 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess_steps=(),
                 toc.append({"page": n, "level": 1, "text": heading})
             page_tables, table_warnings = tables.extract_tables(page, n)
             warnings.extend(table_warnings)
+            if (page_tables and prev_table is not None
+                    and n == prev_table["page"] + 1
+                    and tables.is_continuation(page_tables[0], page.height,
+                                               prev_table["cols"])):
+                first = page_tables[0]
+                first["continues"] = prev_table["id"]
+                first["header"] = prev_table["header"]
             for entry in page_tables:
                 pack.write_table(entry["id"], entry["rows"])
                 table_index.append({
@@ -122,7 +132,13 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess_steps=(),
                     "cols": len(entry["header"]), "header": entry["header"],
                     "strategy": entry["strategy"],
                     "confidence": entry["confidence"],
+                    "continues": entry.get("continues"),
                 })
+            if page_tables:
+                last = page_tables[-1]
+                prev_table = {"id": last["id"], "page": n,
+                              "cols": len(last["header"]),
+                              "header": last["header"]}
             page_images, image_warnings = images.extract_images(src, n)
             warnings.extend(image_warnings)
             for name, data in page_images:

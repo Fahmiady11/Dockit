@@ -37,6 +37,8 @@ _DETERMINISTIC_GENERATORS = [
     fixtures.make_table_pdf,
     fixtures.make_borderless_table_pdf,
     fixtures.make_airy_borderless_table_pdf,
+    fixtures.make_continued_table_pdf,
+    fixtures.make_unrelated_same_cols_table_pdf,
     fixtures.make_tight_ledger_pdf,
     fixtures.make_image_pdf,
     fixtures.make_invoice_pdf,

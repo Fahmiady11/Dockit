@@ -45,6 +45,28 @@ GROUND_TRUTH = {
         "header_lines": 14,
         "table_lines": 30,
     },
+    "continued_table": {
+        "header": ["No", "Kode", "Nama", "Nilai"],
+        "page1_rows": [["1", "ABC101", "Course One", "A"],
+                       ["2", "ABC102", "Course Two", "B"]],
+        # Page 2 has no repeated header -- the first of these rows is the
+        # "would-be header" row a naive per-page reader would mistake for a
+        # column-name row (mirrors the real transcript's "35, BDJ428, ..."
+        # first row on its unheaded continuation page).
+        "page2_rows": [["35", "BDJ428", "Course Continues", "A"],
+                       ["36", "BDJ429", "Course Continues Two", "B"]],
+    },
+    "unrelated_same_cols_table": {
+        "page1_header": ["No", "Kode", "Nama", "Nilai"],
+        "page1_rows": [["1", "ABC101", "Course One", "A"],
+                       ["2", "ABC102", "Course Two", "B"]],
+        # Same column count as page 1's table, but this table is NOT a
+        # continuation: it sits well below the top of page 2 (pushed down
+        # by a heading and a paragraph) and carries its own real header.
+        "page2_header": ["Ref", "Item", "Description", "Amt"],
+        "page2_rows": [["9", "X1", "Something", "10"],
+                       ["10", "X2", "Something Else", "20"]],
+    },
 }
 
 _FIXED_DATE = "D:20260101000000Z"
@@ -151,6 +173,80 @@ def make_table_pdf(path) -> Path:
         for width, cell in zip(widths, row):
             pdf.cell(width, 20, cell, border=1)
         pdf.ln(20)
+    return _finish(pdf, path)
+
+
+def make_continued_table_pdf(path) -> Path:
+    """Fix C (Finding C) regression fixture: a bordered table that spans two
+    pages with no repeated header on page 2 -- the same shape as a real
+    academic transcript's grade table. Page 1 has a heading and a real
+    header row followed by data rows; page 2 has NO heading and NO header
+    row of its own -- its bordered table starts immediately at the top
+    margin, exactly like the genuine continuation measured on doc2
+    ("Transkrip Akademik - 1674201165.pdf": table bbox top at ratio 0.060
+    of page height). Generation confirms this fixture's page-2 table bbox
+    top lands at ratio ~0.034 of an A4 page -- comfortably under the 0.15
+    PAGE_TOP_RATIO threshold.
+    """
+    pdf = _new_pdf()
+    pdf.add_page()
+    pdf.set_font("helvetica", "B", 12)
+    pdf.cell(0, 20, "Grades Page 1", new_x="LMARGIN", new_y="NEXT")
+    widths = [40, 90, 200, 60]
+    truth = GROUND_TRUTH["continued_table"]
+    rows = [truth["header"]] + truth["page1_rows"]
+    for index, row in enumerate(rows):
+        pdf.set_font("helvetica", "B" if index == 0 else "", 10)
+        for width, cell in zip(widths, row):
+            pdf.cell(width, 18, cell, border=1)
+        pdf.ln(18)
+    pdf.add_page()
+    # No heading, no header row here -- mirrors the source document simply
+    # not reprinting the header on the continuation page.
+    for row in truth["page2_rows"]:
+        pdf.set_font("helvetica", "", 10)
+        for width, cell in zip(widths, row):
+            pdf.cell(width, 18, cell, border=1)
+        pdf.ln(18)
+    return _finish(pdf, path)
+
+
+def make_unrelated_same_cols_table_pdf(path) -> Path:
+    """Negative-case fixture for Finding C's continuation detection: page 2
+    has a table with the same column count as page 1's, but it is a
+    genuinely unrelated table, not a continuation -- it has its own real
+    header row, and (the signal continuation detection actually checks) it
+    is pushed well below the top of the page by a heading and a paragraph.
+    Generation confirms this fixture's page-2 table bbox top lands at ratio
+    ~0.18 of an A4 page -- above the 0.15 PAGE_TOP_RATIO threshold, so it
+    must NOT be treated as a continuation.
+    """
+    pdf = _new_pdf()
+    pdf.add_page()
+    pdf.set_font("helvetica", "B", 12)
+    pdf.cell(0, 20, "Grades Page 1", new_x="LMARGIN", new_y="NEXT")
+    widths = [40, 90, 200, 60]
+    truth = GROUND_TRUTH["unrelated_same_cols_table"]
+    rows = [truth["page1_header"]] + truth["page1_rows"]
+    for index, row in enumerate(rows):
+        pdf.set_font("helvetica", "B" if index == 0 else "", 10)
+        for width, cell in zip(widths, row):
+            pdf.cell(width, 18, cell, border=1)
+        pdf.ln(18)
+    pdf.add_page()
+    pdf.set_font("helvetica", "B", 12)
+    pdf.cell(0, 20, "Unrelated Section", new_x="LMARGIN", new_y="NEXT")
+    pdf.set_font("helvetica", "", 10)
+    pdf.multi_cell(0, 14, "Some unrelated paragraph text that pushes the "
+                   "next table well below the page's continuation-detection "
+                   "threshold.")
+    pdf.ln(90)
+    rows2 = [truth["page2_header"]] + truth["page2_rows"]
+    for index, row in enumerate(rows2):
+        pdf.set_font("helvetica", "B" if index == 0 else "", 10)
+        for width, cell in zip(widths, row):
+            pdf.cell(width, 18, cell, border=1)
+        pdf.ln(18)
     return _finish(pdf, path)
 
 

@@ -13,6 +13,47 @@ MIN_COLS = 2
 
 _FILL_RATIO = 0.5
 
+# Continuation detection: a page's first table is treated as continuing the
+# previous page's last table when both (a) its column count matches and (b)
+# its bbox sits within this fraction of the page height from the top -- i.e.
+# there is little or no content above it, consistent with a table that simply
+# carries on from the prior page with no repeated header.
+#
+# Measured on a real two-page academic transcript (doc2, "Transkrip
+# Akademik - 1674201165.pdf"): the genuine continuation's table bbox top was
+# y=56.69 on a 941.10pt-tall page -- ratio 0.060, and literally nothing
+# (empty crop) above it. The same document's page-1 table, which is NOT a
+# continuation, starts at y=227.9 (ratio 0.242) below a multi-line header
+# block. 0.15 sits with real margin between the two observed values: well
+# above the genuine continuation's 0.060, well below the unrelated table's
+# 0.242.
+PAGE_TOP_RATIO = 0.15
+
+
+def is_continuation(entry: dict, page_height: float, prev_cols: int) -> bool:
+    """True when `entry` (a page's first detected table) looks like it
+    continues the previous page's last table.
+
+    Both signals are required -- column count alone is too easy to satisfy
+    by coincidence:
+      - same column count as the table it would continue
+      - positioned near the top of its page (see PAGE_TOP_RATIO)
+
+    If this later proves too eager (unrelated same-width tables near a page
+    top get merged) or too shy (genuine continuations start a bit lower, or
+    a header block sits between the notional top and the table), the fix is
+    to add a third signal rather than re-tune this ratio -- e.g. comparing
+    the continuation candidate's column *widths* against the table it would
+    continue, not just its count.
+    """
+    if not page_height:
+        return False
+    cols = len(entry["header"])
+    if cols != prev_cols:
+        return False
+    top = entry["bbox"][1]
+    return (top / page_height) <= PAGE_TOP_RATIO
+
 
 def _clean(rows) -> list[list[str]]:
     return [[(cell or "").replace("\n", " ").strip() for cell in row]

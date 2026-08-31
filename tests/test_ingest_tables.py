@@ -80,6 +80,56 @@ def test_airy_borderless_table_csv_has_no_blank_rows(airy_borderless_table_pdf, 
         assert any(row), f"Row {i} is entirely blank: {row}"
 
 
+def test_page2_continuation_inherits_page1_header(continued_table_pdf, tmp_path):
+    """Finding C: a table spanning two pages with no repeated header on
+    page 2. The page-2 entry's header must be inherited from page 1's
+    table, not its own first (data) row, and must carry a `continues`
+    marker pointing at page 1's table id."""
+    manifest = ingest(continued_table_pdf, tmp_path / "dp")
+    entries = manifest["tables"]
+    assert len(entries) == 2
+    page1, page2 = entries
+    assert page1["page"] == 1 and page2["page"] == 2
+
+    truth = fixtures.GROUND_TRUTH["continued_table"]
+    assert page1["header"] == truth["header"]
+    assert page1.get("continues") is None
+
+    # The bug: page 2's header would otherwise be its own first data row.
+    assert page2["header"] == truth["header"]
+    assert page2["header"] != truth["page2_rows"][0]
+    assert page2["continues"] == page1["id"]
+
+
+def test_page2_continuation_csv_holds_would_be_header_as_data(
+    continued_table_pdf, tmp_path
+):
+    ingest(continued_table_pdf, tmp_path / "dp")
+    truth = fixtures.GROUND_TRUTH["continued_table"]
+    rows = DocPack.open(tmp_path / "dp").table_rows("p0002_t01")
+    # Every extracted row on the continuation page -- including what would
+    # have been mistaken for a header -- is real data.
+    assert rows == truth["page2_rows"]
+
+
+def test_unrelated_same_column_count_tables_are_not_merged(
+    unrelated_same_cols_table_pdf, tmp_path
+):
+    """Negative case: page 2's table shares page 1's column count but is
+    NOT a continuation (it starts well below the top of its page and has
+    its own real header). Column-count match alone must not be enough."""
+    manifest = ingest(unrelated_same_cols_table_pdf, tmp_path / "dp")
+    entries = manifest["tables"]
+    assert len(entries) == 2
+    page1, page2 = entries
+
+    truth = fixtures.GROUND_TRUTH["unrelated_same_cols_table"]
+    assert page1["header"] == truth["page1_header"]
+    assert page1["cols"] == page2["cols"]  # same column count, by construction
+    assert page2["header"] == truth["page2_header"]
+    assert page2.get("continues") is None
+
+
 class _FakeTable:
     """Stand-in for pdfplumber's Table, exposing just what extract_tables
     reads: .extract() and .bbox."""
@@ -131,6 +181,18 @@ def test_find_tables_exception_is_recorded_as_a_warning():
     assert any("page 1" in w and "RuntimeError" in w
                and "pdfminer choked on malformed content stream" in w
                for w in warnings)
+
+
+def test_is_continuation_requires_both_signals():
+    near_top_entry = {"header": ["a", "b", "c"], "bbox": [0, 20.0, 100, 100]}
+    page_height = 800.0  # 20/800 = 0.025, well under PAGE_TOP_RATIO
+    # Same column count + near top -> continuation.
+    assert tables_mod.is_continuation(near_top_entry, page_height, prev_cols=3)
+    # Different column count, still near top -> not a continuation.
+    assert not tables_mod.is_continuation(near_top_entry, page_height, prev_cols=4)
+    # Same column count, but far from the top -> not a continuation.
+    low_entry = {"header": ["a", "b", "c"], "bbox": [0, 400.0, 100, 500]}
+    assert not tables_mod.is_continuation(low_entry, page_height, prev_cols=3)
 
 
 def test_find_tables_exception_on_real_page_is_recorded_as_a_warning(
