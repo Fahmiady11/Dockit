@@ -6,6 +6,7 @@ import subprocess
 
 from .. import backends
 from ..errors import DockitError
+from .roles import HEADING_MAX_LINES
 
 LOW_CONFIDENCE = 0.80
 HEADING_SIZE_RATIO = 1.15
@@ -42,22 +43,40 @@ def ocr_page(image, page_no: int, dpi: int, lang: str = "eng", psm: int = 3):
 
     Role heuristic
     --------------
-    Mirrors textlayer._make_block/_line_size rather than comparing a
-    block-wide max() word height to a page-wide median of individual word
-    heights. That combination is biased in the wrong direction: a short
-    word with no ascender/descender ("the", "and") drags the page median
-    down, while a long multi-line body block is very likely to contain at
-    least one word combining an ascender and a descender (e.g.
-    "throughput,") that pushes the block's max height up -- so long body
-    paragraphs read as headings, and the effect gets worse the longer the
-    paragraph. Instead:
-      - a LINE's height is the median of its words' heights (cancels
-        per-word ascender/descender noise, same idea as textlayer._line_size)
-      - a BLOCK is represented by its FIRST line's median height, never a
-        block-wide max (mirrors textlayer._make_block's
-        `_line_size(group[0])`)
-      - the PAGE baseline is the median of the per-line medians, not of
-        individual word heights
+    Round 1 mirrored textlayer._make_block/_line_size: a block-wide max()
+    word height compared against a page-wide median of individual word
+    heights was replaced with a per-line median (cancels per-word
+    ascender/descender noise), with a BLOCK represented by its FIRST
+    line's median, same as textlayer._make_block's `_line_size(group[0])`.
+
+    That mirroring was itself wrong, and a reviewer showed why: textlayer's
+    "first line speaks for the block" is only safe because of two
+    properties OCR does not share. First, textlayer's per-word `size` is
+    PDF font metadata, invariant to glyph shape -- an OCR word's `h` is a
+    bounding-box measurement that genuinely varies with ascenders and
+    descenders line to line. Second, textlayer splits a block wherever
+    font size drifts (see textlayer._starts_new_block), so by construction
+    every line in a textlayer block is style-homogeneous with its first
+    line. Tesseract's blocks come from `(block_num, par_num)` alone, with
+    no such re-split, so a block's first line can be a geometric outlier
+    (e.g. a body paragraph that happens to start with a single tall word
+    like "Throughput,") while the rest of the block is ordinary body text
+    -- and "first line speaks for the block" then misreads the whole
+    paragraph as a heading, exactly the original bug, now triggered by
+    outlier position instead of outlier presence.
+
+    The fix that holds for noisy OCR geometry:
+      - a LINE's height is the median of its words' heights (unchanged
+        from round 1; cancels per-word ascender/descender noise)
+      - a BLOCK's height is the MEDIAN OF ITS PER-LINE MEDIANS, never the
+        first line alone and never a block-wide max -- an outlier line
+        then averages out no matter where in the block it sits
+      - the PAGE baseline is the median of the per-line medians across the
+        page (unchanged from round 1)
+      - independent of any of the above scoring, a block spanning more
+        than HEADING_MAX_LINES lines (see roles.py) is never a heading --
+        scoring on noisy geometry can't be made airtight, so a structural
+        length gate backstops it in both this module and textlayer.py
     """
     backends.require("pytesseract", "tesseract")
     import pytesseract
@@ -90,9 +109,12 @@ def ocr_page(image, page_no: int, dpi: int, lang: str = "eng", psm: int = 3):
     # Split every block into its lines (same line_num key the text join
     # below uses) up front, so we can take each line's median height. The
     # page baseline is the median of ALL lines' medians on the page; a
-    # block's own size is its FIRST line's median -- never a block-wide
-    # max, which is exactly what let a long body block outgrow a heading.
+    # block's own size is the MEDIAN OF ITS PER-LINE MEDIANS -- never the
+    # first line alone and never a block-wide max, either of which lets a
+    # single geometric outlier (wherever it sits) misread a body block as
+    # a heading.
     block_lines: dict[tuple, list[list[dict]]] = {}
+    block_line_medians: dict[tuple, list[float]] = {}
     all_line_medians: list[float] = []
     for key, words in grouped.items():
         lines: dict[int, list[dict]] = {}
@@ -100,8 +122,9 @@ def ocr_page(image, page_no: int, dpi: int, lang: str = "eng", psm: int = 3):
             lines.setdefault(word["line"], []).append(word)
         ordered = [group for _, group in sorted(lines.items())]
         block_lines[key] = ordered
-        for group in ordered:
-            all_line_medians.append(statistics.median([w["h"] for w in group]))
+        medians = [statistics.median([w["h"] for w in group]) for group in ordered]
+        block_line_medians[key] = medians
+        all_line_medians.extend(medians)
 
     body = statistics.median(all_line_medians) if all_line_medians else 1.0
 
@@ -111,7 +134,13 @@ def ocr_page(image, page_no: int, dpi: int, lang: str = "eng", psm: int = 3):
         text = "\n".join(
             " ".join(w["text"] for w in sorted(group, key=lambda w: w["x0"]))
             for group in ordered_lines)
-        size = statistics.median([w["h"] for w in ordered_lines[0]])
+        size = statistics.median(block_line_medians[key])
+        # A block spanning more than HEADING_MAX_LINES lines is never a
+        # heading, regardless of its measured size -- see roles.py. This
+        # backstops the scoring above: OCR geometry is noisy enough that no
+        # size-based rule alone can be made airtight.
+        is_heading = (len(ordered_lines) <= HEADING_MAX_LINES
+                      and size >= body * HEADING_SIZE_RATIO)
         blocks.append({
             "id": f"p{page_no:04d}_b{order + 1:02d}",
             "page": page_no,
@@ -119,7 +148,7 @@ def ocr_page(image, page_no: int, dpi: int, lang: str = "eng", psm: int = 3):
                      round(min(w["top"] for w in words), 2),
                      round(max(w["x1"] for w in words), 2),
                      round(max(w["bottom"] for w in words), 2)],
-            "role": "heading" if size >= body * HEADING_SIZE_RATIO else "body",
+            "role": "heading" if is_heading else "body",
             "text": text,
             "font": {"name": "ocr", "size": round(size, 2)},
             "order": order,

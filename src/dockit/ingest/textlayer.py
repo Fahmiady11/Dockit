@@ -2,6 +2,8 @@
 
 import statistics
 
+from .roles import HEADING_MAX_LINES
+
 LINE_TOLERANCE = 3.0      # points of vertical wobble still counted one line
 BLOCK_GAP_FACTOR = 1.6    # a gap this many line-heights apart starts a block
 HEADING_SIZE_RATIO = 1.15
@@ -101,8 +103,14 @@ def _make_block(group, page_no: int, order: int, body_size: float) -> dict:
     size = _line_size(group[0])
     name = words[0].get("fontname") or ""
     bold = "bold" in name.lower()
-    role = "heading" if (size >= body_size * HEADING_SIZE_RATIO
-                         or (bold and size > body_size)) else "body"
+    # A block spanning more than HEADING_MAX_LINES lines is never a heading,
+    # regardless of its measured size -- see roles.py. Real headings run
+    # 1-3 lines; a longer block is prose, and on real documents this rule
+    # catches short table-adjacent lines that the size score alone
+    # over-classifies as headings.
+    role = "heading" if (len(group) <= HEADING_MAX_LINES and
+                         (size >= body_size * HEADING_SIZE_RATIO
+                          or (bold and size > body_size))) else "body"
     return {
         "id": f"p{page_no:04d}_b{order + 1:02d}",
         "page": page_no,

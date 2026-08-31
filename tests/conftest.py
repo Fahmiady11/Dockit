@@ -51,3 +51,13 @@ def inline_bold_pdf(tmp_path):
 @pytest.fixture
 def scanned_pdf(tmp_path, text_pdf):
     return fixtures.make_scanned(text_pdf, tmp_path / "scanned.pdf")
+
+
+@pytest.fixture
+def tall_body_pdf(tmp_path):
+    return fixtures.make_tall_body_pdf(tmp_path / "tall_body.pdf")
+
+
+@pytest.fixture
+def wrapped_heading_pdf(tmp_path):
+    return fixtures.make_wrapped_heading_pdf(tmp_path / "wrapped_heading.pdf")

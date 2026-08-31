@@ -260,6 +260,50 @@ def make_inline_bold_pdf(path) -> Path:
     return _finish(pdf, path)
 
 
+def make_tall_body_pdf(path) -> Path:
+    """Fix 2 regression fixture (block-length gate, textlayer path): a
+    paragraph set in an oversized font (14pt against an 11pt page
+    baseline -- 14/11 = 1.27, comfortably over textlayer.HEADING_SIZE_RATIO)
+    but long enough, once wrapped narrow, to run to many lines. Real
+    headings are 1-3 lines; this block scores "heading" on size alone and
+    must still come out "body" once the length gate lands. The first
+    paragraph is plain 11pt body text, present only so the page's median
+    font size (the baseline) is unambiguously 11, not skewed by the
+    tall paragraph's own word count.
+    """
+    pdf = _new_pdf()
+    pdf.add_page()
+    pdf.set_font("helvetica", "", 11)
+    body_words = " ".join(f"word{i}" for i in range(100))
+    pdf.multi_cell(0, 14, body_words)
+    pdf.ln(6)
+    pdf.set_font("helvetica", "", 14)
+    tall_words = " ".join(f"tall{i}" for i in range(24))
+    # A narrow width forces many wraps despite a modest word count -- the
+    # point under test is line COUNT, not raw text length.
+    pdf.multi_cell(150, 18, tall_words)
+    return _finish(pdf, path)
+
+
+def make_wrapped_heading_pdf(path) -> Path:
+    """Fix 2 regression fixture (block-length gate is not too aggressive):
+    a heading long enough to wrap across two lines (e.g. a long title set
+    narrow, as in a two-column layout) must still be classified "heading".
+    The gate only excludes blocks longer than HEADING_MAX_LINES; it must
+    not also kill a real multi-line heading.
+    """
+    pdf = _new_pdf()
+    pdf.add_page()
+    pdf.set_font("helvetica", "B", 18)
+    pdf.multi_cell(220, 22, "A Wrapped Heading That Spans Several Lines")
+    pdf.ln(6)
+    pdf.set_font("helvetica", "", 11)
+    pdf.multi_cell(0, 14, "This is an ordinary body paragraph that sits at "
+                   "the page baseline font size and should not itself be "
+                   "read as a heading under any of these rules at all.")
+    return _finish(pdf, path)
+
+
 def make_scanned(src, dst, dpi: int = 200) -> Path:
     """Rasterize a PDF so the result carries page images and no text layer."""
     src, dst = Path(src), Path(dst)

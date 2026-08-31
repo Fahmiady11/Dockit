@@ -125,6 +125,33 @@ class _FakePage:
         self.height = height
 
 
+def test_tall_long_paragraph_is_never_a_heading(tall_body_pdf, tmp_path):
+    """Fix 2, textlayer path: a paragraph set at 14pt against an 11pt page
+    baseline (14/11 = 1.27 clears HEADING_SIZE_RATIO) but wrapped across
+    many lines must stay "body". Real headings run 1-3 lines; this block
+    scores as a heading on size alone, and the length gate is what stops
+    it -- see roles.HEADING_MAX_LINES.
+    """
+    ingest(tall_body_pdf, tmp_path / "dp")
+    blocks = DocPack.open(tmp_path / "dp").page_blocks(1)
+    tall_block = next(b for b in blocks if "tall0" in b["text"])
+    assert tall_block["font"]["size"] == 14.0  # sanity: size alone would score "heading"
+    assert tall_block["role"] == "body"
+
+
+def test_wrapped_two_line_heading_still_classified_as_heading(
+        wrapped_heading_pdf, tmp_path):
+    """Fix 2 must not be too aggressive: a real heading that wraps across
+    two lines (e.g. a long title set narrow, as in a two-column layout)
+    is still within HEADING_MAX_LINES and must still read "heading".
+    """
+    ingest(wrapped_heading_pdf, tmp_path / "dp")
+    blocks = DocPack.open(tmp_path / "dp").page_blocks(1)
+    heading_block = next(b for b in blocks if "Wrapped Heading" in b["text"])
+    assert heading_block["text"].count("\n") + 1 > 1  # sanity: genuinely wraps
+    assert heading_block["role"] == "heading"
+
+
 def test_full_page_image_with_a_stamped_page_number_is_scanned():
     """A page that looks like a real scan: a full-page raster image with
     only a handful of characters on it (e.g. a page number a scanner
