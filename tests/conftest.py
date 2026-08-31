@@ -1,0 +1,38 @@
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from tests import fixtures  # noqa: E402
+
+
+@pytest.fixture
+def text_pdf(tmp_path):
+    return fixtures.make_text_pdf(tmp_path / "text.pdf")
+
+
+@pytest.fixture
+def twocol_pdf(tmp_path):
+    return fixtures.make_twocol_pdf(tmp_path / "twocol.pdf")
+
+
+@pytest.fixture
+def table_pdf(tmp_path):
+    return fixtures.make_table_pdf(tmp_path / "table.pdf")
+
+
+@pytest.fixture
+def image_pdf(tmp_path):
+    return fixtures.make_image_pdf(tmp_path / "image.pdf")
+
+
+@pytest.fixture
+def invoice_pdf(tmp_path):
+    return fixtures.make_invoice_pdf(tmp_path / "invoice.pdf")
+
+
+@pytest.fixture
+def scanned_pdf(tmp_path, text_pdf):
+    return fixtures.make_scanned(text_pdf, tmp_path / "scanned.pdf")
