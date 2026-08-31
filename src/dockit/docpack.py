@@ -1,0 +1,130 @@
+"""The docpack: a small manifest over per-page artifacts on disk.
+
+Every stage after ingest reads a docpack and nothing else. The manifest is
+built without any model call and is the only file an agent should open first.
+"""
+
+import csv
+import io
+import json
+from pathlib import Path
+
+from .errors import DockitError
+from .tokens import est_tokens
+
+DOCPACK_VERSION = 1
+_SUBDIRS = ("pages", "tables", "images", "render", "slices")
+
+
+def page_stem(n: int) -> str:
+    return f"{n:04d}"
+
+
+class DocPack:
+    def __init__(self, root):
+        self.root = Path(root)
+
+    @classmethod
+    def create(cls, root) -> "DocPack":
+        pack = cls(root)
+        for sub in _SUBDIRS:
+            (pack.root / sub).mkdir(parents=True, exist_ok=True)
+        return pack
+
+    @classmethod
+    def open(cls, root) -> "DocPack":
+        pack = cls(root)
+        if not (pack.root / "manifest.json").is_file():
+            raise DockitError(
+                "BAD_INPUT", f"{pack.root} is not a docpack (no manifest.json)",
+                hint="run `dockit ingest <file> -o <dir>` first")
+        return pack
+
+    # -- writers ---------------------------------------------------------
+
+    def write_page(self, n: int, markdown: str, blocks: list[dict]) -> None:
+        stem = page_stem(n)
+        (self.root / "pages" / f"{stem}.md").write_text(markdown, encoding="utf-8")
+        (self.root / "pages" / f"{stem}.blocks.json").write_text(
+            json.dumps(blocks, ensure_ascii=False, indent=1), encoding="utf-8")
+
+    def write_table(self, table_id: str, rows: list[list[str]]) -> Path:
+        path = self.root / "tables" / f"{table_id}.csv"
+        buffer = io.StringIO()
+        csv.writer(buffer, lineterminator="\n").writerows(rows)
+        path.write_text(buffer.getvalue(), encoding="utf-8")
+        return path
+
+    def write_image(self, name: str, data: bytes) -> Path:
+        path = self.root / "images" / name
+        path.write_bytes(data)
+        return path
+
+    def write_slice(self, name: str, markdown: str) -> Path:
+        path = self.root / "slices" / f"{name}.md"
+        path.write_text(markdown, encoding="utf-8")
+        return path
+
+    def write_text(self, text: str) -> Path:
+        path = self.root / "text.txt"
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def write_manifest(self, data: dict) -> Path:
+        path = self.root / "manifest.json"
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=1),
+                        encoding="utf-8")
+        return path
+
+    # -- readers ---------------------------------------------------------
+
+    def manifest(self) -> dict:
+        path = self.root / "manifest.json"
+        if not path.is_file():
+            raise DockitError("BAD_INPUT", f"no manifest in {self.root}",
+                              hint="run `dockit ingest` first")
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def page_md(self, n: int) -> str:
+        path = self.root / "pages" / f"{page_stem(n)}.md"
+        if not path.is_file():
+            raise DockitError("NOT_FOUND", f"page {n} is not in this docpack")
+        return path.read_text(encoding="utf-8")
+
+    def page_blocks(self, n: int) -> list[dict]:
+        path = self.root / "pages" / f"{page_stem(n)}.blocks.json"
+        if not path.is_file():
+            return []
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def table_rows(self, table_id: str) -> list[list[str]]:
+        path = self.root / "tables" / f"{table_id}.csv"
+        if not path.is_file():
+            raise DockitError("NOT_FOUND", f"no table {table_id} in this docpack")
+        with open(path, newline="", encoding="utf-8") as handle:
+            return [row for row in csv.reader(handle)]
+
+    def page_count(self) -> int:
+        return len(list((self.root / "pages").glob("*.md")))
+
+    # -- manifest assembly ----------------------------------------------
+
+    def build_manifest(self, *, source, sha256, kind, ocr, toc, pages,
+                       tables) -> dict:
+        manifest = {
+            "version": DOCPACK_VERSION,
+            "source": str(source),
+            "sha256": sha256,
+            "pages": len(pages),
+            "kind": kind,
+            "ocr": ocr,
+            "toc": toc,
+            "pages_index": pages,
+            "tables": tables,
+        }
+        full = sum(p["est_tokens"] for p in pages)
+        manifest["totals"] = {
+            "est_tokens_full": full,
+            "est_tokens_manifest": est_tokens(json.dumps(manifest)),
+        }
+        return manifest
