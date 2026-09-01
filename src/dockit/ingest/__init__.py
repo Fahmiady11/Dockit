@@ -93,19 +93,45 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess_steps=(),
                     "NO_TEXT_LAYER", f"page {n} has no text layer",
                     hint="drop --ocr never, or pass --ocr force")
 
+            # Tables must be detected BEFORE block extraction: both used to
+            # read the same words on the page with zero coordination, so
+            # every table's cell text also ended up duplicated inside a
+            # giant, badly-ordered "body" block. Detecting tables first
+            # lets the block extractors exclude table-owned words and emit
+            # a short "table" role stub in their place instead -- see
+            # textlayer.extract_blocks / ocr.ocr_page's table_bboxes param.
+            #
+            # Only lattice-strategy (ruled, 0.9 confidence) detections drive
+            # that word exclusion, never stream (0.6 confidence): tables.py
+            # itself documents that the stream heuristic "false-triggers
+            # constantly" on ordinary prose it merely mistakes for a table
+            # (e.g. a two-column paragraph's gutter reads as column
+            # boundaries). Excluding words on a detection that unreliable
+            # would silently delete real prose instead of just a real
+            # table's duplicate; a lattice hit, from actual ruled lines on
+            # the page, is not making that same kind of mistake. This does
+            # NOT affect what gets written to tables/*.csv or the manifest
+            # -- every detected table (any strategy) is still recorded
+            # exactly as before via page_tables below.
+            page_tables, table_warnings = tables.extract_tables(page, n)
+            warnings.extend(table_warnings)
+            table_bboxes = [{"id": t["id"], "bbox": t["bbox"]} for t in page_tables
+                            if t["strategy"] == "lattice"]
+
             use_ocr = ocr == "force" or (kind == "scanned" and ocr == "auto")
             if use_ocr:
                 ocr_dpi = 300
                 image = raster.render_page_image(src, n, dpi=ocr_dpi)
                 image = preprocess.apply(image, preprocess_steps or ("deskew",))
-                blocks, conf = ocr_mod.ocr_page(image, n, dpi=ocr_dpi, lang=lang)
+                blocks, conf = ocr_mod.ocr_page(image, n, dpi=ocr_dpi, lang=lang,
+                                                table_bboxes=table_bboxes)
                 ocr_used = True
                 ocr_confs.append(conf)
                 if conf < ocr_mod.LOW_CONFIDENCE:
                     low_conf_pages.append(n)
                 page_conf = round(conf, 3)
             else:
-                blocks = textlayer.extract_blocks(page, n)
+                blocks = textlayer.extract_blocks(page, n, table_bboxes=table_bboxes)
                 page_conf = None
 
             markdown = textlayer.blocks_to_markdown(blocks)
@@ -116,8 +142,6 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess_steps=(),
             if heading:
                 heading = textlayer.normalize_heading_text(heading)
                 toc.append({"page": n, "level": 1, "text": heading})
-            page_tables, table_warnings = tables.extract_tables(page, n)
-            warnings.extend(table_warnings)
             if (page_tables and prev_table is not None
                     and n == prev_table["page"] + 1
                     and tables.is_continuation(page_tables[0], page.height,

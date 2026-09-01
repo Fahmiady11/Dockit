@@ -353,3 +353,70 @@ def test_page_gap_with_contiguous_full_selection_produces_no_warning(
                    for w in warning_texts), \
         f"Unexpected gap warning for a contiguous full-document --pages " \
         f"selection: {warning_texts}"
+
+
+# --- table/prose de-duplication ---------------------------------------
+#
+# tables.extract_tables and textlayer.extract_blocks used to read the same
+# words on a page with zero coordination, so a table's cell text also
+# ended up duplicated inside a giant, badly-ordered body block on top of
+# already being correctly extracted into tables/*.csv. These tests prove
+# the fix end to end through ingest(): the table's cell data appears
+# exactly once (in tables/*.csv), never inside pages/*.blocks.json or
+# pages/*.md.
+
+
+def test_table_content_does_not_leak_into_page_blocks(
+    heading_prose_table_pdf, tmp_path
+):
+    ingest(heading_prose_table_pdf, tmp_path / "dp")
+    blocks = DocPack.open(tmp_path / "dp").page_blocks(1)
+    truth = fixtures.GROUND_TRUTH["heading_prose_table"]
+
+    # Exactly one of each role, in true reading order: heading, prose
+    # paragraph, then the table (the fixture places the table below the
+    # paragraph) -- the table stub must sit where the table visually is,
+    # not just be appended at the end.
+    assert [b["role"] for b in blocks] == ["heading", "body", "table"]
+
+    heading_block, body_block, table_block = blocks
+    assert heading_block["text"] == truth["heading"]
+    assert " ".join(body_block["text"].split()) == truth["prose"]
+    assert table_block["text"], "table stub must carry a short reference, not be empty"
+
+    all_text = "\n".join(b["text"] for b in blocks)
+    for row in [truth["table_header"]] + truth["table_rows"]:
+        for cell in row:
+            assert cell not in all_text, (
+                f"table cell {cell!r} leaked into page block text: {all_text!r}")
+
+
+def test_table_content_does_not_leak_into_page_markdown(
+    heading_prose_table_pdf, tmp_path
+):
+    ingest(heading_prose_table_pdf, tmp_path / "dp")
+    md = DocPack.open(tmp_path / "dp").page_md(1)
+    truth = fixtures.GROUND_TRUTH["heading_prose_table"]
+
+    assert truth["heading"] in md
+    assert "This catalog lists the courses" in md
+    for row in [truth["table_header"]] + truth["table_rows"]:
+        for cell in row:
+            assert cell not in md, f"table cell {cell!r} leaked into page markdown"
+
+
+def test_table_csv_is_unaffected_by_the_block_dedup_fix(
+    heading_prose_table_pdf, tmp_path
+):
+    """Item 5 of the fix: tables.extract_tables and the CSV output must be
+    completely untouched -- the table is still fully and correctly
+    extracted, only its *duplicate* copy inside the page's blocks/markdown
+    is removed."""
+    manifest = ingest(heading_prose_table_pdf, tmp_path / "dp")
+    truth = fixtures.GROUND_TRUTH["heading_prose_table"]
+    assert len(manifest["tables"]) == 1
+    entry = manifest["tables"][0]
+    assert entry["strategy"] == "lattice"
+    rows = DocPack.open(tmp_path / "dp").table_rows(entry["id"])
+    assert rows[0] == truth["table_header"]
+    assert rows[1:] == truth["table_rows"]

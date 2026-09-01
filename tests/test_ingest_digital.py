@@ -311,6 +311,97 @@ def test_cover_page_with_one_huge_gap_still_splits(tmp_path):
     assert blocks[1]["text"] == "123 Main St, Springfield"
 
 
+# --- table/prose de-duplication: extract_blocks(table_bboxes=...) ----------
+#
+# tables.extract_tables and extract_blocks used to read the same words on a
+# page with zero coordination, so a table's cell text also ended up
+# duplicated inside a giant body block. The fix: any word whose center
+# falls inside a given table bbox is excluded from block-building, and one
+# role=="table" stub block stands in for it instead, positioned by the
+# table's own bbox so reading order is preserved.
+
+
+def test_extract_blocks_drops_table_words_and_emits_positioned_stub():
+    """A table sitting between a heading and a later paragraph must: (a)
+    contribute none of its own words to any prose block, (b) still show up
+    as exactly one role=="table" block, and (c) sit in its true reading
+    position (between the heading and the paragraph), not just be appended
+    at the end -- otherwise a page with a table followed by more prose
+    would read out of order.
+    """
+    heading = {"text": "Report", "x0": 50.0, "x1": 150.0,
+              "top": 20.0, "bottom": 34.0,
+              "fontname": "Helvetica-Bold", "size": 18.0}
+    # A word that would sit "inside" the table's bbox -- must never survive
+    # into any block's text, even though nothing here builds a real table
+    # from it (table_bboxes is supplied directly, as ingest/__init__.py
+    # would supply it from tables.extract_tables).
+    table_word = {"text": "TABLEDATA", "x0": 60.0, "x1": 140.0,
+                 "top": 100.0, "bottom": 112.0,
+                 "fontname": "Helvetica", "size": 10.0}
+    prose = {"text": "Conclusion", "x0": 50.0, "x1": 150.0,
+             "top": 300.0, "bottom": 312.0,
+             "fontname": "Helvetica", "size": 10.0}
+    table_bboxes = [{"id": "p0001_t01", "bbox": [40.0, 80.0, 200.0, 150.0]}]
+
+    blocks = textlayer.extract_blocks(
+        _FakeTextPage([heading, table_word, prose]), page_no=1,
+        table_bboxes=table_bboxes)
+
+    assert [b["role"] for b in blocks] == ["heading", "table", "body"], (
+        "table stub must sit between the heading and the paragraph by "
+        "reading position, not be appended at the end")
+    assert blocks[0]["text"] == "Report"
+    assert blocks[2]["text"] == "Conclusion"
+    for block in blocks:
+        assert "TABLEDATA" not in block["text"], (
+            "the table's own word leaked into a block's text")
+    assert blocks[1]["bbox"] == [40.0, 80.0, 200.0, 150.0]
+    assert [b["id"] for b in blocks] == ["p0001_b01", "p0001_b02", "p0001_b03"]
+    assert [b["order"] for b in blocks] == [0, 1, 2]
+
+
+def test_extract_blocks_without_table_bboxes_is_unaffected():
+    """table_bboxes defaults to None, so every existing caller (e.g. the
+    two positional-arg call this repo's own tests and ingest/__init__.py's
+    OCR-never-fires-tables edge cases used before this fix) keeps working
+    unchanged."""
+    heading = {"text": "Report", "x0": 50.0, "x1": 150.0,
+              "top": 20.0, "bottom": 34.0,
+              "fontname": "Helvetica-Bold", "size": 18.0}
+    # A second, smaller-font word establishes a body-size baseline the
+    # heading can actually score against -- with only one word on the
+    # page, body_size == its own size and it can never clear
+    # HEADING_SIZE_RATIO against itself.
+    prose = {"text": "Conclusion", "x0": 50.0, "x1": 150.0,
+             "top": 300.0, "bottom": 312.0,
+             "fontname": "Helvetica", "size": 10.0}
+    blocks = textlayer.extract_blocks(_FakeTextPage([heading, prose]), page_no=1)
+    assert len(blocks) == 2
+    assert blocks[0]["role"] == "heading"
+    assert blocks[0]["text"] == "Report"
+    assert blocks[1]["role"] == "body"
+
+
+def test_blocks_to_markdown_renders_table_stub_as_short_reference():
+    """A role=='table' block must render its short reference text -- never
+    a '## ' heading line, and never (by construction, since the stub's own
+    text never holds cell data) any of the table's raw content.
+    """
+    blocks = [
+        {"role": "heading", "text": "Report", "id": "p0001_b01"},
+        {"role": "table",
+         "text": "[table p0001_t01 -- see tables/p0001_t01.csv]",
+         "id": "p0001_b02"},
+        {"role": "body", "text": "Conclusion", "id": "p0001_b03"},
+    ]
+    md = textlayer.blocks_to_markdown(blocks)
+    assert "## Report" in md
+    assert "[table p0001_t01 -- see tables/p0001_t01.csv]" in md
+    assert "## [table" not in md
+    assert "Conclusion" in md
+
+
 def test_full_page_image_with_a_stamped_page_number_is_scanned():
     """A page that looks like a real scan: a full-page raster image with
     only a handful of characters on it (e.g. a page number a scanner

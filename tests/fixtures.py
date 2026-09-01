@@ -77,6 +77,21 @@ GROUND_TRUTH = {
         "page2_text": "Page 3",
         "page3_heading": "Section Two",
     },
+    "heading_prose_table": {
+        # A page with all three block roles this fix distinguishes: a real
+        # heading, a real prose paragraph, and a ruled (lattice-detected)
+        # table -- used to prove tables.extract_tables and
+        # textlayer.extract_blocks/ocr.ocr_page partition the page's words
+        # instead of the table's cell text also leaking into a body block.
+        "heading": "Course Catalog",
+        "prose": "This catalog lists the courses offered this term, "
+                 "along with a summary table of enrollment figures by "
+                 "region for the current academic period.",
+        "table_header": ["Region", "Q1", "Q2", "Q3"],
+        "table_rows": [["North", "120", "134", "151"],
+                       ["South", "98", "101", "97"],
+                       ["East", "77", "88", "90"]],
+    },
     "gapped_table": {
         # A 3-page PDF with tables on pages 1 and 3 only (page 2 has just text).
         # Page 3's table has the same column count as page 1's, creating a
@@ -247,6 +262,29 @@ def make_table_pdf(path) -> Path:
     pdf.cell(0, 20, "Regional Totals", new_x="LMARGIN", new_y="NEXT")
     widths = [120, 80, 80, 80]
     rows = [GROUND_TRUTH["table"]["header"]] + GROUND_TRUTH["table"]["rows"]
+    for index, row in enumerate(rows):
+        pdf.set_font("helvetica", "B" if index == 0 else "", 11)
+        for width, cell in zip(widths, row):
+            pdf.cell(width, 20, cell, border=1)
+        pdf.ln(20)
+    return _finish(pdf, path)
+
+
+def make_heading_prose_table_pdf(path) -> Path:
+    """Heading + prose paragraph + ruled table, all on one page -- see the
+    GROUND_TRUTH["heading_prose_table"] docstring for why this fixture
+    exists.
+    """
+    pdf = _new_pdf()
+    pdf.add_page()
+    truth = GROUND_TRUTH["heading_prose_table"]
+    pdf.set_font("helvetica", "B", 18)
+    pdf.cell(0, 24, truth["heading"], new_x="LMARGIN", new_y="NEXT")
+    pdf.set_font("helvetica", "", 11)
+    pdf.multi_cell(0, 14, truth["prose"])
+    pdf.ln(10)
+    widths = [120, 80, 80, 80]
+    rows = [truth["table_header"]] + truth["table_rows"]
     for index, row in enumerate(rows):
         pdf.set_font("helvetica", "B" if index == 0 else "", 11)
         for width, cell in zip(widths, row):

@@ -34,3 +34,83 @@ HEADING_MAX_LINES = 3
 # classification is adjusted, and a constant split across two files is an
 # invitation for someone to tune only one of them later, silently.
 HEADING_SIZE_RATIO = 1.15
+
+
+# --- table/prose de-duplication (shared by textlayer.py and ocr.py) --------
+#
+# tables.extract_tables and the block extractors used to read the same
+# words on a page with zero coordination: every table's cell text ended up
+# duplicated inside a giant, badly-ordered "body" block on top of already
+# being correctly extracted into tables/*.csv. The fix is to exclude any
+# word that falls inside a detected table's bbox from prose-block building,
+# and instead synthesize one short "table" role stub block in its place, so
+# the page's markdown/blocks.json references the table once instead of
+# repeating its cell data. This logic is identical for a digital page's
+# real font words and a scanned page's OCR words, so it lives here once
+# rather than as the same code in both files that could drift out of sync.
+
+
+def word_in_any_table(x0: float, top: float, x1: float, bottom: float,
+                      table_bboxes: list[dict] | None) -> bool:
+    """True when a word's bounding box center falls inside any of
+    `table_bboxes` (each ``{"id": ..., "bbox": [x0, top, x1, bottom]}``,
+    pdfplumber's top-down point convention -- the same convention used
+    everywhere else in this codebase).
+
+    Callers must pass coordinates already in that same point space. OCR
+    words are rasterized-image pixel coordinates at whatever dpi the page
+    was rendered at; ocr.py already scales every word to point space
+    (``scale = 72.0 / dpi``) before this is called, so no further
+    conversion happens here -- a wrong scale upstream would silently
+    misplace the exclusion region, which is exactly why ocr.py's own
+    tests pin a non-1:1 dpi case.
+    """
+    if not table_bboxes:
+        return False
+    cx, cy = (x0 + x1) / 2.0, (top + bottom) / 2.0
+    for entry in table_bboxes:
+        bx0, btop, bx1, bbottom = entry["bbox"]
+        if bx0 <= cx <= bx1 and btop <= cy <= bbottom:
+            return True
+    return False
+
+
+def table_stub_text(table_id: str) -> str:
+    """The short reference text a table's placeholder block carries in
+    place of its (already extracted, in tables/<id>.csv) cell data."""
+    return f"[table {table_id} -- see tables/{table_id}.csv]"
+
+
+def make_table_stub_block(entry: dict, page_no: int) -> dict:
+    """Build the one placeholder block that stands in for a detected
+    table in a page's prose/block stream. `entry` is a table_bboxes item
+    (``{"id": ..., "bbox": [...]}``); its bbox becomes the stub's bbox so
+    it sorts into its true reading position by finalize_block_order,
+    rather than just being appended at the end of the page.
+    """
+    table_id = entry["id"]
+    return {
+        "page": page_no,
+        "bbox": [round(float(v), 2) for v in entry["bbox"]],
+        "role": "table",
+        "text": table_stub_text(table_id),
+        "font": {"name": "", "size": 0.0},
+    }
+
+
+def finalize_block_order(blocks: list[dict], page_no: int) -> list[dict]:
+    """Sort blocks by reading position (top, then x0) and (re)assign the
+    sequential order/id fields.
+
+    Only needed once table stub blocks have been merged into the ordinary
+    prose/OCR blocks: a stub's position in the raw per-column (textlayer)
+    or per-(block_num, par_num) (ocr) build order does not reflect where
+    it visually sits on the page, so appending it and numbering in
+    insertion order would break reading order for a page with a table
+    followed by more prose.
+    """
+    blocks = sorted(blocks, key=lambda b: (b["bbox"][1], b["bbox"][0]))
+    for order, block in enumerate(blocks):
+        block["order"] = order
+        block["id"] = f"p{page_no:04d}_b{order + 1:02d}"
+    return blocks

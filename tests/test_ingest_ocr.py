@@ -211,8 +211,9 @@ def test_low_confidence_page_is_flagged_and_warned(scanned_pdf, tmp_path, monkey
 
     real_ocr_page = ocr_mod.ocr_page
 
-    def fake_ocr_page(image, page_no, dpi, lang="eng", psm=3):
-        blocks, _ = real_ocr_page(image, page_no, dpi, lang=lang, psm=psm)
+    def fake_ocr_page(image, page_no, dpi, lang="eng", psm=3, table_bboxes=None):
+        blocks, _ = real_ocr_page(image, page_no, dpi, lang=lang, psm=psm,
+                                  table_bboxes=table_bboxes)
         return blocks, 0.5
 
     monkeypatch.setattr(ocr_mod, "ocr_page", fake_ocr_page)
@@ -221,3 +222,102 @@ def test_low_confidence_page_is_flagged_and_warned(scanned_pdf, tmp_path, monkey
     assert 1 in manifest["ocr"]["low_conf_pages"]
     assert any("1" in w and "confidence" in w.lower()
                for w in manifest["warnings"]), manifest["warnings"]
+
+
+# --- table/prose de-duplication, OCR path -----------------------------
+#
+# Mirrors the textlayer.py fix in tests/test_ingest_tables.py: a table's
+# cell text must not leak into an OCR'd page's prose blocks either. Real
+# scanned pages (rasterized, no vector content) rarely have this problem
+# in practice -- tables.extract_tables' lattice/stream strategies need
+# real vector/text content and typically find nothing on an image-only
+# page -- so the interaction that actually matters is a page that has both
+# a real vector-drawn table (lattice finds it) and gets OCR'd anyway,
+# e.g. via --ocr force.
+
+
+def test_ocr_forced_page_does_not_duplicate_table_content(
+    heading_prose_table_pdf, tmp_path
+):
+    """--ocr force on a normal digital page keeps its real vector table
+    lines (lattice still finds the table) while OCR reads the page's
+    words from a rendered image -- the exact case where the OCR path and
+    a real table detection interact. The table's cell text must not
+    survive into any OCR'd block's text.
+    """
+    manifest = ingest(heading_prose_table_pdf, tmp_path / "dp", ocr="force")
+    assert manifest["ocr"] is not None  # OCR really ran
+    assert len(manifest["tables"]) == 1
+    assert manifest["tables"][0]["strategy"] == "lattice"
+
+    blocks = DocPack.open(tmp_path / "dp").page_blocks(1)
+    assert any(b["role"] == "table" for b in blocks), (
+        "expected one role=='table' stub block among the OCR'd blocks")
+
+    truth = fixtures.GROUND_TRUTH["heading_prose_table"]
+    all_text = "\n".join(b["text"] for b in blocks)
+    for row in [truth["table_header"]] + truth["table_rows"]:
+        for cell in row:
+            assert cell not in all_text, (
+                f"table cell {cell!r} leaked into an OCR'd block: {all_text!r}")
+
+
+def test_ocr_table_bboxes_are_compared_in_point_space_not_raw_pixels(monkeypatch):
+    """table_bboxes come from pdfplumber in 72-dpi PDF points; OCR words
+    are rasterized-image pixel coordinates at whatever dpi the page was
+    rendered at. ocr_page must scale words to point space (scale = 72 /
+    dpi) before comparing against table_bboxes -- a wrong or missing scale
+    would silently misplace the exclusion region. This pins that
+    conversion at a genuinely non-1:1 dpi (300); every other test in this
+    file uses dpi=72 (scale == 1), where a missing scale factor would go
+    completely undetected.
+    """
+    import pytesseract
+
+    from dockit.ingest import ocr as ocr_mod
+
+    dpi = 300
+    scale = 72.0 / dpi
+    table_bboxes = [{"id": "p0001_t01", "bbox": [40.0, 40.0, 200.0, 80.0]}]
+
+    # TableWord: pixel bbox that scales (72/300) into the table's point
+    # bbox [40,200] x [40,80] -- center (76.8, 52.8) -- must be excluded.
+    # ProseWord: pixel coordinates chosen so a BUGGY implementation that
+    # compared raw pixel coords directly against the point-space bbox
+    # would also (wrongly) exclude it (center (120, 70), inside the same
+    # bbox) -- but the correctly-scaled center (28.8, 16.8) falls well
+    # outside it, so it must survive.
+    data = {
+        "text": ["TableWord", "ProseWord"],
+        "conf": [95, 95],
+        "block_num": [0, 1],
+        "par_num": [0, 0],
+        "line_num": [0, 0],
+        "left": [300, 100],
+        "top": [200, 60],
+        "width": [40, 40],
+        "height": [40, 20],
+    }
+    # Sanity-check the scenario's own arithmetic before trusting the
+    # assertions below.
+    table_cx = (300 * scale + (300 + 40) * scale) / 2
+    table_cy = (200 * scale + (200 + 40) * scale) / 2
+    assert 40.0 <= table_cx <= 200.0 and 40.0 <= table_cy <= 80.0
+    prose_cx_scaled = (100 * scale + (100 + 40) * scale) / 2
+    prose_cy_scaled = (60 * scale + (60 + 20) * scale) / 2
+    assert not (40.0 <= prose_cx_scaled <= 200.0 and 40.0 <= prose_cy_scaled <= 80.0)
+    prose_cx_unscaled = (100 + (100 + 40)) / 2
+    prose_cy_unscaled = (60 + (60 + 20)) / 2
+    assert 40.0 <= prose_cx_unscaled <= 200.0 and 40.0 <= prose_cy_unscaled <= 80.0
+
+    monkeypatch.setattr(pytesseract, "image_to_data", lambda *a, **k: data)
+
+    blocks, _ = ocr_mod.ocr_page(object(), 1, dpi=dpi, table_bboxes=table_bboxes)
+
+    all_text = " ".join(b["text"] for b in blocks)
+    assert "TableWord" not in all_text, (
+        "table word survived exclusion -- scale factor not applied correctly")
+    assert "ProseWord" in all_text, (
+        "prose word was wrongly excluded -- comparison likely used raw "
+        "pixel coordinates against a point-space bbox instead of scaling")
+    assert any(b["role"] == "table" for b in blocks)

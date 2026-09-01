@@ -2,7 +2,9 @@
 
 import statistics
 
-from .roles import HEADING_MAX_LINES, HEADING_SIZE_RATIO
+from .roles import (HEADING_MAX_LINES, HEADING_SIZE_RATIO,
+                    finalize_block_order, make_table_stub_block,
+                    word_in_any_table)
 
 LINE_TOLERANCE = 3.0      # points of vertical wobble still counted one line
 GUTTER_MIN_WIDTH = 18.0   # points of empty vertical band that marks a column
@@ -170,13 +172,30 @@ def _starts_new_block(line, previous, gap_limit: float) -> bool:
     return abs(size_now - size_prev) > STYLE_SIZE_TOLERANCE
 
 
-def extract_blocks(page, page_no: int) -> list[dict]:
+def extract_blocks(page, page_no: int,
+                    table_bboxes: list[dict] | None = None) -> list[dict]:
+    """`table_bboxes`, when given, is a list of ``{"id": ..., "bbox": [x0,
+    top, x1, bottom]}`` entries for tables already detected on this page
+    (see tables.extract_tables). Any word whose center falls inside one of
+    these bboxes belongs to a table, not to prose, and is excluded from
+    block-building; one short "table" role stub block is synthesized per
+    entry instead, positioned (and later ordered) by the table's own bbox
+    -- see roles.make_table_stub_block / finalize_block_order. Defaults to
+    None so existing callers that pass only (page, page_no) are unaffected.
+    """
     words = page.extract_words(extra_attrs=["fontname", "size"])
+    if table_bboxes:
+        words = [w for w in words
+                 if not word_in_any_table(w["x0"], w["top"], w["x1"],
+                                          w["bottom"], table_bboxes)]
     if not words:
-        return []
+        if not table_bboxes:
+            return []
+        stubs = [make_table_stub_block(entry, page_no) for entry in table_bboxes]
+        return finalize_block_order(stubs, page_no)
     body_size = statistics.median([float(w.get("size") or 0.0) for w in words]) or 1.0
 
-    blocks, order = [], 0
+    blocks: list[dict] = []
     for column in _columns(words, float(page.width)):
         lines = _lines(column)
         gaps = [lines[i][0]["top"] - lines[i - 1][0]["bottom"]
@@ -186,17 +205,26 @@ def extract_blocks(page, page_no: int) -> list[dict]:
         group: list[list[dict]] = []
         for line in lines:
             if group and _starts_new_block(line, group[-1], gap_limit):
-                blocks.append(_make_block(group, page_no, order, body_size))
-                order += 1
+                blocks.append(_make_block(group, page_no, body_size))
                 group = []
             group.append(line)
         if group:
-            blocks.append(_make_block(group, page_no, order, body_size))
-            order += 1
-    return blocks
+            blocks.append(_make_block(group, page_no, body_size))
+
+    if not table_bboxes:
+        # Original, unaffected behavior: order/id follow insertion order
+        # (column-major, top-to-bottom within each column).
+        for order, block in enumerate(blocks):
+            block["order"] = order
+            block["id"] = f"p{page_no:04d}_b{order + 1:02d}"
+        return blocks
+
+    for entry in table_bboxes:
+        blocks.append(make_table_stub_block(entry, page_no))
+    return finalize_block_order(blocks, page_no)
 
 
-def _make_block(group, page_no: int, order: int, body_size: float) -> dict:
+def _make_block(group, page_no: int, body_size: float) -> dict:
     words = [w for line in group for w in line]
     # Blocks are style-homogeneous (see _starts_new_block), so the first
     # line's size speaks for the block. Taking a median across every word
@@ -216,7 +244,6 @@ def _make_block(group, page_no: int, order: int, body_size: float) -> dict:
                          (size >= body_size * HEADING_SIZE_RATIO
                           or (bold and size > body_size))) else "body"
     return {
-        "id": f"p{page_no:04d}_b{order + 1:02d}",
         "page": page_no,
         "bbox": [round(min(w["x0"] for w in words), 2),
                  round(min(w["top"] for w in words), 2),
@@ -225,7 +252,6 @@ def _make_block(group, page_no: int, order: int, body_size: float) -> dict:
         "role": role,
         "text": "\n".join(" ".join(w["text"] for w in line) for line in group),
         "font": {"name": name, "size": round(size, 2)},
-        "order": order,
     }
 
 
@@ -256,6 +282,11 @@ def blocks_to_markdown(blocks: list[dict]) -> str:
             parts.append(f"## {normalize_heading_text(block['text'])}")
         elif block["role"] == "figure":
             parts.append(f"![{block['text'] or 'figure'}]({block['id']})")
+        elif block["role"] == "table":
+            # A short reference only -- the table's cell data lives in
+            # tables/<id>.csv (see roles.make_table_stub_block) and must
+            # never be duplicated back into the page's markdown.
+            parts.append(block["text"])
         else:
             parts.append(block["text"])
     return "\n\n".join(parts) + "\n"

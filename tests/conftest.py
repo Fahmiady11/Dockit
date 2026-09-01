@@ -34,6 +34,12 @@ def table_pdf(tmp_path):
 
 
 @pytest.fixture
+def heading_prose_table_pdf(tmp_path):
+    return fixtures.make_heading_prose_table_pdf(
+        tmp_path / "heading_prose_table.pdf")
+
+
+@pytest.fixture
 def borderless_table_pdf(tmp_path):
     return fixtures.make_borderless_table_pdf(tmp_path / "borderless_table.pdf")
 
