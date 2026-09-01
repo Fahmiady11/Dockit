@@ -173,6 +173,29 @@ def test_sparse_candidate_rejected_with_fill_ratio_warning():
     assert any("page 3" in w and "fill ratio" in w for w in warnings)
 
 
+def test_too_few_rows_candidate_rejected_silently():
+    """A candidate that never had a plausible table shape (fewer than
+    MIN_ROWS rows) carries no useful signal -- pdfplumber's stream heuristic
+    false-triggers on ordinary prose constantly, and warning about every one
+    of those is noise, not signal. No warning should be emitted."""
+    one_row = [["Region", "Q1"]]  # 1 row, below MIN_ROWS == 2
+    page = _FakePage([[], [_FakeTable(one_row)]])  # lattice: none, stream: hit
+    found, warnings = tables_mod.extract_tables(page, 4)
+    assert found == []
+    assert warnings == []
+
+
+def test_too_few_columns_candidate_rejected_silently():
+    """Same as above but for MIN_COLS -- this is the exact real-world case:
+    pdfplumber's stream strategy mistaking an aligned single column of text
+    for a 1-column 'table'. No warning should be emitted."""
+    one_col_rows = [["Line one"], ["Line two"]]  # 1 col, below MIN_COLS == 2
+    page = _FakePage([[], [_FakeTable(one_col_rows)]])
+    found, warnings = tables_mod.extract_tables(page, 7)
+    assert found == []
+    assert warnings == []
+
+
 def test_find_tables_exception_is_recorded_as_a_warning():
     boom = RuntimeError("pdfminer choked on malformed content stream")
     page = _FakePage([boom, boom])  # both strategies raise

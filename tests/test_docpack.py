@@ -62,6 +62,52 @@ def test_manifest_stays_far_smaller_than_the_document(tmp_path):
     assert size < manifest["totals"]["est_tokens_full"]
 
 
+def test_manifest_is_written_compactly_not_pretty_printed(tmp_path):
+    """manifest.json is machine-only -- read via `dockit outline`/grep/slice,
+    never opened raw by a human -- so pretty-printing it costs bytes (and
+    therefore tokens) for zero benefit. Confirm it's written compact, and
+    that json.loads round-trips to the identical dict regardless of
+    formatting."""
+    pack = DocPack.create(tmp_path / "dp")
+    pages = []
+    for n in range(1, 43):
+        pack.write_page(n, "word " * 800, [])
+        pages.append({"n": n, "chars": 4000, "est_tokens": 1000, "tables": 0,
+                      "images": 0, "heading": f"Section {n}", "ocr_conf": None})
+    manifest = pack.build_manifest(source="big.pdf", sha256="x", kind="digital",
+                                   ocr=None, toc=[], pages=pages, tables=[])
+    pack.write_manifest(manifest)
+
+    on_disk = (pack.root / "manifest.json").read_text(encoding="utf-8")
+    pretty = json.dumps(manifest, ensure_ascii=False, indent=1)
+
+    # No newline+indent pattern anywhere -- proof it isn't pretty-printed.
+    assert "\n " not in on_disk
+    # Smaller than the indent=1 rendering of the exact same content.
+    assert len(on_disk.encode("utf-8")) < len(pretty.encode("utf-8"))
+    # Content is unaffected: json.loads doesn't care about whitespace.
+    assert json.loads(on_disk) == manifest
+
+
+def test_page_blocks_json_is_written_compactly(tmp_path):
+    """The blocks JSON alongside each page's markdown is also machine-only
+    (read via page_blocks()), so it gets the same compact-serialization
+    treatment as manifest.json."""
+    pack = DocPack.create(tmp_path / "dp")
+    blocks = [{"id": "p0001_b01", "page": 1, "bbox": [10, 10, 100, 24],
+               "role": "heading", "text": "Title",
+               "font": {"name": "helvetica", "size": 18.0}, "order": 0}]
+    pack.write_page(1, "# Title\n", blocks)
+
+    on_disk = (pack.root / "pages" / "0001.blocks.json").read_text(
+        encoding="utf-8")
+    pretty = json.dumps(blocks, ensure_ascii=False, indent=1)
+
+    assert "\n " not in on_disk
+    assert len(on_disk.encode("utf-8")) < len(pretty.encode("utf-8"))
+    assert json.loads(on_disk) == blocks
+
+
 def test_open_rejects_a_directory_that_is_not_a_docpack(tmp_path):
     (tmp_path / "empty").mkdir()
     with pytest.raises(DockitError) as caught:

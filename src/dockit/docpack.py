@@ -46,7 +46,8 @@ class DocPack:
         stem = page_stem(n)
         (self.root / "pages" / f"{stem}.md").write_text(markdown, encoding="utf-8")
         (self.root / "pages" / f"{stem}.blocks.json").write_text(
-            json.dumps(blocks, ensure_ascii=False, indent=1), encoding="utf-8")
+            json.dumps(blocks, ensure_ascii=False, separators=(",", ":")),
+            encoding="utf-8")
 
     def write_table(self, table_id: str, rows: list[list[str]]) -> Path:
         path = self.root / "tables" / f"{table_id}.csv"
@@ -72,8 +73,9 @@ class DocPack:
 
     def write_manifest(self, data: dict) -> Path:
         path = self.root / "manifest.json"
-        path.write_text(json.dumps(data, ensure_ascii=False, indent=1),
-                        encoding="utf-8")
+        path.write_text(
+            json.dumps(data, ensure_ascii=False, separators=(",", ":")),
+            encoding="utf-8")
         return path
 
     # -- readers ---------------------------------------------------------

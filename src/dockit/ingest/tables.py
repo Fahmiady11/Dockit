@@ -118,7 +118,16 @@ def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
             ok, reason = _usable(rows)
             if ok:
                 candidates.append((table, rows))
-            else:
+            elif reason is not None and reason.startswith("fill ratio"):
+                # Only the fill-ratio rejection is worth a warning: that
+                # candidate had a plausible table shape (>= MIN_ROWS rows,
+                # >= MIN_COLS cols) and only failed on sparseness, which is
+                # genuinely worth telling the agent to go check. Too-few-rows
+                # and too-few-columns rejections never had a plausible table
+                # shape to begin with -- on ordinary prose, pdfplumber's
+                # stream heuristic false-triggers on this constantly (e.g.
+                # aligned text lines mistaken for a 1-column "table"), and
+                # warning about every one of those is noise, not signal.
                 warnings.append(
                     f"page {page_no}: {strategy} candidate table rejected "
                     f"({reason})")
