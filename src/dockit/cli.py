@@ -281,6 +281,25 @@ def _cmd_merge(args) -> int:
     return 0
 
 
+def _cmd_compare(args) -> int:
+    from .ops.compare import compare as run_compare
+
+    report = run_compare(args.a, args.b, args.out, mode=args.mode)
+    # The changed-page numbers go in `content`, not `stats`: only `content`
+    # and `warnings` are auto-truncated by receipt._shrink when the payload
+    # exceeds the 4096-byte cap, so a document with many changed pages still
+    # gets a capped, clearly-marked-truncated receipt instead of an oversized
+    # or crashing one.
+    receipt.emit("compare", out=[str(args.out)],
+                 stats={"pages": report["pages"],
+                        "changed_count": len(report["changed"]),
+                        "unchanged": report["pages"] - len(report["changed"])},
+                 content=report["changed"],
+                 next_=(f"read {args.out}/report.json" if report["changed"]
+                        else "documents are equivalent"))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = ReceiptArgumentParser(prog="dockit")
     parser.add_argument("--max-tokens", type=int, default=1500,
@@ -409,6 +428,14 @@ def build_parser() -> argparse.ArgumentParser:
     merge_parser.add_argument("sources", nargs="+")
     merge_parser.add_argument("-o", "--out", required=True)
     merge_parser.set_defaults(func=_cmd_merge)
+
+    compare_parser = sub.add_parser("compare", help="diff two PDFs")
+    compare_parser.add_argument("a")
+    compare_parser.add_argument("b")
+    compare_parser.add_argument("-o", "--out", required=True)
+    compare_parser.add_argument("--mode", default="text+visual",
+                                choices=("text", "visual", "text+visual"))
+    compare_parser.set_defaults(func=_cmd_compare)
 
     return parser
 
