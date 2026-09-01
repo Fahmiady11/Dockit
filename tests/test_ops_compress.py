@@ -1,6 +1,7 @@
 import subprocess
 
 import pytest
+from pypdf import PdfReader, PdfWriter
 
 from dockit.errors import DockitError
 from dockit.ingest import raster
@@ -54,3 +55,38 @@ def test_compress_never_invokes_ghostscript(text_pdf, tmp_path, monkeypatch):
 
     monkeypatch.setattr(sp, "run", guard)
     compress.compress(text_pdf, tmp_path / "x.pdf", target="screen")
+
+
+def test_compress_encrypted_pdf_raises_encrypted(text_pdf, tmp_path):
+    writer = PdfWriter()
+    for page in PdfReader(str(text_pdf)).pages:
+        writer.add_page(page)
+    writer.encrypt(user_password="secret", owner_password="ownersecret")
+    enc_path = tmp_path / "encrypted.pdf"
+    with open(enc_path, "wb") as f:
+        writer.write(f)
+
+    with pytest.raises(DockitError) as caught:
+        compress.compress(enc_path, tmp_path / "out.pdf", target="screen")
+    assert caught.value.code == "ENCRYPTED"
+
+
+def test_compress_damaged_pdf_raises_damaged(tmp_path):
+    bad = tmp_path / "bad.pdf"
+    bad.write_bytes(b"%PDF-1.4\nthis is not a real pdf structure at all" + b"\x00" * 50)
+
+    with pytest.raises(DockitError) as caught:
+        compress.compress(bad, tmp_path / "out.pdf", target="screen")
+    assert caught.value.code == "DAMAGED"
+
+
+def test_rasterize_negative_dpi_is_rejected(text_pdf, tmp_path):
+    from dockit import cli
+
+    parser = cli.build_parser()
+    args = parser.parse_args(["rasterize", str(text_pdf), "-o", str(tmp_path / "png"),
+                              "--dpi", "-50"])
+    with pytest.raises(DockitError) as caught:
+        cli._cmd_rasterize(args)
+    assert caught.value.code == "BAD_INPUT"
+    assert "-50" in caught.value.message
