@@ -190,6 +190,33 @@ def _cmd_convert(args) -> int:
     return 0
 
 
+def _cmd_codegen(args) -> int:
+    from pathlib import Path
+
+    from .codegen import common
+    from .docpack import DocPack
+    from .ingest import parse_pages
+
+    if args.target == "fpdf":
+        raise DockitError(
+            "UNSUPPORTED", "--target fpdf is not implemented yet",
+            hint="use --target tcpdf; fpdf support lands in a later task")
+
+    from .codegen.tcpdf import generate as gen_tcpdf
+
+    pack = DocPack.open(args.docpack)
+    pages = parse_pages(args.pages, pack.page_count()) if args.pages else None
+    ir = common.build_ir(pack, pages=pages, mode=args.mode)
+    source = gen_tcpdf(ir, lib_path=args.lib_path)
+    Path(args.out).write_text(source, encoding="utf-8")
+
+    receipt.emit("codegen", out=[args.out],
+                 stats={"target": args.target, "mode": args.mode,
+                        "pages": len(ir["pages"])},
+                 next_="php -l " + args.out)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = ReceiptArgumentParser(prog="dockit")
     parser.add_argument("--max-tokens", type=int, default=1500,
@@ -266,6 +293,15 @@ def build_parser() -> argparse.ArgumentParser:
                                 help="original PDF, required for pdf-searchable")
     convert_parser.add_argument("--lang", default="eng")
     convert_parser.set_defaults(func=_cmd_convert)
+
+    codegen_parser = sub.add_parser("codegen", help="docpack -> TCPDF/FPDF PHP")
+    codegen_parser.add_argument("docpack")
+    codegen_parser.add_argument("--target", required=True, choices=("tcpdf", "fpdf"))
+    codegen_parser.add_argument("--mode", default="flow", choices=("flow", "absolute"))
+    codegen_parser.add_argument("-o", "--out", required=True)
+    codegen_parser.add_argument("--pages", default=None)
+    codegen_parser.add_argument("--lib-path", default=None)
+    codegen_parser.set_defaults(func=_cmd_codegen)
 
     return parser
 
