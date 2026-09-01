@@ -145,8 +145,8 @@ def build_parser() -> argparse.ArgumentParser:
     grep_parser.add_argument("docpack")
     grep_parser.add_argument("pattern")
     grep_parser.add_argument("--context", type=int, default=1)
-    grep_parser.add_argument("--ignore-case", action="store_true",
-                             help="case-insensitive match (default: case-sensitive)")
+    grep_parser.add_argument("--ignore-case", action=argparse.BooleanOptionalAction,
+                             default=True, help="case-insensitive match (default: on)")
     grep_parser.set_defaults(func=_cmd_grep)
 
     slice_parser = sub.add_parser("slice", help="return selected pages")

@@ -35,6 +35,59 @@ def test_grep_respects_the_token_budget(pack):
     assert result["truncated"] is True
 
 
+def test_grep_function_default_is_case_insensitive(pack):
+    """Direct call to retrieve.grep() defaults to case-insensitive search."""
+    # "appendix" (lowercase) only appears capitalized as "Appendix A" in the document
+    result = retrieve.grep(pack, "appendix")
+    assert len(result["hits"]) == 1
+    assert result["hits"][0]["page"] == 2
+
+
+def test_cli_grep_without_flag_defaults_to_case_insensitive(pack):
+    """CLI grep without --ignore-case or --no-ignore-case defaults to case-insensitive.
+
+    This was the defect: the CLI used action="store_true" which defaults to False,
+    contrary to the function's default of True.
+    """
+    done = subprocess.run(
+        [sys.executable, "-m", "dockit",
+         "grep", str(pack.root), "appendix"],
+        capture_output=True, text=True)
+    assert done.returncode == 0
+    payload = json.loads(done.stdout)
+    assert payload["ok"] is True
+    # Should find 1 hit (case-insensitive match for "Appendix A")
+    assert payload["stats"]["hits"] == 1
+    assert "Appendix" in payload["content"][0]["snippet"]
+
+
+def test_cli_grep_with_no_ignore_case_flag_is_case_sensitive(pack):
+    """CLI grep with --no-ignore-case enforces case-sensitive search."""
+    done = subprocess.run(
+        [sys.executable, "-m", "dockit",
+         "grep", str(pack.root), "appendix", "--no-ignore-case"],
+        capture_output=True, text=True)
+    assert done.returncode == 0
+    payload = json.loads(done.stdout)
+    assert payload["ok"] is True
+    # Should find 0 hits (case-sensitive: "appendix" != "Appendix A")
+    assert payload["stats"]["hits"] == 0
+
+
+def test_cli_grep_with_ignore_case_flag_is_case_insensitive(pack):
+    """CLI grep with explicit --ignore-case flag works (redundant with default)."""
+    done = subprocess.run(
+        [sys.executable, "-m", "dockit",
+         "grep", str(pack.root), "appendix", "--ignore-case"],
+        capture_output=True, text=True)
+    assert done.returncode == 0
+    payload = json.loads(done.stdout)
+    assert payload["ok"] is True
+    # Should find 1 hit (case-insensitive match for "Appendix A")
+    assert payload["stats"]["hits"] == 1
+    assert "Appendix" in payload["content"][0]["snippet"]
+
+
 def test_slice_returns_only_the_requested_pages(pack):
     result = retrieve.slice_pages(pack, [2])
     assert fixtures.GROUND_TRUTH["text"]["page2_heading"] in result["content"]
