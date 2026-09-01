@@ -116,6 +116,26 @@ def _cmd_table(args) -> int:
     return 0
 
 
+def _cmd_fields(args) -> int:
+    import json as _json
+
+    from . import fields as field_module
+    from .docpack import DocPack
+    from .fields.schema import load as load_schema
+
+    pack = DocPack.open(args.docpack)
+    result = field_module.resolve(pack, load_schema(args.schema),
+                                  threshold=args.threshold)
+    out = args.out or str(pack.root / "fields.json")
+    with open(out, "w", encoding="utf-8") as handle:
+        _json.dump(result, handle, ensure_ascii=False, indent=1)
+    receipt.emit("fields", out=[out], stats=result["stats"],
+                 warnings=[f"unresolved: {name}" for name in result["unresolved"]],
+                 next_=("read the slices named in fields.json"
+                        if result["unresolved"] else "all fields resolved"))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = ReceiptArgumentParser(prog="dockit")
     parser.add_argument("--max-tokens", type=int, default=1500,
@@ -159,6 +179,13 @@ def build_parser() -> argparse.ArgumentParser:
     table_parser.add_argument("table_id")
     table_parser.add_argument("--format", choices=("md", "csv"), default="md")
     table_parser.set_defaults(func=_cmd_table)
+
+    fields_parser = sub.add_parser("fields", help="resolve a schema against a docpack")
+    fields_parser.add_argument("docpack")
+    fields_parser.add_argument("--schema", required=True)
+    fields_parser.add_argument("-o", "--out", default=None)
+    fields_parser.add_argument("--threshold", type=float, default=0.6)
+    fields_parser.set_defaults(func=_cmd_fields)
 
     return parser
 

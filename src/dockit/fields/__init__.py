@@ -1,7 +1,8 @@
 """Resolve a schema against a docpack, deterministically where possible."""
 
 from ..errors import DockitError
-from . import coerce, strategies
+from ..tokens import est_tokens
+from . import coerce, slices, strategies
 from .schema import validate
 
 DEFAULT_THRESHOLD = 0.6
@@ -35,6 +36,9 @@ def resolve(pack, schema: dict, *, threshold: float = DEFAULT_THRESHOLD) -> dict
         else:
             unresolved.append(name)
 
-    return {"resolved": resolved, "unresolved": unresolved, "slices": {},
+    written = slices.write_slices(pack, schema, unresolved, ctx)
+    cost = sum(est_tokens((pack.root / "slices" / f"{name}.md").read_text(
+        encoding="utf-8")) for name in unresolved)
+    return {"resolved": resolved, "unresolved": unresolved, "slices": written,
             "stats": {"resolved": len(resolved), "unresolved": len(unresolved),
-                      "est_tokens_to_finish": 0}}
+                      "est_tokens_to_finish": cost}}
