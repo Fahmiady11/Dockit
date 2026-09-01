@@ -19,6 +19,11 @@ def twocol_pdf(tmp_path):
 
 
 @pytest.fixture
+def blank_gap_pdf(tmp_path):
+    return fixtures.make_blank_gap_pdf(tmp_path / "blank_gap.pdf")
+
+
+@pytest.fixture
 def table_pdf(tmp_path):
     return fixtures.make_table_pdf(tmp_path / "table.pdf")
 

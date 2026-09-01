@@ -221,6 +221,32 @@ def _cmd_codegen(args) -> int:
     return 0
 
 
+def _cmd_split(args) -> int:
+    from .ops.split import split as run_split
+
+    parts = run_split(args.src, args.out, ranges=args.ranges, every=args.every,
+                      at_bookmarks=args.at_bookmarks, at_blank=args.at_blank)
+    receipt.emit("split", out=[str(p) for p in parts],
+                 stats={"parts": len(parts)})
+    return 0
+
+
+def _cmd_insert(args) -> int:
+    from .ops.edit import insert as run_insert
+
+    out = run_insert(args.base, args.out, file=args.file, at=args.at)
+    receipt.emit("insert", out=[str(out)], stats={"at": args.at})
+    return 0
+
+
+def _cmd_merge(args) -> int:
+    from .ops.edit import merge as run_merge
+
+    out = run_merge(args.sources, args.out)
+    receipt.emit("merge", out=[str(out)], stats={"inputs": len(args.sources)})
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = ReceiptArgumentParser(prog="dockit")
     parser.add_argument("--max-tokens", type=int, default=1500,
@@ -313,6 +339,27 @@ def build_parser() -> argparse.ArgumentParser:
                                      "--verify is set (default: the docpack's "
                                      "recorded source)")
     codegen_parser.set_defaults(func=_cmd_codegen)
+
+    split_parser = sub.add_parser("split", help="split a PDF")
+    split_parser.add_argument("src")
+    split_parser.add_argument("-o", "--out", required=True)
+    split_parser.add_argument("--ranges", default=None)
+    split_parser.add_argument("--every", type=int, default=None)
+    split_parser.add_argument("--at-bookmarks", action="store_true")
+    split_parser.add_argument("--at-blank", action="store_true")
+    split_parser.set_defaults(func=_cmd_split)
+
+    insert_parser = sub.add_parser("insert", help="insert a PDF into another")
+    insert_parser.add_argument("base")
+    insert_parser.add_argument("--file", required=True)
+    insert_parser.add_argument("--at", type=int, required=True)
+    insert_parser.add_argument("-o", "--out", required=True)
+    insert_parser.set_defaults(func=_cmd_insert)
+
+    merge_parser = sub.add_parser("merge", help="concatenate PDFs")
+    merge_parser.add_argument("sources", nargs="+")
+    merge_parser.add_argument("-o", "--out", required=True)
+    merge_parser.set_defaults(func=_cmd_merge)
 
     return parser
 

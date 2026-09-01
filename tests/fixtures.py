@@ -162,6 +162,31 @@ def make_text_pdf(path) -> Path:
     return _finish(pdf, path)
 
 
+def make_blank_gap_pdf(path) -> Path:
+    """Three pages: real content, a genuinely blank page (fpdf2 writes no
+    content stream for it), real content again -- mirrors a scanned-and-
+    reassembled document with a stray blank separator page. Used to test
+    --at-blank splitting against a real layout rather than an all-empty doc.
+    """
+    pdf = _new_pdf()
+    pdf.add_page()
+    pdf.set_font("helvetica", "B", 18)
+    pdf.cell(0, 24, "Section One", new_x="LMARGIN", new_y="NEXT")
+    pdf.set_font("helvetica", "", 11)
+    pdf.multi_cell(0, 14, "Content for the first section, filling the page"
+                          " with real body text describing the period under"
+                          " review.")
+    pdf.add_page()  # intentionally left blank
+    pdf.add_page()
+    pdf.set_font("helvetica", "B", 18)
+    pdf.cell(0, 24, "Section Two", new_x="LMARGIN", new_y="NEXT")
+    pdf.set_font("helvetica", "", 11)
+    pdf.multi_cell(0, 14, "Content for the second section, filling the page"
+                          " with real body text describing supporting"
+                          " detail and methodology notes.")
+    return _finish(pdf, path)
+
+
 def make_twocol_pdf(path) -> Path:
     pdf = _new_pdf()
     pdf.add_page()
