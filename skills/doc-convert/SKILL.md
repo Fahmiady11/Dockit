@@ -1,0 +1,78 @@
+---
+name: doc-convert
+description: Converts a docpack into Word (.docx), semantic HTML, JSON, or a searchable PDF with an invisible OCR text layer. Use when the user wants a document in a different format.
+license: MIT
+compatibility: Requires Python 3.14, the dockit venv (run ./setup.sh), python-docx, and (for pdf-searchable) tesseract-ocr and poppler-utils. No network access needed.
+---
+
+# doc-convert
+
+Requires a docpack. If you don't have one yet, run the `doc-ingest` skill
+first.
+
+## The command
+
+    dockit convert <docpack> --to <target> -o <out>
+
+Four targets, chosen with `--to`:
+
+| Target | Output | Notes |
+| --- | --- | --- |
+| `docx` | Word document | Block roles map to Word styles (`heading` → Heading 2); detected tables become real Word tables via `python-docx`, never tab-aligned text. |
+| `html` | One semantic HTML file | Small embedded stylesheet, dark/light aware. `--embed-images` inlines every image as a base64 data URI so the whole document is one self-contained file; without it, images are written alongside as relative `images/...` links. |
+| `json` | The canonical document tree, or resolved fields | See below. |
+| `pdf-searchable` | The original PDF with an invisible OCR text layer | **Requires `--source <original.pdf>`** — the original file the docpack was ingested from, not the docpack itself. |
+
+## `--to json` — two different shapes depending on `--schema`
+
+    dockit convert <docpack> --to json -o out.json
+    dockit convert <docpack> --to json -o out.json --schema schemas/invoice.json
+
+Without `--schema`, the output is the full document tree: `source`, `kind`,
+`toc`, and per page a `blocks` array plus a `tables` array (each with `id`,
+`rows`, `row_count`, `continues`, `suspect`). **With** `--schema`, the shape
+changes entirely — it emits exactly the resolved/unresolved/slices/stats
+structure that `dockit fields` produces (see the `doc-extract` skill), not
+the document tree. Don't pass `--schema` expecting a schema-filtered document
+tree; you get the field-resolution result instead.
+
+## `--to pdf-searchable`
+
+    dockit convert <docpack> --to pdf-searchable -o out.pdf --source original.pdf --lang eng+ind
+
+Pages that already carry a usable text layer are copied through byte for
+byte — nothing is re-rendered or re-OCRed for them, so a mixed digital/scanned
+document doesn't lose any quality on its digital pages. Only pages the
+manifest recorded as OCRed (`ocr_conf` not null) get rasterized at 300 dpi,
+re-OCRed with `--lang` (default `eng`; pass the same value you ingested
+with), and merged in as a tesseract-produced single-page PDF with an
+invisible text layer over the original page image. The result opens like any
+other PDF but its text is selectable and searchable.
+
+## `--embed-images` for HTML
+
+Without it, `--to html` writes an `images/` directory next to the output file
+and references it with relative paths — convenient if you're keeping the
+whole docpack around, but the HTML file alone won't render images if moved.
+With it, every image becomes a `data:` URI inline in the single HTML file —
+larger file, but genuinely portable.
+
+## When it goes wrong
+
+| Receipt code | What to do |
+| --- | --- |
+| `BAD_INPUT` on `pdf-searchable` with no `--source` | Pass `--source <original.pdf>` — it cannot be inferred from the docpack alone |
+| `MISSING_BACKEND` (`docx`) | Run `dockit doctor`; `python-docx` should already be present via `uv sync` |
+| `MISSING_BACKEND` (`tesseract`/`pdftoppm`) | Needed only for `pdf-searchable`; install per the hint `dockit doctor` prints |
+| `UNSUPPORTED` from tesseract during `pdf-searchable` | tesseract itself failed on a page; check `tesseract --list-langs` covers your `--lang` |
+
+Details: [backends](references/backends.md) — the full dependency table with
+licenses, and why PyMuPDF and the system PDF/PostScript interpreter (`gs`)
+are avoided by design, not merely absent.
+
+## Next
+
+- Need PHP code that reconstructs the layout instead of a static file? →
+  the `pdf-codegen` skill.
+- Need to cut, combine, or shrink the PDF itself first? → the `pdf-ops`
+  skill.
