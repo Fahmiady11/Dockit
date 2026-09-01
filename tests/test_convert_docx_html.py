@@ -1,0 +1,67 @@
+import pytest
+from docx import Document
+
+from dockit import convert
+from dockit.docpack import DocPack
+from dockit.errors import DockitError
+from dockit.ingest import ingest
+from tests import fixtures
+
+
+@pytest.fixture
+def table_pack(table_pdf, tmp_path):
+    ingest(table_pdf, tmp_path / "dp")
+    return DocPack.open(tmp_path / "dp")
+
+
+def test_docx_opens_and_keeps_headings(text_pdf, tmp_path):
+    ingest(text_pdf, tmp_path / "dp")
+    out = convert.to_docx(DocPack.open(tmp_path / "dp"), tmp_path / "o.docx")
+    document = Document(str(out))
+    headings = [p.text for p in document.paragraphs
+                if p.style.name.startswith("Heading")]
+    assert fixtures.GROUND_TRUTH["text"]["heading"] in headings
+
+
+def test_docx_tables_are_real_word_tables(table_pack, tmp_path):
+    out = convert.to_docx(table_pack, tmp_path / "o.docx")
+    document = Document(str(out))
+    assert len(document.tables) == 1
+    header = [cell.text for cell in document.tables[0].rows[0].cells]
+    assert header == fixtures.GROUND_TRUTH["table"]["header"]
+
+
+def test_html_is_semantic_and_self_contained(text_pdf, tmp_path):
+    ingest(text_pdf, tmp_path / "dp")
+    out = convert.to_html(DocPack.open(tmp_path / "dp"), tmp_path / "o.html")
+    markup = out.read_text(encoding="utf-8")
+    assert markup.startswith("<!doctype html>")
+    assert f"<h2>{fixtures.GROUND_TRUTH['text']['heading']}</h2>" in markup
+    assert "<style>" in markup and 'src="http' not in markup
+
+
+def test_html_escapes_document_content(tmp_path):
+    pack = DocPack.create(tmp_path / "dp")
+    pack.write_page(1, "", [{"id": "p0001_b01", "page": 1, "bbox": [0, 0, 1, 1],
+                             "role": "body", "text": "<script>alert(1)</script>",
+                             "font": {"name": "x", "size": 10.0}, "order": 0}])
+    pack.write_manifest(pack.build_manifest(
+        source="x", sha256="y", kind="digital", ocr=None, toc=[],
+        pages=[{"n": 1, "chars": 0, "est_tokens": 0, "tables": 0, "images": 0,
+                "heading": None, "ocr_conf": None}], tables=[]))
+    markup = convert.to_html(pack, tmp_path / "o.html").read_text()
+    assert "<script>alert(1)</script>" not in markup
+    assert "&lt;script&gt;" in markup
+
+
+def test_html_embeds_images_as_data_uris(image_pdf, tmp_path):
+    ingest(image_pdf, tmp_path / "dp")
+    out = convert.to_html(DocPack.open(tmp_path / "dp"), tmp_path / "o.html",
+                          embed_images=True)
+    assert "data:image/png;base64," in out.read_text(encoding="utf-8")
+
+
+def test_unknown_target_is_rejected(table_pack, tmp_path):
+    with pytest.raises(DockitError) as caught:
+        convert.run(table_pack, "papyrus", tmp_path / "o.pap")
+    assert caught.value.code == "BAD_INPUT"

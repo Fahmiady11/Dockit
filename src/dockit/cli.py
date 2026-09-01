@@ -175,6 +175,21 @@ def _cmd_fields_learn(args) -> int:
     return 0
 
 
+def _cmd_convert(args) -> int:
+    from . import convert as convert_module
+    from .docpack import DocPack
+
+    pack = DocPack.open(args.docpack)
+    out = convert_module.run(pack, args.to, args.out,
+                             embed_images=args.embed_images,
+                             schema=args.schema, source=args.source,
+                             lang=args.lang)
+    receipt.emit("convert", out=[str(out)],
+                 stats={"target": args.to, "bytes": out.stat().st_size,
+                        "pages": pack.manifest()["pages"]})
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = ReceiptArgumentParser(prog="dockit")
     parser.add_argument("--max-tokens", type=int, default=1500,
@@ -239,6 +254,18 @@ def build_parser() -> argparse.ArgumentParser:
                               help='JSON, e.g. \'{"anchor":"Tax ID","dir":"right"}\'')
     learn_parser.add_argument("--sample", required=True)
     learn_parser.set_defaults(func=_cmd_fields_learn)
+
+    convert_parser = sub.add_parser("convert", help="docpack -> another format")
+    convert_parser.add_argument("docpack")
+    convert_parser.add_argument("--to", required=True,
+                                choices=("docx", "html", "json", "pdf-searchable"))
+    convert_parser.add_argument("-o", "--out", required=True)
+    convert_parser.add_argument("--embed-images", action="store_true")
+    convert_parser.add_argument("--schema", default=None)
+    convert_parser.add_argument("--source", default=None,
+                                help="original PDF, required for pdf-searchable")
+    convert_parser.add_argument("--lang", default="eng")
+    convert_parser.set_defaults(func=_cmd_convert)
 
     return parser
 
