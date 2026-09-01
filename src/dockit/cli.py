@@ -136,6 +136,34 @@ def _cmd_fields(args) -> int:
     return 0
 
 
+def _cmd_schema_new(args) -> int:
+    import json as _json
+
+    from .docpack import DocPack
+    from .fields.scaffold import from_docpack
+
+    draft = from_docpack(DocPack.open(args.from_docpack), name=args.name)
+    with open(args.out, "w", encoding="utf-8") as handle:
+        _json.dump(draft, handle, ensure_ascii=False, indent=2)
+    receipt.emit("schema-new", out=[args.out],
+                 stats={"fields": len(draft["fields"])},
+                 next_="review and tighten the regexes before relying on it")
+    return 0
+
+
+def _cmd_fields_learn(args) -> int:
+    import json as _json
+
+    from .fields.learn import record
+
+    record(args.schema, args.field, _json.loads(args.strategy),
+           sample=args.sample)
+    receipt.emit("fields-learn", out=[args.schema],
+                 stats={"field": args.field},
+                 next_="rerun `dockit fields` to confirm it resolves")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = ReceiptArgumentParser(prog="dockit")
     parser.add_argument("--max-tokens", type=int, default=1500,
@@ -186,6 +214,20 @@ def build_parser() -> argparse.ArgumentParser:
     fields_parser.add_argument("-o", "--out", default=None)
     fields_parser.add_argument("--threshold", type=float, default=0.6)
     fields_parser.set_defaults(func=_cmd_fields)
+
+    schema_parser = sub.add_parser("schema-new", help="scaffold a schema from a sample")
+    schema_parser.add_argument("from_docpack")
+    schema_parser.add_argument("-o", "--out", required=True)
+    schema_parser.add_argument("--name", default="draft")
+    schema_parser.set_defaults(func=_cmd_schema_new)
+
+    learn_parser = sub.add_parser("fields-learn", help="append a working strategy")
+    learn_parser.add_argument("--schema", required=True)
+    learn_parser.add_argument("--field", required=True)
+    learn_parser.add_argument("--strategy", required=True,
+                              help='JSON, e.g. \'{"anchor":"Tax ID","dir":"right"}\'')
+    learn_parser.add_argument("--sample", required=True)
+    learn_parser.set_defaults(func=_cmd_fields_learn)
 
     return parser
 

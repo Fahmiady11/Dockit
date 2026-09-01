@@ -1,0 +1,13 @@
+{
+  "name": "generic",
+  "description": "Starting point for a new document type. Copy, rename, and edit.",
+  "fields": {
+    "title": {"type": "string", "strategies": [
+      {"page_label": ""},
+      {"regex": "^#+\\s*(.+)$", "page": "first"}]},
+    "document_date": {"type": "date", "strategies": [
+      {"regex": "(?:Date|Tanggal)\\s*[:\\-]?\\s*([0-9]{1,4}[-/ ][A-Za-z0-9]{1,9}[-/ ][0-9]{2,4})"}]},
+    "reference": {"type": "string", "strategies": [
+      {"regex": "(?:Ref|Reference|No)\\.?\\s*[:\\-]?\\s*([A-Z0-9][A-Z0-9\\-/]*)"}]}
+  }
+}

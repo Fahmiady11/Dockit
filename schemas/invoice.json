@@ -1,0 +1,42 @@
+{
+  "name": "invoice",
+  "description": "Commercial invoice: number, date, vendor, total, line items.",
+  "fields": {
+    "invoice_no": {
+      "type": "string",
+      "strategies": [
+        {"regex": "(?:Invoice|Faktur)\\s*(?:No\\.?|Number|#)\\s*[:\\-]?\\s*([A-Z0-9][A-Z0-9\\-/]*)"},
+        {"anchor": "Invoice No", "dir": "right"}
+      ]
+    },
+    "invoice_date": {
+      "type": "date",
+      "strategies": [
+        {"regex": "(?:Date|Tanggal)\\s*[:\\-]?\\s*([0-9]{1,4}[-/ ][A-Za-z0-9]{1,9}[-/ ][0-9]{2,4})"},
+        {"anchor": "Date", "dir": "right"}
+      ]
+    },
+    "vendor": {
+      "type": "string",
+      "strategies": [
+        {"regex": "(?:Vendor|Supplier|Penjual)\\s*[:\\-]?\\s*(.+)"},
+        {"anchor": "Vendor", "dir": "right"}
+      ]
+    },
+    "total": {
+      "type": "money",
+      "strategies": [
+        {"regex": "(?:Total|Jumlah|Grand Total)\\s*[:\\-]?\\s*([A-Z$€£]*\\s*[\\d.,]+)"},
+        {"anchor": "Total", "dir": "right", "page": "last"},
+        {"table_cell": {"row_contains": "Total", "col": -1}}
+      ]
+    },
+    "line_items": {
+      "type": "table",
+      "strategies": [
+        {"table_with_header": ["Description", "Qty"]},
+        {"table_with_header": ["Deskripsi", "Jumlah"]}
+      ]
+    }
+  }
+}

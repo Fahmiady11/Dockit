@@ -1,0 +1,19 @@
+{
+  "name": "id-card",
+  "description": "Identity card: id number, full name, date of birth, address, expiry.",
+  "fields": {
+    "id_number": {"type": "string", "strategies": [
+      {"regex": "(?:NIK|ID(?: No)?|Number)\\s*[:\\-]?\\s*([0-9][0-9 \\-]{6,24})"},
+      {"anchor": "NIK", "dir": "right"}]},
+    "full_name": {"type": "string", "strategies": [
+      {"regex": "(?:Name|Nama)\\s*[:\\-]?\\s*([A-Z][A-Za-z .'\\-]{2,60})"},
+      {"anchor": "Nama", "dir": "right"}]},
+    "date_of_birth": {"type": "date", "strategies": [
+      {"regex": "(?:DOB|Date of Birth|Tanggal Lahir|Lahir)\\s*[:\\-]?\\s*([0-9]{1,4}[-/ ][A-Za-z0-9]{1,9}[-/ ][0-9]{2,4})"}]},
+    "address": {"type": "string", "strategies": [
+      {"anchor": "Alamat", "dir": "right"},
+      {"anchor": "Address", "dir": "below"}]},
+    "expires": {"type": "date", "strategies": [
+      {"regex": "(?:Expiry|Expires|Berlaku Hingga)\\s*[:\\-]?\\s*([0-9]{1,4}[-/ ][A-Za-z0-9]{1,9}[-/ ][0-9]{2,4})"}]}
+  }
+}
