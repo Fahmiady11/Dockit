@@ -19,6 +19,13 @@ MODES = ("text", "visual", "text+visual")
 DEFAULT_THRESHOLD = 0.995
 MAX_DIFF_LINES = 40
 
+# `stats["changed"]` in the CLI receipt is a *sample* of this many page
+# numbers, not the full list -- `report.json` always holds every changed
+# page. A few hundred entries is plenty for an agent to see the shape of
+# the diff while leaving comfortable margin under receipt.MAX_BYTES even
+# for pathologically large documents (see _cmd_compare in cli.py).
+MAX_CHANGED_SAMPLE = 300
+
 
 def _page_text(reader, index: int) -> str:
     try:

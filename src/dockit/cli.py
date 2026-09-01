@@ -282,20 +282,25 @@ def _cmd_merge(args) -> int:
 
 
 def _cmd_compare(args) -> int:
+    from .ops.compare import MAX_CHANGED_SAMPLE
     from .ops.compare import compare as run_compare
 
     report = run_compare(args.a, args.b, args.out, mode=args.mode)
-    # The changed-page numbers go in `content`, not `stats`: only `content`
-    # and `warnings` are auto-truncated by receipt._shrink when the payload
-    # exceeds the 4096-byte cap, so a document with many changed pages still
-    # gets a capped, clearly-marked-truncated receipt instead of an oversized
-    # or crashing one.
+    changed = report["changed"]
+    # `compare` is not one of the four retrieval commands (outline/grep/
+    # slice/table), so it carries no `content` field -- changed-page numbers
+    # are numeric metadata about the diff, not document text, and belong in
+    # `stats`. `stats` isn't auto-truncated by receipt._shrink, so the
+    # sample kept here is capped ourselves at MAX_CHANGED_SAMPLE; the true,
+    # untruncated total always stays in `changed_count`, and `report.json`
+    # on disk always holds the full list regardless of what's sampled here.
     receipt.emit("compare", out=[str(args.out)],
                  stats={"pages": report["pages"],
-                        "changed_count": len(report["changed"]),
-                        "unchanged": report["pages"] - len(report["changed"])},
-                 content=report["changed"],
-                 next_=(f"read {args.out}/report.json" if report["changed"]
+                        "changed_count": len(changed),
+                        "unchanged": report["pages"] - len(changed),
+                        "changed": changed[:MAX_CHANGED_SAMPLE],
+                        "changed_truncated": len(changed) > MAX_CHANGED_SAMPLE},
+                 next_=(f"read {args.out}/report.json" if changed
                         else "documents are equivalent"))
     return 0
 
