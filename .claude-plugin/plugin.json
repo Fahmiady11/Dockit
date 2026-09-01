@@ -1,0 +1,9 @@
+{
+  "name": "dockit",
+  "version": "0.1.0",
+  "description": "Token-efficient PDF and scanned-document skills: extract text, tables and fields; convert to Word, HTML, JSON, TCPDF, FPDF and searchable PDF; split, insert, compare, compress and rasterize.",
+  "author": "project-ai",
+  "license": "MIT",
+  "skills": ["./skills/doc-ingest", "./skills/doc-extract",
+             "./skills/doc-convert", "./skills/pdf-codegen", "./skills/pdf-ops"]
+}
