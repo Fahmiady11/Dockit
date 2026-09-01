@@ -8,6 +8,53 @@ from dockit.docpack import DocPack
 from dockit.ingest import ingest
 from tests import fixtures
 
+# Minimal stand-in for a real FPDF library: just enough of the API surface
+# that dockit's generated PHP calls to run end-to-end and produce a
+# parseable one-page PDF via Output(). Its Output() signature mirrors
+# canonical FPDF's documented order, Output($dest, $name), so a test that
+# calls it with dockit's generated $pdf->Output('F', ...) call proves the
+# corrected argument order actually works against an FPDF-shaped API (not
+# just that the string looks right).
+FPDF_STUB = """<?php
+class FPDF {
+    public function __construct($orientation = 'P', $unit = 'pt', $size = 'A4') {}
+    public function SetMargins($l, $t, $r) {}
+    public function SetAutoPageBreak($auto, $margin = 0) {}
+    public function AddPage() {}
+    public function SetFont($family, $style = '', $size = 0) {}
+    public function SetXY($x, $y) {}
+    public function SetX($x) {}
+    public function Cell($w, $h = 0, $txt = '', $border = 0, $ln = 0, $align = '') {}
+    public function MultiCell($w, $h, $txt, $border = 0, $align = 'J') {}
+    public function Ln($h = null) {}
+
+    public function Output($dest = '', $name = '') {
+        if ($dest !== 'F' || $name === '') {
+            throw new Exception('Output() called with unexpected argument order');
+        }
+        $pdf = "%PDF-1.4\\n";
+        $offsets = [];
+        $objects = [
+            "1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\\n",
+            "2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\\n",
+            "3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<<>>>>endobj\\n",
+        ];
+        foreach ($objects as $obj) {
+            $offsets[] = strlen($pdf);
+            $pdf .= $obj;
+        }
+        $xrefStart = strlen($pdf);
+        $pdf .= "xref\\n0 4\\n0000000000 65535 f \\n";
+        foreach ($offsets as $off) {
+            $pdf .= sprintf("%010d 00000 n \\n", $off);
+        }
+        $pdf .= "trailer<</Size 4/Root 1 0 R>>\\nstartxref\\n$xrefStart\\n%%EOF";
+        file_put_contents($name, $pdf);
+        return $pdf;
+    }
+}
+"""
+
 
 def test_generated_fpdf_is_valid_php(text_pdf, tmp_path):
     ingest(text_pdf, tmp_path / "dp")
@@ -60,3 +107,62 @@ def test_verify_reports_skipped_when_no_library_is_available(text_pdf, tmp_path)
     result = verify.verify_generated(php, pack, text_pdf)
     assert result["ran"] is False
     assert any("lib-path" in w for w in result["warnings"])
+
+
+def test_fpdf_output_call_uses_the_dest_then_name_argument_order(text_pdf, tmp_path):
+    ingest(text_pdf, tmp_path / "dp")
+    ir = common.build_ir(DocPack.open(tmp_path / "dp"), mode="absolute")
+    php = generate(ir)
+    assert "$pdf->Output('F', __DIR__ . '/output.pdf');" in php
+    assert "$pdf->Output(__DIR__ . '/output.pdf', 'F');" not in php
+
+
+def test_fpdf_corrected_output_order_writes_output_pdf_via_stub_library(
+        text_pdf, tmp_path):
+    """Runs generated PHP against a stand-in FPDF whose Output() rejects any
+    call that isn't (dest, name), proving the corrected argument order in
+    fpdf.py actually works against an FPDF-shaped Output() -- not just that
+    the emitted string looks right."""
+    lib_dir = tmp_path / "fpdf"
+    lib_dir.mkdir()
+    lib_path = lib_dir / "fpdf.php"
+    lib_path.write_text(FPDF_STUB, encoding="utf-8")
+
+    ingest(text_pdf, tmp_path / "dp")
+    ir = common.build_ir(DocPack.open(tmp_path / "dp"), mode="absolute")
+    php = tmp_path / "out.php"
+    php.write_text(generate(ir, lib_path=str(lib_path)), encoding="utf-8")
+
+    done = subprocess.run(["php", str(php)], capture_output=True, text=True,
+                          cwd=tmp_path)
+    assert done.returncode == 0, done.stderr
+    assert (tmp_path / "output.pdf").is_file()
+
+
+def test_verify_reports_missing_source_pdf_clearly(text_pdf, tmp_path):
+    """Reproduces the bug where verify_generated fell back to a recorded
+    manifest source that doesn't resolve on disk: it must not silently
+    report an empty (but present) similarity list with the real cause
+    buried in per-page raster-failure warnings. Uses the FPDF stub so PHP
+    execution genuinely succeeds and produces output.pdf, isolating the
+    missing-source path from the "no library" / "PHP failed" early-outs."""
+    lib_dir = tmp_path / "fpdf"
+    lib_dir.mkdir()
+    lib_path = lib_dir / "fpdf.php"
+    lib_path.write_text(FPDF_STUB, encoding="utf-8")
+
+    ingest(text_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    ir = common.build_ir(pack, mode="absolute")
+    php = tmp_path / "out.php"
+    php.write_text(generate(ir, lib_path=str(lib_path)), encoding="utf-8")
+
+    missing_source = tmp_path / "does-not-exist.pdf"
+    result = verify.verify_generated(php, pack, missing_source)
+
+    assert result["ran"] is True
+    assert result["similarity"] is None
+    assert len(result["warnings"]) == 1
+    assert str(missing_source) in result["warnings"][0]
+    assert "not found" in result["warnings"][0]
+    assert "pdftoppm" not in result["warnings"][0]

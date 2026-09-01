@@ -67,6 +67,11 @@ def verify_generated(php_path, pack, source_pdf, *, pages=None,
         return {"ran": False, "similarity": None,
                 "warnings": ["generated PHP produced no output.pdf"]}
 
+    if not Path(source_pdf).is_file():
+        return {"ran": True, "similarity": None,
+                "warnings": [f"source PDF not found: {source_pdf}; "
+                             "pass --source explicitly"]}
+
     scores = []
     for n in (pages or [p["n"] for p in pack.manifest()["pages_index"]]):
         try:

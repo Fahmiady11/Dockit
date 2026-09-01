@@ -51,5 +51,5 @@ def generate(ir: dict, *, lib_path: str | None = None,
                     lines.append("$pdf->Ln(18);")
         lines.append("")
 
-    lines += ["$pdf->Output(__DIR__ . '/output.pdf', 'F');", ""]
+    lines += ["$pdf->Output('F', __DIR__ . '/output.pdf');", ""]
     return "\n".join(lines)
