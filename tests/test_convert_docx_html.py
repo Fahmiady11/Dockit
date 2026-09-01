@@ -65,3 +65,15 @@ def test_unknown_target_is_rejected(table_pack, tmp_path):
     with pytest.raises(DockitError) as caught:
         convert.run(table_pack, "papyrus", tmp_path / "o.pap")
     assert caught.value.code == "BAD_INPUT"
+
+
+def test_json_target_is_unsupported(table_pack, tmp_path):
+    with pytest.raises(DockitError) as caught:
+        convert.run(table_pack, "json", tmp_path / "o.json")
+    assert caught.value.code == "UNSUPPORTED"
+
+
+def test_pdf_searchable_target_is_unsupported(table_pack, tmp_path):
+    with pytest.raises(DockitError) as caught:
+        convert.run(table_pack, "pdf-searchable", tmp_path / "o.pdf")
+    assert caught.value.code == "UNSUPPORTED"

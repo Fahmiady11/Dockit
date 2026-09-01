@@ -12,14 +12,9 @@ def run(pack, target: str, out, **options):
         return to_docx(pack, out)
     if target == "html":
         return to_html(pack, out, embed_images=options.get("embed_images", False))
-    if target == "json":
-        from .json import to_json
-
-        return to_json(pack, out, schema=options.get("schema"))
-    if target == "pdf-searchable":
-        from .searchable import to_searchable_pdf
-
-        return to_searchable_pdf(pack, out, source=options.get("source"),
-                                 lang=options.get("lang", "eng"))
+    if target in ("json", "pdf-searchable"):
+        raise DockitError(
+            "UNSUPPORTED", f"{target} conversion is not implemented yet",
+            hint="use --to docx or --to html")
     raise DockitError("BAD_INPUT", f"unknown conversion target: {target}",
                       hint=f"use one of {', '.join(TARGETS)}")
