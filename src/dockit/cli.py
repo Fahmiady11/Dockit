@@ -57,6 +57,65 @@ def _cmd_ingest(args) -> int:
     return 0
 
 
+def _cmd_outline(args) -> int:
+    from . import retrieve
+    from .docpack import DocPack
+
+    entries = retrieve.outline(DocPack.open(args.docpack))
+    receipt.emit("outline", stats={"entries": len(entries)},
+                 content=entries, max_bytes=args.max_tokens * 4 + 512)
+    return 0
+
+
+def _cmd_grep(args) -> int:
+    from . import retrieve
+    from .docpack import DocPack
+
+    result = retrieve.grep(DocPack.open(args.docpack), args.pattern,
+                           context=args.context, max_tokens=args.max_tokens,
+                           ignore_case=args.ignore_case)
+    receipt.emit("grep",
+                 stats={"hits": len(result["hits"]),
+                        "est_tokens": result["est_tokens"],
+                        "truncated": result["truncated"]},
+                 content=result["hits"],
+                 next_="narrow the pattern" if result["truncated"] else None,
+                 max_bytes=args.max_tokens * 4 + 512)
+    return 0
+
+
+def _cmd_slice(args) -> int:
+    from . import retrieve
+    from .docpack import DocPack
+    from .ingest import parse_pages
+
+    pack = DocPack.open(args.docpack)
+    pages = parse_pages(args.pages, pack.page_count())
+    result = retrieve.slice_pages(pack, pages, max_tokens=args.max_tokens)
+    receipt.emit("slice",
+                 stats={"pages": result["pages"],
+                        "est_tokens": result["est_tokens"],
+                        "truncated": result["truncated"]},
+                 content=result["content"],
+                 max_bytes=args.max_tokens * 4 + 512)
+    return 0
+
+
+def _cmd_table(args) -> int:
+    from . import retrieve
+    from .docpack import DocPack
+    from .tokens import est_tokens
+
+    rendered = retrieve.table(DocPack.open(args.docpack), args.table_id,
+                              fmt=args.format)
+    content, truncated = retrieve._budget(rendered, args.max_tokens)
+    receipt.emit("table", stats={"id": args.table_id,
+                                  "est_tokens": est_tokens(content),
+                                  "truncated": truncated},
+                 content=content, max_bytes=args.max_tokens * 4 + 512)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = ReceiptArgumentParser(prog="dockit")
     parser.add_argument("--max-tokens", type=int, default=1500,
@@ -77,6 +136,29 @@ def build_parser() -> argparse.ArgumentParser:
     ingest_parser.add_argument("--render", action="store_true")
     ingest_parser.add_argument("--password", default=None)
     ingest_parser.set_defaults(func=_cmd_ingest)
+
+    outline_parser = sub.add_parser("outline", help="table of contents only")
+    outline_parser.add_argument("docpack")
+    outline_parser.set_defaults(func=_cmd_outline)
+
+    grep_parser = sub.add_parser("grep", help="find a pattern, return snippets")
+    grep_parser.add_argument("docpack")
+    grep_parser.add_argument("pattern")
+    grep_parser.add_argument("--context", type=int, default=1)
+    grep_parser.add_argument("--ignore-case", action="store_true",
+                             help="case-insensitive match (default: case-sensitive)")
+    grep_parser.set_defaults(func=_cmd_grep)
+
+    slice_parser = sub.add_parser("slice", help="return selected pages")
+    slice_parser.add_argument("docpack")
+    slice_parser.add_argument("--pages", required=True)
+    slice_parser.set_defaults(func=_cmd_slice)
+
+    table_parser = sub.add_parser("table", help="return one table")
+    table_parser.add_argument("docpack")
+    table_parser.add_argument("table_id")
+    table_parser.add_argument("--format", choices=("md", "csv"), default="md")
+    table_parser.set_defaults(func=_cmd_table)
 
     return parser
 

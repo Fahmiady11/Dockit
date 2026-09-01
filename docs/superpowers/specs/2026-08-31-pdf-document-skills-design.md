@@ -126,8 +126,11 @@ less accurate.
 
 ### 4.2 The receipt contract
 
-No command prints document text to stdout. Every command prints one JSON
-receipt, capped at 4 KB by default and tunable with `--max-tokens`.
+No command prints unbounded document text to stdout. The four retrieval
+commands (`outline`, `grep`, `slice`, `table`) return content in a `content`
+field bounded by `--max-tokens`, default 1500; every other command is
+text-free. Every command prints one JSON receipt, capped at 4 KB by default
+and tunable with `--max-tokens`.
 
 ```json
 {"ok": true, "cmd": "ingest", "out": ["docpack/"],
