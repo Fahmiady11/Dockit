@@ -221,6 +221,39 @@ def _cmd_codegen(args) -> int:
     return 0
 
 
+def _cmd_rasterize(args) -> int:
+    from .ingest import parse_pages, raster
+    from pypdf import PdfReader
+
+    try:
+        total = len(PdfReader(str(args.src)).pages)
+    except FileNotFoundError as exc:
+        raise DockitError("NOT_FOUND", f"no such file: {args.src}") from exc
+    except Exception as exc:
+        raise DockitError("DAMAGED", f"{args.src} could not be opened: {exc}",
+                          hint="check the file opens in a PDF reader") from exc
+    if args.dpi <= 0:
+        raise DockitError("BAD_INPUT", f"--dpi must be positive, got {args.dpi}",
+                          hint="use a value like 150 or 300")
+    pages = parse_pages(args.pages, total) if args.pages else None
+    produced = raster.render_pages(args.src, args.out, dpi=args.dpi, pages=pages,
+                                   fmt=args.format)
+    receipt.emit("rasterize", out=[str(args.out)],
+                 stats={"images": len(produced), "dpi": args.dpi,
+                        "format": args.format})
+    return 0
+
+
+def _cmd_compress(args) -> int:
+    from .ops.compress import compress as run_compress
+
+    report = run_compress(args.src, args.out, target=args.target)
+    receipt.emit("compress", out=[str(args.out)], stats=report,
+                 warnings=([] if report["text_selectable"]
+                           else ["text is no longer selectable in the output"]))
+    return 0
+
+
 def _cmd_split(args) -> int:
     from .ops.split import split as run_split
 
@@ -340,6 +373,21 @@ def build_parser() -> argparse.ArgumentParser:
                                      "--verify is set (default: the docpack's "
                                      "recorded source)")
     codegen_parser.set_defaults(func=_cmd_codegen)
+
+    raster_parser = sub.add_parser("rasterize", help="pages -> images")
+    raster_parser.add_argument("src")
+    raster_parser.add_argument("-o", "--out", required=True)
+    raster_parser.add_argument("--dpi", type=int, default=200)
+    raster_parser.add_argument("--pages", default=None)
+    raster_parser.add_argument("--format", default="png", choices=("png", "jpeg"))
+    raster_parser.set_defaults(func=_cmd_rasterize)
+
+    compress_parser = sub.add_parser("compress", help="shrink a PDF")
+    compress_parser.add_argument("src")
+    compress_parser.add_argument("-o", "--out", required=True)
+    compress_parser.add_argument("--target", default="screen",
+                                 choices=("screen", "ebook", "prepress"))
+    compress_parser.set_defaults(func=_cmd_compress)
 
     split_parser = sub.add_parser("split", help="split a PDF")
     split_parser.add_argument("src")
