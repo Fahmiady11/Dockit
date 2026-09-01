@@ -55,6 +55,9 @@ dockit convert /tmp/dockit-examples/scan --to pdf-searchable \
  "stats":{"target":"pdf-searchable","bytes":223869,"pages":2}}
 ```
 
+Byte counts reflect this machine's installed library versions (python-docx, lxml, etc.);
+only the receipt shape is guaranteed to match across machines — treat these numbers as illustrative, not exact.
+
 `pdf-searchable` needs `--source`, the original PDF, because it stamps an
 invisible OCR text layer onto the source's own pages rather than redrawing
 them — that's also why its output is much larger than the others (it embeds

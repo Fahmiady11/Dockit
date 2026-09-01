@@ -89,7 +89,9 @@ Note what's absent: no `content` field. Changed-page numbers are numeric
 metadata about the diff, not document text, so they live in `stats` — capped
 at a fixed sample size (`changed_truncated` says whether that cap bit), not
 `--max-tokens`. The full detail, including the actual text diff, lives on
-disk at `diff/report.json`:
+disk at `diff/report.json`. The file's top level holds `a`, `b`, `mode`,
+`pages`, `changed`, and `details`; each entry in the `details` array looks
+like this:
 
 ```json
 {"page": 2,
