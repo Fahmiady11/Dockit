@@ -19,7 +19,7 @@ document and exists only for `dockit grep` to scan.
     ./bin/dockit ingest report.pdf -o docpack/
     ./bin/dockit outline docpack/
     ./bin/dockit grep docpack/ "revenue" --context 2
-    ./bin/dockit slice docpack/ --pages 3-5 --max-tokens 1500
+    ./bin/dockit --max-tokens 1500 slice docpack/ --pages 3-5
 
 Every command prints one JSON receipt and no document text. The four retrieval
 commands above are the exception, and they are bounded by `--max-tokens`.

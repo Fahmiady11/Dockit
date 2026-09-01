@@ -4,6 +4,7 @@ from pathlib import Path
 
 from .. import backends
 from ..errors import DockitError
+from . import open_reader
 
 
 def _write(reader, indices, out_dir: Path, ordinal: int) -> Path:
@@ -32,7 +33,6 @@ def _range_groups(spec: str, total: int) -> list[list[int]]:
 def split(src, out_dir, *, ranges=None, every=None, at_bookmarks=False,
           at_blank=False) -> tuple[list[Path], list[str]]:
     backends.require("pypdf")
-    from pypdf import PdfReader
 
     src, out_dir = Path(src), Path(out_dir)
     if not src.is_file():
@@ -43,8 +43,8 @@ def split(src, out_dir, *, ranges=None, every=None, at_bookmarks=False,
             "BAD_INPUT", "choose exactly one split mode",
             hint="pass one of --ranges, --every, --at-bookmarks, --at-blank")
 
+    reader = open_reader(src)
     out_dir.mkdir(parents=True, exist_ok=True)
-    reader = PdfReader(str(src))
     total = len(reader.pages)
     warnings: list[str] = []
 

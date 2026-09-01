@@ -80,6 +80,40 @@ def test_compress_damaged_pdf_raises_damaged(tmp_path):
     assert caught.value.code == "DAMAGED"
 
 
+def test_text_selectable_is_unknown_when_pdftotext_cannot_run(text_pdf, tmp_path,
+                                                              monkeypatch):
+    """Before the fix `_text_chars` returned 0 on any failure, so
+    `0 >= 0 * 0.95` reported text_selectable=True for a check that never
+    ran. Unknown must be reported as unknown."""
+    def no_pdftotext(cmd, *args, **kwargs):
+        if (cmd[0] if isinstance(cmd, (list, tuple)) else str(cmd)) == "pdftotext":
+            raise FileNotFoundError("pdftotext")
+        return subprocess.run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(compress.subprocess, "run", no_pdftotext)
+    report = compress.compress(text_pdf, tmp_path / "x.pdf", target="screen")
+    assert report["text_selectable"] is None
+
+
+def test_compress_receipt_warns_when_selectability_is_unknown(text_pdf, tmp_path,
+                                                              monkeypatch):
+    import json
+
+    from dockit import cli
+
+    monkeypatch.setattr(compress, "_text_chars", lambda path: None)
+    parser = cli.build_parser()
+    args = parser.parse_args(["compress", str(text_pdf), "-o",
+                              str(tmp_path / "x.pdf")])
+    emitted = {}
+    monkeypatch.setattr(cli.receipt, "emit",
+                        lambda *a, **k: emitted.update(k) or {})
+    cli._cmd_compress(args)
+    assert emitted["stats"]["text_selectable"] is None
+    assert any("could not verify" in w for w in emitted["warnings"])
+    json.dumps(emitted["stats"])  # null survives the JSON round trip
+
+
 def test_rasterize_negative_dpi_is_rejected(text_pdf, tmp_path):
     from dockit import cli
 

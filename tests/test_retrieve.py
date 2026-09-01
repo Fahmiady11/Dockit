@@ -1,3 +1,5 @@
+import csv
+import io
 import json
 import subprocess
 import sys
@@ -107,10 +109,97 @@ def test_table_renders_markdown(table_pdf, tmp_path):
     assert "| --- |" in markdown.splitlines()[1]
 
 
+def test_table_header_comes_from_the_manifest_not_the_csvs_first_row(
+    continued_table_pdf, tmp_path
+):
+    """A continuation table's CSV is all data. Taking rows[0] as the header
+    promoted a real course row into the column-name row, contradicting the
+    `header` the manifest records for that very table."""
+    ingest(continued_table_pdf, tmp_path / "dp")
+    dp = DocPack.open(tmp_path / "dp")
+    truth = fixtures.GROUND_TRUTH["continued_table"]
+
+    entry = dp.table_entry("p0002_t01")
+    assert entry["continues"] == "p0001_t01"
+    assert entry["header"] == truth["header"]
+
+    markdown = retrieve.table(dp, "p0002_t01").splitlines()
+    assert markdown[0] == "| " + " | ".join(truth["header"]) + " |"
+    # The would-be-header data row is a body row, and is still present.
+    assert "| " + " | ".join(truth["page2_rows"][0]) + " |" in markdown[2:]
+
+    rows = list(csv.reader(io.StringIO(retrieve.table(dp, "p0002_t01",
+                                                      fmt="csv"))))
+    assert rows[0] == truth["header"]
+    assert rows[1] == truth["page2_rows"][0]
+    assert rows[1:] == truth["page2_rows"]
+
+
+def test_csv_format_quotes_commas_and_quotes_so_it_round_trips(tmp_path):
+    """The docpack writes its CSV through csv.writer; retrieval must too.
+    A bare ",".join silently changes a row's column count."""
+    header = ["label", "amount", "note"]
+    body = [["Rent, monthly", "1,000.00", 'he said "yes"'],
+            ["Plain", "5", "no punctuation"]]
+    pack = DocPack.create(tmp_path / "dp")
+    pack.write_page(1, "", [])
+    pack.write_table("p0001_t01", [header] + body)
+    pack.write_manifest(pack.build_manifest(
+        source="x", sha256="y", kind="digital", ocr=None, toc=[],
+        pages=[{"n": 1, "chars": 0, "est_tokens": 0, "tables": 1, "images": 0,
+                "heading": None, "ocr_conf": None}],
+        tables=[{"id": "p0001_t01", "page": 1, "row_count": 3, "cols": 3,
+                 "header": header, "strategy": "lattice", "confidence": 0.9,
+                 "continues": None, "suspect": None}]))
+
+    rendered = retrieve.table(DocPack.open(tmp_path / "dp"), "p0001_t01",
+                              fmt="csv")
+    parsed = list(csv.reader(io.StringIO(rendered)))
+    assert parsed == [header] + body
+    assert all(len(row) == 3 for row in parsed)
+    assert '"Rent, monthly"' in rendered
+
+
 def test_missing_table_raises_not_found(pack):
     with pytest.raises(DockitError) as caught:
         retrieve.table(pack, "p0009_t99")
     assert caught.value.code == "NOT_FOUND"
+
+
+def test_cli_table_receipt_surfaces_continues(continued_table_pdf, tmp_path):
+    """`continues` is a warning the manifest carries for a reason; an agent
+    that fetches the table through the CLI must see it in the receipt."""
+    ingest(continued_table_pdf, tmp_path / "dp")
+    done = subprocess.run(
+        [sys.executable, "-m", "dockit", "table", str(tmp_path / "dp"),
+         "p0002_t01"], capture_output=True, text=True)
+    assert done.returncode == 0
+    payload = json.loads(done.stdout)
+    assert payload["stats"]["continues"] == "p0001_t01"
+    assert payload["stats"]["suspect"] is None
+    assert any("continues p0001_t01" in w for w in payload["warnings"])
+
+
+def test_cli_table_receipt_surfaces_suspect(tmp_path):
+    header = ["No", "Item", "No", "Item"]
+    pack = DocPack.create(tmp_path / "dp")
+    pack.write_page(1, "", [])
+    pack.write_table("p0001_t01", [header, ["1", "a", "2", "b"]])
+    pack.write_manifest(pack.build_manifest(
+        source="x", sha256="y", kind="digital", ocr=None, toc=[],
+        pages=[{"n": 1, "chars": 0, "est_tokens": 0, "tables": 1, "images": 0,
+                "heading": None, "ocr_conf": None}],
+        tables=[{"id": "p0001_t01", "page": 1, "row_count": 2, "cols": 4,
+                 "header": header, "strategy": "lattice", "confidence": 0.9,
+                 "continues": None, "suspect": "duplicate_header"}]))
+
+    done = subprocess.run(
+        [sys.executable, "-m", "dockit", "table", str(tmp_path / "dp"),
+         "p0001_t01"], capture_output=True, text=True)
+    assert done.returncode == 0
+    payload = json.loads(done.stdout)
+    assert payload["stats"]["suspect"] == "duplicate_header"
+    assert any("duplicate_header" in w for w in payload["warnings"])
 
 
 def test_cli_retrieval_still_emits_one_json_line(pack):

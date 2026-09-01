@@ -61,6 +61,25 @@ def test_html_embeds_images_as_data_uris(image_pdf, tmp_path):
     assert "data:image/png;base64," in out.read_text(encoding="utf-8")
 
 
+def test_html_uses_the_manifest_header_for_a_continuation_table(
+    continued_table_pdf, tmp_path
+):
+    """rows[0] of a continuation table's CSV is a data row; rendering it as
+    <th> contradicts the header the manifest records."""
+    ingest(continued_table_pdf, tmp_path / "dp")
+    out = convert.to_html(DocPack.open(tmp_path / "dp"), tmp_path / "o.html")
+    markup = out.read_text(encoding="utf-8")
+    truth = fixtures.GROUND_TRUTH["continued_table"]
+
+    # Two tables, both headed by the real column names.
+    assert markup.count("<table>") == 2
+    assert markup.count("".join(f"<th>{c}</th>" for c in truth["header"])) == 2
+    # The continuation's would-be-header row stays a data row, and stays.
+    first = truth["page2_rows"][0]
+    assert "".join(f"<th>{c}</th>" for c in first) not in markup
+    assert "<tr>" + "".join(f"<td>{c}</td>" for c in first) + "</tr>" in markup
+
+
 def test_unknown_target_is_rejected(table_pack, tmp_path):
     with pytest.raises(DockitError) as caught:
         convert.run(table_pack, "papyrus", tmp_path / "o.pap")

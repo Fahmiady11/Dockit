@@ -15,12 +15,21 @@ from ..errors import DockitError
 TARGET_DPI = {"screen": 72, "ebook": 150, "prepress": 300}
 
 
-def _text_chars(path: Path) -> int:
+def _text_chars(path: Path) -> int | None:
+    """Extractable characters, or None when extraction could not run.
+
+    "pdftotext is absent" and "this PDF genuinely has no text" are different
+    facts. Collapsing both to 0 made `text_after >= text_before * 0.95`
+    compare 0 against 0 and report text_selectable=True for a check that
+    never actually ran.
+    """
     try:
         done = subprocess.run(["pdftotext", str(path), "-"], capture_output=True,
                               text=True, timeout=60)
     except Exception:
-        return 0
+        return None
+    if done.returncode != 0:
+        return None
     return len((done.stdout or "").strip())
 
 
@@ -81,9 +90,13 @@ def compress(src, out, *, target: str = "screen") -> dict:
 
     after = out.stat().st_size
     text_after = _text_chars(out)
+    if text_before is None or text_after is None:
+        selectable = None  # unknown, not confirmed
+    else:
+        selectable = text_after >= text_before * 0.95
     return {
         "before": before, "after": after,
         "ratio": round(after / before, 4) if before else 1.0,
         "target": target, "images_resampled": resampled,
-        "text_selectable": text_after >= text_before * 0.95,
+        "text_selectable": selectable,
     }

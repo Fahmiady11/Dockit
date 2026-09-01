@@ -3,3 +3,17 @@ __pycache__/
 *.pyc
 .pytest_cache/
 examples/samples/
+
+# Manual-verification scratch: docpacks and converter output produced by
+# running the CLI by hand at the repo root. Nothing in the suite reads them.
+/pack/
+/tes/
+/tes2/
+/output.docx
+/output2.docx
+/output2.html
+/output2.php
+
+# Real source documents the user dropped in for manual checks. Never
+# committed, never modified by the tooling.
+/example dokumen/

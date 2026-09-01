@@ -36,6 +36,96 @@ def test_table_with_header_returns_every_row(invoice_pack):
     assert ["Consulting", "5", "1000.00"] in value
 
 
+def test_table_with_header_spans_a_continuation_table(continued_table_pdf,
+                                                      tmp_path):
+    """A table split across two pages must come back whole.
+
+    Ingest copies the real header onto the continuation's manifest entry,
+    so a header search matches page 1's table *and* page 2's. Returning at
+    the first match handed back only page 1's rows while the receipt still
+    said "unresolved: []" -- confident, complete-looking, half missing.
+    """
+    ingest(continued_table_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    truth = fixtures.GROUND_TRUTH["continued_table"]
+
+    ctx = strategies.Context(pack)
+    rows, _, page = strategies.apply({"table_with_header": ["No", "Nilai"]}, ctx)
+
+    # 1 header + every data row from BOTH pages, not just page 1's.
+    expected = ([truth["header"]] + truth["page1_rows"] + truth["page2_rows"])
+    assert rows == expected
+    assert len(rows) == 1 + len(truth["page1_rows"]) + len(truth["page2_rows"])
+    # The specific row that the stop-at-first-match bug silently dropped.
+    assert truth["page2_rows"][0] in rows
+    assert truth["page2_rows"][-1] in rows
+    assert page == 1
+
+
+def test_table_with_header_resolves_through_the_field_pipeline(
+    continued_table_pdf, tmp_path
+):
+    """End to end: a schema field over a continued table resolves, reports
+    no unresolved fields, and carries every row."""
+    ingest(continued_table_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    truth = fixtures.GROUND_TRUTH["continued_table"]
+
+    spec = {"name": "t", "fields": {"courses": {
+        "type": "table",
+        "strategies": [{"table_with_header": ["No", "Kode", "Nama", "Nilai"]}]}}}
+    result = fields.resolve(pack, spec)
+
+    assert result["unresolved"] == []
+    value = result["resolved"]["courses"]["value"]
+    assert len(value) == 1 + len(truth["page1_rows"]) + len(truth["page2_rows"])
+    assert truth["page2_rows"][0] in value
+
+
+def test_table_with_header_follows_a_chain_of_three_tables(tmp_path):
+    """Continuations chain transitively: t02 continues t01 and t03
+    continues t02, so all three belong to one logical table."""
+    header = ["No", "Item"]
+    pack = DocPack.create(tmp_path / "dp")
+    pages, tables = [], []
+    for n, rows in enumerate(([header, ["1", "a"]], [["2", "b"]], [["3", "c"]]),
+                             start=1):
+        table_id = f"p{n:04d}_t01"
+        pack.write_page(n, "", [])
+        pack.write_table(table_id, rows)
+        tables.append({"id": table_id, "page": n, "row_count": len(rows),
+                       "cols": 2, "header": header, "strategy": "lattice",
+                       "confidence": 0.9,
+                       "continues": f"p{n - 1:04d}_t01" if n > 1 else None,
+                       "suspect": None})
+        pages.append({"n": n, "chars": 0, "est_tokens": 0, "tables": 1,
+                      "images": 0, "heading": None, "ocr_conf": None})
+    pack.write_manifest(pack.build_manifest(
+        source="x", sha256="y", kind="digital", ocr=None, toc=[],
+        pages=pages, tables=tables))
+
+    ctx = strategies.Context(DocPack.open(tmp_path / "dp"))
+    rows, _, page = strategies.apply({"table_with_header": ["No", "Item"]}, ctx)
+    assert rows == [header, ["1", "a"], ["2", "b"], ["3", "c"]]
+    assert page == 1
+
+
+def test_table_with_header_stops_at_an_unrelated_following_table(
+    unrelated_same_cols_table_pdf, tmp_path
+):
+    """A later table that does not `continues` the match is a different
+    table and must not be absorbed, even with the same column count."""
+    ingest(unrelated_same_cols_table_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    truth = fixtures.GROUND_TRUTH["unrelated_same_cols_table"]
+
+    ctx = strategies.Context(pack)
+    rows, _, page = strategies.apply({"table_with_header": ["No", "Kode"]}, ctx)
+    assert rows == [truth["page1_header"]] + truth["page1_rows"]
+    assert truth["page2_rows"][0] not in rows
+    assert page == 1
+
+
 def test_table_cell_finds_a_labelled_row(invoice_pack):
     ctx = strategies.Context(invoice_pack)
     value, _ = strategies.apply(

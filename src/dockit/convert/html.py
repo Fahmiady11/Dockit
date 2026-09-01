@@ -4,6 +4,8 @@ import base64
 import html
 from pathlib import Path
 
+from ..docpack import table_with_header
+
 _CSS = """
 :root { color-scheme: light dark; }
 body { margin: 0 auto; max-width: 46rem; padding: 2rem 1rem;
@@ -19,21 +21,25 @@ img { max-width: 100%; }
 """
 
 
-def _table_html(rows) -> str:
-    if not rows:
+def _table_html(entry, rows) -> str:
+    # The header comes from the manifest entry, never blindly from rows[0]:
+    # a continuation table's CSV is entirely data rows.
+    header, body = table_with_header(entry, rows)
+    if not header and not body:
         return ""
-    head = "".join(f"<th>{html.escape(c)}</th>" for c in rows[0])
-    body = "".join(
+    head = "".join(f"<th>{html.escape(c)}</th>" for c in header)
+    body_html = "".join(
         "<tr>" + "".join(f"<td>{html.escape(c)}</td>" for c in row) + "</tr>"
-        for row in rows[1:])
-    return f"<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>"
+        for row in body)
+    return (f"<table><thead><tr>{head}</tr></thead>"
+            f"<tbody>{body_html}</tbody></table>")
 
 
 def to_html(pack, out, *, embed_images: bool = False) -> Path:
     manifest = pack.manifest()
-    tables_by_page: dict[int, list[str]] = {}
+    tables_by_page: dict[int, list[dict]] = {}
     for entry in manifest.get("tables", []):
-        tables_by_page.setdefault(entry["page"], []).append(entry["id"])
+        tables_by_page.setdefault(entry["page"], []).append(entry)
 
     parts = ["<!doctype html>", '<html lang="en"><head><meta charset="utf-8">',
              '<meta name="viewport" content="width=device-width,initial-scale=1">',
@@ -48,8 +54,8 @@ def to_html(pack, out, *, embed_images: bool = False) -> Path:
                 parts.append(f"<h2>{text}</h2>")
             elif block["text"].strip():
                 parts.append("<p>" + text.replace("\n", "<br>") + "</p>")
-        for table_id in tables_by_page.get(page["n"], []):
-            parts.append(_table_html(pack.table_rows(table_id)))
+        for entry in tables_by_page.get(page["n"], []):
+            parts.append(_table_html(entry, pack.table_rows(entry["id"])))
         for image in sorted((pack.root / "images").glob(f"p{page['n']:04d}_*")):
             if embed_images:
                 data = base64.b64encode(image.read_bytes()).decode("ascii")

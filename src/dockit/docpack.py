@@ -20,6 +20,26 @@ def page_stem(n: int) -> str:
     return f"{n:04d}"
 
 
+def table_with_header(entry: dict | None,
+                      rows: list[list[str]]) -> tuple[list[str], list[list[str]]]:
+    """Split a table's on-disk rows into (header, body).
+
+    The one place that knows a continuation table's CSV holds *only* data
+    rows: ingest copies the real column names onto the manifest entry of a
+    table that ``continues`` another, and deliberately does not repeat them
+    inside the CSV. Every consumer that renders a header (``dockit table``,
+    the HTML converter, the ``table_with_header`` field strategy) must go
+    through here rather than assuming ``rows[0]`` is a header row.
+    """
+    entry = entry or {}
+    header = list(entry.get("header") or [])
+    if entry.get("continues"):
+        return header, [list(row) for row in rows]
+    if not rows:
+        return header, []
+    return list(rows[0]), [list(row) for row in rows[1:]]
+
+
 class DocPack:
     def __init__(self, root):
         self.root = Path(root)
@@ -105,6 +125,13 @@ class DocPack:
             raise DockitError("NOT_FOUND", f"no table {table_id} in this docpack")
         with open(path, newline="", encoding="utf-8") as handle:
             return [row for row in csv.reader(handle)]
+
+    def table_entry(self, table_id: str) -> dict | None:
+        """The manifest's record for one table, or None if it has none."""
+        for entry in self.manifest().get("tables", []):
+            if entry.get("id") == table_id:
+                return entry
+        return None
 
     def page_count(self) -> int:
         return len(list((self.root / "pages").glob("*.md")))

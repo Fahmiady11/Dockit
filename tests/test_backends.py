@@ -4,10 +4,26 @@ from dockit import backends
 def test_probe_reports_every_known_backend():
     probed = backends.probe()
     for name in ("pypdf", "pdfplumber", "pikepdf", "PIL", "pytesseract",
-                 "docx", "fpdf", "dateutil", "tesseract", "pdftoppm", "php"):
+                 "docx", "fpdf", "dateutil", "tesseract", "pdftoppm",
+                 "pdftotext", "php"):
         assert name in probed
         assert set(probed[name]) == {"present", "version", "provides", "install"}
         assert isinstance(probed[name]["present"], bool)
+
+
+def test_probe_covers_every_binary_the_code_actually_shells_out_to():
+    """A binary that is invoked but never probed makes `dockit doctor`
+    claim "all backends present" while the feature it powers is broken."""
+    import re
+    from pathlib import Path
+
+    probed = backends.probe()
+    source = " ".join(
+        p.read_text(encoding="utf-8")
+        for p in (Path(backends.__file__).parent).rglob("*.py"))
+    for binary in ("pdftoppm", "pdftotext", "tesseract"):
+        assert re.search(rf'"{binary}"\s*,', source), f"{binary} unused?"
+        assert binary in probed, f"{binary} is invoked but never probed"
 
 
 def test_probe_never_reports_agpl_backends():

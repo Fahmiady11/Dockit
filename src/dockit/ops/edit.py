@@ -4,15 +4,7 @@ from pathlib import Path
 
 from .. import backends
 from ..errors import DockitError
-
-
-def _reader(path):
-    from pypdf import PdfReader
-
-    path = Path(path)
-    if not path.is_file():
-        raise DockitError("NOT_FOUND", f"no such file: {path}")
-    return PdfReader(str(path))
+from . import open_reader as _reader
 
 
 def merge(sources, out) -> Path:

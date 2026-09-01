@@ -2,9 +2,24 @@
 
 import argparse
 import sys
+from pathlib import Path
 
 from . import backends, receipt
 from .errors import DockitError
+
+
+def _ensure_parent(path) -> str:
+    """Create the directory a user-supplied ``-o`` file will be written into.
+
+    The pdf-ops commands already do this for their output *directories*
+    (see ``ops.split``); the file-writing commands must not fail with a raw
+    FileNotFoundError just because the caller named a path one level deeper
+    than what exists.
+    """
+    path = Path(path)
+    if path.parent != Path(""):
+        path.parent.mkdir(parents=True, exist_ok=True)
+    return str(path)
 
 
 class ReceiptArgumentParser(argparse.ArgumentParser):
@@ -106,13 +121,32 @@ def _cmd_table(args) -> int:
     from .docpack import DocPack
     from .tokens import est_tokens
 
-    rendered = retrieve.table(DocPack.open(args.docpack), args.table_id,
-                              fmt=args.format)
+    pack = DocPack.open(args.docpack)
+    rendered = retrieve.table(pack, args.table_id, fmt=args.format)
     content, truncated = retrieve._budget(rendered, args.max_tokens)
+
+    # `suspect` and `continues` exist to warn a consumer; an agent that
+    # fetches a table through this command must see them here, not only in
+    # a manifest it may never re-read.
+    entry = pack.table_entry(args.table_id) or {}
+    suspect, continues = entry.get("suspect"), entry.get("continues")
+    warnings = []
+    if suspect:
+        warnings.append(
+            f"{args.table_id}: suspect ({suspect}) -- read the page to confirm "
+            "this is one table and not two side by side")
+    if continues:
+        warnings.append(
+            f"{args.table_id}: continues {continues}; its header comes from "
+            f"{continues} and every row here is data")
+
     receipt.emit("table", stats={"id": args.table_id,
-                                  "est_tokens": est_tokens(content),
-                                  "truncated": truncated},
-                 content=content, max_bytes=args.max_tokens * 4 + 512)
+                                 "est_tokens": est_tokens(content),
+                                 "truncated": truncated,
+                                 "suspect": suspect,
+                                 "continues": continues},
+                 warnings=warnings, content=content,
+                 max_bytes=args.max_tokens * 4 + 512)
     return 0
 
 
@@ -126,7 +160,7 @@ def _cmd_fields(args) -> int:
     pack = DocPack.open(args.docpack)
     result = field_module.resolve(pack, load_schema(args.schema),
                                   threshold=args.threshold)
-    out = args.out or str(pack.root / "fields.json")
+    out = _ensure_parent(args.out or str(pack.root / "fields.json"))
     with open(out, "w", encoding="utf-8") as handle:
         _json.dump(result, handle, ensure_ascii=False, indent=1)
     receipt.emit("fields", out=[out], stats=result["stats"],
@@ -143,9 +177,10 @@ def _cmd_schema_new(args) -> int:
     from .fields.scaffold import from_docpack
 
     draft = from_docpack(DocPack.open(args.from_docpack), name=args.name)
-    with open(args.out, "w", encoding="utf-8") as handle:
+    out = _ensure_parent(args.out)
+    with open(out, "w", encoding="utf-8") as handle:
         _json.dump(draft, handle, ensure_ascii=False, indent=2)
-    receipt.emit("schema-new", out=[args.out],
+    receipt.emit("schema-new", out=[out],
                  stats={"fields": len(draft["fields"])},
                  next_="review and tighten the regexes before relying on it")
     return 0
@@ -180,7 +215,7 @@ def _cmd_convert(args) -> int:
     from .docpack import DocPack
 
     pack = DocPack.open(args.docpack)
-    out = convert_module.run(pack, args.to, args.out,
+    out = convert_module.run(pack, args.to, _ensure_parent(args.out),
                              embed_images=args.embed_images,
                              schema=args.schema, source=args.source,
                              lang=args.lang)
@@ -191,8 +226,6 @@ def _cmd_convert(args) -> int:
 
 
 def _cmd_codegen(args) -> int:
-    from pathlib import Path
-
     from .codegen import common
     from .docpack import DocPack
     from .ingest import parse_pages
@@ -206,7 +239,7 @@ def _cmd_codegen(args) -> int:
     pages = parse_pages(args.pages, pack.page_count()) if args.pages else None
     ir = common.build_ir(pack, pages=pages, mode=args.mode)
     source = gen(ir, lib_path=args.lib_path)
-    Path(args.out).write_text(source, encoding="utf-8")
+    Path(_ensure_parent(args.out)).write_text(source, encoding="utf-8")
 
     stats = {"target": args.target, "mode": args.mode, "pages": len(ir["pages"])}
     if args.verify:
@@ -248,9 +281,16 @@ def _cmd_compress(args) -> int:
     from .ops.compress import compress as run_compress
 
     report = run_compress(args.src, args.out, target=args.target)
+    selectable = report["text_selectable"]
+    if selectable is None:
+        warnings = ["could not verify text selectability: pdftotext did not run "
+                    "(install poppler-utils), so this is unknown, not confirmed"]
+    elif not selectable:
+        warnings = ["text is no longer selectable in the output"]
+    else:
+        warnings = []
     receipt.emit("compress", out=[str(args.out)], stats=report,
-                 warnings=([] if report["text_selectable"]
-                           else ["text is no longer selectable in the output"]))
+                 warnings=warnings)
     return 0
 
 
@@ -451,4 +491,20 @@ def main(argv: list[str] | None = None) -> int:
         return args.func(args)
     except DockitError as err:
         receipt.emit_error(args.cmd, err)
+        return 1
+    except Exception as exc:
+        # The contract is absolute: exactly one JSON receipt on stdout, for
+        # every invocation, including ones that fail in a way no handler
+        # anticipated. A traceback on stderr with an empty stdout is the one
+        # outcome an agent cannot parse. UNSUPPORTED -- "a valid request
+        # this build cannot serve" -- is the honest code for a failure we
+        # did not model; anything more specific would be a guess. Anticipated
+        # failures still raise their own DockitError above and are unaffected.
+        # BaseException (KeyboardInterrupt, SystemExit) deliberately passes
+        # through.
+        receipt.emit_error(
+            args.cmd,
+            DockitError("UNSUPPORTED", f"{type(exc).__name__}: {exc}",
+                        hint="this is an unhandled failure; rerun with the "
+                             "same arguments to reproduce it"))
         return 1

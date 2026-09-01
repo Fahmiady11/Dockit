@@ -61,6 +61,49 @@ def test_agents_md_points_at_the_cli_without_duplicating_the_skills():
     assert len(text.splitlines()) < 60
 
 
+def test_every_documented_command_line_puts_max_tokens_before_the_subcommand():
+    """`--max-tokens` is a top-level argument. A quickstart line that shows
+    it after the subcommand fails with BAD_INPUT -- and AGENTS.md is read by
+    exactly the agents with no other documentation to fall back on."""
+    known = {"ingest", "outline", "grep", "slice", "table", "fields",
+             "fields-learn", "schema-new", "convert", "codegen", "split",
+             "insert", "merge", "compare", "compress", "rasterize", "doctor"}
+    docs = [ROOT / "AGENTS.md", ROOT / "README.md"]
+    docs += sorted((ROOT / "examples").glob("*.md"))
+    docs += sorted((ROOT / "skills").glob("*/SKILL.md"))
+    for doc in docs:
+        for line in doc.read_text(encoding="utf-8").splitlines():
+            words = line.strip().split()
+            if "--max-tokens" not in words:
+                continue
+            if not any(w.endswith("dockit") for w in words):
+                continue  # prose, not an invocation
+            binary = next(i for i, w in enumerate(words) if w.endswith("dockit"))
+            subcommands = [i for i, w in enumerate(words[binary + 1:], binary + 1)
+                           if w in known]
+            if not subcommands:
+                continue
+            assert words.index("--max-tokens") < subcommands[0], \
+                f"{doc.name}: --max-tokens must precede the subcommand: {line.strip()}"
+
+
+def test_the_mit_claim_is_backed_by_a_licence_file():
+    text = (ROOT / "LICENSE").read_text(encoding="utf-8")
+    assert text.startswith("MIT License")
+    assert "Copyright (c)" in text
+    assert "WITHOUT WARRANTY OF ANY KIND" in text
+    assert "MIT-licensed" in (ROOT / "README.md").read_text(encoding="utf-8")
+
+
+def test_pyproject_declares_the_same_licence():
+    import tomllib
+
+    project = tomllib.loads(
+        (ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    assert project["license"] == "MIT"
+    assert "LICENSE" in project["license-files"]
+
+
 def test_every_example_names_a_real_command():
     known = {"ingest", "outline", "grep", "slice", "table", "fields",
              "fields-learn", "schema-new", "convert", "codegen", "split",

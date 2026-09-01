@@ -21,6 +21,8 @@ _PY = {
 _BIN = {
     "tesseract": ("OCR engine", "sudo apt install tesseract-ocr tesseract-ocr-ind"),
     "pdftoppm":  ("page rasterization", "sudo apt install poppler-utils"),
+    "pdftotext": ("text-selectability check after compression",
+                  "sudo apt install poppler-utils"),
     "php":       ("verification of generated TCPDF/FPDF code", "sudo apt install php-cli"),
 }
 

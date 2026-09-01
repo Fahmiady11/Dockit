@@ -5,8 +5,11 @@ whether it was truncated so the agent knows to narrow its query rather
 than raise the budget.
 """
 
+import csv
+import io
 import re
 
+from .docpack import table_with_header
 from .errors import DockitError
 from .tokens import est_tokens
 
@@ -70,13 +73,23 @@ def slice_pages(pack, pages, *, max_tokens: int = 1500) -> dict:
 
 
 def table(pack, table_id: str, *, fmt: str = "md") -> str:
-    rows = pack.table_rows(table_id)
-    if fmt == "csv":
-        return "\n".join(",".join(cell for cell in row) for row in rows)
-    if fmt != "md":
+    if fmt not in ("md", "csv"):
         raise DockitError("BAD_INPUT", f"unknown table format: {fmt}",
                           hint="use md or csv")
-    header, body = rows[0], rows[1:]
+    rows = pack.table_rows(table_id)
+    # The manifest, not rows[0], is the authority on the header: a
+    # continuation table's CSV is all data. See docpack.table_with_header.
+    header, body = table_with_header(pack.table_entry(table_id), rows)
+    if fmt == "csv":
+        # Round-trippable output. A bare ",".join would corrupt any cell
+        # holding a comma or a quote -- the same discipline docpack.
+        # write_table already applies when the CSV is written.
+        buffer = io.StringIO()
+        writer = csv.writer(buffer, lineterminator="\n")
+        writer.writerows(([header] if header else []) + body)
+        return buffer.getvalue().rstrip("\n")
+    if not header and not body:
+        return ""
     out = ["| " + " | ".join(header) + " |",
            "| " + " | ".join("---" for _ in header) + " |"]
     out += ["| " + " | ".join(row) + " |" for row in body]

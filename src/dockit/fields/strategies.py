@@ -104,12 +104,33 @@ def _neighbour(anchor_block, direction, ctx):
 
 
 def _table_with_header(spec, ctx):
+    """Every row of the matching table, continuations included.
+
+    Ingest copies a continuation table's real header onto its manifest
+    entry, so a header search matches the original *and* each of its
+    continuations. Returning at the first match would therefore hand back
+    only the first page's slice of a multi-page table while reporting
+    complete success. Instead, walk forward from the match and absorb the
+    chain of tables that reference it -- directly or transitively, so a
+    table split over three or more pages is handled too. A continuation's
+    CSV holds only data rows (docpack.table_with_header), so its rows are
+    appended verbatim, with no header row to skip.
+    """
     wanted = [h.lower() for h in spec["table_with_header"]]
-    for entry in ctx.tables:
+    for index, entry in enumerate(ctx.tables):
         header = [h.lower() for h in entry["header"]]
-        if all(w in header for w in wanted):
-            rows = ctx.pack.table_rows(entry["id"])
-            return rows, CONFIDENCE["table_with_header"], entry["page"]
+        if not all(w in header for w in wanted):
+            continue
+        rows = [list(row) for row in ctx.pack.table_rows(entry["id"])]
+        chain = {entry["id"]}
+        for later in ctx.tables[index + 1:]:
+            # Continuations follow their parent immediately in page order;
+            # the first table that does not chain back ends the run.
+            if later.get("continues") not in chain:
+                break
+            chain.add(later["id"])
+            rows.extend(list(row) for row in ctx.pack.table_rows(later["id"]))
+        return rows, CONFIDENCE["table_with_header"], entry["page"]
     return None
 
 
