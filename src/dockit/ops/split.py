@@ -5,8 +5,6 @@ from pathlib import Path
 from .. import backends
 from ..errors import DockitError
 
-BLANK_MAX_CHARS = 8
-
 
 def _write(reader, indices, out_dir: Path, ordinal: int) -> Path:
     from pypdf import PdfWriter
@@ -32,7 +30,7 @@ def _range_groups(spec: str, total: int) -> list[list[int]]:
 
 
 def split(src, out_dir, *, ranges=None, every=None, at_bookmarks=False,
-          at_blank=False) -> list[Path]:
+          at_blank=False) -> tuple[list[Path], list[str]]:
     backends.require("pypdf")
     from pypdf import PdfReader
 
@@ -48,6 +46,7 @@ def split(src, out_dir, *, ranges=None, every=None, at_bookmarks=False,
     out_dir.mkdir(parents=True, exist_ok=True)
     reader = PdfReader(str(src))
     total = len(reader.pages)
+    warnings: list[str] = []
 
     if ranges:
         groups = _range_groups(ranges, total)
@@ -70,7 +69,10 @@ def split(src, out_dir, *, ranges=None, every=None, at_bookmarks=False,
     else:
         groups, current = [], []
         for index, page in enumerate(reader.pages):
-            if len((page.extract_text() or "").strip()) <= BLANK_MAX_CHARS:
+            if (page.extract_text() or "").strip() == "":
+                warnings.append(
+                    f"page {index + 1}: blank page treated as a split "
+                    "boundary and excluded from every output part")
                 if current:
                     groups.append(current)
                     current = []
@@ -82,5 +84,6 @@ def split(src, out_dir, *, ranges=None, every=None, at_bookmarks=False,
             raise DockitError("BAD_INPUT", f"every page in {src.name} looks blank",
                               hint="use --ranges or --every instead")
 
-    return [_write(reader, group, out_dir, ordinal)
-            for ordinal, group in enumerate(groups, start=1) if group]
+    parts = [_write(reader, group, out_dir, ordinal)
+             for ordinal, group in enumerate(groups, start=1) if group]
+    return parts, warnings

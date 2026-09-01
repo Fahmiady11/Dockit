@@ -67,6 +67,16 @@ GROUND_TRUTH = {
         "page2_rows": [["9", "X1", "Something", "10"],
                        ["10", "X2", "Something Else", "20"]],
     },
+    "near_blank_gap": {
+        # Reviewer repro: the middle page is not truly empty -- it carries a
+        # short, plausible page-number/running-header string (6 chars) that
+        # is well under the old BLANK_MAX_CHARS=8 threshold. A correct
+        # --at-blank implementation must NOT treat this as a split boundary,
+        # because doing so silently discards a real page.
+        "page1_heading": "Section One",
+        "page2_text": "Page 3",
+        "page3_heading": "Section Two",
+    },
     "gapped_table": {
         # A 3-page PDF with tables on pages 1 and 3 only (page 2 has just text).
         # Page 3's table has the same column count as page 1's, creating a
@@ -180,6 +190,36 @@ def make_blank_gap_pdf(path) -> Path:
     pdf.add_page()
     pdf.set_font("helvetica", "B", 18)
     pdf.cell(0, 24, "Section Two", new_x="LMARGIN", new_y="NEXT")
+    pdf.set_font("helvetica", "", 11)
+    pdf.multi_cell(0, 14, "Content for the second section, filling the page"
+                          " with real body text describing supporting"
+                          " detail and methodology notes.")
+    return _finish(pdf, path)
+
+
+def make_near_blank_gap_pdf(path) -> Path:
+    """Three pages: real content, a page with minimal-but-real text (a
+    short page-number-like string, NOT empty), real content again --
+    reproduces the reviewer's finding that a page like this must not be
+    silently discarded by --at-blank just because its text is short.
+    """
+    pdf = _new_pdf()
+    pdf.add_page()
+    pdf.set_font("helvetica", "B", 18)
+    pdf.cell(0, 24, GROUND_TRUTH["near_blank_gap"]["page1_heading"],
+             new_x="LMARGIN", new_y="NEXT")
+    pdf.set_font("helvetica", "", 11)
+    pdf.multi_cell(0, 14, "Content for the first section, filling the page"
+                          " with real body text describing the period under"
+                          " review.")
+    pdf.add_page()
+    pdf.set_font("helvetica", "", 11)
+    pdf.cell(0, 14, GROUND_TRUTH["near_blank_gap"]["page2_text"],
+             new_x="LMARGIN", new_y="NEXT")
+    pdf.add_page()
+    pdf.set_font("helvetica", "B", 18)
+    pdf.cell(0, 24, GROUND_TRUTH["near_blank_gap"]["page3_heading"],
+             new_x="LMARGIN", new_y="NEXT")
     pdf.set_font("helvetica", "", 11)
     pdf.multi_cell(0, 14, "Content for the second section, filling the page"
                           " with real body text describing supporting"

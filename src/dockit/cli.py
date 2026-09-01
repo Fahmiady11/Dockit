@@ -224,10 +224,11 @@ def _cmd_codegen(args) -> int:
 def _cmd_split(args) -> int:
     from .ops.split import split as run_split
 
-    parts = run_split(args.src, args.out, ranges=args.ranges, every=args.every,
-                      at_bookmarks=args.at_bookmarks, at_blank=args.at_blank)
+    parts, warnings = run_split(
+        args.src, args.out, ranges=args.ranges, every=args.every,
+        at_bookmarks=args.at_bookmarks, at_blank=args.at_blank)
     receipt.emit("split", out=[str(p) for p in parts],
-                 stats={"parts": len(parts)})
+                 stats={"parts": len(parts)}, warnings=warnings)
     return 0
 
 

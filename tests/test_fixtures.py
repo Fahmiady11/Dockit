@@ -44,6 +44,7 @@ _DETERMINISTIC_GENERATORS = [
     fixtures.make_invoice_pdf,
     fixtures.make_inline_bold_pdf,
     fixtures.make_gapped_table_pdf,
+    fixtures.make_near_blank_gap_pdf,
     fixtures.make_tall_body_pdf,
     fixtures.make_wrapped_heading_pdf,
 ]

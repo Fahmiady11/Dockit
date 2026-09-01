@@ -24,6 +24,11 @@ def blank_gap_pdf(tmp_path):
 
 
 @pytest.fixture
+def near_blank_gap_pdf(tmp_path):
+    return fixtures.make_near_blank_gap_pdf(tmp_path / "near_blank_gap.pdf")
+
+
+@pytest.fixture
 def table_pdf(tmp_path):
     return fixtures.make_table_pdf(tmp_path / "table.pdf")
 

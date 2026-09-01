@@ -6,20 +6,23 @@ from dockit.ops import edit, split
 
 
 def test_split_by_ranges_writes_one_file_per_range(text_pdf, tmp_path):
-    parts = split.split(text_pdf, tmp_path / "parts", ranges="1,2")
+    parts, warnings = split.split(text_pdf, tmp_path / "parts", ranges="1,2")
     assert [p.name for p in parts] == ["part-001.pdf", "part-002.pdf"]
     assert all(len(PdfReader(str(p)).pages) == 1 for p in parts)
+    assert warnings == []
 
 
 def test_split_every_n_pages(text_pdf, tmp_path):
-    parts = split.split(text_pdf, tmp_path / "parts", every=1)
+    parts, warnings = split.split(text_pdf, tmp_path / "parts", every=1)
     assert len(parts) == 2
+    assert warnings == []
 
 
 def test_split_range_covering_both_pages_yields_one_file(text_pdf, tmp_path):
-    parts = split.split(text_pdf, tmp_path / "parts", ranges="1-2")
+    parts, warnings = split.split(text_pdf, tmp_path / "parts", ranges="1-2")
     assert len(parts) == 1
     assert len(PdfReader(str(parts[0])).pages) == 2
+    assert warnings == []
 
 
 def test_split_requires_a_mode(text_pdf, tmp_path):
@@ -50,11 +53,33 @@ def test_split_at_blank_separates_around_a_genuinely_blank_page(
     # A real 3-page layout (content, blank, content) rather than a
     # trivially all-empty document, so this exercises the blank-detection
     # threshold against actual extracted text, not just an edge case of 0.
-    parts = split.split(blank_gap_pdf, tmp_path / "parts", at_blank=True)
+    parts, warnings = split.split(blank_gap_pdf, tmp_path / "parts", at_blank=True)
     assert len(parts) == 2
     assert all(len(PdfReader(str(p)).pages) == 1 for p in parts)
     assert "Section One" in PdfReader(str(parts[0])).pages[0].extract_text()
     assert "Section Two" in PdfReader(str(parts[1])).pages[0].extract_text()
+    # The genuinely blank middle page (page 2, 1-indexed) is reported as
+    # a boundary that was excluded, so this is no longer a silent decision.
+    assert len(warnings) == 1
+    assert "page 2" in warnings[0]
+    assert "blank" in warnings[0]
+    assert "excluded" in warnings[0]
+
+
+def test_split_at_blank_does_not_discard_a_short_but_nonblank_page(
+        near_blank_gap_pdf, tmp_path):
+    # Reviewer repro: middle page has only "Page 3" (6 chars) -- short, but
+    # not actually blank. It must show up somewhere in the output, not
+    # vanish silently, and since no page is truly empty, no page should be
+    # treated as a split boundary at all.
+    parts, warnings = split.split(
+        near_blank_gap_pdf, tmp_path / "parts", at_blank=True)
+    all_text = "".join(
+        page.extract_text() for p in parts for page in PdfReader(str(p)).pages)
+    assert "Page 3" in all_text
+    assert "Section One" in all_text
+    assert "Section Two" in all_text
+    assert warnings == []
 
 
 def test_merge_concatenates_in_order(text_pdf, table_pdf, tmp_path):
