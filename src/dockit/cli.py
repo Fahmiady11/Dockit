@@ -156,8 +156,19 @@ def _cmd_fields_learn(args) -> int:
 
     from .fields.learn import record
 
-    record(args.schema, args.field, _json.loads(args.strategy),
-           sample=args.sample)
+    hint = 'use JSON, e.g. \'{"anchor":"Tax ID","dir":"right"}\''
+    try:
+        strategy = _json.loads(args.strategy)
+    except _json.JSONDecodeError as exc:
+        raise DockitError("BAD_INPUT", f"--strategy is not valid JSON: {exc}",
+                          hint=hint) from exc
+    if not isinstance(strategy, dict):
+        raise DockitError(
+            "BAD_INPUT",
+            f"--strategy must be a JSON object, got {type(strategy).__name__}",
+            hint=hint)
+
+    record(args.schema, args.field, strategy, sample=args.sample)
     receipt.emit("fields-learn", out=[args.schema],
                  stats={"field": args.field},
                  next_="rerun `dockit fields` to confirm it resolves")
