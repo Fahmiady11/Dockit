@@ -3,6 +3,8 @@
 from ..errors import DockitError
 from .docx import to_docx
 from .html import to_html
+from .json import to_json
+from .searchable import to_searchable_pdf
 
 TARGETS = ("docx", "html", "json", "pdf-searchable")
 
@@ -12,9 +14,10 @@ def run(pack, target: str, out, **options):
         return to_docx(pack, out)
     if target == "html":
         return to_html(pack, out, embed_images=options.get("embed_images", False))
-    if target in ("json", "pdf-searchable"):
-        raise DockitError(
-            "UNSUPPORTED", f"{target} conversion is not implemented yet",
-            hint="use --to docx or --to html")
+    if target == "json":
+        return to_json(pack, out, schema=options.get("schema"))
+    if target == "pdf-searchable":
+        return to_searchable_pdf(pack, out, source=options.get("source"),
+                                 lang=options.get("lang", "eng"))
     raise DockitError("BAD_INPUT", f"unknown conversion target: {target}",
                       hint=f"use one of {', '.join(TARGETS)}")

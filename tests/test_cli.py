@@ -121,20 +121,19 @@ def test_schema_new_writes_a_valid_schema(invoice_pdf, tmp_path):
     DocPack.open(docpack_dir)  # sanity: the docpack we scaffolded from is intact
 
 
-def test_convert_json_target_emits_unsupported_receipt(text_pdf, tmp_path):
+def test_convert_json_target_emits_a_receipt(text_pdf, tmp_path):
     docpack_dir = tmp_path / "dp"
     ingest(text_pdf, docpack_dir)
     out_path = tmp_path / "o.json"
     result = _run("convert", str(docpack_dir), "--to", "json", "-o", str(out_path))
-    assert result.returncode == 1
+    assert result.returncode == 0
     assert result.stdout.count("\n") == 1
     assert result.stderr == ""
     payload = json.loads(result.stdout)
-    assert payload["ok"] is False
-    assert payload["error"]["code"] == "UNSUPPORTED"
+    assert payload["ok"] is True
 
 
-def test_convert_pdf_searchable_target_emits_unsupported_receipt(text_pdf, tmp_path):
+def test_convert_pdf_searchable_target_requires_source(text_pdf, tmp_path):
     docpack_dir = tmp_path / "dp"
     ingest(text_pdf, docpack_dir)
     out_path = tmp_path / "o.pdf"
@@ -144,4 +143,4 @@ def test_convert_pdf_searchable_target_emits_unsupported_receipt(text_pdf, tmp_p
     assert result.stderr == ""
     payload = json.loads(result.stdout)
     assert payload["ok"] is False
-    assert payload["error"]["code"] == "UNSUPPORTED"
+    assert payload["error"]["code"] == "BAD_INPUT"
