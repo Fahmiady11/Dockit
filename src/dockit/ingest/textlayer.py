@@ -283,9 +283,13 @@ def blocks_to_markdown(blocks: list[dict]) -> str:
         elif block["role"] == "figure":
             parts.append(f"![{block['text'] or 'figure'}]({block['id']})")
         elif block["role"] == "table":
-            # A short reference only -- the table's cell data lives in
-            # tables/<id>.csv (see roles.make_table_stub_block) and must
-            # never be duplicated back into the page's markdown.
+            # Deliberately plain reference text, not a "##" heading or any
+            # other special rendering -- the table's cell data lives in
+            # tables/<id>.csv (see roles.make_table_stub_block) and this
+            # stub is only ever meant to be a short pointer to it, not
+            # content in its own right. Falls through to the same
+            # plain-append as `else` below; kept as its own branch to
+            # document that intent explicitly.
             parts.append(block["text"])
         else:
             parts.append(block["text"])

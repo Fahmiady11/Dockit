@@ -117,6 +117,17 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess_steps=(),
             warnings.extend(table_warnings)
             table_bboxes = [{"id": t["id"], "bbox": t["bbox"]} for t in page_tables
                             if t["strategy"] == "lattice"]
+            if page_tables and not table_bboxes:
+                # stream-strategy tables are never used for word exclusion
+                # (see the comment above), so their content is NOT excluded
+                # from this page's prose blocks -- it still leaks into the
+                # page's markdown/blocks.json, duplicating tables/*.csv.
+                # Silently accepted as a known gap; at least tell the agent.
+                for entry in page_tables:
+                    warnings.append(
+                        f"page {n}: table {entry['id']} detected via stream "
+                        f"heuristic only; its content may also appear "
+                        f"duplicated in this page's prose blocks/markdown")
 
             use_ocr = ocr == "force" or (kind == "scanned" and ocr == "auto")
             if use_ocr:

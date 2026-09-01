@@ -19,6 +19,11 @@ def to_docx(pack, out) -> Path:
 
     for page in manifest["pages_index"]:
         for block in pack.page_blocks(page["n"]):
+            if block["role"] == "table":
+                # Ingest-internal placeholder text (see
+                # ingest/roles.py:make_table_stub_block) -- the real table
+                # is rendered separately below as a Word table.
+                continue
             if block["role"] == "heading":
                 document.add_heading(block["text"], level=_LEVEL["heading"])
             elif block["text"].strip():

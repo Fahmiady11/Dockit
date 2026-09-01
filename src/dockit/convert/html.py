@@ -49,6 +49,11 @@ def to_html(pack, out, *, embed_images: bool = False) -> Path:
     for page in manifest["pages_index"]:
         parts.append(f'<section class="page" id="page-{page["n"]}">')
         for block in pack.page_blocks(page["n"]):
+            if block["role"] == "table":
+                # Ingest-internal placeholder text (see
+                # ingest/roles.py:make_table_stub_block) -- the real table
+                # is rendered separately below from the manifest/CSV data.
+                continue
             text = html.escape(block["text"])
             if block["role"] == "heading":
                 parts.append(f"<h2>{text}</h2>")

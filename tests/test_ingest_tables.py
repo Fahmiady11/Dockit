@@ -42,7 +42,47 @@ def test_borderless_table_is_found_by_stream(borderless_table_pdf, tmp_path):
     assert entry["header"] == fixtures.GROUND_TRUTH["borderless_table"]["header"]
     assert entry["strategy"] == "stream"
     assert entry["confidence"] == 0.6
-    assert manifest["warnings"] == []
+    # Stream-strategy tables are never used for word exclusion (too
+    # unreliable -- see ingest/__init__.py), so this table's content is
+    # NOT excluded from the page's prose blocks; that known gap is
+    # surfaced as a warning rather than being silent. See
+    # test_stream_only_table_content_leaks_into_prose_blocks_with_warning
+    # in this file for the dedicated regression coverage of that gap.
+    assert manifest["warnings"] == [
+        f"page 1: table {entry['id']} detected via stream heuristic only; "
+        "its content may also appear duplicated in this page's prose "
+        "blocks/markdown"]
+
+
+def test_stream_only_table_content_leaks_into_prose_blocks_with_warning(
+        borderless_table_pdf, tmp_path):
+    """Pins the CURRENT, accepted gap (documented in ingest/__init__.py):
+    stream-strategy detections are never used for word exclusion, so
+    unlike a lattice table's stub-block treatment, a stream-only table's
+    cell text is NOT removed from the page's prose blocks -- it still
+    duplicates tables/*.csv. This test does not fix that gap (out of
+    scope); it pins the current behavior and guards the warning that
+    makes the gap visible to an agent instead of silent.
+    """
+    manifest = ingest(borderless_table_pdf, tmp_path / "dp")
+    entry = manifest["tables"][0]
+    assert entry["strategy"] == "stream"
+
+    pack = DocPack.open(tmp_path / "dp")
+    blocks = pack.page_blocks(1)
+    # No "table" role stub was synthesized -- stream detections don't get
+    # that treatment -- and every table role is absent from this page.
+    assert all(b["role"] != "table" for b in blocks)
+    # The table's own cell text still leaks into some prose block.
+    truth = fixtures.GROUND_TRUTH["borderless_table"]
+    combined = "\n".join(b["text"] for b in blocks)
+    for cell in truth["header"] + [c for row in truth["rows"] for c in row]:
+        assert cell in combined
+
+    assert manifest["warnings"] == [
+        f"page 1: table {entry['id']} detected via stream heuristic only; "
+        "its content may also appear duplicated in this page's prose "
+        "blocks/markdown"]
 
 
 def test_airy_borderless_table_has_correct_row_count(airy_borderless_table_pdf, tmp_path):
@@ -60,7 +100,12 @@ def test_airy_borderless_table_has_correct_row_count(airy_borderless_table_pdf, 
     )
     assert entry["strategy"] == "stream"
     assert entry["confidence"] == 0.6
-    assert manifest["warnings"] == []
+    # Same known stream-only-table gap as
+    # test_borderless_table_is_found_by_stream above.
+    assert manifest["warnings"] == [
+        f"page 1: table {entry['id']} detected via stream heuristic only; "
+        "its content may also appear duplicated in this page's prose "
+        "blocks/markdown"]
 
 
 def test_airy_borderless_table_csv_has_no_blank_rows(airy_borderless_table_pdf, tmp_path):

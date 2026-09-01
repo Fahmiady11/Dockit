@@ -80,6 +80,32 @@ def test_html_uses_the_manifest_header_for_a_continuation_table(
     assert "<tr>" + "".join(f"<td>{c}</td>" for c in first) + "</tr>" in markup
 
 
+def test_html_omits_table_stub_placeholder_text(table_pack, tmp_path):
+    """A "table"-role stub block (see ingest/roles.py:make_table_stub_block)
+    is ingest-internal reference text, not renderable content -- it must
+    not leak into the HTML as a stray <p> next to the real <table> that's
+    already rendered from the manifest/CSV data."""
+    out = convert.to_html(table_pack, tmp_path / "o.html")
+    markup = out.read_text(encoding="utf-8")
+    assert "-- see tables/" not in markup
+    assert "<p>[table" not in markup
+    # The real table content still renders correctly.
+    assert "<table>" in markup
+    assert fixtures.GROUND_TRUTH["table"]["header"][0] in markup
+
+
+def test_docx_omits_table_stub_placeholder_text(table_pack, tmp_path):
+    out = convert.to_docx(table_pack, tmp_path / "o.docx")
+    document = Document(str(out))
+    paragraphs = [p.text for p in document.paragraphs]
+    assert not any("-- see tables/" in text for text in paragraphs)
+    assert not any("p0001_t01" in text for text in paragraphs)
+    # The real table still renders as a Word table.
+    assert len(document.tables) == 1
+    header = [cell.text for cell in document.tables[0].rows[0].cells]
+    assert header == fixtures.GROUND_TRUTH["table"]["header"]
+
+
 def test_unknown_target_is_rejected(table_pack, tmp_path):
     with pytest.raises(DockitError) as caught:
         convert.run(table_pack, "papyrus", tmp_path / "o.pap")

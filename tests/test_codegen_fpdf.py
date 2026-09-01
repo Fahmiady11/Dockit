@@ -81,6 +81,25 @@ def test_fpdf_flow_mode_uses_multicell(text_pdf, tmp_path):
     assert "MultiCell(" in php and "SetXY(" not in php
 
 
+def test_ir_and_fpdf_output_omit_table_stub_placeholder_text(table_pdf, tmp_path):
+    """A "table"-role stub block's placeholder text (see
+    ingest/roles.py:make_table_stub_block) must not become a "text" op in
+    build_ir, nor leak into the generated FPDF MultiCell() calls -- the
+    real table is already emitted as its own "table" op / Cell() calls
+    from the manifest/CSV data."""
+    ingest(table_pdf, tmp_path / "dp")
+    ir = common.build_ir(DocPack.open(tmp_path / "dp"), mode="flow")
+    for page in ir["pages"]:
+        for op in page["ops"]:
+            if op["op"] == "text":
+                assert "-- see tables/" not in op["text"]
+
+    php = generate(ir)
+    assert "-- see tables/" not in php
+    # The real table content still renders via Cell() calls.
+    assert fixtures.GROUND_TRUTH["table"]["header"][0] in php
+
+
 def test_similarity_is_one_for_identical_images():
     image = Image.new("L", (60, 60), 128)
     assert verify.page_similarity(image, image.copy()) == 1.0

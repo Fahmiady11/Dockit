@@ -7,12 +7,16 @@ bounding box transfers into ``SetXY``/``Cell`` calls with no conversion.
 This was locked down during Task 7's OCR work (72/300 DPI scale factor) and
 re-confirmed here: textlayer.py and ocr.py both still emit that exact shape.
 
-Role handling is deliberately defensive: only "heading" and "body" are in
-use today (confirmed against every ingest path), but nothing here assumes
-those are the only two roles that will ever appear. A block with a role
-this module has no special-case for (e.g. some future "figure"/"table"
-block role) still gets a "text" op emitted for it -- it just doesn't get
-the heading's implicit bold -- rather than being skipped or raising.
+Role handling is deliberately defensive: "heading", "body", and "table"
+(the ingest layer's own placeholder-block role -- see
+ingest/roles.py:make_table_stub_block) are the roles in use today. A
+"table"-role block is skipped here entirely: its text is a short
+ingest-internal reference ("[table ... -- see tables/....csv]"), never
+renderable content, and the real table data is already emitted below as
+its own "table" op from the manifest/CSV. Any other role this module has
+no special-case for (e.g. some future "figure" block role) still gets a
+"text" op emitted for it -- it just doesn't get the heading's implicit
+bold -- rather than being skipped or raising.
 """
 
 from ..errors import DockitError
@@ -38,6 +42,11 @@ def build_ir(pack, *, pages=None, mode: str = "flow") -> dict:
             continue
         ops = []
         for block in pack.page_blocks(page["n"]):
+            if block["role"] == "table":
+                # Ingest-internal placeholder text (see
+                # ingest/roles.py:make_table_stub_block) -- the real table
+                # is emitted separately below as its own "table" op.
+                continue
             if not block["text"].strip():
                 continue
             family, style = map_font(block["font"]["name"])
