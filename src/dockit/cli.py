@@ -197,22 +197,26 @@ def _cmd_codegen(args) -> int:
     from .docpack import DocPack
     from .ingest import parse_pages
 
-    if args.target == "fpdf":
-        raise DockitError(
-            "UNSUPPORTED", "--target fpdf is not implemented yet",
-            hint="use --target tcpdf; fpdf support lands in a later task")
-
-    from .codegen.tcpdf import generate as gen_tcpdf
+    if args.target == "tcpdf":
+        from .codegen.tcpdf import generate as gen
+    else:
+        from .codegen.fpdf import generate as gen
 
     pack = DocPack.open(args.docpack)
     pages = parse_pages(args.pages, pack.page_count()) if args.pages else None
     ir = common.build_ir(pack, pages=pages, mode=args.mode)
-    source = gen_tcpdf(ir, lib_path=args.lib_path)
+    source = gen(ir, lib_path=args.lib_path)
     Path(args.out).write_text(source, encoding="utf-8")
 
-    receipt.emit("codegen", out=[args.out],
-                 stats={"target": args.target, "mode": args.mode,
-                        "pages": len(ir["pages"])},
+    stats = {"target": args.target, "mode": args.mode, "pages": len(ir["pages"])}
+    if args.verify:
+        from .codegen import verify as codegen_verify
+
+        source_pdf = args.source or pack.manifest()["source"]
+        stats["verify"] = codegen_verify.verify_generated(
+            args.out, pack, source_pdf, pages=pages, lib_path=args.lib_path)
+
+    receipt.emit("codegen", out=[args.out], stats=stats,
                  next_="php -l " + args.out)
     return 0
 
@@ -301,6 +305,13 @@ def build_parser() -> argparse.ArgumentParser:
     codegen_parser.add_argument("-o", "--out", required=True)
     codegen_parser.add_argument("--pages", default=None)
     codegen_parser.add_argument("--lib-path", default=None)
+    codegen_parser.add_argument("--verify", action="store_true",
+                                help="execute the generated PHP and compare its "
+                                     "render against the source page")
+    codegen_parser.add_argument("--source", default=None,
+                                help="source PDF to compare against when "
+                                     "--verify is set (default: the docpack's "
+                                     "recorded source)")
     codegen_parser.set_defaults(func=_cmd_codegen)
 
     return parser
