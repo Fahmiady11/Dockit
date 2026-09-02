@@ -120,11 +120,13 @@ def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
             table_rows = getattr(table, "rows", None)
             if strategy == "lattice" and table_rows is not None:
                 # table.rows[i].cells[j] is a (x0, top, x1, bottom) 4-tuple or
-                # None, in the same row/column order as table.extract() -- see
-                # the module docstring's alignment hazard note. The blank-row
-                # filter above shifts row indices in `rows`, so the identical
-                # keep_mask (by index, derived from the SAME `cleaned` rows)
-                # must be applied here or text and bbox silently misalign.
+                # None, in the same row/column order as table.extract() --
+                # this is the alignment hazard: the blank-row filter above
+                # shifts row indices in `rows`, so the identical keep_mask
+                # (by index, derived from the SAME `cleaned` rows) must be
+                # applied here too, or text and bbox silently misalign (text
+                # for row N ends up paired with the bbox of a different
+                # physical row).
                 # Only captured for lattice: stream-strategy tables are
                 # already project-wide distrusted structurally (see module
                 # docstring), so their cell bboxes are never populated.

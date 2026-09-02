@@ -108,20 +108,6 @@ def build_grid(regions: list[dict], page_width: float, page_height: float) -> di
 # --- region gathering (docpack -> plain region dicts for build_grid) ------
 
 
-def _stub_region(block: dict) -> dict:
-    """Fallback when a table stub block cannot be resolved to any real
-    table data (no table_id at all, or the table_id names no known
-    table/CSV -- e.g. a hand-built or corrupted docpack). Keeps the stub's
-    own short reference text visible as an ordinary text region rather than
-    silently dropping the block."""
-    font = block.get("font") or {}
-    name = font.get("name") or ""
-    return {"bbox": block["bbox"], "kind": "text",
-            "payload": {"text": block.get("text", ""), "font_name": name,
-                        "font_size": font.get("size") or None,
-                        "bold": "bold" in name.lower()}}
-
-
 def _text_region(block: dict) -> dict:
     font = block.get("font") or {}
     name = font.get("name") or ""
@@ -129,6 +115,17 @@ def _text_region(block: dict) -> dict:
             "payload": {"text": block.get("text", ""), "font_name": name,
                         "font_size": font.get("size") or None,
                         "bold": "bold" in name.lower()}}
+
+
+def _stub_region(block: dict) -> dict:
+    """Fallback when a table stub block cannot be resolved to any real
+    table data (no table_id at all, or the table_id names no known
+    table/CSV -- e.g. a hand-built or corrupted docpack). Keeps the stub's
+    own short reference text visible as an ordinary text region rather than
+    silently dropping the block -- a table stub block has the same
+    bbox/font/text shape as any other text block, so this is just
+    `_text_region` under a name that documents why it's called here."""
+    return _text_region(block)
 
 
 def _table_regions(pack, block: dict) -> list[dict]:
@@ -150,8 +147,16 @@ def _table_regions(pack, block: dict) -> list[dict]:
             for ci, cell_bb in enumerate(bbox_row):
                 if cell_bb is None or ci >= len(text_row):
                     continue
-                # Cell text carries no font metadata (cell_bbox is bbox-only)
-                # -- Word's document default font is used for these cells.
+                # Deliberate simplification, NOT the "font passes through
+                # as-is" behavior described in the module docstring for
+                # ordinary text blocks: table-cell extraction (tables.py /
+                # cell_bbox) never captured per-cell font metadata in the
+                # first place, only bbox and text, so there is no font to
+                # pass through here. font_name/font_size are always ""/None
+                # for table-cell regions and every such cell renders in
+                # Word's document-default font/size, not the source PDF's
+                # actual table font. Capturing per-cell font metadata during
+                # table extraction is out of scope for this feature.
                 regions.append({"bbox": cell_bb, "kind": "text",
                                 "payload": {"text": text_row[ci], "font_name": "",
                                             "font_size": None, "bold": False}})
@@ -201,6 +206,24 @@ def _apply_grid(document, grid: dict) -> None:
     # to_docx's existing bordered-table convention for genuine tabular data.
     table.autofit = False
 
+    # Build the row list ONCE and index into it from here on, rather than
+    # `table.cell(r, c)` or repeated `table.rows[r]` lookups. python-docx's
+    # `Table.cell()` rebuilds a full-table `_cells` list -- walking every
+    # `<w:tc>` in the WHOLE table and accounting for every gridSpan/vMerge --
+    # on EVERY call, and `_Rows.__getitem__` similarly materializes the
+    # entire row sequence on every call. This feature calls into the grid
+    # once per region (one region per real source-table cell, by design), so
+    # with either of those the per-region cost is O(total table cells) and
+    # the whole loop is O(regions * total_cells) -- measured as effectively
+    # O(rows^2) on a table with hundreds of per-cell regions (1.45s / 5.79s /
+    # 13.34s at 455/910/1365 regions). `row.cells[c]` only walks that ONE
+    # row's own `<w:tc>` elements (column count, which does not grow with
+    # table size), so building the row list up front and reusing it turns
+    # the whole loop into ~O(regions * cols) -- confirmed empirically:
+    # the same 455/910/1365/2730-region sizes complete in ~0.04/0.07/0.11/
+    # 0.22s with this change, i.e. linear rather than quadratic.
+    rows_list = list(table.rows)
+
     col_widths = [x_bounds[i + 1] - x_bounds[i] for i in range(len(x_bounds) - 1)]
     row_heights = [y_bounds[i + 1] - y_bounds[i] for i in range(len(y_bounds) - 1)]
     for c, width in enumerate(col_widths):
@@ -210,18 +233,40 @@ def _apply_grid(document, grid: dict) -> None:
         # reporting the template's default column width until its OWN
         # `.width` is set. Both must be set for the grid to actually take
         # the intended widths.
-        for row in table.rows:
+        for row in rows_list:
             row.cells[c].width = Pt(width)
     for r, height in enumerate(row_heights):
-        table.rows[r].height = Pt(height)
-        table.rows[r].height_rule = WD_ROW_HEIGHT_RULE.EXACTLY
+        rows_list[r].height = Pt(height)
+        rows_list[r].height_rule = WD_ROW_HEIGHT_RULE.EXACTLY
 
+    claimed: dict[tuple[int, int], dict] = {}
     for region in grid["regions"]:
         r0, r1 = region["row_range"]
         c0, c1 = region["col_range"]
-        cell = table.cell(r0, c0)
+        for r in range(r0, r1):
+            for c in range(c0, c1):
+                prior = claimed.get((r, c))
+                if prior is not None:
+                    # Not reachable via any current real code path -- each
+                    # table's regions are cleanly scoped by table_id/
+                    # cell_bbox and text regions never overlap a table's
+                    # cell regions. Defense-in-depth against a future bug in
+                    # region-gathering: silently concatenating two regions'
+                    # text into one merged cell with no separator would be a
+                    # much worse failure than a loud crash, so this must
+                    # never pass silently. An internal programming invariant
+                    # (not a user-input problem, so AssertionError, not
+                    # DockitError -- there is no repair hint a caller could
+                    # act on here).
+                    raise AssertionError(
+                        f"docx-exact: grid cell (row={r}, col={c}) claimed "
+                        f"by more than one region -- internal invariant "
+                        f"violation, region-gathering must never produce "
+                        f"overlapping row/col ranges")
+                claimed[(r, c)] = region
+        cell = rows_list[r0].cells[c0]
         if r1 - 1 > r0 or c1 - 1 > c0:
-            cell = cell.merge(table.cell(r1 - 1, c1 - 1))
+            cell = cell.merge(rows_list[r1 - 1].cells[c1 - 1])
         _fill_cell(cell, region)
 
 
@@ -252,6 +297,19 @@ def _fill_cell(cell, region: dict) -> None:
     name = payload.get("font_name")
     if name:
         run.font.name = name
+    # The blank `Document()` template's docDefaults apply 10pt trailing
+    # space plus 1.15x line spacing to any paragraph that doesn't override
+    # it (verified against a real generated file's styles.xml). Every grid
+    # row uses WD_ROW_HEIGHT_RULE.EXACTLY -- a hard height sized tightly to
+    # the source bbox's real content height -- and Word CLIPS overflow in an
+    # "Exactly" row rather than growing it. Left unreset, that default
+    # spacing is reliably enough on top of a real multi-line cell's own font
+    # size to overflow and clip content; single-spacing with zero
+    # before/after uses only the space the run's own font size needs.
+    pf = paragraph.paragraph_format
+    pf.space_before = Pt(0)
+    pf.space_after = Pt(0)
+    pf.line_spacing = 1.0
 
 
 def to_docx_exact(pack, out) -> Path:

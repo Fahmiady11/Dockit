@@ -321,3 +321,230 @@ def test_docx_exact_requires_page_dimensions(tmp_path):
     with pytest.raises(DockitError) as caught:
         convert.run(pack, "docx-exact", tmp_path / "o.docx")
     assert caught.value.code == "BAD_INPUT"
+
+
+# --- Finding 1: paragraph spacing must be reset, not inherited from the ---
+# --- blank Document() template's docDefaults ------------------------------
+
+
+def test_fill_cell_resets_paragraph_spacing_to_single_and_zero():
+    """Reviewer finding: the blank `Document()` template's docDefaults apply
+    10pt trailing space + 1.15x line spacing to any paragraph that doesn't
+    explicitly override it, and every grid row uses
+    WD_ROW_HEIGHT_RULE.EXACTLY (a hard height that CLIPS overflow rather
+    than growing) -- so an unreset paragraph in a tightly-sized multi-line
+    cell is a real clipping risk. `_fill_cell` must explicitly set
+    space_before/space_after to 0 and line_spacing to single (1.0) on every
+    paragraph it fills, not rely on inherited defaults.
+
+    Checked directly on the python-docx object model rather than an
+    end-to-end conversion: `paragraph_format.space_before` reads back
+    |None| when nothing was ever set on the paragraph (i.e. it would be
+    silently inheriting the docDefaults) and only reads back an explicit
+    Length/float when this code path itself set it -- so a passing
+    assertion here can only mean the reset genuinely happened, not that a
+    template default happened to match.
+    """
+    from docx import Document
+    from docx.shared import Pt
+
+    document = Document()
+    table = document.add_table(rows=1, cols=1)
+    cell = table.cell(0, 0)
+
+    region = {"kind": "text",
+              "payload": {"text": "Two lines\nof heading text", "font_name": "",
+                          "font_size": 8.0, "bold": True}}
+    docx_exact._fill_cell(cell, region)
+
+    paragraph = cell.paragraphs[0]
+    pf = paragraph.paragraph_format
+    assert pf.space_before == Pt(0)
+    assert pf.space_after == Pt(0)
+    assert pf.line_spacing == 1.0
+
+    # Also confirm this is an explicit override in the raw XML, not just an
+    # object-model illusion -- a <w:spacing> element with before/after/line
+    # actually present on this paragraph's pPr, not inherited from styles.xml.
+    xml = paragraph._p.xml
+    assert "<w:spacing" in xml
+    assert 'w:before="0"' in xml
+    assert 'w:after="0"' in xml
+
+
+def test_fill_cell_untouched_paragraph_would_inherit_docdefaults():
+    """Control for the test above: WITHOUT the reset, a freshly-added
+    paragraph+run in a blank `Document()` template reads back
+    space_before/space_after/line_spacing as unset (|None|) on the object
+    model -- proving those values in the test above come from _fill_cell's
+    own reset, not from python-docx always reporting zero/single by
+    default."""
+    from docx import Document
+
+    document = Document()
+    table = document.add_table(rows=1, cols=1)
+    cell = table.cell(0, 0)
+    paragraph = cell.paragraphs[0]
+    paragraph.add_run("untouched")
+
+    pf = paragraph.paragraph_format
+    assert pf.space_before is None
+    assert pf.space_after is None
+    assert pf.line_spacing is None
+
+
+def test_docx_exact_end_to_end_cell_paragraphs_have_reset_spacing(
+    docx_exact_pdf, tmp_path
+):
+    """End-to-end: every text-bearing paragraph in a real converted
+    docx-exact grid table has the spacing reset applied, not just the
+    isolated _fill_cell unit above."""
+    from docx.shared import Pt
+
+    ingest(docx_exact_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    out = convert.run(pack, "docx-exact", tmp_path / "o.docx")
+
+    document = Document(str(out))
+    checked = 0
+    for table in document.tables:
+        for row in table.rows:
+            for cell in row.cells:
+                for paragraph in cell.paragraphs:
+                    if not paragraph.text:
+                        continue
+                    pf = paragraph.paragraph_format
+                    assert pf.space_before == Pt(0)
+                    assert pf.space_after == Pt(0)
+                    assert pf.line_spacing == 1.0
+                    checked += 1
+    assert checked > 0  # sanity: the loop actually found real text cells
+
+
+def test_docx_exact_row_height_roughly_fits_its_font_size(docx_exact_pdf, tmp_path):
+    """Sanity check (not pixel-perfect Word-rendering verification, which
+    isn't feasible in an automated test): the heading region's own grid row
+    must be at least tall enough for one line of its own font size. This
+    doesn't re-verify Word's rendering, only that the row-height sizing
+    this feature already does isn't wildly inconsistent with the content
+    it's sizing for -- the actual clipping-risk root cause is the spacing
+    reset verified above."""
+    truth = fixtures.GROUND_TRUTH["docx_exact"]
+    ingest(docx_exact_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    out = convert.run(pack, "docx-exact", tmp_path / "o.docx")
+
+    document = Document(str(out))
+    heading_hits = _cell_ranges_by_text(document, truth["heading"])
+    assert heading_hits
+    t_index, r, _ = heading_hits[0]
+    table = document.tables[t_index]
+    row_height_pt = table.rows[r].height.pt
+    # The heading was drawn at 18pt Helvetica-Bold, one line -- a single-line
+    # row must be at least (roughly) one font-size tall.
+    assert row_height_pt >= 18.0 * 0.9
+
+
+# --- Finding 2: large per-cell tables must not be quadratic in row count --
+
+
+def test_docx_exact_large_lattice_table_completes_quickly(tmp_path):
+    """Root-cause perf fix for Finding 2: `_apply_grid` used to call
+    `table.cell(r, c)` per region, which rebuilds python-docx's full-table
+    `_cells` list (walking every <w:tc> in the WHOLE table, accounting for
+    gridSpan/vMerge) on every single call -- O(total_cells) per call, so a
+    table with one region per real cell (this feature's whole design) was
+    O(regions * total_cells), measured at ~O(rows^2): 1.45s/5.79s/13.34s at
+    455/910/1365 per-cell regions. Building `list(table.rows)` once and
+    indexing `row.cells[c]` (which only walks ONE row's own <w:tc>
+    elements) turns this into ~O(regions * cols) -- effectively linear
+    since column count doesn't grow with table size.
+
+    This table (300 rows x 3 cols = 900 regions) is in the same ballpark as
+    the reviewer's 910-region case. 5s is a generous bound, loose enough not
+    to flake on a slow CI box, while still failing hard on a reintroduced
+    quadratic regression (which took ~5-6s at this exact region count
+    before this fix, and only gets worse from there).
+    """
+    import time
+
+    n_rows, n_cols = 300, 3
+    col_w, row_h = 100.0, 20.0
+    page_w, page_h = n_cols * col_w, n_rows * row_h + 40.0
+
+    cell_bbox = []
+    table_rows_text = []
+    for r in range(n_rows):
+        top = 40.0 + r * row_h
+        bottom = top + row_h
+        row_bbox = []
+        row_text = []
+        for c in range(n_cols):
+            x0 = c * col_w
+            x1 = x0 + col_w
+            row_bbox.append([x0, top, x1, bottom])
+            row_text.append(f"r{r}c{c}")
+        cell_bbox.append(row_bbox)
+        table_rows_text.append(row_text)
+
+    pack = DocPack.create(tmp_path / "dp")
+    blocks = [
+        {"id": "p0001_b01", "page": 1, "bbox": [10.0, 5.0, 200.0, 30.0],
+         "role": "body", "text": "Ledger",
+         "font": {"name": "Helvetica", "size": 11.0}, "order": 0},
+        {"id": "p0001_b02", "page": 1, "bbox": [0.0, 40.0, page_w, page_h],
+         "role": "table", "text": "[table p0001_t01 -- see tables/p0001_t01.csv]",
+         "font": {"name": "", "size": 0.0}, "table_id": "p0001_t01", "order": 1},
+    ]
+    pack.write_page(1, "", blocks)
+    pack.write_table("p0001_t01", table_rows_text)
+    pack.write_manifest(pack.build_manifest(
+        source="x", sha256="y", kind="digital", ocr=None, toc=[],
+        pages=[{"n": 1, "chars": 0, "est_tokens": 0, "tables": 1, "images": 0,
+                "heading": None, "ocr_conf": None, "width": page_w, "height": page_h}],
+        tables=[{"id": "p0001_t01", "page": 1, "row_count": n_rows, "cols": n_cols,
+                 "header": table_rows_text[0], "strategy": "lattice", "confidence": 0.9,
+                 "continues": None, "suspect": None, "cell_bbox": cell_bbox}]))
+
+    t0 = time.time()
+    out = convert.run(pack, "docx-exact", tmp_path / "o.docx")
+    elapsed = time.time() - t0
+    assert elapsed < 5.0, (
+        f"docx-exact took {elapsed:.2f}s for a {n_rows}x{n_cols} "
+        f"({n_rows * n_cols}-region) table -- looks like the O(rows^2) "
+        f"per-cell-region regression is back")
+
+    document = Document(str(out))
+    assert _cell_ranges_by_text(document, "r0c0")
+    assert _cell_ranges_by_text(document, f"r{n_rows - 1}c{n_cols - 1}")
+
+
+# --- Finding 3: two regions must never silently claim the same grid cell --
+
+
+def test_apply_grid_raises_on_overlapping_regions():
+    """Defense-in-depth, not reachable via any real current code path (each
+    table's regions are cleanly scoped by table_id/cell_bbox and never
+    overlap) -- but if two regions' row/col ranges ever DO genuinely
+    overlap, `_apply_grid` must raise a loud internal error rather than
+    silently concatenating both regions' text into one merged cell with no
+    separator."""
+    from docx import Document
+
+    document = Document()
+    grid = {
+        "x_bounds": [0, 50, 100],
+        "y_bounds": [0, 20],
+        "regions": [
+            {"bbox": [0, 0, 100, 20], "kind": "text", "col_range": (0, 2),
+             "row_range": (0, 1),
+             "payload": {"text": "first", "font_name": "", "font_size": None,
+                         "bold": False}},
+            {"bbox": [0, 0, 50, 20], "kind": "text", "col_range": (0, 1),
+             "row_range": (0, 1),
+             "payload": {"text": "second", "font_name": "", "font_size": None,
+                         "bold": False}},
+        ],
+    }
+    with pytest.raises(AssertionError):
+        docx_exact._apply_grid(document, grid)
