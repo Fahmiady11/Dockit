@@ -73,7 +73,8 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess_steps=(),
     # The FULL set is kept, not just the last entry: on a side-by-side
     # ("sejajar") page the next page's continuation belongs to a specific
     # member, and only the whole set lets match_continuations pick the right
-    # one by horizontal position.
+    # one by horizontal position. On any other multi-table page the set's
+    # LAST entry is still the only candidate -- see match_continuations.
     prev_tables: list[dict] = []
 
     try:
@@ -120,12 +121,6 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess_steps=(),
             # exactly as before via page_tables below.
             page_tables, table_warnings = tables.extract_tables(page, n)
             warnings.extend(table_warnings)
-            # Within-page side-by-side ("sejajar") detection -- unrelated to
-            # (and must run independently of) the cross-page `continues`
-            # detection below, which only ever compares a page's first table
-            # against the PREVIOUS page's last table. See tables.py's
-            # detect_adjacent docstring.
-            warnings.extend(tables.detect_adjacent(page_tables, n, page.width))
             table_bboxes = [{"id": t["id"], "bbox": t["bbox"]} for t in page_tables
                             if t["strategy"] == "lattice"]
             if page_tables and not table_bboxes:
@@ -179,6 +174,35 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess_steps=(),
             for entry, parent in matched:
                 entry["continues"] = parent["id"]
                 entry["header"] = parent["header"]
+            # Within-page side-by-side ("sejajar") detection -- a different
+            # axis from the cross-page `continues` detection, and the two are
+            # ordered against each other in BOTH directions, which is why
+            # this sits here rather than beside extract_tables:
+            #
+            #   - `continues` matching (just above) consults the PREVIOUS
+            #     page's `adjacent` flags, to tell a side-by-side previous
+            #     page (match members by horizontal position) from an
+            #     ordinary one-or-more-stacked-tables page (match the
+            #     bottom-most table). Those flags were finalised on an
+            #     earlier loop iteration, so they are already available.
+            #
+            #   - `adjacent` detection requires each table's real header,
+            #     and one of its four signals is that the two halves' header
+            #     TEXT is identical. A header-less continuation's `header`
+            #     field holds a DATA row until the loop just above overwrites
+            #     it with its parent's, and two continuation halves' data
+            #     rows do not match -- so running this before that overwrite
+            #     silently dropped `adjacent` on exactly the pages where a
+            #     side-by-side group carries on. (The Word output survived
+            #     that, because each page-1 member folds its own
+            #     continuation in vertically, but the manifest field and its
+            #     warning went missing.)
+            #
+            # See tables.py's detect_adjacent and match_continuations
+            # docstrings. Nothing between extract_tables and here reads
+            # `adjacent`: word exclusion uses only bbox/strategy, and the
+            # manifest records are built below.
+            warnings.extend(tables.detect_adjacent(page_tables, n, page.width))
             if (not matched and page_tables and prev_table is not None
                     and n != prev_table["page"] + 1
                     and len(page_tables[0]["header"]) == prev_table["cols"]
@@ -219,7 +243,16 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess_steps=(),
                 prev_tables = [{"id": entry["id"], "page": n,
                                 "cols": len(entry["header"]),
                                 "header": entry["header"],
-                                "bbox": entry["bbox"]}
+                                "bbox": entry["bbox"],
+                                # detect_adjacent ran on this page's entries
+                                # well above, so `adjacent` is already final
+                                # here. match_continuations needs it to tell a
+                                # side-by-side previous page (match by
+                                # horizontal position) from a merely stacked
+                                # multi-table one (match the bottom-most
+                                # table) -- getting that backwards attached a
+                                # continuation to the wrong parent.
+                                "adjacent": entry.get("adjacent")}
                                for entry in page_tables]
             page_images, image_warnings = images.extract_images(src, n)
             warnings.extend(image_warnings)

@@ -476,7 +476,7 @@ def _tbl(x0, top, x1, bottom, cols=3, id="t"):
             "header": [f"c{i}" for i in range(cols)]}
 
 
-def test_is_adjacent_requires_all_three_signals():
+def test_is_adjacent_requires_all_four_signals():
     left = _tbl(0.0, 70.0, 200.0, 170.0, id="L")
     right = _tbl(300.0, 70.0, 460.0, 170.0, id="R")  # same y-band, 100pt gutter
     assert tables_mod.is_adjacent(left, right, A4_WIDTH)
@@ -494,6 +494,82 @@ def test_is_adjacent_requires_all_three_signals():
     # Real gutter and full vertical overlap, but a different column count.
     assert not tables_mod.is_adjacent(
         left, _tbl(300.0, 70.0, 460.0, 170.0, cols=5), A4_WIDTH)
+    # Every geometric signal AND the column count pass, but the header text
+    # differs -- the fourth signal, and the only one that rejects the whole
+    # "unrelated table that happens to line up" class (N2).
+    different_header = dict(_tbl(300.0, 70.0, 460.0, 170.0, id="R"),
+                            header=["Nilai", "Huruf", "Bobot"])
+    assert len(different_header["header"]) == len(left["header"])
+    assert not tables_mod.is_adjacent(left, different_header, A4_WIDTH)
+
+
+def test_identical_header_text_is_the_fourth_signal():
+    """The positive counterpart to the three adversarial cases below: with
+    all four signals satisfied the pair DOES merge, and the header
+    comparison is case- and edge-whitespace-insensitive (a real PDF's two
+    halves can differ by stray spacing) but nothing looser than that."""
+    left = _tbl(0.0, 70.0, 200.0, 170.0, id="L")
+    left["header"] = ["No.", "Mata Kuliah", "sks"]
+    for right_header in (["No.", "Mata Kuliah", "sks"],
+                         ["  no. ", "MATA KULIAH", "Sks "]):
+        right = _tbl(300.0, 70.0, 460.0, 170.0, id="R")
+        right["header"] = right_header
+        assert tables_mod.is_adjacent(left, right, A4_WIDTH), right_header
+    # Same words, different order: a different header, so not a pair.
+    reordered = _tbl(300.0, 70.0, 460.0, 170.0, id="R")
+    reordered["header"] = ["Mata Kuliah", "No.", "sks"]
+    assert not tables_mod.is_adjacent(left, reordered, A4_WIDTH)
+
+
+@pytest.mark.parametrize("fixture_name,expected_headers", [
+    ("grade_legend_beside_courses_pdf",
+     (["No.", "Mata Kuliah", "sks", "Nilai"],
+      ["Nilai", "Huruf", "Bobot", "Predikat"])),
+    ("semester_summary_beside_courses_pdf",
+     (["No.", "Mata Kuliah", "sks", "Nilai"],
+      ["Semester", "SKS", "IPS", "IPK"])),
+    ("two_key_value_boxes_pdf",
+     (["Keterangan", "Nilai"], ["Biaya", "Jumlah"])),
+])
+def test_adversarial_same_column_count_layouts_are_not_marked_adjacent(
+    request, fixture_name, expected_headers, tmp_path
+):
+    """N2: three ordinary transcript/KHS layouts, built at the real
+    document's own 14.5pt gutter, that pass ALL THREE of the geometric and
+    column-count signals and used to merge into plausible-looking garbage.
+
+    Measured vertical overlap against the taller member: 0.667 (grade-scale
+    legend beside a course list), 0.583 (per-semester summary beside the
+    same list) and 1.000 (two unrelated 2-column key/value boxes) -- all
+    above VERTICAL_OVERLAP_RATIO, all with matching column counts. Only the
+    header text differs, which is exactly why the header text is a required
+    signal.
+    """
+    manifest = ingest(request.getfixturevalue(fixture_name), tmp_path / "dp")
+    entries = manifest["tables"]
+    assert len(entries) == 2
+    left, right = entries
+    assert [left["header"], right["header"]] == list(expected_headers)
+    # The signals this case does NOT fail on, asserted so a future re-tune
+    # that "fixes" it via geometry instead is visible as a test change.
+    assert left["cols"] == right["cols"]
+    left_bbox, right_bbox = _bbox_of(left), _bbox_of(right)
+    assert (tables_mod._vertical_overlap_ratio(left_bbox, right_bbox)
+            >= tables_mod.VERTICAL_OVERLAP_RATIO)
+    gutter = right_bbox[0] - left_bbox[2]
+    assert gutter / 595.28 >= tables_mod.ADJACENT_GUTTER_MIN_RATIO
+    for entry in entries:
+        assert entry.get("adjacent") is None
+    assert not any("side-by-side" in w for w in manifest["warnings"])
+
+
+def _bbox_of(entry) -> list[float]:
+    """A manifest table entry's bbox, reconstructed from its per-cell bboxes
+    (the manifest keeps `cell_bbox` for lattice tables but not the table
+    bbox itself)."""
+    cells = [cell for row in entry["cell_bbox"] for cell in row if cell]
+    return [min(c[0] for c in cells), min(c[1] for c in cells),
+            max(c[2] for c in cells), max(c[3] for c in cells)]
 
 
 def test_vertical_overlap_ratio_measures_against_the_taller_table():
@@ -592,6 +668,63 @@ def test_detect_adjacent_never_claims_one_table_twice():
     tables_mod.detect_adjacent([a, b, c], 1, A4_WIDTH)
     assert [a.get("adjacent"), b.get("adjacent"), c.get("adjacent")] == \
         [None, "A", "B"]
+
+
+def test_stacked_previous_page_continuation_attaches_to_the_bottom_table(
+    stacked_then_continued_same_cols_pdf, tmp_path
+):
+    """N1, case A: page 1 has two VERTICALLY STACKED 4-column tables and
+    page 2 continues the BOTTOM one.
+
+    Matching a continuation to the previous page's "nearest x0" table is
+    wrong for this shape, which is at least as common as a side-by-side
+    page: stacked tables share an x0 by construction, so the distances tie
+    and min() (being stable) returns the TOP table -- the one that
+    demonstrably did not run out of page. With matching column counts the
+    wrong parent is then ACCEPTED, and page 2's activity rows get welded
+    onto the course table and inherit its header, silently and with no
+    warning at all. The bottom-most table is the only possible parent.
+    """
+    manifest = ingest(stacked_then_continued_same_cols_pdf, tmp_path / "dp")
+    entries = {entry["id"]: entry for entry in manifest["tables"]}
+    assert sorted(entries) == ["p0001_t01", "p0001_t02", "p0002_t01"]
+    truth = fixtures.GROUND_TRUTH["stacked_then_continued"]
+
+    # Stacked, so never a side-by-side group -- which is what makes the
+    # positional branch inapplicable here.
+    assert all(entry.get("adjacent") is None for entry in entries.values())
+    assert entries["p0001_t01"]["header"] == truth["course_header"]
+    assert entries["p0001_t02"]["header"] == truth["activity_header"]
+
+    assert entries["p0002_t01"]["continues"] == "p0001_t02"
+    assert entries["p0002_t01"]["header"] == truth["activity_header"]
+    pack = DocPack.open(tmp_path / "dp")
+    assert pack.table_rows("p0002_t01") == truth["activity_page2"]
+
+
+def test_stacked_previous_page_continuation_found_with_differing_col_counts(
+    stacked_then_continued_diff_cols_pdf, tmp_path
+):
+    """N1, case B: the same stacked shape, but page 1's two tables have
+    DIFFERENT column counts (4 and 3) and page 2 continues the 3-column
+    bottom one.
+
+    Here the wrong (top) parent is rejected on column count instead of
+    accepted, so the failure mode flips: the continuation is missed
+    entirely, `continues` stays None, and the first data row is mistaken
+    for a header.
+    """
+    manifest = ingest(stacked_then_continued_diff_cols_pdf, tmp_path / "dp")
+    entries = {entry["id"]: entry for entry in manifest["tables"]}
+    assert sorted(entries) == ["p0001_t01", "p0001_t02", "p0002_t01"]
+    truth = fixtures.GROUND_TRUTH["stacked_then_continued"]
+    assert entries["p0001_t01"]["cols"] == 4
+    assert entries["p0001_t02"]["cols"] == 3
+
+    assert entries["p0002_t01"]["continues"] == "p0001_t02"
+    assert entries["p0002_t01"]["header"] == truth["narrow_header"]
+    pack = DocPack.open(tmp_path / "dp")
+    assert pack.table_rows("p0002_t01") == truth["narrow_page2"]
 
 
 def test_side_by_side_members_each_keep_their_own_continuation(

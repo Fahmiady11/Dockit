@@ -133,6 +133,100 @@ def test_convert_json_target_emits_a_receipt(text_pdf, tmp_path):
     assert payload["ok"] is True
 
 
+def test_convert_docx_receipt_discloses_a_side_by_side_merge(
+    side_by_side_tables_pdf, tmp_path
+):
+    """Item 7: the JSON receipt is the agent-facing API (design spec 4.2),
+    and merging a side-by-side group into one wider Word table is a
+    structural change the agent has to be told about. It used to go to
+    stderr via `warnings.warn` only, so the receipt read
+    `{"ok":true,...}` with no `warnings` key at all."""
+    docpack_dir = tmp_path / "dp"
+    ingest(side_by_side_tables_pdf, docpack_dir)
+    result = _run("convert", str(docpack_dir), "--to", "docx",
+                  "-o", str(tmp_path / "o.docx"))
+    assert result.returncode == 0
+    assert result.stdout.count("\n") == 1
+    payload = json.loads(result.stdout)
+    assert payload["ok"] is True
+    assert any("side-by-side" in w and "merged" in w
+               for w in payload["warnings"]), payload
+
+
+def test_convert_docx_receipt_keeps_warnings_when_python_warnings_are_off(
+    tmp_path, monkeypatch
+):
+    """The same disclosure, on the harder path: the malformed-manifest
+    warnings describe states that only hand-editing a docpack can create,
+    so they have no ingest-time counterpart -- the convert receipt is their
+    ONLY channel. `PYTHONWARNINGS=ignore` used to silence them completely
+    while the receipt still claimed `"ok":true`, which is precisely the
+    warning whose own text says rows "are missing from the Word output"."""
+    header = ["No", "MK"]
+    entries = [
+        {"id": "t_A", "page": 1, "row_count": 2, "cols": 2, "header": header,
+         "strategy": "lattice", "confidence": 0.9, "continues": None,
+         "adjacent": None},
+        # Reachable from nothing: `adjacent` points at a table that is
+        # itself only reachable as somebody's continuation.
+        {"id": "t_B", "page": 1, "row_count": 2, "cols": 2, "header": header,
+         "strategy": "lattice", "confidence": 0.9, "continues": "t_missing",
+         "adjacent": None},
+    ]
+    docpack_dir = tmp_path / "dp"
+    pack = DocPack.create(docpack_dir)
+    pack.write_table("t_A", [header, ["1", "A1"]])
+    pack.write_table("t_B", [["2", "B1"]])
+    pack.write_page(1, "", [])
+    pack.write_manifest(pack.build_manifest(
+        source="synthetic.pdf", sha256="0" * 64, kind="digital", ocr=False,
+        toc=[], tables=entries,
+        pages=[{"n": 1, "width": 595.0, "height": 842.0, "est_tokens": 0}]))
+
+    monkeypatch.setenv("PYTHONWARNINGS", "ignore")
+    result = _run("convert", str(docpack_dir), "--to", "docx",
+                  "-o", str(tmp_path / "o.docx"))
+    assert result.returncode == 0
+    payload = json.loads(result.stdout)
+    assert any("not reachable" in w and "t_B" in w
+               for w in payload["warnings"]), payload
+
+
+def test_table_receipt_exposes_adjacent_for_both_halves_of_a_pair(
+    side_by_side_tables_pdf, tmp_path
+):
+    """N8: an agent reading ONE member of a side-by-side group used to get
+    no hint that half of every row lives in another table. `adjacent` is a
+    back-pointer set only on the right-hand member, so the reverse link is
+    resolved too -- otherwise reading the LEFT half stays silent."""
+    docpack_dir = tmp_path / "dp"
+    ingest(side_by_side_tables_pdf, docpack_dir)
+
+    right = json.loads(_run("table", str(docpack_dir), "p0001_t02").stdout)
+    assert right["stats"]["adjacent"] == "p0001_t01"
+    assert any("side-by-side" in w and "p0001_t01" in w
+               for w in right["warnings"]), right
+
+    left = json.loads(_run("table", str(docpack_dir), "p0001_t01").stdout)
+    assert left["stats"]["adjacent"] is None
+    assert left["stats"]["adjacent_right"] == "p0001_t02"
+    assert any("side-by-side" in w and "p0001_t02" in w
+               for w in left["warnings"]), left
+
+
+def test_table_receipt_omits_adjacent_warnings_for_an_ordinary_table(
+    table_pdf, tmp_path
+):
+    """Negative case for N8: an unrelated table must not carry the pairing
+    warning, or the field is noise."""
+    docpack_dir = tmp_path / "dp"
+    ingest(table_pdf, docpack_dir)
+    payload = json.loads(_run("table", str(docpack_dir), "p0001_t01").stdout)
+    assert payload["stats"]["adjacent"] is None
+    assert payload["stats"]["adjacent_right"] is None
+    assert not any("side-by-side" in w for w in payload.get("warnings", []))
+
+
 def test_convert_pdf_searchable_target_requires_source(text_pdf, tmp_path):
     docpack_dir = tmp_path / "dp"
     ingest(text_pdf, docpack_dir)

@@ -125,11 +125,20 @@ def _cmd_table(args) -> int:
     rendered = retrieve.table(pack, args.table_id, fmt=args.format)
     content, truncated = retrieve._budget(rendered, args.max_tokens)
 
-    # `suspect` and `continues` exist to warn a consumer; an agent that
-    # fetches a table through this command must see them here, not only in
-    # a manifest it may never re-read.
+    # `suspect`, `continues` and `adjacent` exist to warn a consumer; an
+    # agent that fetches a table through this command must see them here,
+    # not only in a manifest it may never re-read.
     entry = pack.table_entry(args.table_id) or {}
     suspect, continues = entry.get("suspect"), entry.get("continues")
+    # `adjacent` is a back-pointer, set only on the RIGHT-hand member of a
+    # side-by-side pair. Reading it alone would leave an agent fetching the
+    # LEFT member with no hint at all that half of every row lives
+    # elsewhere, which is the same silent-truncation trap from the other
+    # direction, so the reverse link is resolved too.
+    adjacent = entry.get("adjacent")
+    adjacent_right = next(
+        (other["id"] for other in pack.manifest().get("tables", [])
+         if other.get("adjacent") == args.table_id), None)
     warnings = []
     if suspect:
         warnings.append(
@@ -139,12 +148,30 @@ def _cmd_table(args) -> int:
         warnings.append(
             f"{args.table_id}: continues {continues}; its header comes from "
             f"{continues} and every row here is data")
+    if adjacent:
+        # Reading one member of a side-by-side group in isolation is exactly
+        # the situation where the rows look complete and are not: the other
+        # half of every row lives in another table entirely.
+        warnings.append(
+            f"{args.table_id}: sits side-by-side with {adjacent} (`adjacent`); "
+            f"the two are halves of one printed table, so each row here "
+            f"continues in {adjacent} -- read that table too, and note "
+            f"`convert --to docx` merges them into one wider table")
+    if adjacent_right:
+        warnings.append(
+            f"{args.table_id}: table {adjacent_right} sits side-by-side to its "
+            f"RIGHT (`adjacent`); the two are halves of one printed table, so "
+            f"each row here continues in {adjacent_right} -- read that table "
+            f"too, and note `convert --to docx` merges them into one wider "
+            f"table")
 
     receipt.emit("table", stats={"id": args.table_id,
                                  "est_tokens": est_tokens(content),
                                  "truncated": truncated,
                                  "suspect": suspect,
-                                 "continues": continues},
+                                 "continues": continues,
+                                 "adjacent": adjacent,
+                                 "adjacent_right": adjacent_right},
                  warnings=warnings, content=content,
                  max_bytes=args.max_tokens * 4 + 512)
     return 0
@@ -211,17 +238,34 @@ def _cmd_fields_learn(args) -> int:
 
 
 def _cmd_convert(args) -> int:
+    import warnings as warnings_module
+
     from . import convert as convert_module
     from .docpack import DocPack
 
     pack = DocPack.open(args.docpack)
-    out = convert_module.run(pack, args.to, _ensure_parent(args.out),
-                             embed_images=args.embed_images,
-                             schema=args.schema, source=args.source,
-                             lang=args.lang)
+    # The converters disclose structural surprises (a side-by-side group
+    # merged into one wider table, a manifest whose `continues`/`adjacent`
+    # links drop rows, an over-wide row truncated) through stdlib
+    # `warnings.warn`, which lands on stderr -- a channel the JSON receipt
+    # contract says nothing about and an agent parsing stdout never sees.
+    # Capture them and forward them into the receipt's `warnings` array, the
+    # agent-facing API (see docs/superpowers/specs/2026-08-31-pdf-document-
+    # skills-design.md 4.2). `simplefilter("always")` is set explicitly and
+    # not left to catch_warnings: without it, a once-per-location default
+    # filter or an inherited `PYTHONWARNINGS=ignore` would silence the
+    # capture too and the receipt would report `"ok":true` with no hint that
+    # rows went missing.
+    with warnings_module.catch_warnings(record=True) as captured:
+        warnings_module.simplefilter("always")
+        out = convert_module.run(pack, args.to, _ensure_parent(args.out),
+                                 embed_images=args.embed_images,
+                                 schema=args.schema, source=args.source,
+                                 lang=args.lang)
     receipt.emit("convert", out=[str(out)],
                  stats={"target": args.to, "bytes": out.stat().st_size,
-                        "pages": pack.manifest()["pages"]})
+                        "pages": pack.manifest()["pages"]},
+                 warnings=[str(entry.message) for entry in captured])
     return 0
 
 

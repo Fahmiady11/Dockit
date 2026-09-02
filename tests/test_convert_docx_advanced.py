@@ -138,6 +138,64 @@ def test_side_by_side_uneven_row_counts_pad_without_dropping_data(
         assert body[i] == truth["left_rows"][i] + ["", "", ""]
 
 
+def test_side_by_side_merge_is_disclosed_as_a_warning(
+    side_by_side_tables_pdf, tmp_path
+):
+    """Item 7: merging a side-by-side group changes the table structure the
+    caller asked to convert, so the converter has to say so. `convert` runs
+    standalone on docpacks this process never ingested, so ingest's own
+    disclosure of `adjacent` is not reachable from here."""
+    ingest(side_by_side_tables_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    with pytest.warns(UserWarning, match="side-by-side") as record:
+        convert.to_docx(pack, tmp_path / "o.docx")
+    message = str(record[0].message)
+    assert "p0001_t01" in message and "p0001_t02" in message
+    assert "merged" in message and "6 columns" in message
+
+
+def test_unmerged_single_table_conversion_warns_about_nothing(
+    table_pdf, tmp_path
+):
+    """The disclosure above must be signal, not noise: an ordinary document
+    with no side-by-side group and no malformed links warns not at all."""
+    ingest(table_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        convert.to_docx(pack, tmp_path / "o.docx")
+    assert [str(w.message) for w in record] == []
+
+
+def test_stacked_previous_page_continuation_lands_in_the_right_word_table(
+    stacked_then_continued_same_cols_pdf, tmp_path
+):
+    """N1 through the Word output: page 1 has two stacked 4-column tables
+    and page 2 continues the BOTTOM one, so the activity rows must appear in
+    the ACTIVITY table and the course table must be left alone.
+
+    Attaching the continuation to the previous page's nearest-x0 table put
+    page 2's rows into the course table (which then also inherited the
+    wrong header) and left the activity table missing its own rows -- with
+    zero warnings, because both tables were still reachable.
+    """
+    ingest(stacked_then_continued_same_cols_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        out = convert.to_docx(pack, tmp_path / "o.docx")
+    assert [str(w.message) for w in record] == []
+    truth = fixtures.GROUND_TRUTH["stacked_then_continued"]
+
+    document = Document(str(out))
+    assert len(document.tables) == 2
+    rendered = [[[c.text for c in row.cells] for row in table.rows]
+                for table in document.tables]
+    assert rendered[0] == [truth["course_header"]] + truth["course_rows"]
+    assert rendered[1] == ([truth["activity_header"]]
+                           + truth["activity_rows"] + truth["activity_page2"])
+
+
 def test_stacked_tables_stay_two_separate_word_tables(
     stacked_tables_pdf, tmp_path
 ):
@@ -216,9 +274,17 @@ def test_both_side_by_side_members_keep_their_continuations(
     the scan stopped there and half the rows vanished with no warning."""
     ingest(side_by_side_continued_pdf, tmp_path / "dp")
     pack = DocPack.open(tmp_path / "dp")
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")  # no orphaned/cycle warning expected
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
         out = convert.to_docx(pack, tmp_path / "o.docx")
+    # The merge itself is disclosed (item 7), but nothing must be reported
+    # as unplaceable or looping -- that was this test's original point, and
+    # `simplefilter("error")` can no longer express it now that the healthy
+    # path warns too.
+    messages = [str(w.message) for w in record]
+    assert not any("not reachable" in m or "loops back" in m
+                   for m in messages), messages
+    assert any("side-by-side" in m for m in messages), messages
     document = Document(str(out))
     truth = fixtures.GROUND_TRUTH["side_by_side_continued"]
 
@@ -275,7 +341,12 @@ def test_orphaned_continuation_warns_instead_of_vanishing(tmp_path):
         "p2_C": [["2", "L2"]], "p2_D": [["2", "R2"]]})
     with pytest.warns(UserWarning, match="not reachable") as record:
         convert.to_docx(pack, tmp_path / "o.docx")
-    assert "p2_D" in str(record[0].message)
+    # Searched, not indexed: this manifest also has a legitimate
+    # side-by-side group, whose merge is itself disclosed (item 7), so the
+    # unreachability warning is not necessarily the first one recorded.
+    unreachable = next(m for m in (str(w.message) for w in record)
+                       if "not reachable" in m)
+    assert "p2_D" in unreachable
 
 
 def test_cyclic_chain_warns_instead_of_looping_forever():
@@ -342,7 +413,15 @@ def test_over_wide_member_row_does_not_shift_the_right_member(tmp_path):
     """F6: a member's data row wider than its own header used to push every
     right-hand member's cell one column across and lose the last one off
     the end of the Word table. Each member's rows are normalised to its
-    header width before horizontal concatenation."""
+    header width before horizontal concatenation.
+
+    N7: the overflow cell genuinely cannot be placed (the group's column
+    layout is fixed by its members' headers), but dropping it in silence
+    contradicts this converter's own disclose-every-drop rule -- the same
+    change that widened `add_table` exists precisely so ragged rows do not
+    lose data quietly. So the truncation is named, with the lost cell's
+    content, and the placement of every other cell is unchanged.
+    """
     tables = [
         _entry("t_A", 1, HDR),
         _entry("t_B", 1, HDR, adjacent="t_A"),
@@ -351,10 +430,40 @@ def test_over_wide_member_row_does_not_shift_the_right_member(tmp_path):
         # The middle row carries a stray third cell.
         "t_A": [HDR, ["1", "L1"], ["2", "L2", "junk"], ["3", "L3"]],
         "t_B": [HDR, ["1", "R1"], ["2", "R2"], ["3", "R3"]]})
-    out = convert.to_docx(pack, tmp_path / "o.docx")
+    with pytest.warns(UserWarning, match="wider than") as record:
+        out = convert.to_docx(pack, tmp_path / "o.docx")
+    truncation = next(m for m in (str(w.message) for w in record)
+                      if "wider than" in m)
+    assert "t_A" in truncation and "'junk'" in truncation
+    assert "2-column header" in truncation
+
     table = Document(str(out)).tables[0]
     assert len(table.columns) == 4
     body = [[c.text for c in row.cells] for row in table.rows[1:]]
     assert body == [["1", "L1", "1", "R1"],
                     ["2", "L2", "2", "R2"],
                     ["3", "L3", "3", "R3"]]
+
+
+def test_ragged_rows_that_only_run_short_are_padded_without_a_warning(
+    tmp_path
+):
+    """The other half of N7's rule: padding a row that ran SHORT is a
+    faithful rendering, not data loss, so it must not warn -- only
+    truncation does. Otherwise every uneven side-by-side group (the common
+    case) would carry a data-loss warning that is not true."""
+    tables = [
+        _entry("t_A", 1, HDR),
+        _entry("t_B", 1, HDR, adjacent="t_A"),
+    ]
+    pack = _write_pack(tmp_path / "dp", tables, {
+        "t_A": [HDR, ["1", "L1"], ["2"], ["3", "L3"]],
+        "t_B": [HDR, ["1", "R1"], ["2", "R2"], ["3", "R3"]]})
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        out = convert.to_docx(pack, tmp_path / "o.docx")
+    assert not any("wider than" in str(w.message) for w in record)
+
+    body = [[c.text for c in row.cells]
+            for row in Document(str(out)).tables[0].rows[1:]]
+    assert body[1] == ["2", "", "2", "R2"]

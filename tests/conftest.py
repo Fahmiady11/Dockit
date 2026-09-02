@@ -141,6 +141,36 @@ def summary_box_beside_tall_table_pdf(tmp_path):
 
 
 @pytest.fixture
+def grade_legend_beside_courses_pdf(tmp_path):
+    return fixtures.make_grade_legend_beside_courses_pdf(
+        tmp_path / "grade_legend_beside_courses.pdf")
+
+
+@pytest.fixture
+def semester_summary_beside_courses_pdf(tmp_path):
+    return fixtures.make_semester_summary_beside_courses_pdf(
+        tmp_path / "semester_summary_beside_courses.pdf")
+
+
+@pytest.fixture
+def two_key_value_boxes_pdf(tmp_path):
+    return fixtures.make_two_key_value_boxes_pdf(
+        tmp_path / "two_key_value_boxes.pdf")
+
+
+@pytest.fixture
+def stacked_then_continued_same_cols_pdf(tmp_path):
+    return fixtures.make_stacked_then_continued_pdf(
+        tmp_path / "stacked_then_continued_same.pdf", same_cols=True)
+
+
+@pytest.fixture
+def stacked_then_continued_diff_cols_pdf(tmp_path):
+    return fixtures.make_stacked_then_continued_pdf(
+        tmp_path / "stacked_then_continued_diff.pdf", same_cols=False)
+
+
+@pytest.fixture
 def side_by_side_continued_pdf(tmp_path):
     return fixtures.make_side_by_side_continued_pdf(
         tmp_path / "side_by_side_continued.pdf")

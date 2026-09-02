@@ -104,7 +104,7 @@ def _resolve_member(pack, continuations_by_parent, entry, consumed):
     return header, body
 
 
-def _fit(rows, width: int) -> list[list[str]]:
+def _fit(rows, width: int, table_id: str = "?") -> list[list[str]]:
     """Every row truncated/padded to exactly `width` cells.
 
     Only needed before HORIZONTAL concatenation: pdfplumber's grid
@@ -112,8 +112,34 @@ def _fit(rows, width: int) -> list[list[str]]:
     _clean enforces that, and a single over-wide data row in a left-hand
     member would shift every right-hand member's cells one column across
     and push the last one off the end of the Word table entirely.
+
+    Truncation is real data loss, so it warns. Padding does not -- an empty
+    cell where a row simply ran short is a faithful rendering. This mirrors
+    the widened `add_table` call in to_docx, which exists precisely so a
+    ragged row set does not lose its overflow silently; here the cells
+    cannot be kept (the group's column layout is fixed by the members'
+    headers), so the only honest option left is to say so.
     """
-    return [list(row[:width]) + [""] * max(0, width - len(row)) for row in rows]
+    fitted, dropped = [], []
+    for index, row in enumerate(rows):
+        row = list(row)
+        if len(row) > width:
+            dropped.append((index, row[width:]))
+        fitted.append(row[:width] + [""] * max(0, width - len(row)))
+    if dropped:
+        detail = "; ".join(
+            f"row {index} lost {len(cells)} cell(s) ({', '.join(repr(c) for c in cells)})"
+            for index, cells in dropped[:3])
+        if len(dropped) > 3:
+            detail += f"; and {len(dropped) - 3} more row(s)"
+        warnings.warn(
+            f"docpack table {table_id}: {len(dropped)} row(s) are wider than "
+            f"its {width}-column header, and the overflow cannot be placed in "
+            f"the merged side-by-side table, so those cells are missing from "
+            f"the Word output -- {detail}; read the table with `dockit table` "
+            f"and check its column structure",
+            stacklevel=3)
+    return fitted
 
 
 def _resolve_group(pack, continuations_by_parent, adjacent_next, head,
@@ -133,8 +159,24 @@ def _resolve_group(pack, continuations_by_parent, adjacent_next, head,
     if len(resolved) == 1:
         return resolved[0]
 
-    resolved = [(member_header, _fit(body, len(member_header)))
-                for member_header, body in resolved]
+    # Merging is a STRUCTURAL change: the agent asked for a conversion of N
+    # tables and is getting one wider table with concatenated headers. Ingest
+    # discloses `adjacent` in its own receipt when it sets the field, but
+    # `convert` runs standalone on docpacks this process never ingested (and
+    # on hand-edited manifests), so the merge has to be disclosed here too --
+    # otherwise the only channel that mentions it is one the agent may never
+    # have seen.
+    warnings.warn(
+        f"docpack manifest: tables {', '.join(m['id'] for m in members)} are "
+        f"marked side-by-side (`adjacent`) and were merged left-to-right into "
+        f"ONE wider Word table of "
+        f"{sum(len(member_header) for member_header, _ in resolved)} columns; "
+        f"rows are paired by index and a shorter member is blank-padded -- "
+        f"verify the columns line up as expected",
+        stacklevel=3)
+
+    resolved = [(member_header, _fit(body, len(member_header), member["id"]))
+                for member, (member_header, body) in zip(members, resolved)]
     header = [cell for member_header, _ in resolved for cell in member_header]
     row_count = max((len(body) for _, body in resolved), default=0)
     rows = []

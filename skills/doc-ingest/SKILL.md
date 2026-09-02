@@ -38,9 +38,19 @@ links, and they are different axes: `continues` is VERTICAL and crosses pages
 (a grade table carrying on with no repeated header), while `adjacent` is
 HORIZONTAL and within one page (a "sejajar" layout — two half-width tables
 that a human reads as one wider table, e.g. course numbers 1–32 on the left
-and 33–63 on the right). Both are set from geometry, and both are always
-disclosed in `warnings` when they fire, because both change how the table's
-structure should be read.
+and 33–63 on the right). Both are set from geometry, and both change how the
+table's structure should be read — but they are disclosed differently, and
+you have to read the manifest for one of them:
+
+- `adjacent` is **always** named in the ingest receipt's `warnings`, because
+  it changes STRUCTURE: `--to docx` will merge those tables into one. It is
+  also named in `dockit table`'s `warnings` (and its `stats`) for either
+  half of the pair.
+- `continues` is **not** warned about. It is ordinary and expected on any
+  multi-page table — a real two-page transcript sets
+  `continues: p0001_t01` and reports `warnings: []` — so warning on it every
+  time would be noise, not signal. Read it off the manifest entry (or off
+  `dockit table`'s `stats`/`warnings` for that specific table).
 
 **`adjacent` is honored only by `dockit convert --to docx`**, which merges a
 side-by-side group into one wider Word table (headers and columns

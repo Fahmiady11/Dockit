@@ -121,8 +121,10 @@ GROUND_TRUTH = {
         # count -- the KHS-reference case: a doubled header, rows paired by
         # index. Coordinates are deliberately known/measured (see
         # make_side_by_side_tables_pdf's docstring): both tables share the
-        # same y0/y1 band (overlap ratio 1.0) with a 100pt horizontal
-        # gutter between them (well over ADJACENT_GUTTER_MIN_WIDTH=18pt).
+        # same y0/y1 band (overlap ratio 1.000 against the taller table)
+        # with a 100pt horizontal gutter between them, = 0.1680 of the
+        # 595.28pt page width, well over ADJACENT_GUTTER_MIN_RATIO (0.015).
+        # Their headers are identical, as a real sejajar layout's are.
         "left_header": ["No", "Kode", "Nilai"],
         "left_rows": [["1", "A1", "A"], ["2", "A2", "B"], ["3", "A3", "C"]],
         "right_header": ["No", "Kode", "Nilai"],
@@ -189,6 +191,94 @@ GROUND_TRUTH = {
                         for i in range(1, 13)],
         "summary_header": ["Keterangan", "Nilai"],
         "summary_rows": [["Total SKS", "144"], ["IPK", "3.55"]],
+    },
+    "grade_legend_beside_courses": {
+        # N2's first adversarial case, and the nastiest: a 4-column
+        # grade-scale legend (Nilai/Huruf/Bobot/Predikat) printed beside a
+        # 4-column course list, at the real document's own 14.5pt gutter.
+        # This is an ORDINARY layout in exactly these transcript/KHS
+        # documents. It passes the gutter signal, passes the equal-column-
+        # count signal (4 = 4) and passes the vertical-overlap signal
+        # (measured 0.667 against the taller table, above the 0.4
+        # threshold), so geometry plus column count merged it into a
+        # doubled 8-column table whose rows read as real per-course data
+        # ('1', 'Mata Kuliah 1', '2', 'A', '80-100', 'A', '4.00', 'Sangat
+        # Baik') and whose tail is blank-padded on the right. Only the
+        # header-TEXT signal rejects it. Must stay TWO tables.
+        "course_header": ["No.", "Mata Kuliah", "sks", "Nilai"],
+        "course_rows": [[str(i), f"Mata Kuliah {i}", "2", "A"]
+                        for i in range(1, 12)],
+        "legend_header": ["Nilai", "Huruf", "Bobot", "Predikat"],
+        "legend_rows": [["80-100", "A", "4.00", "Sangat Baik"],
+                        ["70-79", "B", "3.00", "Baik"],
+                        ["60-69", "C", "2.00", "Cukup"],
+                        ["50-59", "D", "1.00", "Kurang"],
+                        ["0-49", "E", "0.00", "Gagal"],
+                        ["-", "T", "0.00", "Tunda"],
+                        ["-", "K", "0.00", "Kosong"]],
+    },
+    "semester_summary_beside_courses": {
+        # N2's second adversarial case: a 4-column per-semester
+        # Semester/SKS/IPS/IPK summary beside the same 4-column course
+        # list, again at the 14.5pt gutter. Equal column counts (4 = 4) and
+        # a measured 0.583 vertical overlap against the taller table, so
+        # once more every geometric signal and the column count all pass
+        # and only the header text differs. Must stay TWO tables.
+        "course_header": ["No.", "Mata Kuliah", "sks", "Nilai"],
+        "course_rows": [[str(i), f"Mata Kuliah {i}", "2", "A"]
+                        for i in range(1, 12)],
+        "summary_header": ["Semester", "SKS", "IPS", "IPK"],
+        "summary_rows": [["1", "20", "3.40", "3.40"],
+                         ["2", "22", "3.55", "3.48"],
+                         ["3", "21", "3.60", "3.52"],
+                         ["4", "24", "3.70", "3.57"],
+                         ["5", "20", "3.65", "3.59"],
+                         ["6", "18", "3.80", "3.62"]],
+    },
+    "two_key_value_boxes": {
+        # N2's third adversarial case, and the one where geometry is
+        # maximally misleading: two unrelated 2-column key/value boxes of
+        # identical height side by side, so the vertical overlap is a
+        # perfect 1.000 and the column counts match exactly (2 = 2). Two
+        # small boxes on one line is about the most common "two tables that
+        # are not one table" layout there is. Must stay TWO tables.
+        "left_header": ["Keterangan", "Nilai"],
+        "left_rows": [["Total SKS", "144"], ["IPK", "3.55"],
+                      ["Predikat", "Cumlaude"]],
+        "right_header": ["Biaya", "Jumlah"],
+        "right_rows": [["SPP", "5.000.000"], ["Praktikum", "750.000"],
+                       ["Wisuda", "1.250.000"]],
+    },
+    "stacked_then_continued": {
+        # N1's regression shape, and the one with no coverage at all before:
+        # page 1 carries TWO VERTICALLY STACKED tables and page 2 carries a
+        # header-less continuation of the BOTTOM one. Two stacked tables
+        # share an x0 by construction, so matching a continuation to the
+        # previous page's "nearest x0" table ties and (min() being stable)
+        # picks the TOP one -- the table that demonstrably did not run out
+        # of page. The bottom-most table is the only possible parent.
+        #
+        # Two variants, because they fail differently:
+        #   same_cols  -- both page-1 tables are 4-column, so the wrong
+        #                 parent is ACCEPTED: the activity rows get welded
+        #                 onto the course table and inherit its header,
+        #                 with zero warnings.
+        #   diff_cols  -- the page-1 tables are 4- and 3-column, so the
+        #                 wrong parent is REJECTED and the continuation is
+        #                 missed entirely: `continues` stays None and the
+        #                 first data row is mistaken for a header.
+        "course_header": ["No", "Mata Kuliah", "sks", "Nilai"],
+        "course_rows": [["1", "MK Satu", "2", "A"], ["2", "MK Dua", "2", "B"]],
+        "activity_header": ["Kode", "Kegiatan", "Jam", "Status"],
+        "activity_rows": [["K1", "Seminar Nasional", "8", "Lulus"],
+                          ["K2", "Workshop Data", "6", "Lulus"]],
+        "activity_page2": [["K3", "Kuliah Umum", "4", "Lulus"],
+                           ["K4", "Pelatihan Karier", "10", "Lulus"]],
+        "narrow_header": ["Kode", "Kegiatan", "Jam"],
+        "narrow_rows": [["K1", "Seminar Nasional", "8"],
+                        ["K2", "Workshop Data", "6"]],
+        "narrow_page2": [["K3", "Kuliah Umum", "4"],
+                         ["K4", "Pelatihan Karier", "10"]],
     },
     "side_by_side_continued": {
         # Both members of a side-by-side pair carry on onto page 2 -- the
@@ -823,10 +913,18 @@ def make_side_by_side_tables_pdf(path) -> Path:
 
 def make_side_by_side_uneven_tables_pdf(path) -> Path:
     """Side-by-side tables with different row counts -- see
-    GROUND_TRUTH["side_by_side_uneven_tables"]'s docstring. The right
-    table's shorter vertical span still sits entirely inside the left
-    table's, so the overlap ratio (measured against the SHORTER table's
-    own height) is still 1.0.
+    GROUND_TRUTH["side_by_side_uneven_tables"]'s docstring.
+
+    Re-measured: left bbox y = 70..150 (h 80.0, 4 rows x 20pt), right bbox
+    y = 70..110 (h 40.0, 2 rows x 20pt), so the shared band is 40.0pt and
+    the overlap ratio -- now measured against the TALLER table -- is
+    40/80 = 0.500, not the 1.000 it scored while the ratio divided by the
+    shorter table's own height. 0.500 is still above
+    VERTICAL_OVERLAP_RATIO (0.4), which is the calibration point: a
+    legitimately half-length side-by-side member survives while the
+    summary-box false positive (0.231, see
+    make_summary_box_beside_tall_table_pdf) does not. Gutter 100pt =
+    0.1680 of the page width; headers identical.
     """
     pdf = _new_pdf()
     pdf.add_page()
@@ -915,6 +1013,124 @@ def make_summary_box_beside_tall_table_pdf(path) -> Path:
                          [truth["course_header"]] + truth["course_rows"])
     _draw_bordered_table(pdf, _SEJAJAR_RIGHT_X, 70, [80, 60],
                          [truth["summary_header"]] + truth["summary_rows"])
+    return _finish(pdf, path)
+
+
+def make_grade_legend_beside_courses_pdf(path) -> Path:
+    """N2's first adversarial case: a 4-column grade-scale legend beside a
+    4-column course list, at the real document's own gutter -- see
+    GROUND_TRUTH["grade_legend_beside_courses"].
+
+    Generation confirms: the same 14.5pt gutter as
+    make_real_sejajar_geometry_pdf (0.0244 of the 595.28pt A4 width), a
+    shared top edge y = 70.0, left height 240.0 (12 rows x 20pt) against
+    right height 160.0 (8 rows x 20pt) -- vertical overlap 160/240 = 0.667
+    against the taller member, comfortably ABOVE VERTICAL_OVERLAP_RATIO --
+    and identical column counts (4 and 4). Every signal except the header
+    text passes, which is exactly the point: only comparing the header text
+    keeps this apart.
+    """
+    truth = GROUND_TRUTH["grade_legend_beside_courses"]
+    pdf = _new_pdf()
+    pdf.add_page()
+    pdf.set_font("helvetica", "B", 12)
+    pdf.cell(0, 20, "Transkrip dengan Skala Nilai", new_x="LMARGIN",
+             new_y="NEXT")
+    _draw_bordered_table(pdf, _SEJAJAR_LEFT_X, 70, _SEJAJAR_WIDTHS,
+                         [truth["course_header"]] + truth["course_rows"])
+    _draw_bordered_table(pdf, _SEJAJAR_RIGHT_X, 70, [50, 40, 44, 100],
+                         [truth["legend_header"]] + truth["legend_rows"])
+    return _finish(pdf, path)
+
+
+def make_semester_summary_beside_courses_pdf(path) -> Path:
+    """N2's second adversarial case: a 4-column per-semester summary beside
+    a 4-column course list -- see
+    GROUND_TRUTH["semester_summary_beside_courses"].
+
+    Generation confirms: the same 14.5pt gutter, a shared top edge y = 70.0,
+    left height 240.0 (12 rows x 20pt) against right height 140.0 (7 rows x
+    20pt) -- vertical overlap 140/240 = 0.583 against the taller member,
+    above VERTICAL_OVERLAP_RATIO -- and identical column counts (4 and 4).
+    """
+    truth = GROUND_TRUTH["semester_summary_beside_courses"]
+    pdf = _new_pdf()
+    pdf.add_page()
+    pdf.set_font("helvetica", "B", 12)
+    pdf.cell(0, 20, "Transkrip dengan Rekap Semester", new_x="LMARGIN",
+             new_y="NEXT")
+    _draw_bordered_table(pdf, _SEJAJAR_LEFT_X, 70, _SEJAJAR_WIDTHS,
+                         [truth["course_header"]] + truth["course_rows"])
+    _draw_bordered_table(pdf, _SEJAJAR_RIGHT_X, 70, [60, 40, 44, 44],
+                         [truth["summary_header"]] + truth["summary_rows"])
+    return _finish(pdf, path)
+
+
+def make_two_key_value_boxes_pdf(path) -> Path:
+    """N2's third adversarial case: two unrelated 2-column key/value boxes
+    of identical height, side by side -- see
+    GROUND_TRUTH["two_key_value_boxes"].
+
+    Generation confirms: the same 14.5pt gutter, both boxes spanning
+    y = 70..150 -- a perfect 1.000 vertical overlap -- and identical column
+    counts (2 and 2). Geometry cannot tell this apart from a real sejajar
+    pair at all; only the header text can.
+    """
+    truth = GROUND_TRUTH["two_key_value_boxes"]
+    widths = [90, 90]
+    pdf = _new_pdf()
+    pdf.add_page()
+    pdf.set_font("helvetica", "B", 12)
+    pdf.cell(0, 20, "Dua Kotak", new_x="LMARGIN", new_y="NEXT")
+    _draw_bordered_table(pdf, _SEJAJAR_LEFT_X, 70, widths,
+                         [truth["left_header"]] + truth["left_rows"])
+    _draw_bordered_table(pdf, _SEJAJAR_LEFT_X + sum(widths) + _SEJAJAR_GUTTER,
+                         70, widths,
+                         [truth["right_header"]] + truth["right_rows"])
+    return _finish(pdf, path)
+
+
+def make_stacked_then_continued_pdf(path, *, same_cols: bool = True) -> Path:
+    """N1's regression shape: page 1 holds two VERTICALLY STACKED tables and
+    page 2 holds a header-less continuation of the BOTTOM one -- see
+    GROUND_TRUTH["stacked_then_continued"] for why each variant fails
+    differently.
+
+    `same_cols=True` gives both page-1 tables 4 columns (the wrong parent is
+    then accepted silently); `same_cols=False` makes the bottom table
+    3-column (the wrong parent is then rejected and the continuation is lost
+    altogether).
+
+    Generation confirms: both page-1 tables sit at x0 = 40.0 -- the SAME x0,
+    which is what makes "nearest x0" tie -- with the top table spanning
+    y = 70..130 and the bottom one y = 320..380 (zero vertical overlap, so
+    they are never mistaken for a side-by-side pair and no `adjacent` link
+    is set). Page 2's single table sits at x0 = 40.0, bbox top y = 60.0 =
+    ratio 0.071 of the 841.89pt A4 page, under PAGE_TOP_RATIO (0.15), so it
+    qualifies as a continuation.
+    """
+    truth = GROUND_TRUTH["stacked_then_continued"]
+    wide = [50, 150, 40, 60]
+    narrow = [50, 190, 60]
+    pdf = _new_pdf()
+    pdf.add_page()
+    pdf.set_font("helvetica", "B", 12)
+    pdf.cell(0, 20, "Halaman Satu", new_x="LMARGIN", new_y="NEXT")
+    _draw_bordered_table(pdf, 40.0, 70, wide,
+                         [truth["course_header"]] + truth["course_rows"])
+    if same_cols:
+        bottom_widths, bottom = wide, ([truth["activity_header"]]
+                                       + truth["activity_rows"])
+        page2 = truth["activity_page2"]
+    else:
+        bottom_widths, bottom = narrow, ([truth["narrow_header"]]
+                                         + truth["narrow_rows"])
+        page2 = truth["narrow_page2"]
+    _draw_bordered_table(pdf, 40.0, 320, bottom_widths, bottom)
+    pdf.add_page()
+    # No heading and no repeated header row: a plain carry-on of the BOTTOM
+    # table.
+    _draw_bordered_table(pdf, 40.0, 60, bottom_widths, page2)
     return _finish(pdf, path)
 
 

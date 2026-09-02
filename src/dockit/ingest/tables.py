@@ -60,28 +60,39 @@ def match_continuations(page_tables: list[dict], page_height: float,
     """Pair this page's tables with the previous page's table each one
     continues. Returns a list of (entry, prev_entry) pairs; `prev_entry`
     items are the caller's own lightweight records and must carry `bbox`,
-    `cols` and `id`.
+    `cols`, `id` and `adjacent` (the last one is what tells a side-by-side
+    previous page apart from a merely multi-table one -- see below).
 
-    Two distinct cases, deliberately kept apart:
+    Two distinct cases, deliberately kept apart, and what separates them is
+    NOT how many tables the previous page had -- it is whether those tables
+    form a side-by-side ("sejajar") group, which `detect_adjacent` has
+    already decided by the time this runs (at least one member of such a
+    group carries an `adjacent` back-pointer):
 
-    - The previous page had ONE table (the overwhelmingly common shape, and
-      the one every existing continuation test covers). Behaviour is
-      unchanged from the original single-`prev_table` logic: only this
-      page's FIRST detected table is even considered, against that one
-      table.
+    - The previous page's tables were NOT an adjacency group: either it had
+      a single table (the overwhelmingly common shape, and the one every
+      existing continuation test covers) or several STACKED ones, which is
+      just as ordinary a page. Only this page's FIRST detected table is
+      considered, against the previous page's LAST/BOTTOM-most table --
+      because a table that carries on across a page break is by definition
+      the last thing on its page, and reading order puts it last in the
+      detection list. Matching a stacked page by position instead would be
+      actively wrong: two vertically stacked tables share the same x0, so
+      "nearest x0" ties and (`min` being stable) picks the TOP table, i.e.
+      the one that demonstrably did NOT run out of page.
 
-    - The previous page had SEVERAL tables, i.e. it was a side-by-side
-      ("sejajar") page. Attaching this page's continuation to whichever of
-      them happened to be detected last is simply wrong -- on the real
-      two-member layout the left member is the one that carries on, and
-      pairing by detection order silently welds the left column's rows onto
-      the right column's. Members are matched by horizontal position
-      instead: each of this page's tables takes the previous page's
-      still-unclaimed table whose x0 is nearest its own. A side-by-side
-      group keeps its left/right identity across the page break, which is
-      exactly the property the pairing needs, and each previous table can
-      be claimed only once so two continuations can never collapse onto
-      one parent.
+    - The previous page's tables WERE an adjacency group. Attaching this
+      page's continuation to whichever of them happened to be detected last
+      is simply wrong -- on the real two-member layout both members carry
+      on, and pairing by detection order silently welds the left column's
+      rows onto the right column's. Members are matched by horizontal
+      position instead: each of this page's tables takes the previous
+      page's still-unclaimed table whose x0 is nearest its own. A
+      side-by-side group keeps its left/right identity across the page
+      break, which is exactly the property the pairing needs (and unlike a
+      stacked page, its members have genuinely DIFFERENT x0 values, so
+      "nearest x0" discriminates), and each previous table can be claimed
+      only once so two continuations can never collapse onto one parent.
 
     Header text cannot help disambiguate here and is deliberately not
     consulted: a genuine continuation has no repeated header row, so its
@@ -91,8 +102,8 @@ def match_continuations(page_tables: list[dict], page_height: float,
     """
     if not page_tables or not prev_tables:
         return []
-    if len(prev_tables) == 1:
-        prev = prev_tables[0]
+    if not any(prev.get("adjacent") for prev in prev_tables):
+        prev = prev_tables[-1]
         first = page_tables[0]
         if is_continuation(first, page_height, prev["cols"]):
             return [(first, prev)]
@@ -121,7 +132,7 @@ def match_continuations(page_tables: list[dict], page_height: float,
 # so a chain of 2+ side-by-side tables can be walked left-to-right the same
 # way a `continues` chain is walked.
 #
-# All THREE signals below are required, following is_continuation's
+# All FOUR signals below are required, following is_continuation's
 # convention: no single one of them is sufficient, and the docstring names
 # which and why. This heuristic is more dangerous than is_continuation or
 # the duplicate-header check above: those only affect what a consumer
@@ -152,14 +163,19 @@ def match_continuations(page_tables: list[dict], page_height: float,
 #     which is a perfectly ordinary layout in exactly these transcript and
 #     KHS documents. That merged the summary's two values onto the first
 #     course row and blank-padded the rest: plausible-looking garbage.
-#     Measured values, all as overlap / taller height:
+#     Measured values, all as overlap / taller height, all re-measured off
+#     the generated fixture PDFs rather than computed by hand:
 #       real document above ...................................... 0.970
 #       fixture, both members sharing one y-band ................. 1.000
 #       fixture, legitimate member with half the rows ............ 0.500
-#       short summary box (h 40) beside a tall list (h 358) ...... 0.112
+#       summary box (h 60) beside a tall list (h 260) ............ 0.231
 #       two ordinary *stacked* tables on one page ................ 0.000
 #     0.4 sits below the legitimate short-member case and well above the
-#     summary-box false positive.
+#     summary-box false positive. Note this threshold does NOT reject the
+#     three adversarial cases described under the header signal below --
+#     they score 0.667, 0.583 and 1.000. Geometry gets this heuristic only
+#     as far as "these two could be halves of one table"; it is the header
+#     text that decides whether they are.
 #
 #   - a real, non-trivial HORIZONTAL gutter between them, with no
 #     horizontal overlap, expressed as a fraction of the PAGE WIDTH rather
@@ -178,16 +194,69 @@ def match_continuations(page_tables: list[dict], page_height: float,
 #     gutter is a typographic gap that scales with the paper, not a fixed
 #     number of points.
 #
-#   - the two tables have the SAME COLUMN COUNT. Free, and very strong on
-#     the target case: the real document's two members carry byte-identical
-#     headers, and any genuine "one logical table split into two columns"
-#     layout necessarily repeats its column structure. It is the signal
-#     that separates a legitimately shorter side-by-side member (same
-#     columns, 0.500 overlap) from the summary-box false positive
-#     (different columns) when geometry alone cannot. It does cost the
-#     detection of side-by-side members with genuinely different column
-#     counts; that trade is deliberate, and `--to docx` still merges such a
-#     group coherently if a manifest declares one by hand.
+#   - the two tables have the SAME COLUMN COUNT. Free, and it separates a
+#     legitimately shorter side-by-side member (same columns, 0.500
+#     overlap) from the summary-box false positive (different columns) when
+#     geometry alone cannot. It is a NECESSARY condition and nothing more:
+#     a genuine "one logical table split into two columns" layout does
+#     repeat its column structure, but the converse -- which an earlier
+#     calibration comment here effectively claimed -- is false, and that
+#     inverted implication is what left the next false-positive class open.
+#     It does cost the detection of side-by-side members with genuinely
+#     different column counts; that trade is deliberate, and `--to docx`
+#     still merges such a group coherently if a manifest declares one by
+#     hand.
+#
+#   - the two tables have IDENTICAL HEADER TEXT (normalised for case and
+#     surrounding whitespace). This is the signal that actually closes the
+#     false-positive class, and it is free. Three fresh adversarial PDFs
+#     built at the real document's own 14.5pt gutter pass all THREE signals
+#     above and used to merge into plausible-looking garbage:
+#       4-col grade-scale legend (Nilai/Huruf/Bobot/Predikat)
+#         beside a 4-col course list ........ overlap 0.667, cols 4 = 4
+#       4-col Semester/SKS/IPS/IPK summary
+#         beside a 4-col course list ........ overlap 0.583, cols 4 = 4
+#       two unrelated 2-col key/value boxes
+#         (Keterangan/Nilai | Biaya/Jumlah) . overlap 1.000, cols 2 = 2
+#     The first produced rows like ['1','Mata Kuliah 1','2','A','80-100',
+#     'A','4.00','Sangat Baik'] with the tail blank-padded on the right --
+#     and a grade-scale legend beside a course list is an ordinary layout
+#     in exactly these transcript/KHS documents. All three have DIFFERENT
+#     header text, and the target corpus (re-measured directly off the
+#     files, not taken on report) reads:
+#       79d7470c-...pdf (the real sejajar PDF) . ['No.','Mata Kuliah',
+#                                                 'sks','Nilai'] x 2
+#                                                 -- identical
+#       khs/KHS Template (2 tabel, sejajar).docx  16 cols = 8 x 2,
+#                                                 identical
+#       transkrip akademik/*(2 tabel, sejajar*)   14 cols = 7 x 2,
+#         (all 6 files) ......................... identical
+#       transkrip 1 (potrait, 2 tabel, sejajar,
+#         header tidak berulang).docx ..........  10 cols = 5 x 2, NOT
+#         quite identical -- see below
+#     ("header tidak berulang" in those filenames means the header is not
+#     repeated on the next PAGE, not across the two halves.)
+#
+#     That last file is the one honest caveat, and it is recorded rather
+#     than rounded off: its halves are ['NO.', 'MATA KULIAH/COURSE',
+#     'SKS/ CREDIT', 'NILAI/ GRADE', ':'] and the same four names followed
+#     by ''. The two halves' REAL columns match exactly; what differs is a
+#     narrow fifth separator column, printed as ':' on the left half and
+#     empty on the right. The comparison is deliberately left strict
+#     anyway: loosening it to ignore empty or punctuation-only header cells
+#     would make two headers that are ENTIRELY empty or punctuation compare
+#     equal, which is a much easier accident than a separator column and
+#     would reopen the door this signal exists to shut. Those files are
+#     Word templates rather than ingest inputs (ingest reads PDFs), so the
+#     miss is not currently reachable; if a PDF of that layout ever needs
+#     detecting, the right fix is to teach the comparison about separator
+#     columns specifically, not to weaken it in general -- and `--to docx`
+#     still merges the group if a manifest declares `adjacent` by hand.
+#
+#     The reason this signal works is structural, not statistical: two
+#     halves of one printed table repeat that table's own header verbatim,
+#     while two different tables cannot, because they are about different
+#     things.
 VERTICAL_OVERLAP_RATIO = 0.4
 ADJACENT_GUTTER_MIN_RATIO = 0.015
 
@@ -208,12 +277,25 @@ def _vertical_overlap_ratio(a_bbox, b_bbox) -> float:
     return overlap / tallest
 
 
+def _normalized_header(entry: dict) -> list[str]:
+    """`entry`'s header with per-cell case and surrounding whitespace
+    flattened, for comparing two side-by-side halves' headers.
+
+    Normalisation is deliberately shallow -- case and edge whitespace only.
+    Two halves of ONE printed table carry the same header words in the same
+    order; anything looser (dropping punctuation, sorting, fuzzy matching)
+    would start letting genuinely different headers through, which is the
+    whole failure mode this signal exists to close.
+    """
+    return [str(cell).strip().lower() for cell in entry["header"]]
+
+
 def is_adjacent(left: dict, right: dict, page_width: float) -> bool:
     """True when table entry `right` sits immediately to the right of table
     entry `left` on the same page, as one logical table split into two
     columns rather than two unrelated tables.
 
-    All three signals are required, and no two of them are enough -- see
+    All FOUR signals are required, and no three of them are enough -- see
     the module comment above for the measured numbers behind each:
       - vertical overlap >= VERTICAL_OVERLAP_RATIO of the TALLER table's
         height (not the shorter table's: that scored 1.0 for any short box
@@ -221,13 +303,41 @@ def is_adjacent(left: dict, right: dict, page_width: float) -> bool:
       - a real horizontal gutter, >= ADJACENT_GUTTER_MIN_RATIO of the page
         width, with no horizontal overlap
       - identical column counts
+      - identical header TEXT, compared case- and whitespace-insensitively
 
-    Geometry alone is not enough because the dangerous false positive (a
-    small summary box beside a long list) is geometrically indistinguishable
-    from a legitimately shorter side-by-side member; the column count is
-    what tells them apart. Equally, the column count alone is trivially
-    satisfied by coincidence. Entries need `bbox` (the usual pdfplumber
-    (x0, top, x1, bottom) 4-tuple) and `header`.
+    Why each one alone, and each combination short of all four, is
+    insufficient:
+      - Geometry alone is not enough because the dangerous false positive (a
+        small summary box beside a long list) is geometrically
+        indistinguishable from a legitimately shorter side-by-side member.
+      - The column count alone is trivially satisfied by coincidence, and --
+        this is the part the first calibration got backwards -- "a genuine
+        side-by-side layout repeats its column structure" is a NECESSARY
+        condition, not a sufficient one. Geometry + equal column counts
+        still merged three ordinary transcript layouts at the real
+        document's own 14.5pt gutter: a 4-column grade-scale legend
+        (Nilai/Huruf/Bobot/Predikat) beside a 4-column course list, a
+        4-column per-semester Semester/SKS/IPS/IPK summary beside the same
+        list, and two unrelated 2-column key/value boxes. All three produce
+        exactly the plausible-looking garbage this heuristic must not
+        produce.
+      - The header text is what actually distinguishes "one logical table
+        printed in two columns" from "two different tables that happen to
+        line up": the former repeats its own header verbatim in each half,
+        the latter cannot, because two different tables are about different
+        things. It is free, and it kills all three false positives above
+        while accepting every real target case (see the module comment's
+        corpus measurements). Header text alone is not enough either -- two
+        genuinely stacked instances of the same table shape share a header
+        and must never be merged horizontally, which is what the geometry
+        signals reject.
+
+    The header-text check strictly implies the column-count one; the count
+    is kept as its own explicit early reject because it is O(1) and states
+    the structural requirement independently of the text.
+
+    Entries need `bbox` (the usual pdfplumber (x0, top, x1, bottom)
+    4-tuple) and `header`.
     """
     if not page_width:
         return False
@@ -236,6 +346,8 @@ def is_adjacent(left: dict, right: dict, page_width: float) -> bool:
     if gutter <= 0 or (gutter / page_width) < ADJACENT_GUTTER_MIN_RATIO:
         return False
     if len(left["header"]) != len(right["header"]):
+        return False
+    if _normalized_header(left) != _normalized_header(right):
         return False
     return _vertical_overlap_ratio(left_bbox, right_bbox) >= VERTICAL_OVERLAP_RATIO
 
