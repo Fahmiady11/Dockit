@@ -129,5 +129,23 @@ def stacked_tables_pdf(tmp_path):
 
 
 @pytest.fixture
+def real_sejajar_geometry_pdf(tmp_path):
+    return fixtures.make_real_sejajar_geometry_pdf(
+        tmp_path / "real_sejajar_geometry.pdf")
+
+
+@pytest.fixture
+def summary_box_beside_tall_table_pdf(tmp_path):
+    return fixtures.make_summary_box_beside_tall_table_pdf(
+        tmp_path / "summary_box_beside_tall_table.pdf")
+
+
+@pytest.fixture
+def side_by_side_continued_pdf(tmp_path):
+    return fixtures.make_side_by_side_continued_pdf(
+        tmp_path / "side_by_side_continued.pdf")
+
+
+@pytest.fixture
 def landscape_pdf(tmp_path):
     return fixtures.make_landscape_pdf(tmp_path / "landscape.pdf")

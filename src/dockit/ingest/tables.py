@@ -55,6 +55,63 @@ def is_continuation(entry: dict, page_height: float, prev_cols: int) -> bool:
     return (top / page_height) <= PAGE_TOP_RATIO
 
 
+def match_continuations(page_tables: list[dict], page_height: float,
+                        prev_tables: list[dict]) -> list[tuple[dict, dict]]:
+    """Pair this page's tables with the previous page's table each one
+    continues. Returns a list of (entry, prev_entry) pairs; `prev_entry`
+    items are the caller's own lightweight records and must carry `bbox`,
+    `cols` and `id`.
+
+    Two distinct cases, deliberately kept apart:
+
+    - The previous page had ONE table (the overwhelmingly common shape, and
+      the one every existing continuation test covers). Behaviour is
+      unchanged from the original single-`prev_table` logic: only this
+      page's FIRST detected table is even considered, against that one
+      table.
+
+    - The previous page had SEVERAL tables, i.e. it was a side-by-side
+      ("sejajar") page. Attaching this page's continuation to whichever of
+      them happened to be detected last is simply wrong -- on the real
+      two-member layout the left member is the one that carries on, and
+      pairing by detection order silently welds the left column's rows onto
+      the right column's. Members are matched by horizontal position
+      instead: each of this page's tables takes the previous page's
+      still-unclaimed table whose x0 is nearest its own. A side-by-side
+      group keeps its left/right identity across the page break, which is
+      exactly the property the pairing needs, and each previous table can
+      be claimed only once so two continuations can never collapse onto
+      one parent.
+
+    Header text cannot help disambiguate here and is deliberately not
+    consulted: a genuine continuation has no repeated header row, so its
+    `header` field holds a DATA row until this function's caller overwrites
+    it with the parent's -- comparing it against the parent's header would
+    reject every real continuation.
+    """
+    if not page_tables or not prev_tables:
+        return []
+    if len(prev_tables) == 1:
+        prev = prev_tables[0]
+        first = page_tables[0]
+        if is_continuation(first, page_height, prev["cols"]):
+            return [(first, prev)]
+        return []
+
+    available = list(prev_tables)
+    pairs: list[tuple[dict, dict]] = []
+    for entry in sorted(page_tables, key=lambda e: e["bbox"][0]):
+        if not available:
+            break
+        best = min(available,
+                   key=lambda prev: abs(prev["bbox"][0] - entry["bbox"][0]))
+        if not is_continuation(entry, page_height, best["cols"]):
+            continue
+        available.remove(best)
+        pairs.append((entry, best))
+    return pairs
+
+
 # Side-by-side ("sejajar") detection: two tables on the SAME page,
 # positioned left/right of each other -- e.g. a KHS document's two
 # half-width grade tables that a human reads as one wider table. This is a
@@ -64,62 +121,127 @@ def is_continuation(entry: dict, page_height: float, prev_cols: int) -> bool:
 # so a chain of 2+ side-by-side tables can be walked left-to-right the same
 # way a `continues` chain is walked.
 #
-# Both signals below are required. This heuristic is more dangerous than
-# is_continuation or the duplicate-header check above: those only affect
-# what a consumer should *trust*, while this one changes STRUCTURE --
-# wrongly merging two unrelated tables would silently scramble real
-# content into the wrong columns. Being conservative here matters more
-# than catching every real case.
+# All THREE signals below are required, following is_continuation's
+# convention: no single one of them is sufficient, and the docstring names
+# which and why. This heuristic is more dangerous than is_continuation or
+# the duplicate-header check above: those only affect what a consumer
+# should *trust*, while this one changes STRUCTURE -- wrongly merging two
+# unrelated tables silently scrambles real content into the wrong columns,
+# and the result looks plausible rather than broken. Being conservative
+# here matters more than catching every real case.
 #
-#   - substantial VERTICAL overlap: the two tables occupy (most of) the
-#     same vertical band on the page, the way two side-by-side columns of
-#     one logical layout would. Measured on a fixture built with two
-#     tables sharing the same y0/y1 (tests/fixtures.py
-#     make_side_by_side_tables_pdf): overlap ratio 1.0. An ordinary pair of
-#     *stacked* tables on one page (ingest/tables.py's other normal case --
-#     ​one table, then real vertical margin, then another) measures 0.0.
-#     0.5 sits with wide margin between those two measured values, and
-#     tolerates a shorter member (e.g. a group's tables ending up with a
-#     different row count) as long as its own vertical span sits mostly
-#     inside the taller member's -- the ratio is overlap divided by the
-#     SHORTER table's own height, not the union, precisely so a shorter
-#     side-by-side partner isn't penalized for being shorter.
+# Measurements below come from the real "sejajar" document in this
+# project's sample set, example_dokumen/79d7470c-7a04-456b-8cc7-
+# b8a903840ba8.pdf -- a one-page A4 (595.30 x 841.89pt) academic record
+# whose course list is laid out as two genuinely side-by-side tables:
+#
+#   t01  bbox [38.30, 287.75, 282.20, 645.85]  w 243.90  h 358.10  33 rows
+#   t02  bbox [296.70, 287.75, 555.20, 634.95]  w 258.50  h 347.20  32 rows
+#
+# both headed ['No.', 'Mata Kuliah', 'sks', 'Nilai'], t01 numbering its
+# rows 1..32 and t02 continuing 33..63. This is the unambiguous target
+# case, and every threshold has to fire on it.
+#
+#   - substantial VERTICAL overlap, measured against the TALLER table:
+#     the two tables occupy (most of) the same vertical band, the way two
+#     side-by-side columns of one logical layout do. Dividing by the taller
+#     table's height is the load-bearing detail. Dividing by the SHORTER
+#     one (as this originally did) scores 1.0 for ANY short table that
+#     merely sits inside a tall table's vertical band -- e.g. a small
+#     2-column "Total SKS / IPK" summary box beside a long grade list,
+#     which is a perfectly ordinary layout in exactly these transcript and
+#     KHS documents. That merged the summary's two values onto the first
+#     course row and blank-padded the rest: plausible-looking garbage.
+#     Measured values, all as overlap / taller height:
+#       real document above ...................................... 0.970
+#       fixture, both members sharing one y-band ................. 1.000
+#       fixture, legitimate member with half the rows ............ 0.500
+#       short summary box (h 40) beside a tall list (h 358) ...... 0.112
+#       two ordinary *stacked* tables on one page ................ 0.000
+#     0.4 sits below the legitimate short-member case and well above the
+#     summary-box false positive.
+#
 #   - a real, non-trivial HORIZONTAL gutter between them, with no
-#     horizontal overlap: reuses the scale of ingest/textlayer.py's
-#     GUTTER_MIN_WIDTH (18pt) -- that constant already draws the line
-#     between "a real empty column" and ordinary text-kerning-level noise
-#     for gutters in prose; the same scale applies here. The fixture built
-#     for this heuristic measures a 100pt real-world gutter between two
-#     genuinely side-by-side tables, comfortably clearing this.
-VERTICAL_OVERLAP_RATIO = 0.5
-ADJACENT_GUTTER_MIN_WIDTH = 18.0
+#     horizontal overlap, expressed as a fraction of the PAGE WIDTH rather
+#     than as raw points. The original 18pt constant was borrowed from
+#     textlayer.GUTTER_MIN_WIDTH, which separates a real empty column from
+#     kerning noise *in prose*, where inter-column whitespace is wide;
+#     table borders sit far closer together, and 18pt rejected the real
+#     document above outright. Measured gutters:
+#       real document above ................. 14.50pt = 0.0244 of 595.30
+#       fixture pair ........................ 100.0pt = 0.1680 of 595.28
+#       near-touching tables, 5pt apart ...... 5.00pt = 0.0084 of 595.28
+#       touching or horizontally overlapping .. <= 0pt = <= 0
+#     0.015 (8.93pt on this A4 page) clears the real document's gutter by
+#     1.6x while still rejecting the 5pt near-touch, and scales with the
+#     page instead of assuming A4. A page-relative ratio is used because a
+#     gutter is a typographic gap that scales with the paper, not a fixed
+#     number of points.
+#
+#   - the two tables have the SAME COLUMN COUNT. Free, and very strong on
+#     the target case: the real document's two members carry byte-identical
+#     headers, and any genuine "one logical table split into two columns"
+#     layout necessarily repeats its column structure. It is the signal
+#     that separates a legitimately shorter side-by-side member (same
+#     columns, 0.500 overlap) from the summary-box false positive
+#     (different columns) when geometry alone cannot. It does cost the
+#     detection of side-by-side members with genuinely different column
+#     counts; that trade is deliberate, and `--to docx` still merges such a
+#     group coherently if a manifest declares one by hand.
+VERTICAL_OVERLAP_RATIO = 0.4
+ADJACENT_GUTTER_MIN_RATIO = 0.015
 
 
 def _vertical_overlap_ratio(a_bbox, b_bbox) -> float:
+    """Shared vertical extent as a fraction of the TALLER box's own height.
+
+    Dividing by the taller box (not the shorter, not the union) is what
+    makes "a short thing parked inside a tall thing's band" score low --
+    see the module comment above for why that mattered.
+    """
     top = max(a_bbox[1], b_bbox[1])
     bottom = min(a_bbox[3], b_bbox[3])
     overlap = max(0.0, bottom - top)
-    shortest = min(a_bbox[3] - a_bbox[1], b_bbox[3] - b_bbox[1])
-    if shortest <= 0:
+    tallest = max(a_bbox[3] - a_bbox[1], b_bbox[3] - b_bbox[1])
+    if tallest <= 0:
         return 0.0
-    return overlap / shortest
+    return overlap / tallest
 
 
-def is_adjacent(left_bbox, right_bbox) -> bool:
-    """True when `right_bbox` sits immediately to the right of `left_bbox`
-    on the same page: substantial vertical overlap (see
-    VERTICAL_OVERLAP_RATIO), no horizontal overlap, and a real gutter
-    between them (see ADJACENT_GUTTER_MIN_WIDTH). `left_bbox`/`right_bbox`
-    are the usual pdfplumber (x0, top, x1, bottom) 4-tuples; the caller is
-    responsible for having already sorted candidates left-to-right by x0.
+def is_adjacent(left: dict, right: dict, page_width: float) -> bool:
+    """True when table entry `right` sits immediately to the right of table
+    entry `left` on the same page, as one logical table split into two
+    columns rather than two unrelated tables.
+
+    All three signals are required, and no two of them are enough -- see
+    the module comment above for the measured numbers behind each:
+      - vertical overlap >= VERTICAL_OVERLAP_RATIO of the TALLER table's
+        height (not the shorter table's: that scored 1.0 for any short box
+        parked inside a tall table's band)
+      - a real horizontal gutter, >= ADJACENT_GUTTER_MIN_RATIO of the page
+        width, with no horizontal overlap
+      - identical column counts
+
+    Geometry alone is not enough because the dangerous false positive (a
+    small summary box beside a long list) is geometrically indistinguishable
+    from a legitimately shorter side-by-side member; the column count is
+    what tells them apart. Equally, the column count alone is trivially
+    satisfied by coincidence. Entries need `bbox` (the usual pdfplumber
+    (x0, top, x1, bottom) 4-tuple) and `header`.
     """
+    if not page_width:
+        return False
+    left_bbox, right_bbox = left["bbox"], right["bbox"]
     gutter = right_bbox[0] - left_bbox[2]
-    if gutter < ADJACENT_GUTTER_MIN_WIDTH:
+    if gutter <= 0 or (gutter / page_width) < ADJACENT_GUTTER_MIN_RATIO:
+        return False
+    if len(left["header"]) != len(right["header"]):
         return False
     return _vertical_overlap_ratio(left_bbox, right_bbox) >= VERTICAL_OVERLAP_RATIO
 
 
-def detect_adjacent(page_tables: list[dict], page_no: int) -> list[str]:
+def detect_adjacent(page_tables: list[dict], page_no: int,
+                    page_width: float) -> list[str]:
     """Set `adjacent` on entries in `page_tables` (mutated in place) that
     sit side-by-side with an earlier (by x0) entry on the same page, and
     return warnings naming every pair found -- this changes STRUCTURE (see
@@ -127,23 +249,40 @@ def detect_adjacent(page_tables: list[dict], page_no: int) -> list[str]:
     change, mirroring this project's warning philosophy for every other
     geometry-based judgment call.
 
-    Only consecutive neighbours (sorted left-to-right by bbox x0) are ever
-    linked, so an unrelated third table -- e.g. one stacked below a genuine
-    side-by-side pair -- cannot chain onto it by accident.
+    Pairing walks left-to-right by bbox x0 and links each table to the
+    NEAREST table on its right that satisfies is_adjacent, skipping ones
+    that do not. Strictly-consecutive pairing (the original rule) looked
+    safer but silently missed genuine pairs whenever a third, unrelated
+    table's x0 happened to sort between them -- e.g. a left member at
+    x0=40, an unrelated box lower down the page at x0=150, and the right
+    member at x0=340: both consecutive pairs fail and the real pair is
+    never found. Safety comes from is_adjacent's three signals, not from
+    the pairing order.
+
+    Each table is claimed at most once as a left neighbour and at most once
+    as a right neighbour, and links only ever point leftward in x0 order,
+    so the resulting `adjacent` graph is always a set of acyclic
+    left-to-right chains with no duplicate targets.
     """
     warnings: list[str] = []
     if len(page_tables) < 2:
         return warnings
     ordered = sorted(page_tables, key=lambda entry: entry["bbox"][0])
-    for left, right in zip(ordered, ordered[1:]):
-        if not is_adjacent(left["bbox"], right["bbox"]):
-            continue
-        right["adjacent"] = left["id"]
-        warnings.append(
-            f"page {page_no}: table {right['id']} sits side-by-side with "
-            f"table {left['id']} -- they will be merged into one wider "
-            f"table when converting to docx; verify the columns line up "
-            f"as expected")
+    claimed: set[str] = set()
+    for index, left in enumerate(ordered):
+        for right in ordered[index + 1:]:
+            if right["id"] in claimed:
+                continue
+            if not is_adjacent(left, right, page_width):
+                continue
+            right["adjacent"] = left["id"]
+            claimed.add(right["id"])
+            warnings.append(
+                f"page {page_no}: table {right['id']} sits side-by-side with "
+                f"table {left['id']} -- they will be merged into one wider "
+                f"table when converting to docx; verify the columns line up "
+                f"as expected")
+            break
     return warnings
 
 

@@ -67,9 +67,14 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess_steps=(),
     page_index, table_index, toc, kinds, full_text = [], [], [], [], []
     warnings: list[str] = []
     ocr_used, ocr_confs, low_conf_pages = False, [], []
-    prev_table = None  # last table entry seen (post-continuation-fix), for
-    # detecting a table that continues onto the next page with no repeated
-    # header -- see tables.is_continuation.
+    # Every table on the most recent page that had any, in detection order,
+    # for detecting a table that continues onto the next page with no
+    # repeated header -- see tables.is_continuation / match_continuations.
+    # The FULL set is kept, not just the last entry: on a side-by-side
+    # ("sejajar") page the next page's continuation belongs to a specific
+    # member, and only the whole set lets match_continuations pick the right
+    # one by horizontal position.
+    prev_tables: list[dict] = []
 
     try:
         pdf = pdfplumber.open(src, password=password or "")
@@ -120,7 +125,7 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess_steps=(),
             # detection below, which only ever compares a page's first table
             # against the PREVIOUS page's last table. See tables.py's
             # detect_adjacent docstring.
-            warnings.extend(tables.detect_adjacent(page_tables, n))
+            warnings.extend(tables.detect_adjacent(page_tables, n, page.width))
             table_bboxes = [{"id": t["id"], "bbox": t["bbox"]} for t in page_tables
                             if t["strategy"] == "lattice"]
             if page_tables and not table_bboxes:
@@ -159,14 +164,22 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess_steps=(),
             if heading:
                 heading = textlayer.normalize_heading_text(heading)
                 toc.append({"page": n, "level": 1, "text": heading})
-            if (page_tables and prev_table is not None
-                    and n == prev_table["page"] + 1
-                    and tables.is_continuation(page_tables[0], page.height,
-                                               prev_table["cols"])):
-                first = page_tables[0]
-                first["continues"] = prev_table["id"]
-                first["header"] = prev_table["header"]
-            elif (page_tables and prev_table is not None
+            # Continuation detection runs over the previous page's WHOLE
+            # table set, so a side-by-side page's members each keep their
+            # own continuation -- see tables.match_continuations. The
+            # gap-warning branch below stays on a single reference table
+            # (the previous page's last) because it is not trying to link
+            # anything, only to say "a page in between was skipped, so this
+            # could not be checked".
+            prev_table = prev_tables[-1] if prev_tables else None
+            matched = []
+            if page_tables and prev_tables and n == prev_tables[0]["page"] + 1:
+                matched = tables.match_continuations(page_tables, page.height,
+                                                     prev_tables)
+            for entry, parent in matched:
+                entry["continues"] = parent["id"]
+                entry["header"] = parent["header"]
+            if (not matched and page_tables and prev_table is not None
                     and n != prev_table["page"] + 1
                     and len(page_tables[0]["header"]) == prev_table["cols"]
                     and any(p not in selected_set
@@ -203,10 +216,11 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess_steps=(),
                     "cell_bbox": entry.get("cell_bbox"),
                 })
             if page_tables:
-                last = page_tables[-1]
-                prev_table = {"id": last["id"], "page": n,
-                              "cols": len(last["header"]),
-                              "header": last["header"]}
+                prev_tables = [{"id": entry["id"], "page": n,
+                                "cols": len(entry["header"]),
+                                "header": entry["header"],
+                                "bbox": entry["bbox"]}
+                               for entry in page_tables]
             page_images, image_warnings = images.extract_images(src, n)
             warnings.extend(image_warnings)
             for name, data in page_images:

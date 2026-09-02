@@ -147,6 +147,61 @@ GROUND_TRUTH = {
         "bottom_header": ["Ref", "Item", "Amt"],
         "bottom_rows": [["9", "X1", "10"], ["10", "X2", "20"]],
     },
+    "real_sejajar_geometry": {
+        # Calibration fixture: a synthetic replica of the MEASURED geometry
+        # of the real side-by-side ("sejajar") document in this project's
+        # sample set, example_dokumen/79d7470c-7a04-456b-8cc7-
+        # b8a903840ba8.pdf. That file is a real user document and is
+        # deliberately gitignored, so it can never be a committed fixture --
+        # but the thresholds in ingest/tables.py are calibrated against its
+        # numbers, and something committed has to pin them. Measured there,
+        # on a 595.30 x 841.89pt A4 page:
+        #
+        #   t01  bbox [38.30, 287.75, 282.20, 645.85]  w 243.90  h 358.10
+        #        33 rows, header ['No.','Mata Kuliah','sks','Nilai'],
+        #        rows numbered 1..32
+        #   t02  bbox [296.70, 287.75, 555.20, 634.95]  w 258.50  h 347.20
+        #        32 rows, identical header, rows numbered 33..63
+        #
+        #   gutter 14.50pt = 0.0244 of the page width
+        #   vertical overlap 347.20pt = 0.970 of the taller table's height
+        #
+        # make_real_sejajar_geometry_pdf reproduces the gutter (14.5pt), the
+        # shared top edge, the 33/32 row split and its identical headers, so
+        # the overlap ratio comes out at the same 32/33 = 0.970.
+        "header": ["No.", "Mata Kuliah", "sks", "Nilai"],
+        "left_rows": [[str(i), f"Mata Kuliah {i}", "2", "A"]
+                      for i in range(1, 33)],
+        "right_rows": [[str(i), f"Mata Kuliah {i}", "2", "A"]
+                       for i in range(33, 64)],
+    },
+    "summary_box_beside_tall_table": {
+        # The dangerous false positive, at the real document's own gutter:
+        # a long 4-column grade list with a small unrelated 2-column summary
+        # box parked beside its top. Any short table sitting anywhere inside
+        # a tall table's vertical band used to score a perfect 1.0 overlap
+        # (the ratio divided by the SHORTER table's height), so this merged
+        # into one table with the summary's values welded onto the first
+        # course row and every later row blank-padded -- garbage that reads
+        # as real per-course data. Must stay TWO tables.
+        "course_header": ["No.", "Mata Kuliah", "sks", "Nilai"],
+        "course_rows": [[str(i), f"Mata Kuliah {i}", "2", "A"]
+                        for i in range(1, 13)],
+        "summary_header": ["Keterangan", "Nilai"],
+        "summary_rows": [["Total SKS", "144"], ["IPK", "3.55"]],
+    },
+    "side_by_side_continued": {
+        # Both members of a side-by-side pair carry on onto page 2 -- the
+        # combination that had no coverage at all. Page 2 repeats no header,
+        # so continuation detection has to attach each of its tables to the
+        # correct page-1 MEMBER (by horizontal position), not to whichever
+        # one happened to be detected last.
+        "header": ["No", "Kode", "Nilai"],
+        "left_page1": [["1", "A1", "A"], ["2", "A2", "B"]],
+        "right_page1": [["5", "B1", "A"], ["6", "B2", "B"]],
+        "left_page2": [["3", "A3", "C"], ["4", "A4", "A"]],
+        "right_page2": [["7", "B3", "C"], ["8", "B4", "A"]],
+    },
     "landscape_page": {
         "heading": "Landscape Certificate",
         "body": "This page is wider than it is tall, mirroring a real "
@@ -803,6 +858,92 @@ def make_stacked_tables_pdf(path) -> Path:
                          [truth["top_header"]] + truth["top_rows"])
     _draw_bordered_table(pdf, 40, 220, widths,
                          [truth["bottom_header"]] + truth["bottom_rows"])
+    return _finish(pdf, path)
+
+
+_SEJAJAR_WIDTHS = [26, 150, 28, 30]  # 234pt total, per member
+_SEJAJAR_LEFT_X = 40.0
+_SEJAJAR_GUTTER = 14.5
+_SEJAJAR_RIGHT_X = _SEJAJAR_LEFT_X + sum(_SEJAJAR_WIDTHS) + _SEJAJAR_GUTTER
+
+
+def make_real_sejajar_geometry_pdf(path) -> Path:
+    """Synthetic replica of the real "sejajar" document's measured geometry
+    -- see GROUND_TRUTH["real_sejajar_geometry"] for the source numbers and
+    for why the real PDF itself cannot be committed.
+
+    Generation confirms: left bbox x1 = 274.0, right bbox x0 = 288.5 (a
+    14.5pt gutter, matching the real document's 14.50pt, = 0.0244 of the
+    595.28pt A4 page width); both members share top y = 70.0; left height
+    528.0 (33 rows), right height 512.0 (32 rows), so vertical overlap
+    against the taller member is 512/528 = 0.970 -- the real document's
+    ratio to three decimals.
+    """
+    truth = GROUND_TRUTH["real_sejajar_geometry"]
+    pdf = _new_pdf()
+    pdf.add_page()
+    pdf.set_font("helvetica", "B", 12)
+    pdf.cell(0, 20, "Kartu Hasil Studi", new_x="LMARGIN", new_y="NEXT")
+    _draw_bordered_table(pdf, _SEJAJAR_LEFT_X, 70, _SEJAJAR_WIDTHS,
+                         [truth["header"]] + truth["left_rows"],
+                         row_height=16)
+    _draw_bordered_table(pdf, _SEJAJAR_RIGHT_X, 70, _SEJAJAR_WIDTHS,
+                         [truth["header"]] + truth["right_rows"],
+                         row_height=16)
+    return _finish(pdf, path)
+
+
+def make_summary_box_beside_tall_table_pdf(path) -> Path:
+    """F1's adversarial case at the REAL document's gutter: a tall
+    4-column grade list with a short, unrelated 2-column summary box beside
+    its top -- see GROUND_TRUTH["summary_box_beside_tall_table"].
+
+    Generation confirms: the same 14.5pt gutter as
+    make_real_sejajar_geometry_pdf (so the gutter signal passes and cannot
+    be what saves this case), a shared top edge y = 70.0, left height 260.0
+    (13 rows x 20pt) against right height 60.0 (3 rows x 20pt) -- vertical
+    overlap against the taller member 60/260 = 0.231, below
+    VERTICAL_OVERLAP_RATIO. The column counts differ too (4 vs 2), so both
+    of the non-gutter signals independently reject it.
+    """
+    truth = GROUND_TRUTH["summary_box_beside_tall_table"]
+    pdf = _new_pdf()
+    pdf.add_page()
+    pdf.set_font("helvetica", "B", 12)
+    pdf.cell(0, 20, "Transkrip dengan Ringkasan", new_x="LMARGIN", new_y="NEXT")
+    _draw_bordered_table(pdf, _SEJAJAR_LEFT_X, 70, _SEJAJAR_WIDTHS,
+                         [truth["course_header"]] + truth["course_rows"])
+    _draw_bordered_table(pdf, _SEJAJAR_RIGHT_X, 70, [80, 60],
+                         [truth["summary_header"]] + truth["summary_rows"])
+    return _finish(pdf, path)
+
+
+def make_side_by_side_continued_pdf(path) -> Path:
+    """Two side-by-side tables on page 1 that BOTH carry on onto page 2 with
+    no repeated header -- see GROUND_TRUTH["side_by_side_continued"].
+
+    Generation confirms: page 1's members sit at x0 40.0 / 300.0 sharing the
+    y=70..130 band (100pt gutter, overlap 1.0); page 2's two tables sit at
+    the same x0 40.0 / 300.0, bbox top y = 60.0 = ratio 0.071 of the
+    841.89pt A4 page -- under PAGE_TOP_RATIO (0.15), so both qualify as
+    continuations, and their horizontal positions are what identify WHICH
+    page-1 member each one continues.
+    """
+    truth = GROUND_TRUTH["side_by_side_continued"]
+    widths = [40, 60, 60]
+    pdf = _new_pdf()
+    pdf.add_page()
+    pdf.set_font("helvetica", "B", 12)
+    pdf.cell(0, 20, "Sejajar Page 1", new_x="LMARGIN", new_y="NEXT")
+    _draw_bordered_table(pdf, 40, 70, widths,
+                         [truth["header"]] + truth["left_page1"])
+    _draw_bordered_table(pdf, 300, 70, widths,
+                         [truth["header"]] + truth["right_page1"])
+    pdf.add_page()
+    # No heading and no repeated header row on page 2, mirroring a real
+    # document that simply carries both columns on.
+    _draw_bordered_table(pdf, 40, 60, widths, truth["left_page2"])
+    _draw_bordered_table(pdf, 300, 60, widths, truth["right_page2"])
     return _finish(pdf, path)
 
 

@@ -1,4 +1,5 @@
 import pdfplumber
+import pytest
 
 from dockit.docpack import DocPack
 from dockit.ingest import ingest
@@ -467,16 +468,158 @@ def test_table_csv_is_unaffected_by_the_block_dedup_fix(
     assert rows[1:] == truth["table_rows"]
 
 
-def test_is_adjacent_requires_both_signals():
-    left = [0.0, 70.0, 200.0, 150.0]
-    right = [300.0, 70.0, 460.0, 150.0]  # same y-band, 100pt gutter
-    assert tables_mod.is_adjacent(left, right)
-    # Same vertical band, but the gutter is too small.
-    touching = [205.0, 70.0, 365.0, 150.0]
-    assert not tables_mod.is_adjacent(left, touching)
-    # Real gutter, but no vertical overlap (stacked, not side by side).
-    below = [300.0, 400.0, 460.0, 480.0]
-    assert not tables_mod.is_adjacent(left, below)
+A4_WIDTH = 595.28
+
+
+def _tbl(x0, top, x1, bottom, cols=3, id="t"):
+    return {"id": id, "bbox": [x0, top, x1, bottom],
+            "header": [f"c{i}" for i in range(cols)]}
+
+
+def test_is_adjacent_requires_all_three_signals():
+    left = _tbl(0.0, 70.0, 200.0, 170.0, id="L")
+    right = _tbl(300.0, 70.0, 460.0, 170.0, id="R")  # same y-band, 100pt gutter
+    assert tables_mod.is_adjacent(left, right, A4_WIDTH)
+    # Same vertical band and same columns, but the gutter is too small.
+    touching = _tbl(203.0, 70.0, 363.0, 170.0, id="R")
+    assert not tables_mod.is_adjacent(left, touching, A4_WIDTH)
+    # Tables that literally touch, or overlap horizontally, are never a pair.
+    assert not tables_mod.is_adjacent(left, _tbl(200.0, 70.0, 360.0, 170.0),
+                                      A4_WIDTH)
+    assert not tables_mod.is_adjacent(left, _tbl(180.0, 70.0, 360.0, 170.0),
+                                      A4_WIDTH)
+    # Real gutter and same columns, but no vertical overlap (stacked).
+    below = _tbl(300.0, 400.0, 460.0, 500.0, id="R")
+    assert not tables_mod.is_adjacent(left, below, A4_WIDTH)
+    # Real gutter and full vertical overlap, but a different column count.
+    assert not tables_mod.is_adjacent(
+        left, _tbl(300.0, 70.0, 460.0, 170.0, cols=5), A4_WIDTH)
+
+
+def test_vertical_overlap_ratio_measures_against_the_taller_table():
+    """The load-bearing detail behind the summary-box false positive: a
+    short table parked inside a tall one's band must NOT score 1.0."""
+    tall = [0.0, 70.0, 200.0, 430.0]     # h 360
+    short = [300.0, 70.0, 460.0, 110.0]  # h 40, fully inside tall's band
+    assert tables_mod._vertical_overlap_ratio(tall, short) == pytest.approx(
+        40.0 / 360.0, abs=1e-6)
+
+
+@pytest.mark.parametrize("height,expected", [(42.0, True), (38.0, False)])
+def test_vertical_overlap_threshold_boundary(height, expected):
+    """Pins VERTICAL_OVERLAP_RATIO (0.4) from both sides: the right member's
+    span is 42% of the left member's in one case and 38% in the other, with
+    every other signal held identical and passing.
+
+    Deliberately asserts BEHAVIOUR, not the constant's literal value: a
+    test that reads the constant back would pass any re-tuning of it and
+    pin nothing, which is exactly how the previous guards came to survive
+    every mutation of both thresholds.
+    """
+    left = _tbl(0.0, 70.0, 200.0, 170.0, id="L")        # h 100
+    right = _tbl(300.0, 70.0, 460.0, 70.0 + height, id="R")
+    assert tables_mod.is_adjacent(left, right, A4_WIDTH) is expected
+
+
+@pytest.mark.parametrize("gutter,expected", [(9.5, True), (8.0, False)])
+def test_gutter_threshold_boundary(gutter, expected):
+    """Pins ADJACENT_GUTTER_MIN_RATIO (0.015, i.e. 8.93pt on a 595.28pt A4
+    page) from both sides, with every other signal held identical and
+    passing. The real document's own gutter is 14.5pt, comfortably above.
+
+    Behavioural for the same reason as the overlap boundary above.
+    """
+    left = _tbl(0.0, 70.0, 200.0, 170.0, id="L")
+    right = _tbl(200.0 + gutter, 70.0, 400.0 + gutter, 170.0, id="R")
+    assert tables_mod.is_adjacent(left, right, A4_WIDTH) is expected
+
+
+def test_real_document_gutter_is_accepted(real_sejajar_geometry_pdf, tmp_path):
+    """The feature's own real target document must be detected. Its gutter
+    is 14.5pt -- the previous 18pt threshold rejected it outright. See
+    GROUND_TRUTH["real_sejajar_geometry"] for the measurements this fixture
+    replicates."""
+    manifest = ingest(real_sejajar_geometry_pdf, tmp_path / "dp")
+    entries = manifest["tables"]
+    assert len(entries) == 2
+    left, right = entries
+    truth = fixtures.GROUND_TRUTH["real_sejajar_geometry"]
+    assert left["row_count"] == 1 + len(truth["left_rows"])    # 33
+    assert right["row_count"] == 1 + len(truth["right_rows"])  # 32
+    assert left["header"] == right["header"] == truth["header"]
+    assert left.get("adjacent") is None
+    assert right["adjacent"] == left["id"]
+    assert any("side-by-side" in w for w in manifest["warnings"])
+
+
+def test_summary_box_beside_tall_table_is_not_marked_adjacent(
+    summary_box_beside_tall_table_pdf, tmp_path
+):
+    """F1's adversarial case, at the real document's own 14.5pt gutter: a
+    short unrelated summary box beside a tall grade list must stay a
+    separate table. This used to merge, welding `144`/`3.55` onto the first
+    course row."""
+    manifest = ingest(summary_box_beside_tall_table_pdf, tmp_path / "dp")
+    entries = manifest["tables"]
+    assert len(entries) == 2
+    for entry in entries:
+        assert entry.get("adjacent") is None
+    assert not any("side-by-side" in w for w in manifest["warnings"])
+
+
+def test_genuine_pair_found_when_a_third_table_sorts_between_them():
+    """F7: strictly-consecutive pairing missed a real pair whenever an
+    unrelated table's x0 sorted between the two members. Pairing now takes
+    the nearest qualifying neighbour to the right instead."""
+    left = _tbl(40.0, 70.0, 200.0, 170.0, id="L")
+    middle = _tbl(150.0, 400.0, 310.0, 500.0, id="M")  # unrelated, lower down
+    right = _tbl(340.0, 70.0, 500.0, 170.0, id="R")
+    page_tables = [left, middle, right]
+    found = tables_mod.detect_adjacent(page_tables, 1, A4_WIDTH)
+    assert right["adjacent"] == "L"
+    assert middle.get("adjacent") is None
+    assert left.get("adjacent") is None
+    assert len(found) == 1
+
+
+def test_detect_adjacent_never_claims_one_table_twice():
+    """Each table is claimed at most once as a right neighbour, so the
+    `adjacent` graph stays a set of acyclic left-to-right chains with no
+    duplicate targets (which convert/docx.py would have to warn about)."""
+    a = _tbl(40.0, 70.0, 200.0, 170.0, id="A")
+    b = _tbl(220.0, 70.0, 380.0, 170.0, id="B")
+    c = _tbl(400.0, 70.0, 560.0, 170.0, id="C")
+    tables_mod.detect_adjacent([a, b, c], 1, A4_WIDTH)
+    assert [a.get("adjacent"), b.get("adjacent"), c.get("adjacent")] == \
+        [None, "A", "B"]
+
+
+def test_side_by_side_members_each_keep_their_own_continuation(
+    side_by_side_continued_pdf, tmp_path
+):
+    """F2: when BOTH members of a side-by-side pair carry on onto page 2,
+    each page-2 table must attach to the page-1 member directly above it.
+    Tracking only the previous page's LAST table attached page 2's left
+    column to page 1's RIGHT-hand member instead."""
+    manifest = ingest(side_by_side_continued_pdf, tmp_path / "dp")
+    entries = {entry["id"]: entry for entry in manifest["tables"]}
+    assert sorted(entries) == ["p0001_t01", "p0001_t02",
+                               "p0002_t01", "p0002_t02"]
+    truth = fixtures.GROUND_TRUTH["side_by_side_continued"]
+
+    assert entries["p0001_t01"].get("continues") is None
+    assert entries["p0001_t02"]["adjacent"] == "p0001_t01"
+    # The correct pairing: left continues left, right continues right.
+    assert entries["p0002_t01"]["continues"] == "p0001_t01"
+    assert entries["p0002_t02"]["continues"] == "p0001_t02"
+    assert entries["p0002_t02"]["adjacent"] == "p0002_t01"
+    # Each continuation inherits ITS OWN parent's header.
+    assert entries["p0002_t01"]["header"] == truth["header"]
+    assert entries["p0002_t02"]["header"] == truth["header"]
+
+    pack = DocPack.open(tmp_path / "dp")
+    assert pack.table_rows("p0002_t01") == truth["left_page2"]
+    assert pack.table_rows("p0002_t02") == truth["right_page2"]
 
 
 def test_side_by_side_tables_get_adjacent_field_and_warning(

@@ -18,10 +18,30 @@ Four targets, chosen with `--to`:
 
 | Target | Output | Notes |
 | --- | --- | --- |
-| `docx` | Word document | Block roles map to Word styles (`heading` → Heading 2); detected tables become real Word tables via `python-docx`, never tab-aligned text. |
+| `docx` | Word document | Block roles map to Word styles (`heading` → Heading 2); detected tables become real Word tables via `python-docx`, never tab-aligned text. The only target that honors the manifest's `continues` and `adjacent` links — see below. |
 | `html` | One semantic HTML file | Small embedded stylesheet, dark/light aware. `--embed-images` inlines every image as a base64 data URI so the whole document is one self-contained file; without it, images are written alongside as relative `images/...` links. |
 | `json` | The canonical document tree, or resolved fields | See below. |
 | `pdf-searchable` | The original PDF with an invisible OCR text layer | **Requires `--source <original.pdf>`** — the original file the docpack was ingested from, not the docpack itself. |
+
+## `--to docx` — the only target that merges linked tables
+
+`--to docx` is the only target that acts on the manifest's two table-link
+fields (see the `doc-ingest` skill for both):
+
+- `continues` (VERTICAL, across pages) — a table and everything that carries
+  on from it become ONE Word table with the combined rows and a single header,
+  marked to repeat that header on every page it spans.
+- `adjacent` (HORIZONTAL, within one page) — a side-by-side ("sejajar") group
+  becomes ONE wider Word table: each member's columns and header concatenated
+  left-to-right, rows paired by index, a shorter member padded with empty
+  cells rather than dropping the taller member's rows.
+
+Every other target — `--to html`, `--to json`, and also `dockit table` and
+field retrieval — renders each table entry separately, exactly as its own
+`tables/<id>.csv`. So a docpack whose manifest says `p0001_t02` is `adjacent`
+to `p0001_t01` yields one 8-column table in Word and two 4-column tables
+everywhere else. `--to json` reports `continues` per table but does not
+report `adjacent` at all; read it from `manifest.json` if you need it.
 
 ## `--to json` — two different shapes depending on `--schema`
 

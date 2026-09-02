@@ -6,6 +6,7 @@ mail-merge template. Position-exact fidelity is a different, separate goal
 -- see convert/docx_exact.py.
 """
 
+import warnings
 from pathlib import Path
 
 from .. import backends
@@ -14,31 +15,109 @@ from ..docpack import table_with_header
 _LEVEL = {"heading": 2}
 
 
-def _resolve_member(pack, all_tables, index_by_id, entry):
-    """Full (header, rows) for one table entry, folding in every later
-    page's entry that chains back to it via `continues`.
+def _link_map(all_tables, field: str, label: str) -> dict:
+    """`{target id: entry}` for every entry whose `field` names another
+    table, i.e. the reverse of a `continues`/`adjacent` back-pointer.
+
+    Both fields are back-pointers written by ingest, so a well-formed
+    manifest has at most one entry pointing at any given target. This
+    function reads a manifest FROM DISK, though, and this project's whole
+    model is agents reading and editing docpack artifacts -- a hand-edited
+    or future-buggy manifest that points two tables at the same target must
+    say so out loud instead of having one of them silently vanish into a
+    dict-comprehension overwrite.
+    """
+    linked: dict = {}
+    for entry in all_tables:
+        target = entry.get(field)
+        if not target:
+            continue
+        if target in linked:
+            warnings.warn(
+                f"docpack manifest: tables {linked[target]['id']} and "
+                f"{entry['id']} both claim table {target} as their {label}; "
+                f"only {linked[target]['id']} will be used, so "
+                f"{entry['id']}'s rows are not merged into it -- fix the "
+                f"manifest's `{field}` fields",
+                stacklevel=3)
+            continue
+        linked[target] = entry
+    return linked
+
+
+def _walk_chain(head, links: dict, field: str) -> list[dict]:
+    """`head` followed by every entry reachable through `links`, stopping on
+    a cycle with a warning.
+
+    The `seen` guard is not reachable from ingest's own output (both link
+    graphs it builds are acyclic by construction) but is not optional: the
+    manifest is read from disk, and a manifest saying A links to B and B
+    links back to A used to spin this walk forever with the member list
+    growing without bound. A tool that hangs on a malformed artifact is
+    worse than one that warns and carries on with what it can read.
+    """
+    chain = [head]
+    seen = {head["id"]}
+    cursor = head
+    while cursor["id"] in links:
+        nxt = links[cursor["id"]]
+        if nxt["id"] in seen:
+            warnings.warn(
+                f"docpack manifest: `{field}` chain starting at table "
+                f"{head['id']} loops back to table {nxt['id']}; the loop is "
+                f"cut there, so some rows may be missing -- fix the "
+                f"manifest's `{field}` fields",
+                stacklevel=3)
+            break
+        seen.add(nxt["id"])
+        chain.append(nxt)
+        cursor = nxt
+    return chain
+
+
+def _resolve_member(pack, continuations_by_parent, entry, consumed):
+    """Full (header, rows) for one table entry, folding in every entry that
+    chains back to it via `continues`.
 
     Mirrors fields/strategies.py's `_table_with_header` chain walk: a
     continuation entry's header is already copied onto its manifest entry
     by ingest (docpack.table_with_header knows to trust that copy, not the
     continuation's own CSV rows), so only its DATA rows need appending.
+
+    The chain is followed by ID, never by position in the manifest. This
+    used to scan forward from the entry's own index and stop at the first
+    table that did not chain back, on the assumption that continuations
+    follow their parent immediately in page order. Side-by-side groups
+    break that assumption by construction: when both members of a
+    left|right pair carry on onto the next page, the sibling sits between a
+    head and its own continuation, the positional scan stopped at the
+    sibling, and the continuation's rows were dropped with no warning at
+    all.
     """
-    index = index_by_id[entry["id"]]
     header, body = table_with_header(entry, pack.table_rows(entry["id"]))
     body = list(body)
-    chain = {entry["id"]}
-    for later in all_tables[index + 1:]:
-        # Continuations follow their parent immediately in page order; the
-        # first table that does not chain back ends the run.
-        if later.get("continues") not in chain:
-            break
-        chain.add(later["id"])
+    consumed.add(entry["id"])
+    for later in _walk_chain(entry, continuations_by_parent, "continues")[1:]:
+        consumed.add(later["id"])
         _, later_body = table_with_header(later, pack.table_rows(later["id"]))
         body.extend(later_body)
     return header, body
 
 
-def _resolve_group(pack, all_tables, index_by_id, adjacent_next, head):
+def _fit(rows, width: int) -> list[list[str]]:
+    """Every row truncated/padded to exactly `width` cells.
+
+    Only needed before HORIZONTAL concatenation: pdfplumber's grid
+    extraction returns rectangular rows today, but nothing downstream of
+    _clean enforces that, and a single over-wide data row in a left-hand
+    member would shift every right-hand member's cells one column across
+    and push the last one off the end of the Word table entirely.
+    """
+    return [list(row[:width]) + [""] * max(0, width - len(row)) for row in rows]
+
+
+def _resolve_group(pack, continuations_by_parent, adjacent_next, head,
+                   consumed):
     """One head table's full row set, combined with any tables detected
     side-by-side to its right (ingest/tables.py's `adjacent` chain).
 
@@ -48,17 +127,14 @@ def _resolve_group(pack, all_tables, index_by_id, adjacent_next, head):
     concatenated HORIZONTALLY. A shorter member is padded with empty cells
     rather than dropping the taller member's extra rows.
     """
-    members = [head]
-    cursor = head
-    while cursor["id"] in adjacent_next:
-        cursor = adjacent_next[cursor["id"]]
-        members.append(cursor)
-
-    resolved = [_resolve_member(pack, all_tables, index_by_id, member)
-               for member in members]
+    members = _walk_chain(head, adjacent_next, "adjacent")
+    resolved = [_resolve_member(pack, continuations_by_parent, member, consumed)
+                for member in members]
     if len(resolved) == 1:
         return resolved[0]
 
+    resolved = [(member_header, _fit(body, len(member_header)))
+                for member_header, body in resolved]
     header = [cell for member_header, _ in resolved for cell in member_header]
     row_count = max((len(body) for _, body in resolved), default=0)
     rows = []
@@ -99,11 +175,12 @@ def to_docx(pack, out) -> Path:
     document = Document()
     manifest = pack.manifest()
     all_tables = manifest.get("tables", [])
-    index_by_id = {entry["id"]: i for i, entry in enumerate(all_tables)}
     # entry id -> the table entry immediately to its right, i.e. the entry
     # whose `adjacent` points back at it (see ingest/tables.py.detect_adjacent).
-    adjacent_next = {entry["adjacent"]: entry for entry in all_tables
-                     if entry.get("adjacent")}
+    adjacent_next = _link_map(all_tables, "adjacent", "left neighbour")
+    # entry id -> the table entry that carries on from it on a later page.
+    continuations_by_parent = _link_map(all_tables, "continues", "parent")
+    consumed: set[str] = set()
 
     tables_by_page: dict[int, list[dict]] = {}
     for entry in all_tables:
@@ -141,18 +218,38 @@ def to_docx(pack, out) -> Path:
                 document.add_paragraph(block["text"])
 
         for entry in tables_by_page.get(page["n"], []):
-            header, rows = _resolve_group(pack, all_tables, index_by_id,
-                                          adjacent_next, entry)
+            header, rows = _resolve_group(pack, continuations_by_parent,
+                                          adjacent_next, entry, consumed)
             all_rows = ([header] + rows) if header else rows
             if not all_rows:
                 continue
-            table = document.add_table(rows=len(all_rows), cols=len(all_rows[0]))
+            # Widest row, not all_rows[0]: a ragged row set (see _fit) would
+            # otherwise have its overflow cells silently dropped.
+            table = document.add_table(rows=len(all_rows),
+                                       cols=max(len(row) for row in all_rows))
             table.style = "Table Grid"
             for r, row in enumerate(all_rows):
                 for c, cell in enumerate(row):
                     if c < len(table.rows[r].cells):
                         table.rows[r].cells[c].text = cell
             _set_repeat_header(table)
+
+    # Every table entry should have been reached exactly once, either as a
+    # head or through one of the two chain walks. Anything left over is a
+    # manifest whose `continues`/`adjacent` links do not agree with each
+    # other -- e.g. a side-by-side member marked as continuing a table that
+    # is itself only reachable as somebody's continuation. Dropping its rows
+    # is the only thing this converter can do with it, but doing so in
+    # silence is how half a document's data used to disappear unnoticed.
+    orphans = [entry["id"] for entry in all_tables
+               if entry["id"] not in consumed]
+    if orphans:
+        warnings.warn(
+            f"docpack manifest: table(s) {', '.join(orphans)} were not "
+            f"reachable from any table's `continues`/`adjacent` chain, so "
+            f"their rows are missing from the Word output -- read them with "
+            f"`dockit table` and fix the manifest's link fields",
+            stacklevel=2)
 
     out = Path(out)
     document.save(str(out))

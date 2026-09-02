@@ -29,8 +29,27 @@ The manifest's `pages_index` gives you, per page: `chars`, `est_tokens`,
 `toc` lists first-heading-per-page. `tables` lists every detected table with
 `id`, `page`, `row_count`, `cols`, `header`, `strategy` (`lattice` or
 `stream`), `confidence`, `continues` (the `id` of a table it carries on from,
-or `null`), and `suspect` (e.g. `"duplicate_header"`, or absent). Use the
-manifest to decide which pages matter, then pull only those.
+or `null`), `adjacent` (the `id` of the table immediately to its LEFT on the
+same page, or `null`), and `suspect` (e.g. `"duplicate_header"`, or absent).
+Use the manifest to decide which pages matter, then pull only those.
+
+`continues` and `adjacent` are the two "this is really part of another table"
+links, and they are different axes: `continues` is VERTICAL and crosses pages
+(a grade table carrying on with no repeated header), while `adjacent` is
+HORIZONTAL and within one page (a "sejajar" layout — two half-width tables
+that a human reads as one wider table, e.g. course numbers 1–32 on the left
+and 33–63 on the right). Both are set from geometry, and both are always
+disclosed in `warnings` when they fire, because both change how the table's
+structure should be read.
+
+**`adjacent` is honored only by `dockit convert --to docx`**, which merges a
+side-by-side group into one wider Word table (headers and columns
+concatenated left-to-right, rows paired by index). Everything else —
+`--to html`, `--to json`, `dockit table`, and field retrieval — still treats
+each member as its own separate table with its own `id` and its own
+`tables/<id>.csv`. So a value in the right-hand member is at
+`p0001_t02`-relative column indices there, not at the merged table's
+offsets.
 
 ## Getting content, cheaply
 

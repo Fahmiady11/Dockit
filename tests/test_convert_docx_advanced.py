@@ -3,12 +3,15 @@ and side-by-side ("sejajar") table merging -- see docstrings for the
 requirement each test locks down.
 """
 
+import warnings
+
 import pytest
 from docx import Document
 from docx.enum.section import WD_ORIENT
 from docx.oxml.ns import qn
 
 from dockit import convert
+from dockit.convert import docx as docx_mod
 from dockit.docpack import DocPack
 from dockit.ingest import ingest
 from tests import fixtures
@@ -149,3 +152,209 @@ def test_stacked_tables_stay_two_separate_word_tables(
     assert len(document.tables) == 2
     assert [c.text for c in document.tables[0].rows[0].cells] == truth["top_header"]
     assert [c.text for c in document.tables[1].rows[0].cells] == truth["bottom_header"]
+
+
+def test_summary_box_beside_tall_table_stays_two_word_tables(
+    summary_box_beside_tall_table_pdf, tmp_path
+):
+    """F1's adversarial case end to end: a short unrelated summary box
+    beside a tall grade list, at the REAL document's 14.5pt gutter, must
+    stay two Word tables. Merging produced a plausible-looking 13x6 table
+    with `144`/`3.55` permanently attached to course row 1."""
+    ingest(summary_box_beside_tall_table_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    out = convert.to_docx(pack, tmp_path / "o.docx")
+    document = Document(str(out))
+    truth = fixtures.GROUND_TRUTH["summary_box_beside_tall_table"]
+
+    assert len(document.tables) == 2
+    courses, summary = document.tables
+    assert [c.text for c in courses.rows[0].cells] == truth["course_header"]
+    assert len(courses.rows) == 1 + len(truth["course_rows"])
+    assert [c.text for c in summary.rows[0].cells] == truth["summary_header"]
+    assert [[c.text for c in r.cells] for r in summary.rows[1:]] == \
+        truth["summary_rows"]
+
+
+def test_real_sejajar_geometry_merges_into_one_doubled_table(
+    real_sejajar_geometry_pdf, tmp_path
+):
+    """The feature's real target document (replicated geometry -- see
+    GROUND_TRUTH["real_sejajar_geometry"]): ONE Word table, 4+4 columns,
+    doubled header, and the left member's rows 1..32 and the right
+    member's 33..63 landing in their own column halves."""
+    ingest(real_sejajar_geometry_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    out = convert.to_docx(pack, tmp_path / "o.docx")
+    document = Document(str(out))
+    truth = fixtures.GROUND_TRUTH["real_sejajar_geometry"]
+
+    assert len(document.tables) == 1
+    table = document.tables[0]
+    assert len(table.columns) == 8
+    assert [c.text for c in table.rows[0].cells] == truth["header"] * 2
+    body = [[c.text for c in row.cells] for row in table.rows[1:]]
+    assert len(body) == len(truth["left_rows"])  # 32, the taller member
+    for i, row in enumerate(body):
+        assert row[:4] == truth["left_rows"][i]
+        expected_right = (truth["right_rows"][i]
+                          if i < len(truth["right_rows"]) else ["", "", "", ""])
+        assert row[4:] == expected_right
+    # Row numbering stays in the correct half throughout.
+    assert body[0][0] == "1" and body[0][4] == "33"
+    assert body[30][0] == "31" and body[30][4] == "63"
+    assert body[31][0] == "32" and body[31][4] == ""
+
+
+def test_both_side_by_side_members_keep_their_continuations(
+    side_by_side_continued_pdf, tmp_path
+):
+    """F2 variant A end to end: A|B side-by-side on page 1, C continuing A
+    and D continuing B on page 2. The converter used to scan forward from a
+    head and stop at the first table that did not chain back -- the
+    side-by-side sibling sits between a head and its own continuation, so
+    the scan stopped there and half the rows vanished with no warning."""
+    ingest(side_by_side_continued_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # no orphaned/cycle warning expected
+        out = convert.to_docx(pack, tmp_path / "o.docx")
+    document = Document(str(out))
+    truth = fixtures.GROUND_TRUTH["side_by_side_continued"]
+
+    assert len(document.tables) == 1
+    table = document.tables[0]
+    assert len(table.columns) == 6
+    assert [c.text for c in table.rows[0].cells] == truth["header"] * 2
+    body = [[c.text for c in row.cells] for row in table.rows[1:]]
+    left = truth["left_page1"] + truth["left_page2"]
+    right = truth["right_page1"] + truth["right_page2"]
+    assert body == [l + r for l, r in zip(left, right)]
+
+
+def _write_pack(root, tables, rows_by_id):
+    pack = DocPack.create(root)
+    for table_id, rows in rows_by_id.items():
+        pack.write_table(table_id, rows)
+    pages = sorted({entry["page"] for entry in tables})
+    for page in pages:
+        pack.write_page(page, "", [])
+    pack.write_manifest(pack.build_manifest(
+        source="synthetic.pdf", sha256="0" * 64, kind="digital", ocr=False,
+        toc=[], tables=tables,
+        pages=[{"n": p, "width": 595.0, "height": 842.0, "est_tokens": 0}
+               for p in pages]))
+    return DocPack.open(root)
+
+
+def _entry(table_id, page, header, **extra):
+    entry = {"id": table_id, "page": page, "row_count": 0,
+             "cols": len(header), "header": header, "strategy": "lattice",
+             "confidence": 0.9, "continues": None, "adjacent": None}
+    entry.update(extra)
+    return entry
+
+
+HDR = ["No", "MK"]
+
+
+def test_orphaned_continuation_warns_instead_of_vanishing(tmp_path):
+    """F2 variant B: a manifest whose `continues` links contradict its
+    `adjacent` links (page 2's left table pointed at page 1's RIGHT member,
+    and page 2's right table at nothing). The converter cannot reconstruct
+    the intent, but it must say which tables it could not place rather than
+    dropping their rows in silence."""
+    tables = [
+        _entry("p1_A", 1, HDR),
+        _entry("p1_B", 1, HDR, adjacent="p1_A"),
+        _entry("p2_C", 2, HDR, continues="p1_B"),
+        _entry("p2_D", 2, HDR, adjacent="p2_C"),
+    ]
+    pack = _write_pack(tmp_path / "dp", tables, {
+        "p1_A": [HDR, ["1", "L1"]], "p1_B": [HDR, ["1", "R1"]],
+        "p2_C": [["2", "L2"]], "p2_D": [["2", "R2"]]})
+    with pytest.warns(UserWarning, match="not reachable") as record:
+        convert.to_docx(pack, tmp_path / "o.docx")
+    assert "p2_D" in str(record[0].message)
+
+
+def test_cyclic_chain_warns_instead_of_looping_forever():
+    """F4: a link map in which a chain loops back used to spin the walk
+    forever, with the member list growing without bound. The manifest is
+    read from disk and agents edit docpacks, so a malformed one must warn
+    and stop, never hang. Exercised on the walk directly because that is
+    the unit that used to hang."""
+    a = _entry("t_A", 1, HDR)
+    b = _entry("t_B", 1, HDR, adjacent="t_A")
+    # Mutually-referential: A's right neighbour is B and B's is A.
+    links = {"t_A": b, "t_B": a}
+    with pytest.warns(UserWarning, match="loops back") as record:
+        chain = docx_mod._walk_chain(a, links, "adjacent")
+    assert [entry["id"] for entry in chain] == ["t_A", "t_B"]
+    assert "t_A" in str(record[0].message)
+
+
+def test_reachable_self_referential_continues_warns_and_terminates(tmp_path):
+    """F4 through the real entry point: a `continues` self-loop on a
+    side-by-side member IS reachable from a head, so to_docx itself must
+    warn and finish rather than hang."""
+    tables = [
+        _entry("t_A", 1, HDR),
+        _entry("t_B", 1, HDR, adjacent="t_A", continues="t_B"),
+    ]
+    pack = _write_pack(tmp_path / "dp", tables, {
+        "t_A": [HDR, ["1", "A1"]], "t_B": [HDR, ["1", "B1"]]})
+    with pytest.warns(UserWarning, match="loops back") as record:
+        out = convert.to_docx(pack, tmp_path / "o.docx")
+    # Both tables were still placed -- nothing silently dropped as well.
+    assert not any("not reachable" in str(w.message) for w in record)
+    table = Document(str(out)).tables[0]
+    assert len(table.columns) == 4
+    # t_B declares itself a continuation, so table_with_header reads all of
+    # its CSV rows as data -- self-contradictory, but every row survives and
+    # the walk terminates, which is all this case can promise.
+    assert [c.text for c in table.rows[0].cells] == HDR + HDR
+    assert "B1" in {c.text for row in table.rows for c in row.cells}
+
+
+def test_duplicate_adjacent_target_warns_instead_of_dropping(tmp_path):
+    """F4, second shape: two entries claiming the same left neighbour used
+    to have one of them silently overwritten by a dict comprehension. The
+    survivor is used, and the loser is named in a warning."""
+    tables = [
+        _entry("t_A", 1, HDR),
+        _entry("t_B", 1, HDR, adjacent="t_A"),
+        _entry("t_C", 1, HDR, adjacent="t_A"),
+    ]
+    pack = _write_pack(tmp_path / "dp", tables, {
+        "t_A": [HDR, ["1", "A1"]], "t_B": [HDR, ["1", "B1"]],
+        "t_C": [HDR, ["1", "C1"]]})
+    with pytest.warns(UserWarning) as record:
+        convert.to_docx(pack, tmp_path / "o.docx")
+    messages = [str(w.message) for w in record]
+    assert any("both claim table t_A" in m for m in messages), messages
+    # And the one that lost the race is reported as unplaced, not dropped
+    # without a word.
+    assert any("not reachable" in m and "t_C" in m for m in messages), messages
+
+
+def test_over_wide_member_row_does_not_shift_the_right_member(tmp_path):
+    """F6: a member's data row wider than its own header used to push every
+    right-hand member's cell one column across and lose the last one off
+    the end of the Word table. Each member's rows are normalised to its
+    header width before horizontal concatenation."""
+    tables = [
+        _entry("t_A", 1, HDR),
+        _entry("t_B", 1, HDR, adjacent="t_A"),
+    ]
+    pack = _write_pack(tmp_path / "dp", tables, {
+        # The middle row carries a stray third cell.
+        "t_A": [HDR, ["1", "L1"], ["2", "L2", "junk"], ["3", "L3"]],
+        "t_B": [HDR, ["1", "R1"], ["2", "R2"], ["3", "R3"]]})
+    out = convert.to_docx(pack, tmp_path / "o.docx")
+    table = Document(str(out)).tables[0]
+    assert len(table.columns) == 4
+    body = [[c.text for c in row.cells] for row in table.rows[1:]]
+    assert body == [["1", "L1", "1", "R1"],
+                    ["2", "L2", "2", "R2"],
+                    ["3", "L3", "3", "R3"]]
