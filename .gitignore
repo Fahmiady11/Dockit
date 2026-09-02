@@ -7,7 +7,12 @@ examples/samples/
 # Manual-verification scratch: docpacks and converter output produced by
 # running the CLI by hand at the repo root. Nothing in the suite reads them.
 /pack/
-/tes*/
+# NOT /tes*/ -- that also matches /tests/, silently ignoring every new file
+# added under the real test directory (tracked files keep working, so it
+# fails invisibly). Match only the hand-made scratch docpacks: tes, tes2,
+# tes3, ...
+/tes/
+/tes[0-9]*/
 /output*.docx
 /output*.html
 /output*.php

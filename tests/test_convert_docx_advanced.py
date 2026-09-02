@@ -102,7 +102,11 @@ def test_side_by_side_tables_merge_into_one_doubled_word_table(
     Word table: doubled columns, doubled header, rows paired by index."""
     ingest(side_by_side_tables_pdf, tmp_path / "dp")
     pack = DocPack.open(tmp_path / "dp")
-    out = convert.to_docx(pack, tmp_path / "o.docx")
+    # The merge is disclosed (item 7), so it must be captured here -- an
+    # uncaptured warning would leak into the suite's output and mask a
+    # genuinely new one later.
+    with pytest.warns(UserWarning, match="marked side-by-side"):
+        out = convert.to_docx(pack, tmp_path / "o.docx")
     document = Document(str(out))
     truth = fixtures.GROUND_TRUTH["side_by_side_tables"]
 
@@ -124,7 +128,8 @@ def test_side_by_side_uneven_row_counts_pad_without_dropping_data(
     the extra rows, never crash and never drop the taller member's data."""
     ingest(side_by_side_uneven_tables_pdf, tmp_path / "dp")
     pack = DocPack.open(tmp_path / "dp")
-    out = convert.to_docx(pack, tmp_path / "o.docx")
+    with pytest.warns(UserWarning, match="marked side-by-side"):
+        out = convert.to_docx(pack, tmp_path / "o.docx")
     document = Document(str(out))
     truth = fixtures.GROUND_TRUTH["side_by_side_uneven_tables"]
 
@@ -243,7 +248,8 @@ def test_real_sejajar_geometry_merges_into_one_doubled_table(
     member's 33..63 landing in their own column halves."""
     ingest(real_sejajar_geometry_pdf, tmp_path / "dp")
     pack = DocPack.open(tmp_path / "dp")
-    out = convert.to_docx(pack, tmp_path / "o.docx")
+    with pytest.warns(UserWarning, match="marked side-by-side"):
+        out = convert.to_docx(pack, tmp_path / "o.docx")
     document = Document(str(out))
     truth = fixtures.GROUND_TRUTH["real_sejajar_geometry"]
 
@@ -339,7 +345,12 @@ def test_orphaned_continuation_warns_instead_of_vanishing(tmp_path):
     pack = _write_pack(tmp_path / "dp", tables, {
         "p1_A": [HDR, ["1", "L1"]], "p1_B": [HDR, ["1", "R1"]],
         "p2_C": [["2", "L2"]], "p2_D": [["2", "R2"]]})
-    with pytest.warns(UserWarning, match="not reachable") as record:
+    # Captures every warning rather than matching one: this manifest also
+    # has a legitimate side-by-side group whose merge is disclosed, and
+    # pytest re-emits warnings a `match=` filter doesn't select, leaking
+    # them into the suite's output. Presence of the one under test is
+    # asserted by the searching `next()` below, which raises if absent.
+    with pytest.warns(UserWarning) as record:
         convert.to_docx(pack, tmp_path / "o.docx")
     # Searched, not indexed: this manifest also has a legitimate
     # side-by-side group, whose merge is itself disclosed (item 7), so the
@@ -375,8 +386,12 @@ def test_reachable_self_referential_continues_warns_and_terminates(tmp_path):
     ]
     pack = _write_pack(tmp_path / "dp", tables, {
         "t_A": [HDR, ["1", "A1"]], "t_B": [HDR, ["1", "B1"]]})
-    with pytest.warns(UserWarning, match="loops back") as record:
+    # Captures everything (the side-by-side merge is disclosed too, and a
+    # `match=` filter would re-emit it into the suite's output), so the
+    # loop warning is asserted explicitly instead.
+    with pytest.warns(UserWarning) as record:
         out = convert.to_docx(pack, tmp_path / "o.docx")
+    assert any("loops back" in str(w.message) for w in record)
     # Both tables were still placed -- nothing silently dropped as well.
     assert not any("not reachable" in str(w.message) for w in record)
     table = Document(str(out)).tables[0]
@@ -430,7 +445,10 @@ def test_over_wide_member_row_does_not_shift_the_right_member(tmp_path):
         # The middle row carries a stray third cell.
         "t_A": [HDR, ["1", "L1"], ["2", "L2", "junk"], ["3", "L3"]],
         "t_B": [HDR, ["1", "R1"], ["2", "R2"], ["3", "R3"]]})
-    with pytest.warns(UserWarning, match="wider than") as record:
+    # Captures everything: the side-by-side merge is disclosed too, and a
+    # `match=` filter re-emits what it doesn't select. The truncation
+    # warning's presence is asserted by the searching `next()` below.
+    with pytest.warns(UserWarning) as record:
         out = convert.to_docx(pack, tmp_path / "o.docx")
     truncation = next(m for m in (str(w.message) for w in record)
                       if "wider than" in m)
