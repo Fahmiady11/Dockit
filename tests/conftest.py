@@ -98,3 +98,14 @@ def wrapped_heading_pdf(tmp_path):
 @pytest.fixture
 def gapped_table_pdf(tmp_path):
     return fixtures.make_gapped_table_pdf(tmp_path / "gapped_table.pdf")
+
+
+@pytest.fixture
+def docx_exact_pdf(tmp_path):
+    return fixtures.make_docx_exact_pdf(tmp_path / "docx_exact.pdf")
+
+
+@pytest.fixture
+def table_with_blank_row_pdf(tmp_path):
+    return fixtures.make_table_with_blank_row_pdf(
+        tmp_path / "table_with_blank_row.pdf")

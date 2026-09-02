@@ -95,6 +95,7 @@ def make_table_stub_block(entry: dict, page_no: int) -> dict:
         "role": "table",
         "text": table_stub_text(table_id),
         "font": {"name": "", "size": 0.0},
+        "table_id": table_id,
     }
 
 

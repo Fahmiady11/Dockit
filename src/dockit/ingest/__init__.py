@@ -193,6 +193,7 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess_steps=(),
                     "confidence": entry["confidence"],
                     "continues": entry.get("continues"),
                     "suspect": entry.get("suspect"),
+                    "cell_bbox": entry.get("cell_bbox"),
                 })
             if page_tables:
                 last = page_tables[-1]
@@ -207,6 +208,8 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess_steps=(),
                 "n": n, "chars": len(markdown), "est_tokens": est_tokens(markdown),
                 "tables": len(page_tables), "images": len(page_images), "heading": heading,
                 "ocr_conf": page_conf,
+                "width": round(float(page.width), 2),
+                "height": round(float(page.height), 2),
             })
 
     if render:

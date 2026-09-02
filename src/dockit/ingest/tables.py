@@ -113,11 +113,31 @@ def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
             continue
         candidates = []
         for table in raw:
-            rows = _clean(table.extract())
-            rows = [r for r in rows if any(r)]  # Discard entirely-blank rows
+            cleaned = _clean(table.extract())
+            keep_mask = [any(row) for row in cleaned]  # Discard entirely-blank rows
+            rows = [row for row, keep in zip(cleaned, keep_mask) if keep]
+            cell_bbox = None
+            table_rows = getattr(table, "rows", None)
+            if strategy == "lattice" and table_rows is not None:
+                # table.rows[i].cells[j] is a (x0, top, x1, bottom) 4-tuple or
+                # None, in the same row/column order as table.extract() -- see
+                # the module docstring's alignment hazard note. The blank-row
+                # filter above shifts row indices in `rows`, so the identical
+                # keep_mask (by index, derived from the SAME `cleaned` rows)
+                # must be applied here or text and bbox silently misalign.
+                # Only captured for lattice: stream-strategy tables are
+                # already project-wide distrusted structurally (see module
+                # docstring), so their cell bboxes are never populated.
+                # `getattr(..., None)` also tolerates test doubles (e.g.
+                # _FakeTable in test_ingest_tables.py) that stand in for
+                # pdfplumber's real Table but don't model `.rows` -- those
+                # simply get no cell_bbox, same as an older docpack shape.
+                bbox_rows = [[list(cell) if cell is not None else None
+                             for cell in row.cells] for row in table_rows]
+                cell_bbox = [br for br, keep in zip(bbox_rows, keep_mask) if keep]
             ok, reason = _usable(rows)
             if ok:
-                candidates.append((table, rows))
+                candidates.append((table, rows, cell_bbox))
             elif reason is not None and reason.startswith("fill ratio"):
                 # Only the fill-ratio rejection is worth a warning: that
                 # candidate had a plausible table shape (>= MIN_ROWS rows,
@@ -132,7 +152,7 @@ def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
                     f"page {page_no}: {strategy} candidate table rejected "
                     f"({reason})")
         if candidates:
-            for index, (table, rows) in enumerate(candidates, start=1):
+            for index, (table, rows, cell_bbox) in enumerate(candidates, start=1):
                 table_id = f"p{page_no:04d}_t{index:02d}"
                 header = rows[0]
                 entry = {
@@ -144,6 +164,11 @@ def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
                     "confidence": confidence,
                     "bbox": [round(v, 2) for v in table.bbox],
                 }
+                if cell_bbox is not None:
+                    entry["cell_bbox"] = [
+                        [[round(float(v), 2) for v in cell] if cell is not None
+                         else None for cell in row]
+                        for row in cell_bbox]
                 dupes = _duplicate_header_values(header)
                 if dupes:
                     entry["suspect"] = "duplicate_header"

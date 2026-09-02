@@ -106,6 +106,32 @@ GROUND_TRUTH = {
         "page3_rows": [["3", "ABC103", "Course Three", "C"],
                        ["4", "ABC104", "Course Four", "B"]],
     },
+    "table_with_blank_row": {
+        # A ruled (lattice) table with a genuinely blank row in the middle
+        # -- regression fixture for the row/cell_bbox alignment hazard: the
+        # blank-row filter in tables.extract_tables shifts row indices in
+        # the CSV, and the per-cell bbox list must be filtered by the exact
+        # same mask (by index) or text and bbox silently misalign.
+        "header": ["Item", "Qty", "Price"],
+        "row1": ["Widget", "3", "10.00"],
+        "row2": ["Gadget", "1", "45.00"],
+    },
+    "docx_exact": {
+        # A heading, two short paragraphs positioned side-by-side (same
+        # x/gutter geometry as make_twocol_pdf, already proven to split into
+        # two separate columns -- see test_two_column_pages_keep_reading_order),
+        # and a small ruled (lattice) 3-col x 2-row table below both -- used
+        # to prove the docx-exact coordinate-compression grid keeps
+        # non-overlapping regions in separate columns without merging them,
+        # and positions every region (text block or table cell) at its own
+        # grid row/col range.
+        "heading": "Layout Fidelity Test",
+        "left_paragraph": "Left block text stays separate from the right block.",
+        "right_paragraph": "Right block text stays separate from the left block.",
+        "table_header": ["Item", "Qty", "Price"],
+        "table_rows": [["Widget", "3", "10.00"],
+                       ["Gadget", "1", "45.00"]],
+    },
 }
 
 _FIXED_DATE = "D:20260101000000Z"
@@ -264,6 +290,52 @@ def make_table_pdf(path) -> Path:
     rows = [GROUND_TRUTH["table"]["header"]] + GROUND_TRUTH["table"]["rows"]
     for index, row in enumerate(rows):
         pdf.set_font("helvetica", "B" if index == 0 else "", 11)
+        for width, cell in zip(widths, row):
+            pdf.cell(width, 20, cell, border=1)
+        pdf.ln(20)
+    return _finish(pdf, path)
+
+
+def make_table_with_blank_row_pdf(path) -> Path:
+    """A ruled (lattice) table whose middle physical row is entirely blank
+    cells -- see GROUND_TRUTH["table_with_blank_row"]'s docstring."""
+    pdf = _new_pdf()
+    pdf.add_page()
+    pdf.set_font("helvetica", "B", 12)
+    pdf.cell(0, 20, "Ledger", new_x="LMARGIN", new_y="NEXT")
+    truth = GROUND_TRUTH["table_with_blank_row"]
+    widths = [90, 90, 90]
+    physical_rows = [truth["header"], truth["row1"], ["", "", ""], truth["row2"]]
+    for index, row in enumerate(physical_rows):
+        pdf.set_font("helvetica", "B" if index == 0 else "", 11)
+        for width, cell in zip(widths, row):
+            pdf.cell(width, 20, cell, border=1)
+        pdf.ln(20)
+    return _finish(pdf, path)
+
+
+def make_docx_exact_pdf(path) -> Path:
+    """Fixture for `--to docx-exact`: a heading, two side-by-side paragraphs
+    (same x/gutter geometry as make_twocol_pdf), and a small ruled (lattice)
+    table below both -- see GROUND_TRUTH["docx_exact"]'s docstring."""
+    pdf = _new_pdf()
+    pdf.add_page()
+    truth = GROUND_TRUTH["docx_exact"]
+    pdf.set_font("helvetica", "B", 18)
+    pdf.cell(0, 24, truth["heading"], new_x="LMARGIN", new_y="NEXT")
+
+    pdf.set_font("helvetica", "", 11)
+    pdf.set_xy(40, 90)
+    pdf.multi_cell(230, 13, truth["left_paragraph"])
+    pdf.set_xy(320, 90)
+    pdf.multi_cell(230, 13, truth["right_paragraph"])
+
+    pdf.set_xy(pdf.l_margin, 200)
+    widths = [90, 90, 90]
+    rows = [truth["table_header"]] + truth["table_rows"]
+    for index, row in enumerate(rows):
+        pdf.set_font("helvetica", "B" if index == 0 else "", 11)
+        pdf.set_x(pdf.l_margin)
         for width, cell in zip(widths, row):
             pdf.cell(width, 20, cell, border=1)
         pdf.ln(20)
