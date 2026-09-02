@@ -7,13 +7,20 @@ examples/samples/
 # Manual-verification scratch: docpacks and converter output produced by
 # running the CLI by hand at the repo root. Nothing in the suite reads them.
 /pack/
-/tes/
-/tes2/
-/output.docx
-/output2.docx
-/output2.html
-/output2.php
+/tes*/
+/output*.docx
+/output*.html
+/output*.php
+/output*.json
+/output*.pdf
 
 # Real source documents the user dropped in for manual checks. Never
-# committed, never modified by the tooling.
+# committed, never modified by the tooling. Both spellings are listed
+# deliberately: the directory was renamed from "example dokumen" (space) to
+# "example_dokumen" (underscore) mid-project, and the stale space-spelling
+# entry silently stopped matching -- leaving 1397 files of real student
+# transcripts and proprietary report templates untracked but NOT ignored,
+# one `git add -A` away from being committed to a repo that has a GitHub
+# remote. Keep both lines.
 /example dokumen/
+/example_dokumen/
