@@ -115,6 +115,12 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess_steps=(),
             # exactly as before via page_tables below.
             page_tables, table_warnings = tables.extract_tables(page, n)
             warnings.extend(table_warnings)
+            # Within-page side-by-side ("sejajar") detection -- unrelated to
+            # (and must run independently of) the cross-page `continues`
+            # detection below, which only ever compares a page's first table
+            # against the PREVIOUS page's last table. See tables.py's
+            # detect_adjacent docstring.
+            warnings.extend(tables.detect_adjacent(page_tables, n))
             table_bboxes = [{"id": t["id"], "bbox": t["bbox"]} for t in page_tables
                             if t["strategy"] == "lattice"]
             if page_tables and not table_bboxes:
@@ -192,6 +198,7 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess_steps=(),
                     "strategy": entry["strategy"],
                     "confidence": entry["confidence"],
                     "continues": entry.get("continues"),
+                    "adjacent": entry.get("adjacent"),
                     "suspect": entry.get("suspect"),
                     "cell_bbox": entry.get("cell_bbox"),
                 })

@@ -465,3 +465,41 @@ def test_table_csv_is_unaffected_by_the_block_dedup_fix(
     rows = DocPack.open(tmp_path / "dp").table_rows(entry["id"])
     assert rows[0] == truth["table_header"]
     assert rows[1:] == truth["table_rows"]
+
+
+def test_is_adjacent_requires_both_signals():
+    left = [0.0, 70.0, 200.0, 150.0]
+    right = [300.0, 70.0, 460.0, 150.0]  # same y-band, 100pt gutter
+    assert tables_mod.is_adjacent(left, right)
+    # Same vertical band, but the gutter is too small.
+    touching = [205.0, 70.0, 365.0, 150.0]
+    assert not tables_mod.is_adjacent(left, touching)
+    # Real gutter, but no vertical overlap (stacked, not side by side).
+    below = [300.0, 400.0, 460.0, 480.0]
+    assert not tables_mod.is_adjacent(left, below)
+
+
+def test_side_by_side_tables_get_adjacent_field_and_warning(
+    side_by_side_tables_pdf, tmp_path
+):
+    manifest = ingest(side_by_side_tables_pdf, tmp_path / "dp")
+    entries = manifest["tables"]
+    assert len(entries) == 2
+    left, right = entries
+    assert left.get("adjacent") is None
+    assert right["adjacent"] == left["id"]
+    assert any(
+        "side-by-side" in w and left["id"] in w and right["id"] in w
+        for w in manifest["warnings"]
+    ), manifest["warnings"]
+
+
+def test_stacked_tables_are_not_marked_adjacent(stacked_tables_pdf, tmp_path):
+    """False-positive guard: two ordinary stacked tables on one page (no
+    vertical overlap) must not be merged."""
+    manifest = ingest(stacked_tables_pdf, tmp_path / "dp")
+    entries = manifest["tables"]
+    assert len(entries) == 2
+    for entry in entries:
+        assert entry.get("adjacent") is None
+    assert not any("side-by-side" in w for w in manifest["warnings"])

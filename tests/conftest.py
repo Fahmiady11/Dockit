@@ -109,3 +109,25 @@ def docx_exact_pdf(tmp_path):
 def table_with_blank_row_pdf(tmp_path):
     return fixtures.make_table_with_blank_row_pdf(
         tmp_path / "table_with_blank_row.pdf")
+
+
+@pytest.fixture
+def side_by_side_tables_pdf(tmp_path):
+    return fixtures.make_side_by_side_tables_pdf(
+        tmp_path / "side_by_side_tables.pdf")
+
+
+@pytest.fixture
+def side_by_side_uneven_tables_pdf(tmp_path):
+    return fixtures.make_side_by_side_uneven_tables_pdf(
+        tmp_path / "side_by_side_uneven_tables.pdf")
+
+
+@pytest.fixture
+def stacked_tables_pdf(tmp_path):
+    return fixtures.make_stacked_tables_pdf(tmp_path / "stacked_tables.pdf")
+
+
+@pytest.fixture
+def landscape_pdf(tmp_path):
+    return fixtures.make_landscape_pdf(tmp_path / "landscape.pdf")

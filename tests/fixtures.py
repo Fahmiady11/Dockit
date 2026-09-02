@@ -116,6 +116,42 @@ GROUND_TRUTH = {
         "row1": ["Widget", "3", "10.00"],
         "row2": ["Gadget", "1", "45.00"],
     },
+    "side_by_side_tables": {
+        # Two genuinely side-by-side ("sejajar") bordered tables, same row
+        # count -- the KHS-reference case: a doubled header, rows paired by
+        # index. Coordinates are deliberately known/measured (see
+        # make_side_by_side_tables_pdf's docstring): both tables share the
+        # same y0/y1 band (overlap ratio 1.0) with a 100pt horizontal
+        # gutter between them (well over ADJACENT_GUTTER_MIN_WIDTH=18pt).
+        "left_header": ["No", "Kode", "Nilai"],
+        "left_rows": [["1", "A1", "A"], ["2", "A2", "B"], ["3", "A3", "C"]],
+        "right_header": ["No", "Kode", "Nilai"],
+        "right_rows": [["1", "B1", "A"], ["2", "B2", "B"], ["3", "B3", "C"]],
+    },
+    "side_by_side_uneven_tables": {
+        # Same side-by-side geometry, but the right table has fewer data
+        # rows than the left one -- regression fixture for "pad the
+        # shorter member, never drop the taller member's data".
+        "left_header": ["No", "Kode", "Nilai"],
+        "left_rows": [["1", "A1", "A"], ["2", "A2", "B"], ["3", "A3", "C"]],
+        "right_header": ["No", "Kode", "Nilai"],
+        "right_rows": [["1", "B1", "A"]],
+    },
+    "stacked_tables": {
+        # Two bordered tables on the SAME page, one well above the other
+        # (real vertical margin between them, zero vertical overlap) --
+        # the false-positive guard: an ordinary "2 tables, not side by
+        # side" page must never trigger `adjacent`.
+        "top_header": ["No", "Kode", "Nilai"],
+        "top_rows": [["1", "A1", "A"], ["2", "A2", "B"], ["3", "A3", "C"]],
+        "bottom_header": ["Ref", "Item", "Amt"],
+        "bottom_rows": [["9", "X1", "10"], ["10", "X2", "20"]],
+    },
+    "landscape_page": {
+        "heading": "Landscape Certificate",
+        "body": "This page is wider than it is tall, mirroring a real "
+                "landscape-oriented source document such as an ijazah.",
+    },
     "docx_exact": {
         # A heading, two short paragraphs positioned side-by-side (same
         # x/gutter geometry as make_twocol_pdf, already proven to split into
@@ -697,6 +733,94 @@ def make_wrapped_heading_pdf(path) -> Path:
     pdf.multi_cell(0, 14, "This is an ordinary body paragraph that sits at "
                    "the page baseline font size and should not itself be "
                    "read as a heading under any of these rules at all.")
+    return _finish(pdf, path)
+
+
+def _draw_bordered_table(pdf, x0: float, y0: float, widths: list[float],
+                         rows: list[list[str]], row_height: float = 20) -> None:
+    for r, row in enumerate(rows):
+        pdf.set_font("helvetica", "B" if r == 0 else "", 10)
+        x = x0
+        for width, cell in zip(widths, row):
+            pdf.set_xy(x, y0 + r * row_height)
+            pdf.cell(width, row_height, cell, border=1)
+            x += width
+
+
+def make_side_by_side_tables_pdf(path) -> Path:
+    """Two genuinely side-by-side bordered tables on one page -- see
+    GROUND_TRUTH["side_by_side_tables"]'s docstring. Generation confirms:
+    both tables' bboxes span y=70..150 (overlap ratio 1.0), left table
+    bbox x1=200.0, right table bbox x0=300.0 -- a 100pt gutter.
+    """
+    pdf = _new_pdf()
+    pdf.add_page()
+    pdf.set_font("helvetica", "B", 12)
+    pdf.cell(0, 20, "Side by Side", new_x="LMARGIN", new_y="NEXT")
+    truth = GROUND_TRUTH["side_by_side_tables"]
+    widths = [40, 60, 60]
+    _draw_bordered_table(pdf, 40, 70, widths,
+                         [truth["left_header"]] + truth["left_rows"])
+    _draw_bordered_table(pdf, 300, 70, widths,
+                         [truth["right_header"]] + truth["right_rows"])
+    return _finish(pdf, path)
+
+
+def make_side_by_side_uneven_tables_pdf(path) -> Path:
+    """Side-by-side tables with different row counts -- see
+    GROUND_TRUTH["side_by_side_uneven_tables"]'s docstring. The right
+    table's shorter vertical span still sits entirely inside the left
+    table's, so the overlap ratio (measured against the SHORTER table's
+    own height) is still 1.0.
+    """
+    pdf = _new_pdf()
+    pdf.add_page()
+    pdf.set_font("helvetica", "B", 12)
+    pdf.cell(0, 20, "Side by Side (uneven)", new_x="LMARGIN", new_y="NEXT")
+    truth = GROUND_TRUTH["side_by_side_uneven_tables"]
+    widths = [40, 60, 60]
+    _draw_bordered_table(pdf, 40, 70, widths,
+                         [truth["left_header"]] + truth["left_rows"])
+    _draw_bordered_table(pdf, 300, 70, widths,
+                         [truth["right_header"]] + truth["right_rows"])
+    return _finish(pdf, path)
+
+
+def make_stacked_tables_pdf(path) -> Path:
+    """Two bordered tables on one page, clearly stacked (one well above
+    the other, real vertical margin, zero vertical overlap) -- see
+    GROUND_TRUTH["stacked_tables"]'s docstring. This is the false-positive
+    guard for side-by-side detection: ordinary "2 tables on a page" must
+    not be merged.
+    """
+    pdf = _new_pdf()
+    pdf.add_page()
+    pdf.set_font("helvetica", "B", 12)
+    pdf.cell(0, 20, "Stacked", new_x="LMARGIN", new_y="NEXT")
+    truth = GROUND_TRUTH["stacked_tables"]
+    widths = [40, 60, 60]
+    _draw_bordered_table(pdf, 40, 70, widths,
+                         [truth["top_header"]] + truth["top_rows"])
+    _draw_bordered_table(pdf, 40, 220, widths,
+                         [truth["bottom_header"]] + truth["bottom_rows"])
+    return _finish(pdf, path)
+
+
+def make_landscape_pdf(path) -> Path:
+    """A single page wider than it is tall -- mirrors a real landscape-
+    oriented source document (e.g. an ijazah certificate). Used to prove
+    to_docx sets the produced section to landscape and swaps page
+    width/height, since python-docx's `orientation` property alone is only
+    a hint flag and does not itself resize the page.
+    """
+    pdf = FPDF(orientation="L", unit="pt", format="A4")
+    pdf.set_auto_page_break(auto=True, margin=40)
+    pdf.add_page()
+    truth = GROUND_TRUTH["landscape_page"]
+    pdf.set_font("helvetica", "B", 18)
+    pdf.cell(0, 24, truth["heading"], new_x="LMARGIN", new_y="NEXT")
+    pdf.set_font("helvetica", "", 11)
+    pdf.multi_cell(0, 14, truth["body"])
     return _finish(pdf, path)
 
 
