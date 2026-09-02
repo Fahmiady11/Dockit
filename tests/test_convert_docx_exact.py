@@ -393,6 +393,57 @@ def test_fill_cell_untouched_paragraph_would_inherit_docdefaults():
     assert pf.line_spacing is None
 
 
+def test_fill_cell_table_kind_resets_nested_table_paragraph_spacing():
+    """Re-review finding: the fix above only covered the direct per-cell
+    text path. `_fill_cell`'s `kind == "table"` branch (the
+    stream-strategy nested-fallback path used when a table has no
+    cell_bbox) builds a nested Word table and fills its cells via
+    `nested_cell.text = text`, which -- before this test's fix -- created
+    paragraphs with NO spacing reset at all. The outer grid cell hosting
+    that nested table is still WD_ROW_HEIGHT_RULE.EXACTLY, so a
+    multi-line nested-cell paragraph is exactly the same clipping risk
+    Finding 1 was meant to eliminate.
+
+    Checked by descending into `cell.tables`, NOT just `cell.paragraphs`
+    (the outer grid cell's own paragraph list is empty here -- all the
+    content lives inside the nested table) -- that limitation in the
+    prior test suite's assertions is exactly how this gap went unnoticed.
+    """
+    from docx import Document
+    from docx.shared import Pt
+
+    document = Document()
+    table = document.add_table(rows=1, cols=1)
+    cell = table.cell(0, 0)
+
+    region = {"kind": "table",
+              "payload": {"rows": [["row one\nline two of row one", "B"],
+                                    ["1", "2"]]}}
+    docx_exact._fill_cell(cell, region)
+
+    assert cell.paragraphs == [] or all(not p.text for p in cell.paragraphs)
+    assert len(cell.tables) == 1
+    nested = cell.tables[0]
+    checked = 0
+    for row in nested.rows:
+        for nested_cell in row.cells:
+            for paragraph in nested_cell.paragraphs:
+                pf = paragraph.paragraph_format
+                assert pf.space_before == Pt(0)
+                assert pf.space_after == Pt(0)
+                assert pf.line_spacing == 1.0
+                checked += 1
+    assert checked > 0  # sanity: the loop actually found real cells
+    # Verified directly against python-docx: `_Cell.text = text` (used by
+    # this branch) always produces exactly one paragraph/run per cell --
+    # an embedded "\n" becomes a <w:br/> line break *within* that run, not
+    # a second paragraph. So resetting every paragraph in the loop above
+    # (rather than assuming exactly one) is defensive-but-correct, and
+    # this fixture's embedded newline is exercised as a line break, not a
+    # second paragraph.
+    assert all(len(nc.paragraphs) == 1 for row in nested.rows for nc in row.cells)
+
+
 def test_docx_exact_end_to_end_cell_paragraphs_have_reset_spacing(
     docx_exact_pdf, tmp_path
 ):

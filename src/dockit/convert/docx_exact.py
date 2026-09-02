@@ -283,7 +283,21 @@ def _fill_cell(cell, region: dict) -> None:
         for r, row in enumerate(rows):
             for c, text in enumerate(row):
                 if c < len(nested.rows[r].cells):
-                    nested.rows[r].cells[c].text = text
+                    nested_cell = nested.rows[r].cells[c]
+                    nested_cell.text = text
+                    # Same clipping hazard as the per-cell text path below:
+                    # the outer grid cell hosting this nested table is still
+                    # WD_ROW_HEIGHT_RULE.EXACTLY, so the unreset docDefaults
+                    # (10pt trailing space + 1.15x line spacing) can overflow
+                    # and clip. `.text =` can, in principle, produce more
+                    # than one paragraph (it splits on embedded newlines),
+                    # so reset every paragraph the cell ends up with, not
+                    # just the first.
+                    for paragraph in nested_cell.paragraphs:
+                        pf = paragraph.paragraph_format
+                        pf.space_before = Pt(0)
+                        pf.space_after = Pt(0)
+                        pf.line_spacing = 1.0
         return
     text = payload.get("text") or ""
     if not text:
