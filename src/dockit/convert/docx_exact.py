@@ -175,6 +175,35 @@ def _table_regions(pack, block: dict) -> list[dict]:
     return [{"bbox": block["bbox"], "kind": "table", "payload": {"rows": rows_text}}]
 
 
+def _resolve_vertical_overlaps(regions: list[dict]) -> list[dict]:
+    """Trim away hairline vertical overlaps between consecutive regions.
+
+    `pack.page_blocks` returns blocks in top-to-bottom reading order (see
+    roles.finalize_block_order), so two regions adjacent in this list are
+    adjacent on the page. A small header line sitting directly above a much
+    larger title commonly produces bboxes whose extracted line-height
+    (font ascent/descent) pokes a fraction of a point past the next line's
+    nominal top -- e.g. one line ending at y=112.77 and the next starting at
+    y=112.18, a real overlap seen on an actual document, not a rounding
+    artifact. Left alone, build_grid hands back overlapping row ranges for
+    two distinct regions, which _apply_grid treats as an unrecoverable
+    invariant violation. Trim the EARLIER region's bottom edge down to the
+    following region's top whenever both extents overlap; side-by-side
+    content (no horizontal overlap) is left untouched.
+    """
+    resolved = [dict(r) for r in regions]
+    for i in range(len(resolved) - 1):
+        a, b = resolved[i], resolved[i + 1]
+        ax0, atop, ax1, abottom = a["bbox"]
+        bx0, btop, bx1, bbottom = b["bbox"]
+        if abottom <= btop or btop <= atop:
+            continue
+        if ax1 <= bx0 or bx1 <= ax0:
+            continue
+        a["bbox"] = [ax0, atop, ax1, btop]
+    return resolved
+
+
 def _page_regions(pack, page_no: int) -> list[dict]:
     regions = []
     for block in pack.page_blocks(page_no):
@@ -182,7 +211,7 @@ def _page_regions(pack, page_no: int) -> list[dict]:
             regions.extend(_table_regions(pack, block))
         else:
             regions.append(_text_region(block))
-    return regions
+    return _resolve_vertical_overlaps(regions)
 
 
 # --- Word table construction (docx-side, needs python-docx) ---------------
