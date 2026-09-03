@@ -87,6 +87,19 @@ def make_table_stub_block(entry: dict, page_no: int) -> dict:
     (``{"id": ..., "bbox": [...]}``); its bbox becomes the stub's bbox so
     it sorts into its true reading position by finalize_block_order,
     rather than just being appended at the end of the page.
+
+    `font` carries the same six keys every other block's `font` does, so
+    a page's blocks.json never mixes shapes by role. `name`/`size` keep
+    their existing "" / 0.0 placeholder values -- other code may compare
+    against them. `family`/`bold`/`italic`/`color` are `None`: a stub
+    stands in for a region whose font was never measured (its text lives
+    in tables/<id>.csv, extracted separately), so `None` is the honest
+    "unknown" value -- the same convention used for OCR blocks, and for
+    the same reason: `bold: False` would be a fabricated measurement, not
+    an absence of one. `color` may still be overwritten by
+    textlayer._assign_colors, which runs after this stub is appended to
+    the block list on a digital page and fills in the region's actual
+    dominant colour where it can.
     """
     table_id = entry["id"]
     return {
@@ -94,7 +107,8 @@ def make_table_stub_block(entry: dict, page_no: int) -> dict:
         "bbox": [round(float(v), 2) for v in entry["bbox"]],
         "role": "table",
         "text": table_stub_text(table_id),
-        "font": {"name": "", "size": 0.0},
+        "font": {"name": "", "size": 0.0,
+                 "family": None, "bold": None, "italic": None, "color": None},
         "table_id": table_id,
     }
 

@@ -461,3 +461,34 @@ def test_block_font_family_strips_the_subset_prefix_from_a_real_document():
                  in pdf.pages[0].extract_words(extra_attrs=["fontname"])}
     families = {fonts.describe(n)["family"] for n in names}
     assert families == {"LiberationSerif"}
+
+
+def test_every_block_shares_the_same_six_font_keys_including_table_stubs(
+        heading_prose_table_pdf, tmp_path):
+    """A page's blocks.json must not mix `font` shapes by role: a table
+    stub stands in for a region whose font was genuinely never measured,
+    so it reports the same six keys as a text block, with the three
+    unmeasurable ones as `None` -- never three keys on one role and six
+    on another, which would be a latent trap for any consumer (e.g.
+    docx_exact._stub_region) that reads a block's font without checking
+    its role first.
+    """
+    from dockit.ingest import ingest
+    from dockit.docpack import DocPack
+
+    ingest(heading_prose_table_pdf, tmp_path / "dp")
+    blocks = DocPack.open(tmp_path / "dp").page_blocks(1)
+    assert any(b["role"] == "table" for b in blocks), (
+        "fixture should have at least one table stub block")
+
+    expected_keys = {"name", "size", "family", "bold", "italic", "color"}
+    for block in blocks:
+        assert set(block["font"]) == expected_keys, (
+            f"block {block['id']!r} (role={block['role']!r}) font keys "
+            f"{sorted(block['font'])} != {sorted(expected_keys)}")
+        if block["role"] == "table":
+            assert block["font"]["name"] == ""
+            assert block["font"]["size"] == 0.0
+            assert block["font"]["family"] is None
+            assert block["font"]["bold"] is None
+            assert block["font"]["italic"] is None
