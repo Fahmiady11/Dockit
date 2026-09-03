@@ -5,6 +5,7 @@ exit codes, not a mocked call.
 """
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -17,10 +18,14 @@ SCHEMA_DIR = Path(__file__).resolve().parent.parent / "schemas"
 
 
 def _run(*args):
-    return subprocess.run(
+    result = subprocess.run(
         [sys.executable, "-m", "dockit", *args],
         capture_output=True, text=True,
     )
+    # Strip ANSI escape sequences from stdout for deterministic testing,
+    # independent of FORCE_COLOR/NO_COLOR environment settings.
+    result.stdout = re.sub(r'\033\[[0-9;]*m', '', result.stdout)
+    return result
 
 
 def test_unknown_subcommand_emits_bad_input_receipt():
