@@ -4,6 +4,8 @@ Which strategy fired is recorded, because stream results are markedly less
 trustworthy and the agent needs to know when to go read the page instead.
 """
 
+from . import fonts
+
 _LATTICE = {"vertical_strategy": "lines", "horizontal_strategy": "lines"}
 _STREAM = {"vertical_strategy": "text", "horizontal_strategy": "text",
            "intersection_tolerance": 5}
@@ -439,9 +441,44 @@ def _usable(rows) -> tuple[bool, str | None]:
     return True, None
 
 
+def _words_in(words, bbox) -> list[dict]:
+    """Words whose centre falls inside `bbox`.
+
+    Filters an already-extracted word list rather than calling
+    `page.crop(bbox).extract_words()`: crop raises when a bbox strays a
+    hair outside the page box, and a table's bbox comes from
+    find_tables rather than from a guaranteed-inside rectangle.
+    """
+    x0, top, x1, bottom = bbox
+    return [w for w in words
+            if x0 <= (w["x0"] + w["x1"]) / 2 <= x1
+            and top <= (w["top"] + w["bottom"]) / 2 <= bottom]
+
+
+def _font_of(words) -> dict | None:
+    """One font dict for a set of words, or None if there are none.
+
+    Same six keys as a block's font (see textlayer._make_block) so a
+    consumer reads tables and prose through one shape. Both the name and
+    the size are the DOMINANT values, not the first word's: a table's
+    body is many words and one oddity must not speak for it.
+    """
+    if not words:
+        return None
+    name = fonts.dominant([w.get("fontname") or "" for w in words]) or ""
+    size = fonts.dominant([round(float(w.get("size") or 0.0), 2)
+                           for w in words])
+    color = fonts.color_to_hex(fonts.dominant(
+        [tuple(w["non_stroking_color"]) for w in words
+         if w.get("non_stroking_color") is not None]))
+    return {"name": name, "size": size, **fonts.describe(name),
+            "color": color}
+
+
 def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
     found: list[dict] = []
     warnings: list[str] = []
+    page_words = page.extract_words(extra_attrs=["fontname", "size"])
     for strategy, settings, confidence in (("lattice", _LATTICE, 0.9),
                                            ("stream", _STREAM, 0.6)):
         try:
@@ -518,6 +555,27 @@ def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
                         [[round(float(v), 2) for v in cell] if cell is not None
                          else None for cell in row]
                         for row in cell_bbox]
+                body_words = _words_in(page_words, table.bbox)
+                entry["font"] = _font_of(body_words)
+                # The header row's own band. With per-cell geometry the
+                # first row's cells give it exactly; without (a stream
+                # table), fall back to the top 1/nrows of the table box,
+                # which is the best available estimate and is only ever
+                # used for a table whose structure is already distrusted.
+                header_bbox = None
+                if cell_bbox and cell_bbox[0]:
+                    present = [c for c in cell_bbox[0] if c is not None]
+                    if present:
+                        header_bbox = [min(c[0] for c in present),
+                                       min(c[1] for c in present),
+                                       max(c[2] for c in present),
+                                       max(c[3] for c in present)]
+                if header_bbox is None and rows:
+                    x0, top, x1, bottom = table.bbox
+                    header_bbox = [x0, top, x1,
+                                   top + (bottom - top) / max(1, len(rows))]
+                entry["header_font"] = _font_of(
+                    _words_in(page_words, header_bbox)) if header_bbox else None
                 dupes = _duplicate_header_values(header)
                 if dupes:
                     entry["suspect"] = "duplicate_header"

@@ -112,6 +112,25 @@ def test_manifest_does_not_scale_with_table_cell_count(
     assert sidecar_bytes > 3 * manifest_bytes
 
 
+def test_table_font_does_not_scale_with_table_size(real_sejajar_geometry_pdf,
+                                                   tmp_path):
+    """Two scalars per table, so the manifest stays an index. This is the
+    same invariant `test_manifest_does_not_scale_with_table_cell_count`
+    protects; font must not reintroduce what cell_bbox was moved out for."""
+    import json
+    from dockit.ingest import ingest
+
+    ingest(real_sejajar_geometry_pdf, tmp_path / "dp")
+    raw = (tmp_path / "dp" / "manifest.json").read_text()
+    manifest = json.loads(raw)
+    per_table = len(raw) / max(1, len(manifest["tables"]))
+    total_cells = sum(e["row_count"] * e["cols"] for e in manifest["tables"])
+    assert total_cells > 100, "fixture should be big enough to matter"
+    # Bytes per table must not track cell count: a per-cell font structure
+    # on this fixture would be hundreds of entries per table.
+    assert per_table < 900, f"{per_table:.0f} bytes/table suggests per-cell data"
+
+
 def test_cell_bbox_sidecar_round_trip(tmp_path):
     pack = DocPack.create(tmp_path / "dp")
     cell_bbox = [[[0.0, 0.0, 10.0, 5.0], [10.0, 0.0, 20.0, 5.0]],

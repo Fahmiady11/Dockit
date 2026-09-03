@@ -30,7 +30,14 @@ The manifest's `pages_index` gives you, per page: `chars`, `est_tokens`,
 `id`, `page`, `row_count`, `cols`, `header`, `strategy` (`lattice` or
 `stream`), `confidence`, `continues` (the `id` of a table it carries on from,
 or `null`), `adjacent` (the `id` of the table immediately to its LEFT on the
-same page, or `null`), and `suspect` (e.g. `"duplicate_header"`, or absent).
+same page, or `null`), `suspect` (e.g. `"duplicate_header"`, or absent), and
+`font` / `header_font` — one font dict each for the table's body and its
+header row, in the same six-key shape as a block's `font` (`name`, `size`,
+`family`, `bold`, `italic`, `color`). These are two SCALAR values per table,
+not per cell, and either can be `null` when no words could be measured inside
+that region. `header_font` is the one routinely worth checking on its own: it
+is what a Word table's repeated header row should render in, and it commonly
+differs from the body (e.g. bold where the body is not).
 Use the manifest to decide which pages matter, then pull only those.
 
 Per-cell table geometry is deliberately **not** in the manifest. A lattice
@@ -40,7 +47,9 @@ CSV; stream tables get none. They are consumed by exactly one command,
 They are kept out of the manifest because they scale with CELL count (a 65×7
 table is 455 bboxes) and would swamp the small index you read first — inlined,
 they once made `manifest.json` cost 20× the document's own text. Never read
-them yourself; they are geometry, not content.
+them yourself; they are geometry, not content. `font` and `header_font` stay
+in the manifest precisely because they don't have this problem: they are two
+values per table regardless of row or column count.
 
 `continues` and `adjacent` are the two "this is really part of another table"
 links, and they are different axes: `continues` is VERTICAL and crosses pages

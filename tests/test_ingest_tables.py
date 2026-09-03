@@ -201,6 +201,9 @@ class _FakePage:
             raise result
         return result
 
+    def extract_words(self, extra_attrs=None):
+        return []
+
 
 def test_sparse_candidate_rejected_with_fill_ratio_warning():
     # 4 rows x 4 cols = 16 cells, 7 filled: ratio 0.4375, below the 0.5
@@ -781,3 +784,44 @@ def test_stacked_tables_are_not_marked_adjacent(stacked_tables_pdf, tmp_path):
     for entry in entries:
         assert entry.get("adjacent") is None
     assert not any("side-by-side" in w for w in manifest["warnings"])
+
+
+def test_table_entry_carries_two_font_scalars(table_pdf, tmp_path):
+    """A table gets exactly two font values -- body and header row -- not
+    one per cell. Per-cell font on a 65x7 table is 455 values, which is
+    the mistake `cell_bbox` already made and paid for (3385b08)."""
+    from dockit.ingest import ingest
+    from dockit.docpack import DocPack
+
+    ingest(table_pdf, tmp_path / "dp")
+    entry = DocPack.open(tmp_path / "dp").manifest()["tables"][0]
+
+    for key in ("font", "header_font"):
+        assert key in entry, f"table entry should carry {key}"
+        assert entry[key] is None or set(entry[key]) == {
+            "name", "size", "family", "bold", "italic", "color"}
+    # No per-cell font structure anywhere on the entry.
+    assert "cell_font" not in entry
+    assert not any(k.endswith("_fonts") for k in entry)
+
+
+def test_table_header_font_is_measured_separately_from_the_body(table_pdf,
+                                                                tmp_path):
+    """The header row is the one row whose font routinely differs from the
+    body, and a template needs it right: it is what a Word table's repeated
+    header row renders in.
+
+    `table_pdf` already draws exactly this shape -- see
+    fixtures.make_table_pdf's `"B" if index == 0 else ""` -- and measures
+    (verified 2026-09-03) as Helvetica-Bold 11pt on the header row and
+    Helvetica 11pt on the body rows.
+    """
+    from dockit.ingest import ingest
+    from dockit.docpack import DocPack
+
+    ingest(table_pdf, tmp_path / "dp")
+    entry = DocPack.open(tmp_path / "dp").manifest()["tables"][0]
+    assert entry["header_font"]["family"] == "Helvetica"
+    assert entry["header_font"]["bold"] is True
+    assert entry["font"]["family"] == "Helvetica"
+    assert entry["font"]["bold"] is False

@@ -244,6 +244,8 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess_steps=(),
                     "continues": entry.get("continues"),
                     "adjacent": entry.get("adjacent"),
                     "suspect": entry.get("suspect"),
+                    "font": entry.get("font"),
+                    "header_font": entry.get("header_font"),
                 })
             if page_tables:
                 prev_tables = [{"id": entry["id"], "page": n,
