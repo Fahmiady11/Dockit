@@ -111,20 +111,39 @@ def test_pages_index_carries_page_dimensions(text_pdf, tmp_path):
         assert page["height"] == pytest.approx(841.89, abs=0.01)
 
 
-def test_lattice_table_manifest_entry_carries_cell_bbox(table_pdf, tmp_path):
+def test_lattice_table_writes_a_cell_bbox_sidecar(table_pdf, tmp_path):
     manifest = ingest(table_pdf, tmp_path / "dp")
     entry = manifest["tables"][0]
     assert entry["strategy"] == "lattice"
-    assert entry["cell_bbox"] is not None
-    assert len(entry["cell_bbox"]) == entry["row_count"]
-    assert len(entry["cell_bbox"][0]) == entry["cols"]
+    cell_bbox = DocPack.open(tmp_path / "dp").table_cell_bbox(entry["id"])
+    assert cell_bbox is not None
+    assert len(cell_bbox) == entry["row_count"]
+    assert len(cell_bbox[0]) == entry["cols"]
 
 
-def test_stream_table_manifest_entry_has_no_cell_bbox(borderless_table_pdf, tmp_path):
+def test_cell_bbox_is_never_a_manifest_field(table_pdf, tmp_path):
+    """The manifest is the small index every agent reads first, and its
+    whole value rests on staying a small fraction of the document. Per-cell
+    geometry scales with cell count, so it must live in the sidecar ONLY --
+    never inline, where it once cost 20x the document's own text."""
+    manifest = ingest(table_pdf, tmp_path / "dp")
+    assert manifest["tables"]  # sanity: there is a lattice table to check
+    for entry in manifest["tables"]:
+        assert "cell_bbox" not in entry
+    # ...and not smuggled in anywhere else in the manifest either.
+    raw = (tmp_path / "dp" / "manifest.json").read_text(encoding="utf-8")
+    assert "cell_bbox" not in raw
+    # The sidecar sits beside the table's own CSV.
+    sidecar = tmp_path / "dp" / "tables" / f"{manifest['tables'][0]['id']}.bbox.json"
+    assert sidecar.is_file()
+
+
+def test_stream_table_writes_no_cell_bbox_sidecar(borderless_table_pdf, tmp_path):
     manifest = ingest(borderless_table_pdf, tmp_path / "dp")
     entry = manifest["tables"][0]
     assert entry["strategy"] == "stream"
-    assert entry.get("cell_bbox") is None
+    assert not (tmp_path / "dp" / "tables" / f"{entry['id']}.bbox.json").exists()
+    assert DocPack.open(tmp_path / "dp").table_cell_bbox(entry["id"]) is None
 
 
 def test_table_with_blank_middle_row_keeps_cell_bbox_aligned(
@@ -160,12 +179,13 @@ def test_table_with_blank_middle_row_keeps_cell_bbox_aligned(
     assert rows == [truth["header"], truth["row1"], truth["row2"]]
     assert rows == expected_rows
 
-    assert entry["cell_bbox"] == expected_bbox
+    cell_bbox = DocPack.open(tmp_path / "dp").table_cell_bbox(entry["id"])
+    assert cell_bbox == expected_bbox
     # The load-bearing check: row2 ("Gadget"/../..) must carry the bbox of
     # the FOURTH physical row (after the blank one), not the blank row's own
     # bbox -- a misaligned filter would put the blank row's y-range here.
-    gadget_row_bbox = entry["cell_bbox"][2]
-    assert gadget_row_bbox[0][1] > entry["cell_bbox"][1][0][3]  # top > row1's bottom
+    gadget_row_bbox = cell_bbox[2]
+    assert gadget_row_bbox[0][1] > cell_bbox[1][0][3]  # top > row1's bottom
 
 
 def test_table_stub_block_carries_table_id(table_pdf, tmp_path):
@@ -269,11 +289,11 @@ def test_docx_exact_plain_text_page_has_no_tables_involved(text_pdf, tmp_path):
 
 
 def test_docx_exact_stream_table_falls_back_to_nested_table(tmp_path):
-    """A table entry with no cell_bbox (stream-strategy, or an older-shaped
-    manifest entry) must fall back to one region for the whole table,
-    rendered as a plain nested Word table, without crashing -- and its
-    content must still be present, even though it isn't per-cell
-    positioned."""
+    """A table with no per-cell geometry at all (stream-strategy: no
+    sidecar written and no manifest field either) must fall back to one
+    region for the whole table, rendered as a plain nested Word table,
+    without crashing -- and its content must still be present, even though
+    it isn't per-cell positioned."""
     pack = DocPack.create(tmp_path / "dp")
     blocks = [
         {"id": "p0001_b01", "page": 1, "bbox": [10.0, 10.0, 100.0, 30.0],
@@ -291,7 +311,9 @@ def test_docx_exact_stream_table_falls_back_to_nested_table(tmp_path):
                 "heading": None, "ocr_conf": None, "width": 300.0, "height": 300.0}],
         tables=[{"id": "p0001_t01", "page": 1, "row_count": 2, "cols": 2,
                  "header": ["A", "B"], "strategy": "stream", "confidence": 0.6,
-                 "continues": None, "suspect": None, "cell_bbox": None}]))
+                 "continues": None, "suspect": None}]))
+    # Deliberately no write_table_cell_bbox call: a stream table has no
+    # sidecar, which is what puts this table on the fallback path.
 
     out = convert.run(pack, "docx-exact", tmp_path / "o.docx")
     document = Document(str(out))
@@ -305,6 +327,111 @@ def test_docx_exact_stream_table_falls_back_to_nested_table(tmp_path):
                 nested_texts.append([[c.text for c in r.cells] for r in nested.rows])
     assert ["A", "B"] in [r for rows in nested_texts for r in rows]
     assert ["1", "2"] in [r for rows in nested_texts for r in rows]
+
+
+def test_docx_exact_reads_per_cell_geometry_from_the_sidecar(
+    table_with_blank_row_pdf, tmp_path
+):
+    """The move to a sidecar must not silently demote docx-exact to its
+    no-geometry fallback. Proven positively (real per-cell regions, whose
+    grid positions agree with the sidecar's own bboxes) AND negatively (no
+    nested table anywhere -- the fallback's signature).
+    """
+    ingest(table_with_blank_row_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    cell_bbox = pack.table_cell_bbox("p0001_t01")
+    assert cell_bbox  # precondition: the sidecar is the only source here
+    assert "cell_bbox" not in (pack.table_entry("p0001_t01") or {})
+
+    out = convert.run(pack, "docx-exact", tmp_path / "o.docx")
+    document = Document(str(out))
+
+    # Negative: the fallback builds a NESTED table inside a grid cell. Only
+    # the one per-page grid table may exist.
+    assert len(document.tables) == 1
+    assert not [nested for row in document.tables[0].rows
+                for cell in row.cells for nested in cell.tables]
+
+    # Positive: every cell landed in the Word grid row/column whose own
+    # boundary is that cell's sidecar bbox top-left corner. Positions are
+    # computed from the grid rather than searched for by text -- substring
+    # matching would find "1" inside "10.00".
+    page = pack.manifest()["pages_index"][0]
+    grid = docx_exact.build_grid(docx_exact._page_regions(pack, 1),
+                                 page["width"], page["height"])
+    truth = fixtures.GROUND_TRUTH["table_with_blank_row"]
+    rows_text = pack.table_rows("p0001_t01")
+    assert rows_text == [truth["header"], truth["row1"], truth["row2"]]
+    word_rows = list(document.tables[0].rows)
+    checked = 0
+    for ri, bbox_row in enumerate(cell_bbox):
+        for ci, cell_bb in enumerate(bbox_row):
+            if cell_bb is None:
+                continue
+            r = docx_exact._nearest_index(cell_bb[1], grid["y_bounds"])
+            c = docx_exact._nearest_index(cell_bb[0], grid["x_bounds"])
+            # Boundaries are rounded to 1dp before dedup, hence the tolerance.
+            assert grid["y_bounds"][r] == pytest.approx(cell_bb[1], abs=0.1)
+            assert grid["x_bounds"][c] == pytest.approx(cell_bb[0], abs=0.1)
+            assert word_rows[r].cells[c].text == rows_text[ri][ci]
+            checked += 1
+    assert checked == 9  # 3 rows x 3 cols, blank row already dropped
+
+    # Sanity that the check above discriminates: the blank physical row's
+    # own y-band carries no text, so the geometry really is per-cell and
+    # not one big block.
+    blank_row = docx_exact._nearest_index(88.35, grid["y_bounds"])
+    assert all(not cell.text for cell in word_rows[blank_row].cells)
+
+
+def test_docx_exact_uses_an_old_docpacks_inline_cell_bbox(tmp_path):
+    """Backward compatibility (see DocPack.table_cell_bbox): a docpack
+    ingested before the sidecar existed carries `cell_bbox` inline on its
+    manifest table entry. It must keep full per-cell positioning -- real
+    per-cell regions, no nested-table fallback -- rather than being
+    silently demoted. Built from an old-shaped manifest directly, since
+    current ingest can no longer produce one."""
+    cell_bbox = [[[0.0, 40.0, 100.0, 60.0], [100.0, 40.0, 200.0, 60.0]],
+                 [[0.0, 60.0, 100.0, 80.0], [100.0, 60.0, 200.0, 80.0]]]
+    rows_text = [["Item", "Qty"], ["Widget", "3"]]
+
+    pack = DocPack.create(tmp_path / "dp")
+    blocks = [
+        {"id": "p0001_b01", "page": 1, "bbox": [10.0, 10.0, 100.0, 30.0],
+         "role": "body", "text": "Above the table",
+         "font": {"name": "Helvetica", "size": 11.0}, "order": 0},
+        {"id": "p0001_b02", "page": 1, "bbox": [0.0, 40.0, 200.0, 80.0],
+         "role": "table", "text": "[table p0001_t01 -- see tables/p0001_t01.csv]",
+         "font": {"name": "", "size": 0.0}, "table_id": "p0001_t01", "order": 1},
+    ]
+    pack.write_page(1, "", blocks)
+    pack.write_table("p0001_t01", rows_text)
+    # Deliberately NO write_table_cell_bbox: the old inline field is the
+    # only source of geometry in this docpack.
+    pack.write_manifest(pack.build_manifest(
+        source="x", sha256="y", kind="digital", ocr=None, toc=[],
+        pages=[{"n": 1, "chars": 0, "est_tokens": 0, "tables": 1, "images": 0,
+                "heading": None, "ocr_conf": None, "width": 300.0, "height": 300.0}],
+        tables=[{"id": "p0001_t01", "page": 1, "row_count": 2, "cols": 2,
+                 "header": ["Item", "Qty"], "strategy": "lattice",
+                 "confidence": 0.9, "continues": None, "adjacent": None,
+                 "suspect": None, "cell_bbox": cell_bbox}]))
+    assert not list((tmp_path / "dp" / "tables").glob("*.bbox.json"))
+
+    out = convert.run(pack, "docx-exact", tmp_path / "o.docx")
+    document = Document(str(out))
+
+    # Per-cell, not the fallback: one grid table, no nested table in it.
+    assert len(document.tables) == 1
+    assert not [nested for row in document.tables[0].rows
+                for cell in row.cells for nested in cell.tables]
+    # Each cell in its own grid cell, laid out per its inline bbox: the two
+    # columns are distinct columns, the two rows distinct rows.
+    positions = {text: _cell_ranges_by_text(document, text)[0]
+                 for row in rows_text for text in row}
+    assert positions["Item"][2] != positions["Qty"][2]      # distinct columns
+    assert positions["Item"][1] != positions["Widget"][1]   # distinct rows
+    assert positions["Item"][1] < positions["Widget"][1]    # header on top
 
 
 def test_docx_exact_requires_page_dimensions(tmp_path):
@@ -549,13 +676,14 @@ def test_docx_exact_large_lattice_table_completes_quickly(tmp_path):
     ]
     pack.write_page(1, "", blocks)
     pack.write_table("p0001_t01", table_rows_text)
+    pack.write_table_cell_bbox("p0001_t01", cell_bbox)
     pack.write_manifest(pack.build_manifest(
         source="x", sha256="y", kind="digital", ocr=None, toc=[],
         pages=[{"n": 1, "chars": 0, "est_tokens": 0, "tables": 1, "images": 0,
                 "heading": None, "ocr_conf": None, "width": page_w, "height": page_h}],
         tables=[{"id": "p0001_t01", "page": 1, "row_count": n_rows, "cols": n_cols,
                  "header": table_rows_text[0], "strategy": "lattice", "confidence": 0.9,
-                 "continues": None, "suspect": None, "cell_bbox": cell_bbox}]))
+                 "continues": None, "suspect": None}]))
 
     t0 = time.time()
     out = convert.run(pack, "docx-exact", tmp_path / "o.docx")

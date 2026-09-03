@@ -91,6 +91,10 @@ docpack/
   pages/0001.md            per-page markdown, one file per page
   pages/0001.blocks.json   blocks with bbox, font, role (heading|body|table|figure)
   tables/p0003_t01.csv     one CSV per detected table
+  tables/p0003_t01.bbox.json  per-cell bboxes, lattice tables only; the
+                           sidecar `convert --to docx-exact` positions
+                           cells from. Kept OUT of manifest.json because it
+                           scales with cell count and would swamp the index
   images/p0002_i01.png     embedded images, extracted
   render/0002.png          page rasters, only when --render is passed
   slices/<field>.md        minimal excerpts written by `dockit fields`

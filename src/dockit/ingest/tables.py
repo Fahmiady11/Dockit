@@ -476,7 +476,11 @@ def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
                 # `getattr(..., None)` also tolerates test doubles (e.g.
                 # _FakeTable in test_ingest_tables.py) that stand in for
                 # pdfplumber's real Table but don't model `.rows` -- those
-                # simply get no cell_bbox, same as an older docpack shape.
+                # simply get no cell_bbox, same as a stream table.
+                # `cell_bbox` rides on this in-memory entry only (like
+                # `rows` and `bbox`, which are also not manifest fields):
+                # ingest writes it to a tables/<id>.bbox.json sidecar, never
+                # into the manifest -- see DocPack.write_table_cell_bbox.
                 bbox_rows = [[list(cell) if cell is not None else None
                              for cell in row.cells] for row in table_rows]
                 cell_bbox = [br for br, keep in zip(bbox_rows, keep_mask) if keep]

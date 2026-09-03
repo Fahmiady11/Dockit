@@ -132,8 +132,14 @@ def _table_regions(pack, block: dict) -> list[dict]:
     table_id = block.get("table_id")
     if not table_id:
         return [_stub_region(block)]
-    entry = pack.table_entry(table_id)
-    cell_bbox = entry.get("cell_bbox") if entry else None
+    # Per-cell geometry lives in a per-table sidecar (tables/<id>.bbox.json),
+    # not on the manifest entry -- this converter is its only consumer, and
+    # inline it swamped the manifest (see DocPack.write_table_cell_bbox).
+    # `table_cell_bbox` returns None for a table that has none (a stream
+    # table, or a hand-built docpack) and falls back to an older docpack's
+    # manifest `cell_bbox` field; either way None takes the whole-table
+    # nested-table path below.
+    cell_bbox = pack.table_cell_bbox(table_id)
     if cell_bbox:
         try:
             rows_text = pack.table_rows(table_id)

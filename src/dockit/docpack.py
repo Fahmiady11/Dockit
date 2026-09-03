@@ -76,6 +76,29 @@ class DocPack:
         path.write_text(buffer.getvalue(), encoding="utf-8")
         return path
 
+    def write_table_cell_bbox(self, table_id: str,
+                              cell_bbox: list[list[list[float] | None]]) -> Path:
+        """One table's per-cell geometry, as a sidecar beside its CSV.
+
+        Deliberately NOT a manifest field. `manifest.json` is the small,
+        cheap index every agent reads first on every operation, and its
+        whole value rests on staying a small fraction of the document it
+        indexes; per-cell bboxes scale with CELL count (a 65x7 table is 455
+        of them), so carrying them inline made the manifest cost 20x the
+        document's own text on a real two-page transcript. Exactly one
+        consumer needs them (`convert --to docx-exact`), so they live in a
+        per-table file it loads on demand instead.
+
+        Compact separators for the same reason `write_manifest` uses them:
+        this is machine-read numeric data, never human-diffed, and the
+        whitespace is pure size.
+        """
+        path = self.root / "tables" / f"{table_id}.bbox.json"
+        path.write_text(
+            json.dumps(cell_bbox, ensure_ascii=False, separators=(",", ":")),
+            encoding="utf-8")
+        return path
+
     def write_image(self, name: str, data: bytes) -> Path:
         path = self.root / "images" / name
         path.write_bytes(data)
@@ -125,6 +148,31 @@ class DocPack:
             raise DockitError("NOT_FOUND", f"no table {table_id} in this docpack")
         with open(path, newline="", encoding="utf-8") as handle:
             return [row for row in csv.reader(handle)]
+
+    def table_cell_bbox(self, table_id: str) -> list | None:
+        """One table's per-cell bboxes, or None when it has none.
+
+        None -- not an error -- is the normal answer for most tables: only
+        lattice-strategy tables ever get per-cell geometry captured (see
+        ingest/tables.py), so a stream table simply has no sidecar. Mirrors
+        `table_entry`'s "absent is a legitimate state, return None" rather
+        than `table_rows`' NOT_FOUND raise, and the one consumer
+        (`convert --to docx-exact`) already has a tested no-geometry
+        fallback for exactly that answer.
+
+        BACKWARD COMPATIBILITY (deliberate): a docpack ingested before the
+        sidecar existed has `cell_bbox` on its manifest table entry and no
+        sidecar file. That field is read as a fallback here, so an older
+        docpack keeps full per-cell docx-exact fidelity without a re-
+        ingest. It is read ONLY when no sidecar exists -- the sidecar is
+        authoritative whenever present -- and nothing on the write side
+        produces it any more.
+        """
+        path = self.root / "tables" / f"{table_id}.bbox.json"
+        if path.is_file():
+            return json.loads(path.read_text(encoding="utf-8"))
+        entry = self.table_entry(table_id)
+        return (entry or {}).get("cell_bbox")
 
     def table_entry(self, table_id: str) -> dict | None:
         """The manifest's record for one table, or None if it has none."""

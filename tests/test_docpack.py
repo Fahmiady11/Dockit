@@ -4,6 +4,7 @@ import pytest
 
 from dockit.docpack import DOCPACK_VERSION, DocPack
 from dockit.errors import DockitError
+from dockit.ingest import ingest
 
 
 def test_create_lays_out_the_directories(tmp_path):
@@ -60,6 +61,116 @@ def test_manifest_stays_far_smaller_than_the_document(tmp_path):
     size = len(json.dumps(pack.manifest()))
     assert manifest["totals"]["est_tokens_manifest"] < 2000
     assert size < manifest["totals"]["est_tokens_full"]
+
+
+def test_manifest_does_not_scale_with_table_cell_count(
+    real_sejajar_geometry_pdf, tmp_path
+):
+    """The regression this whole invariant exists to catch.
+
+    Per-cell table geometry used to be inlined on every manifest table
+    entry, so the manifest grew with CELL count rather than with table
+    count. On the real two-page transcript that made `manifest.json` 14,730
+    bytes / 4,158 est. tokens against 191 est. tokens of page text -- the
+    small cheap index costing 20x the document it indexes, which is the one
+    claim `dockit` makes that an agent tests first.
+
+    This fixture reproduces the real document's own table geometry (33 + 32
+    rows x 4 cols = 260 cells). Measured by running this test against the
+    pre-fix code: est_tokens_manifest was 2,200 and the manifest 7,713
+    bytes against 1,532 bytes of content -- an index 5x the size of the
+    document. With the geometry moved to per-table sidecars it is 237
+    tokens / 923 bytes. Both bounds below therefore FAIL on the pre-fix
+    code (by 4.4x and 5.0x), and neither is tight enough to flake.
+
+    Note the denominator: `est_tokens_full` counts page MARKDOWN only, and
+    a lattice table's content lives in its CSV with only a one-line stub in
+    the markdown -- so on a table-dominated document `est_tokens_full`
+    (28 here) is structurally tiny and is the wrong thing to compare
+    against. The document's real retrievable content is pages/*.md PLUS
+    tables/*.csv, which is what the ratio assertion uses.
+    """
+    manifest = ingest(real_sejajar_geometry_pdf, tmp_path / "dp")
+    root = tmp_path / "dp"
+
+    # 1. Absolute bound. 260 cells x 4 numbers each is what used to be in
+    #    here; 500 tokens is roughly 2x the current cost and 4.4x below
+    #    the pre-fix 2,200.
+    assert manifest["totals"]["est_tokens_manifest"] < 500
+
+    # 2. The index must be smaller than the content it indexes.
+    manifest_bytes = (root / "manifest.json").stat().st_size
+    content_bytes = sum(p.stat().st_size for p in
+                        list((root / "pages").glob("*.md"))
+                        + list((root / "tables").glob("*.csv")))
+    assert manifest_bytes < content_bytes
+
+    # 3. Where the bytes went: the sidecars carry multiples of the whole
+    #    manifest, which is precisely why they must not be inside it.
+    sidecar_bytes = sum(p.stat().st_size for p in
+                        (root / "tables").glob("*.bbox.json"))
+    assert sidecar_bytes > 3 * manifest_bytes
+
+
+def test_cell_bbox_sidecar_round_trip(tmp_path):
+    pack = DocPack.create(tmp_path / "dp")
+    cell_bbox = [[[0.0, 0.0, 10.0, 5.0], [10.0, 0.0, 20.0, 5.0]],
+                 [[0.0, 5.0, 10.0, 9.5], None]]
+    path = pack.write_table_cell_bbox("p0001_t01", cell_bbox)
+    assert path == tmp_path / "dp" / "tables" / "p0001_t01.bbox.json"
+    assert pack.table_cell_bbox("p0001_t01") == cell_bbox
+    # Compact, for the same reason manifest.json is: machine-only numbers.
+    on_disk = path.read_text(encoding="utf-8")
+    assert " " not in on_disk
+
+
+def test_table_cell_bbox_is_none_when_a_table_has_no_geometry(tmp_path):
+    """Absent is a legitimate state, not an error: only lattice tables get
+    per-cell geometry, so a stream table simply has no sidecar and the one
+    consumer takes its no-geometry fallback path."""
+    pack = DocPack.create(tmp_path / "dp")
+    pack.write_table("p0001_t01", [["A", "B"], ["1", "2"]])
+    pack.write_manifest(pack.build_manifest(
+        source="x", sha256="y", kind="digital", ocr=None, toc=[],
+        pages=[], tables=[{"id": "p0001_t01", "page": 1, "row_count": 2,
+                           "cols": 2, "header": ["A", "B"],
+                           "strategy": "stream", "confidence": 0.6,
+                           "continues": None, "adjacent": None,
+                           "suspect": None}]))
+    assert pack.table_cell_bbox("p0001_t01") is None
+    # An id that names no table at all is also None, never a raise.
+    assert pack.table_cell_bbox("p9999_t99") is None
+
+
+def test_table_cell_bbox_falls_back_to_an_old_docpacks_manifest_field(tmp_path):
+    """BACKWARD COMPATIBILITY, deliberate: a docpack ingested before the
+    sidecar existed has `cell_bbox` inline on its manifest table entry and
+    no sidecar file. Rather than silently demoting those docpacks to
+    docx-exact's lower-fidelity no-geometry fallback, the reader reads the
+    old field -- so an existing docpack keeps full per-cell fidelity with
+    no re-ingest. Nothing on the write side produces that field any more.
+
+    Built here from an OLD-SHAPED manifest directly, since current ingest
+    can no longer produce one."""
+    pack = DocPack.create(tmp_path / "dp")
+    legacy_bbox = [[[0.0, 0.0, 10.0, 5.0], [10.0, 0.0, 20.0, 5.0]],
+                   [[0.0, 5.0, 10.0, 9.5], [10.0, 5.0, 20.0, 9.5]]]
+    pack.write_table("p0001_t01", [["A", "B"], ["1", "2"]])
+    pack.write_manifest(pack.build_manifest(
+        source="x", sha256="y", kind="digital", ocr=None, toc=[],
+        pages=[], tables=[{"id": "p0001_t01", "page": 1, "row_count": 2,
+                           "cols": 2, "header": ["A", "B"],
+                           "strategy": "lattice", "confidence": 0.9,
+                           "continues": None, "adjacent": None,
+                           "suspect": None, "cell_bbox": legacy_bbox}]))
+    assert pack.table_cell_bbox("p0001_t01") == legacy_bbox
+
+    # The sidecar is authoritative whenever it exists -- it is never merged
+    # with, or overridden by, a stale inline field.
+    fresh_bbox = [[[1.0, 1.0, 11.0, 6.0], [11.0, 1.0, 21.0, 6.0]],
+                  [[1.0, 6.0, 11.0, 10.5], [11.0, 6.0, 21.0, 10.5]]]
+    pack.write_table_cell_bbox("p0001_t01", fresh_bbox)
+    assert pack.table_cell_bbox("p0001_t01") == fresh_bbox
 
 
 def test_manifest_is_written_compactly_not_pretty_printed(tmp_path):

@@ -33,6 +33,15 @@ or `null`), `adjacent` (the `id` of the table immediately to its LEFT on the
 same page, or `null`), and `suspect` (e.g. `"duplicate_header"`, or absent).
 Use the manifest to decide which pages matter, then pull only those.
 
+Per-cell table geometry is deliberately **not** in the manifest. A lattice
+table's per-cell bboxes go to a sidecar, `tables/<id>.bbox.json`, beside its
+CSV; stream tables get none. They are consumed by exactly one command,
+`dockit convert --to docx-exact`, which needs them to position each cell.
+They are kept out of the manifest because they scale with CELL count (a 65×7
+table is 455 bboxes) and would swamp the small index you read first — inlined,
+they once made `manifest.json` cost 20× the document's own text. Never read
+them yourself; they are geometry, not content.
+
 `continues` and `adjacent` are the two "this is really part of another table"
 links, and they are different axes: `continues` is VERTICAL and crosses pages
 (a grade table carrying on with no repeated header), while `adjacent` is

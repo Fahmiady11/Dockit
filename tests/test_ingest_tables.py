@@ -553,7 +553,8 @@ def test_adversarial_same_column_count_layouts_are_not_marked_adjacent(
     # The signals this case does NOT fail on, asserted so a future re-tune
     # that "fixes" it via geometry instead is visible as a test change.
     assert left["cols"] == right["cols"]
-    left_bbox, right_bbox = _bbox_of(left), _bbox_of(right)
+    pack = DocPack.open(tmp_path / "dp")
+    left_bbox, right_bbox = _bbox_of(pack, left), _bbox_of(pack, right)
     assert (tables_mod._vertical_overlap_ratio(left_bbox, right_bbox)
             >= tables_mod.VERTICAL_OVERLAP_RATIO)
     gutter = right_bbox[0] - left_bbox[2]
@@ -563,11 +564,12 @@ def test_adversarial_same_column_count_layouts_are_not_marked_adjacent(
     assert not any("side-by-side" in w for w in manifest["warnings"])
 
 
-def _bbox_of(entry) -> list[float]:
-    """A manifest table entry's bbox, reconstructed from its per-cell bboxes
-    (the manifest keeps `cell_bbox` for lattice tables but not the table
-    bbox itself)."""
-    cells = [cell for row in entry["cell_bbox"] for cell in row if cell]
+def _bbox_of(pack, entry) -> list[float]:
+    """A table's bbox, reconstructed from its per-cell bboxes (the docpack
+    keeps a per-cell geometry sidecar for lattice tables, but the table
+    bbox itself is on neither the manifest entry nor the sidecar)."""
+    cell_bbox = pack.table_cell_bbox(entry["id"])
+    cells = [cell for row in cell_bbox for cell in row if cell]
     return [min(c[0] for c in cells), min(c[1] for c in cells),
             max(c[2] for c in cells), max(c[3] for c in cells)]
 
