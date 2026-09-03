@@ -175,8 +175,11 @@ Two design rules govern this layer:
    guessing quietly.
 
 The reference target for a well-formed output is
-`Berita_Acara_Ujian_Seminar_Proposal (1).docx` (produced by the user from
-PaddleOCR output plus an AI pass, inspected 2026-09-03): a single A4 portrait
+`example_dokumen/berita_acara/Berita_Acara_Ujian_Seminar_Proposal (1).docx`
+(produced by the user from PaddleOCR output plus an AI pass, inspected
+2026-09-03; the directory is gitignored, so the file is not in the repository
+— the description below is the authoritative record of what it contained):
+a single A4 portrait
 section, ordinary paragraph flow, two small purposeful tables (a 1×1 notes box
 and a 2×2 signature block), and font sizes that vary meaningfully — 12pt bold
 ministry lines, 13pt bold university, 11pt bold faculty, 9pt address, 14pt bold
