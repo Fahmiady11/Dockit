@@ -115,12 +115,17 @@ def _text_region(block: dict) -> dict:
     # Word substitute silently. Falls back to the raw name for a docpack
     # written before font enrichment existed.
     family = font.get("family") or font.get("name") or ""
+    # `bold`/`italic` are carried through as-is, None included: None means
+    # UNKNOWN (an OCR'd block, or a font dict predating this enrichment),
+    # and collapsing that to `bool(None) == False` would write an explicit
+    # "not bold" onto the run instead of leaving Word's own default stand
+    # (see docx.py._apply_font, which this mirrors).
     return {"bbox": block["bbox"], "kind": "text",
             "payload": {"text": block.get("text", ""),
                         "font_name": family,
                         "font_size": font.get("size") or None,
-                        "bold": bool(font.get("bold")),
-                        "italic": bool(font.get("italic"))}}
+                        "bold": font.get("bold"),
+                        "italic": font.get("italic")}}
 
 
 def _stub_region(block: dict) -> dict:
@@ -168,12 +173,16 @@ def _table_regions(pack, block: dict) -> list[dict]:
                 # header font, every other row the body font. Enough for
                 # a real table, which uses one or two faces, and it does
                 # not make the manifest grow with cell count.
+                # `bold`/`italic` are carried through as-is (None included)
+                # for the same reason as _text_region: a table-stub block's
+                # font is genuinely unknown, and `bool(None)` would write an
+                # explicit "not bold" instead of leaving it unset.
                 regions.append({"bbox": cell_bb, "kind": "text",
                                 "payload": {"text": text_row[ci],
                                             "font_name": cell_font.get("family") or "",
                                             "font_size": cell_font.get("size") or None,
-                                            "bold": bool(cell_font.get("bold")),
-                                            "italic": bool(cell_font.get("italic")),
+                                            "bold": cell_font.get("bold"),
+                                            "italic": cell_font.get("italic"),
                                             "cell_row": ri}})
         return regions or [_stub_region(block)]
     # stream-strategy table (or an older docpack shape): no per-cell bboxes
@@ -351,8 +360,13 @@ def _fill_cell(cell, region: dict) -> None:
     size = payload.get("font_size")
     if size:
         run.font.size = Pt(size)
-    run.font.bold = bool(payload.get("bold"))
-    run.font.italic = bool(payload.get("italic"))
+    # None means UNKNOWN (see _text_region/_table_regions), not "not
+    # bold"/"not italic" -- leave the run's font.bold/italic unset so Word's
+    # own default stands, mirroring docx.py._apply_font.
+    if payload.get("bold") is not None:
+        run.font.bold = bool(payload["bold"])
+    if payload.get("italic") is not None:
+        run.font.italic = bool(payload["italic"])
     name = payload.get("font_name")
     if name:
         run.font.name = name

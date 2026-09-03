@@ -732,21 +732,23 @@ def test_apply_grid_raises_on_overlapping_regions():
 # --- Task 5: font enrichment reaches docx-exact's text and table regions --
 
 
-def test_docx_exact_text_regions_use_the_family_not_the_raw_name(
-        heading_prose_table_pdf, tmp_path):
-    """`font_name` fed Word the raw, often subset-prefixed PDF string, so
-    Word substituted silently. It must carry the parsed family."""
+def test_text_region_prefers_family_over_subset_prefixed_name():
+    """Fix-round replacement for a prior test of the same name that used
+    `heading_prose_table_pdf`: that fixture is fpdf2's base-14 `helvetica`,
+    which is never subset-embedded, so `fonts.describe()` derives a
+    `family` identical to `name` for it -- the `"+" not in name` assertion
+    passed identically whether `_text_region` read `font["family"]` or the
+    old `font["name"]`, giving zero regression protection for the actual
+    bug (a real subset-prefixed name, e.g. "BAAAAA+LiberationSerif", being
+    fed to Word verbatim). This drives `_text_region` directly with a block
+    whose `name`/`family` genuinely differ, so it fails against the
+    pre-fix behaviour (`family` reads back "BAAAAA+LiberationSerif")."""
     from dockit.convert import docx_exact
-    from dockit.docpack import DocPack
-    from dockit.ingest import ingest
 
-    ingest(heading_prose_table_pdf, tmp_path / "dp")
-    pack = DocPack.open(tmp_path / "dp")
-    regions = docx_exact._page_regions(pack, 1)
-    names = {r["payload"].get("font_name") for r in regions
-             if r["kind"] == "text" and r["payload"].get("font_name")}
-    assert names
-    assert not any("+" in name for name in names)
+    block = {"bbox": [0, 0, 10, 10], "text": "x",
+             "font": {"name": "BAAAAA+LiberationSerif", "family": "LiberationSerif",
+                      "size": 11, "bold": None, "italic": None}}
+    assert docx_exact._text_region(block)["payload"]["font_name"] == "LiberationSerif"
 
 
 def test_docx_exact_table_cells_use_the_table_font(table_pdf,
@@ -775,3 +777,46 @@ def test_docx_exact_table_cells_use_the_table_font(table_pdf,
     for region in body_cells:
         assert region["payload"]["font_name"] == entry["font"]["family"]
         assert region["payload"]["bold"] is False
+
+
+# --- Fix round: unknown bold/italic must stay None, never become False ----
+
+
+def test_text_region_preserves_unknown_bold_and_italic_as_none():
+    """An OCR-derived block (or any block whose weight/slant is genuinely
+    unknown) reports `bold`/`italic` as `None` by design (see
+    docx.py._apply_font's own docstring). `_text_region` used to collapse
+    that through `bool(None) == False`, writing an explicit "not bold"/
+    "not italic" onto the payload -- indistinguishable downstream from a
+    real measurement. The payload must carry `None` through unchanged."""
+    from dockit.convert import docx_exact
+
+    block = {"bbox": [0, 0, 10, 10], "text": "x",
+             "font": {"name": "Helvetica", "family": "Helvetica",
+                      "size": 11, "bold": None, "italic": None}}
+    payload = docx_exact._text_region(block)["payload"]
+    assert payload["bold"] is None
+    assert payload["italic"] is None
+
+
+def test_fill_cell_leaves_run_bold_and_italic_unset_when_unknown():
+    """Pins the corrected behaviour end to end: a payload with `bold`/
+    `italic` of `None` (unknown, not "measured as not-bold") must leave
+    `run.font.bold`/`run.font.italic` as `None` -- i.e. `_fill_cell` must
+    not write an unconditional `bool(None)` onto the run, which would be
+    indistinguishable from Word's own inherited default being overridden
+    with an explicit "not bold"."""
+    from docx import Document
+
+    document = Document()
+    table = document.add_table(rows=1, cols=1)
+    cell = table.cell(0, 0)
+
+    region = {"kind": "text",
+              "payload": {"text": "unknown weight", "font_name": "",
+                          "font_size": None, "bold": None, "italic": None}}
+    docx_exact._fill_cell(cell, region)
+
+    run = cell.paragraphs[0].runs[0]
+    assert run.font.bold is None
+    assert run.font.italic is None
