@@ -727,3 +727,51 @@ def test_apply_grid_raises_on_overlapping_regions():
     }
     with pytest.raises(AssertionError):
         docx_exact._apply_grid(document, grid)
+
+
+# --- Task 5: font enrichment reaches docx-exact's text and table regions --
+
+
+def test_docx_exact_text_regions_use_the_family_not_the_raw_name(
+        heading_prose_table_pdf, tmp_path):
+    """`font_name` fed Word the raw, often subset-prefixed PDF string, so
+    Word substituted silently. It must carry the parsed family."""
+    from dockit.convert import docx_exact
+    from dockit.docpack import DocPack
+    from dockit.ingest import ingest
+
+    ingest(heading_prose_table_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    regions = docx_exact._page_regions(pack, 1)
+    names = {r["payload"].get("font_name") for r in regions
+             if r["kind"] == "text" and r["payload"].get("font_name")}
+    assert names
+    assert not any("+" in name for name in names)
+
+
+def test_docx_exact_table_cells_use_the_table_font(table_pdf,
+                                                   tmp_path):
+    """Table-cell regions used to hard-code font_name ""/font_size None, so
+    every cell rendered in Word's default face. They now carry the table's
+    measured body font, and the first row its header font."""
+    from dockit.convert import docx_exact
+    from dockit.docpack import DocPack
+    from dockit.ingest import ingest
+
+    ingest(table_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    entry = pack.manifest()["tables"][0]
+    regions = docx_exact._page_regions(pack, 1)
+
+    cells = [r for r in regions if r["kind"] == "text"
+             and r["payload"].get("cell_row") is not None]
+    assert cells, "fixture should produce per-cell regions"
+    header_cells = [r for r in cells if r["payload"]["cell_row"] == 0]
+    body_cells = [r for r in cells if r["payload"]["cell_row"] > 0]
+    assert header_cells and body_cells
+    for region in header_cells:
+        assert region["payload"]["font_name"] == entry["header_font"]["family"]
+        assert region["payload"]["bold"] is True
+    for region in body_cells:
+        assert region["payload"]["font_name"] == entry["font"]["family"]
+        assert region["payload"]["bold"] is False

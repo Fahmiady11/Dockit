@@ -110,11 +110,17 @@ def build_grid(regions: list[dict], page_width: float, page_height: float) -> di
 
 def _text_region(block: dict) -> dict:
     font = block.get("font") or {}
-    name = font.get("name") or ""
+    # `family`, never `name`: the raw name is often subset-prefixed
+    # ("BAAAAA+LiberationSerif"), which names no installed font and makes
+    # Word substitute silently. Falls back to the raw name for a docpack
+    # written before font enrichment existed.
+    family = font.get("family") or font.get("name") or ""
     return {"bbox": block["bbox"], "kind": "text",
-            "payload": {"text": block.get("text", ""), "font_name": name,
+            "payload": {"text": block.get("text", ""),
+                        "font_name": family,
                         "font_size": font.get("size") or None,
-                        "bold": "bold" in name.lower()}}
+                        "bold": bool(font.get("bold")),
+                        "italic": bool(font.get("italic"))}}
 
 
 def _stub_region(block: dict) -> dict:
@@ -145,27 +151,30 @@ def _table_regions(pack, block: dict) -> list[dict]:
             rows_text = pack.table_rows(table_id)
         except DockitError:
             return [_stub_region(block)]
+        entry = pack.table_entry(table_id) or {}
+        body_font = entry.get("font") or {}
+        header_font = entry.get("header_font") or body_font
         regions = []
         for ri, bbox_row in enumerate(cell_bbox):
             if ri >= len(rows_text):
                 continue
             text_row = rows_text[ri]
+            cell_font = header_font if ri == 0 else body_font
             for ci, cell_bb in enumerate(bbox_row):
                 if cell_bb is None or ci >= len(text_row):
                     continue
-                # Deliberate simplification, NOT the "font passes through
-                # as-is" behavior described in the module docstring for
-                # ordinary text blocks: table-cell extraction (tables.py /
-                # cell_bbox) never captured per-cell font metadata in the
-                # first place, only bbox and text, so there is no font to
-                # pass through here. font_name/font_size are always ""/None
-                # for table-cell regions and every such cell renders in
-                # Word's document-default font/size, not the source PDF's
-                # actual table font. Capturing per-cell font metadata during
-                # table extraction is out of scope for this feature.
+                # Table font is two per-table scalars, not per-cell (see
+                # ingest/tables.py._font_of): the header row gets the
+                # header font, every other row the body font. Enough for
+                # a real table, which uses one or two faces, and it does
+                # not make the manifest grow with cell count.
                 regions.append({"bbox": cell_bb, "kind": "text",
-                                "payload": {"text": text_row[ci], "font_name": "",
-                                            "font_size": None, "bold": False}})
+                                "payload": {"text": text_row[ci],
+                                            "font_name": cell_font.get("family") or "",
+                                            "font_size": cell_font.get("size") or None,
+                                            "bold": bool(cell_font.get("bold")),
+                                            "italic": bool(cell_font.get("italic")),
+                                            "cell_row": ri}})
         return regions or [_stub_region(block)]
     # stream-strategy table (or an older docpack shape): no per-cell bboxes
     # -- one region for the whole table, rendered as an ordinary nested
@@ -343,6 +352,7 @@ def _fill_cell(cell, region: dict) -> None:
     if size:
         run.font.size = Pt(size)
     run.font.bold = bool(payload.get("bold"))
+    run.font.italic = bool(payload.get("italic"))
     name = payload.get("font_name")
     if name:
         run.font.name = name
