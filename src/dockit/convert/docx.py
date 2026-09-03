@@ -188,6 +188,42 @@ def _resolve_group(pack, continuations_by_parent, adjacent_next, head,
     return header, rows
 
 
+def _apply_font(run, font: dict | None) -> None:
+    """Set a run's face from a docpack font dict.
+
+    Every field is optional and a missing or None value means UNKNOWN, in
+    which case nothing is set and Word's own default stands. That
+    distinction matters: an OCR'd page genuinely does not know its font
+    (ingest/ocr.py reports None, not False), and writing a guess there
+    would be indistinguishable from a measurement.
+
+    `family` is used, never `name`: `name` is the raw PDF string, often
+    subset-prefixed ("BAAAAA+LiberationSerif"), which names no installed
+    font and makes Word substitute silently.
+    """
+    if not font:
+        return
+    from docx.shared import Pt, RGBColor
+
+    family = font.get("family")
+    if family:
+        run.font.name = family
+    size = font.get("size")
+    if size:
+        run.font.size = Pt(size)
+    if font.get("bold") is not None:
+        run.font.bold = bool(font["bold"])
+    if font.get("italic") is not None:
+        run.font.italic = bool(font["italic"])
+    color = font.get("color")
+    if color:
+        try:
+            run.font.color.rgb = RGBColor.from_string(
+                color.lstrip("#").upper())
+        except ValueError:
+            pass   # a malformed colour is not worth failing a conversion
+
+
 def _set_repeat_header(table) -> None:
     """Mark `table`'s first row to repeat on every page it spans (native
     Word `<w:tblHeader/>`) -- cosmetic/harmless when a table fits on one
@@ -255,9 +291,18 @@ def to_docx(pack, out) -> Path:
                 # is rendered separately below as a Word table.
                 continue
             if block["role"] == "heading":
-                document.add_heading(block["text"], level=_LEVEL["heading"])
+                paragraph = document.add_heading(block["text"],
+                                                 level=_LEVEL["heading"])
             elif block["text"].strip():
-                document.add_paragraph(block["text"])
+                paragraph = document.add_paragraph(block["text"])
+            else:
+                continue
+            # Applying an explicit face over add_heading's style is
+            # deliberate: the source document's own heading font is a
+            # measurement, and Word resolves a direct run property over a
+            # style.
+            for run in paragraph.runs:
+                _apply_font(run, block.get("font"))
 
         for entry in tables_by_page.get(page["n"], []):
             header, rows = _resolve_group(pack, continuations_by_parent,
@@ -270,10 +315,22 @@ def to_docx(pack, out) -> Path:
             table = document.add_table(rows=len(all_rows),
                                        cols=max(len(row) for row in all_rows))
             table.style = "Table Grid"
+            # A side-by-side group (see _resolve_group) renders as ONE Word
+            # table, so it has one body font and one header font to give --
+            # both taken from the group's head entry, not per-member. A
+            # missing header_font falls back to the body font rather than
+            # leaving the header face unset.
+            body_font = entry.get("font")
+            header_font = entry.get("header_font") or body_font
             for r, row in enumerate(all_rows):
+                row_font = header_font if (header and r == 0) else body_font
                 for c, cell in enumerate(row):
                     if c < len(table.rows[r].cells):
-                        table.rows[r].cells[c].text = cell
+                        target = table.rows[r].cells[c]
+                        target.text = cell
+                        for paragraph in target.paragraphs:
+                            for run in paragraph.runs:
+                                _apply_font(run, row_font)
             _set_repeat_header(table)
 
     # Every table entry should have been reached exactly once, either as a

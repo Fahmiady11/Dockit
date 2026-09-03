@@ -43,6 +43,23 @@ to `p0001_t01` yields one 8-column table in Word and two 4-column tables
 everywhere else. `--to json` reports `continues` per table but does not
 report `adjacent` at all; read it from `manifest.json` if you need it.
 
+## `--to docx` applies the source document's fonts
+
+`--to docx` sets each run's font family, size, weight, slant, and colour
+from the docpack's own measurements — paragraph and heading runs from the
+block's `font`, table cells from the table entry's `font` (body rows) and
+`header_font` (the header row). A merged side-by-side group (see above)
+renders as one Word table, so it takes both fonts from its leftmost
+(head) member only — the other members' fonts are not consulted.
+
+Unknown values are left alone rather than guessed: an OCR'd page cannot
+measure its own font, so `family`/`bold`/`italic` come back `None` on
+those blocks, and the corresponding Word run property is simply never
+set, leaving Word's own default face to stand. A subset-prefixed PDF
+font name (e.g. `BAAAAA+LiberationSerif`) is never written to a run —
+only the parsed `family` is, since the raw name matches no installed
+font and would make Word substitute silently.
+
 ## `--to json` — two different shapes depending on `--schema`
 
     dockit convert <docpack> --to json -o out.json

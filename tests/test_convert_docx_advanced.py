@@ -485,3 +485,73 @@ def test_ragged_rows_that_only_run_short_are_padded_without_a_warning(
     body = [[c.text for c in row.cells]
             for row in Document(str(out)).tables[0].rows[1:]]
     assert body[1] == ["2", "", "2", "R2"]
+
+
+def test_docx_paragraph_runs_carry_the_source_font(heading_prose_table_pdf,
+                                                    tmp_path):
+    """Before this, `convert/docx.py` never read font information at all
+    -- grep for "font" in it returned nothing -- so every converted
+    document rendered in Word's default face regardless of the source."""
+    from docx import Document
+    from dockit import convert
+    from dockit.docpack import DocPack
+    from dockit.ingest import ingest
+
+    ingest(heading_prose_table_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    blocks = [b for b in pack.page_blocks(1) if b["role"] != "table"]
+    expected = {b["font"]["family"] for b in blocks if b["font"]["family"]}
+    assert expected, "fixture should have a measurable font family"
+
+    out = convert.to_docx(pack, tmp_path / "o.docx")
+    document = Document(str(out))
+    seen = {run.font.name for p in document.paragraphs for run in p.runs
+            if run.font.name}
+    assert seen and seen <= expected
+    # A subset-prefixed name would name a font no system has.
+    assert not any("+" in name for name in seen)
+
+
+def test_docx_table_cells_carry_the_table_font(table_pdf,
+                                               tmp_path):
+    """Header row renders in the header font, body rows in the body font."""
+    from docx import Document
+    from dockit import convert
+    from dockit.docpack import DocPack
+    from dockit.ingest import ingest
+
+    ingest(table_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    entry = pack.manifest()["tables"][0]
+
+    out = convert.to_docx(pack, tmp_path / "o.docx")
+    table = Document(str(out)).tables[0]
+
+    def one_run(cell):
+        return cell.paragraphs[0].runs[0]
+
+    assert one_run(table.rows[0].cells[0]).font.bold is True
+    assert one_run(table.rows[0].cells[0]).font.name == \
+        entry["header_font"]["family"]
+    assert one_run(table.rows[1].cells[0]).font.bold is False
+    assert one_run(table.rows[1].cells[0]).font.name == entry["font"]["family"]
+
+
+def test_docx_font_is_left_alone_when_the_source_reports_unknown(scanned_pdf,
+                                                                  tmp_path):
+    """An OCR'd page reports family/weight as None (unknown). The converter
+    must then set nothing and let Word's default stand, rather than writing
+    a guessed value that looks measured."""
+    from docx import Document
+    from dockit import convert
+    from dockit.docpack import DocPack
+    from dockit.ingest import ingest
+
+    ingest(scanned_pdf, tmp_path / "dp", ocr="force", lang="eng")
+    pack = DocPack.open(tmp_path / "dp")
+    out = convert.to_docx(pack, tmp_path / "o.docx")
+    for paragraph in Document(str(out)).paragraphs:
+        for run in paragraph.runs:
+            assert run.font.name is None
+            assert run.font.bold is None
+            assert run.font.italic is None
