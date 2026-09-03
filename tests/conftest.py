@@ -34,6 +34,11 @@ def table_pdf(tmp_path):
 
 
 @pytest.fixture
+def table_only_pdf(tmp_path):
+    return fixtures.make_table_only_pdf(tmp_path / "table_only.pdf")
+
+
+@pytest.fixture
 def heading_prose_table_pdf(tmp_path):
     return fixtures.make_heading_prose_table_pdf(
         tmp_path / "heading_prose_table.pdf")

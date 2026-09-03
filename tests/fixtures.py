@@ -477,6 +477,27 @@ def make_table_pdf(path) -> Path:
     return _finish(pdf, path)
 
 
+def make_table_only_pdf(path) -> Path:
+    """A page containing nothing but a ruled table -- no heading, no
+    prose, not even an untabled title cell like make_table_pdf's "Regional
+    Totals". Every word on the page falls inside the table's own bbox, so
+    textlayer.extract_blocks(table_bboxes=...) takes its early
+    `if not words:` branch and returns only synthesized table-stub blocks.
+    Regression fixture for that branch: it must still call _assign_colors
+    on the stubs it builds, exactly like every other exit path.
+    """
+    pdf = _new_pdf()
+    pdf.add_page()
+    widths = [120, 80, 80, 80]
+    rows = [GROUND_TRUTH["table"]["header"]] + GROUND_TRUTH["table"]["rows"]
+    for index, row in enumerate(rows):
+        pdf.set_font("helvetica", "B" if index == 0 else "", 11)
+        for width, cell in zip(widths, row):
+            pdf.cell(width, 20, cell, border=1)
+        pdf.ln(20)
+    return _finish(pdf, path)
+
+
 def make_table_with_blank_row_pdf(path) -> Path:
     """A ruled (lattice) table whose middle physical row is entirely blank
     cells -- see GROUND_TRUTH["table_with_blank_row"]'s docstring."""

@@ -492,3 +492,36 @@ def test_every_block_shares_the_same_six_font_keys_including_table_stubs(
             assert block["font"]["family"] is None
             assert block["font"]["bold"] is None
             assert block["font"]["italic"] is None
+
+
+def test_table_only_page_still_gets_its_stub_colours_assigned(
+        table_only_pdf, tmp_path):
+    """Fix-round regression: extract_blocks(table_bboxes=...) has two exit
+    paths that build table-stub blocks -- the early `if not words:` branch
+    (every word on the page belongs to a table, so none are left for
+    prose) and the general path below it. Both must call _assign_colors
+    on the stubs before returning, not just the general one: page.chars
+    still holds real, measurable colour inside the table's bbox even when
+    the page has no prose at all, and a stub's `color` must not stay
+    unresolved for the sole reason that the page happened to have no
+    non-table words.
+    """
+    from dockit.ingest import ingest
+    from dockit.docpack import DocPack
+
+    ingest(table_only_pdf, tmp_path / "dp")
+    blocks = DocPack.open(tmp_path / "dp").page_blocks(1)
+
+    assert blocks, "table-only page should still produce stub block(s)"
+    assert all(b["role"] == "table" for b in blocks), (
+        "a table-only page must have no non-table words at all -- "
+        "otherwise this test isn't exercising the `if not words:` branch")
+
+    for block in blocks:
+        font = block["font"]
+        assert font["family"] is None
+        assert font["bold"] is None
+        assert font["italic"] is None
+        # The one key this test exists for: colour must be resolved from
+        # page.chars even on this early-return path, not left unknown.
+        assert font["color"] == "#000000"

@@ -193,6 +193,7 @@ def extract_blocks(page, page_no: int,
         if not table_bboxes:
             return []
         stubs = [make_table_stub_block(entry, page_no) for entry in table_bboxes]
+        _assign_colors(stubs, page.chars)
         return finalize_block_order(stubs, page_no)
     body_size = statistics.median([float(w.get("size") or 0.0) for w in words]) or 1.0
 
