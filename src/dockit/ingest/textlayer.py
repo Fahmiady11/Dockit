@@ -2,6 +2,7 @@
 
 import statistics
 
+from . import fonts
 from .roles import (HEADING_MAX_LINES, HEADING_SIZE_RATIO,
                     finalize_block_order, make_table_stub_block,
                     word_in_any_table)
@@ -214,6 +215,7 @@ def extract_blocks(page, page_no: int,
     if not table_bboxes:
         # Original, unaffected behavior: order/id follow insertion order
         # (column-major, top-to-bottom within each column).
+        _assign_colors(blocks, page.chars)
         for order, block in enumerate(blocks):
             block["order"] = order
             block["id"] = f"p{page_no:04d}_b{order + 1:02d}"
@@ -221,7 +223,33 @@ def extract_blocks(page, page_no: int,
 
     for entry in table_bboxes:
         blocks.append(make_table_stub_block(entry, page_no))
+    _assign_colors(blocks, page.chars)
     return finalize_block_order(blocks, page_no)
+
+
+def _assign_colors(blocks: list[dict], chars: list[dict]) -> None:
+    """Fill each block's `font["color"]` from the characters inside it.
+
+    Colour is read from `page.chars` in a separate pass rather than added
+    to `extract_words(extra_attrs=...)`. That looks like the obvious place
+    for it and is a trap: `extra_attrs` splits a word wherever the
+    attribute changes, so adding colour there changes word segmentation,
+    which feeds _lines, _columns and the gap thresholds -- i.e. it would
+    silently re-open the block-segmentation behaviour this task is not
+    allowed to touch.
+
+    A block's colour is the dominant colour of its characters, not the
+    first one's: a single differently-coloured glyph must not repaint the
+    run it sits in.
+    """
+    for block in blocks:
+        x0, top, x1, bottom = block["bbox"]
+        values = [tuple(char["non_stroking_color"])
+                  for char in chars
+                  if char.get("non_stroking_color") is not None
+                  and x0 <= (char["x0"] + char["x1"]) / 2 <= x1
+                  and top <= (char["top"] + char["bottom"]) / 2 <= bottom]
+        block["font"]["color"] = fonts.color_to_hex(fonts.dominant(values))
 
 
 def _make_block(group, page_no: int, body_size: float) -> dict:
@@ -251,7 +279,8 @@ def _make_block(group, page_no: int, body_size: float) -> dict:
                  round(max(w["bottom"] for w in words), 2)],
         "role": role,
         "text": "\n".join(" ".join(w["text"] for w in line) for line in group),
-        "font": {"name": name, "size": round(size, 2)},
+        "font": {"name": name, "size": round(size, 2),
+                 **fonts.describe(name), "color": None},
     }
 
 

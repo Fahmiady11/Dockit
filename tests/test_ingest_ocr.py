@@ -321,3 +321,25 @@ def test_ocr_table_bboxes_are_compared_in_point_space_not_raw_pixels(monkeypatch
         "prose word was wrongly excluded -- comparison likely used raw "
         "pixel coordinates against a point-space bbox instead of scaling")
     assert any(b["role"] == "table" for b in blocks)
+
+
+def test_ocr_block_font_reports_unknown_rather_than_false(scanned_pdf, tmp_path):
+    """OCR sees pixels: family, weight, slant and colour are genuinely
+    unknown, and must be reported as None. Reporting `bold: False` would
+    be a fabricated fact -- a converter cannot tell it apart from a
+    measured "this text is not bold"."""
+    from dockit.ingest import ingest
+    from dockit.docpack import DocPack
+
+    ingest(scanned_pdf, tmp_path / "dp", ocr="force", lang="eng")
+    blocks = DocPack.open(tmp_path / "dp").page_blocks(1)
+    text_blocks = [b for b in blocks if b["role"] != "table"]
+    assert text_blocks
+    for block in text_blocks:
+        font = block["font"]
+        assert font["name"] == "ocr"
+        assert isinstance(font["size"], (int, float))
+        assert font["family"] is None
+        assert font["bold"] is None
+        assert font["italic"] is None
+        assert font["color"] is None

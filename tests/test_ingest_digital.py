@@ -262,16 +262,20 @@ def test_tight_leading_table_no_longer_collapses_into_one_block(
 
 class _FakeTextPage:
     """Minimal stand-in for a pdfplumber Page exposing only what
-    textlayer.extract_blocks reads (extract_words, width). Driving
+    textlayer.extract_blocks reads (extract_words, width, chars). Driving
     extract_blocks with hand-built word dicts is cheaper and more precise
     here than authoring a real PDF fixture: it pins the title's and
     address's top/bottom coordinates exactly, so the ~200pt gap under
     test is exact rather than at the mercy of a font's rendered metrics.
+    `chars` defaults to empty -- these tests don't exercise colour, and an
+    empty char list makes _assign_colors a no-op (every block's colour
+    comes back None).
     """
 
-    def __init__(self, words, width=595.0):
+    def __init__(self, words, width=595.0, chars=None):
         self._words = words
         self.width = width
+        self.chars = chars if chars is not None else []
 
     def extract_words(self, extra_attrs=None):
         return self._words
@@ -414,3 +418,46 @@ def test_full_page_image_with_a_stamped_page_number_is_scanned():
         height=842,
     )
     assert detect.page_kind(page) == "scanned"
+
+
+def test_block_font_carries_family_weight_slant_and_colour(
+        heading_prose_table_pdf, tmp_path):
+    """The raw `name`/`size` keep their meaning; the derived facts are
+    added beside them so a converter never has to parse a font name."""
+    from dockit.ingest import ingest
+    from dockit.docpack import DocPack
+
+    ingest(heading_prose_table_pdf, tmp_path / "dp")
+    blocks = DocPack.open(tmp_path / "dp").page_blocks(1)
+    text_blocks = [b for b in blocks if b["role"] != "table"]
+    assert text_blocks, "fixture should have at least one text block"
+
+    for block in text_blocks:
+        font = block["font"]
+        # Existing contract, unchanged.
+        assert set(("name", "size")) <= set(font)
+        # New, additive.
+        assert isinstance(font["family"], str)
+        assert isinstance(font["bold"], bool)
+        assert isinstance(font["italic"], bool)
+        # No subset prefix survives into `family` -- Word would substitute.
+        assert "+" not in font["family"]
+        assert font["color"] is None or font["color"].startswith("#")
+
+
+def test_block_font_family_strips_the_subset_prefix_from_a_real_document():
+    """Pinned against this repo's own example document, whose text layer
+    uses LiberationSerif with a 'BAAAAA+'/'CAAAAA+' subset prefix."""
+    import pathlib
+    from dockit.ingest import fonts
+    import pdfplumber
+
+    src = pathlib.Path("example_dokumen/79d7470c-7a04-456b-8cc7-b8a903840ba8.pdf")
+    if not src.is_file():
+        import pytest
+        pytest.skip("real example document not present")
+    with pdfplumber.open(src) as pdf:
+        names = {w["fontname"] for w
+                 in pdf.pages[0].extract_words(extra_attrs=["fontname"])}
+    families = {fonts.describe(n)["family"] for n in names}
+    assert families == {"LiberationSerif"}

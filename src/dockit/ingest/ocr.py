@@ -181,7 +181,12 @@ def ocr_page(image, page_no: int, dpi: int, lang: str = "eng", psm: int = 3,
                      round(max(w["bottom"] for w in words), 2)],
             "role": "heading" if is_heading else "body",
             "text": text,
-            "font": {"name": "ocr", "size": round(size, 2)},
+            # OCR sees pixels. family/bold/italic/colour are UNKNOWN, and
+            # None says so; False would be a fabricated measurement a
+            # consumer could not distinguish from a real one.
+            "font": {"name": "ocr", "size": round(size, 2),
+                     "family": None, "bold": None, "italic": None,
+                     "color": None},
         })
 
     if not table_bboxes:

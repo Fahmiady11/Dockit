@@ -15,7 +15,9 @@ Read via `pack.page_blocks(n)`, stored at `pages/NNNN.blocks.json`:
   "bbox": [72.0, 140.5, 320.0, 168.2],
   "role": "heading",
   "text": "Executive Summary",
-  "font": {"name": "Helvetica-Bold", "size": 14.0},
+  "font": {"name": "Helvetica-Bold", "size": 14.0,
+           "family": "Helvetica", "bold": true, "italic": false,
+           "color": "#000000"},
   "order": 2
 }
 ```
@@ -24,6 +26,20 @@ Read via `pack.page_blocks(n)`, stored at `pages/NNNN.blocks.json`:
 same coordinate space `pdfplumber` uses and the one `pdf-codegen` consumes
 directly with no conversion. `order` is the reading-order index within the
 page (0-based), already accounting for column splits.
+
+`font` always carries six keys. `name` and `size` are the raw values read
+off the document (a PDF font name and its point size, or `"ocr"` and an
+estimated size on an OCRed page). `family`, `bold`, `italic` and `color`
+are derived facts, added so a converter never has to parse a font name
+itself: `family` is `name` with any PDF subset prefix (e.g. `BAAAAA+`) and
+style suffix stripped, `bold`/`italic` are booleans, and `color` is a
+`"#rrggbb"` string or `null`. On a digital page these four are always
+populated (color falls back to `null` only when the underlying colour
+space isn't grayscale/RGB/CMYK). On an OCRed page they are always `null`
+— not because they are absent, but because OCR sees pixels: family,
+weight, slant and colour are genuinely unknown, and reporting `false`
+instead of `null` would fabricate a measurement a consumer could not tell
+apart from a real one.
 
 ## `role` values
 
