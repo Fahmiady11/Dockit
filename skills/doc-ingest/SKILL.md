@@ -35,9 +35,13 @@ same page, or `null`), `suspect` (e.g. `"duplicate_header"`, or absent), and
 header row, in the same six-key shape as a block's `font` (`name`, `size`,
 `family`, `bold`, `italic`, `color`). These are two SCALAR values per table,
 not per cell, and either can be `null` when no words could be measured inside
-that region. `header_font` is the one routinely worth checking on its own: it
-is what a Word table's repeated header row should render in, and it commonly
-differs from the body (e.g. bold where the body is not).
+that region. `font` is measured on the table box MINUS its header band, so
+the header never speaks for the body — which is why a two-row table (bold
+header, one data row) reports a plain `font` and a bold `header_font`, and
+why a table with a header but no body text reports `font: null`.
+`header_font` is the one routinely worth checking on its own: it is what a
+Word table's repeated header row should render in, and it commonly differs
+from the body (e.g. bold where the body is not).
 Use the manifest to decide which pages matter, then pull only those.
 
 Per-cell table geometry is deliberately **not** in the manifest. A lattice

@@ -455,22 +455,29 @@ def _words_in(words, bbox) -> list[dict]:
             and top <= (w["top"] + w["bottom"]) / 2 <= bottom]
 
 
-def _font_of(words) -> dict | None:
+def _font_of(words, chars=(), bbox=None) -> dict | None:
     """One font dict for a set of words, or None if there are none.
 
     Same six keys as a block's font (see textlayer._make_block) so a
-    consumer reads tables and prose through one shape. Both the name and
-    the size are the DOMINANT values, not the first word's: a table's
-    body is many words and one oddity must not speak for it.
+    consumer reads tables and prose through one shape -- `color`
+    included: it is measured from `chars` (a page's `page.chars`) inside
+    `bbox`, via the same fonts.color_in that textlayer._assign_colors
+    uses. Colour is deliberately NOT read off the words: pdfplumber only
+    emits the extra attributes you ask for, and asking for
+    `non_stroking_color` in extract_words re-splits words (see
+    fonts.color_in). A missing/empty `chars` simply yields color None,
+    the same "not measurable" answer a region with no glyphs gives.
+
+    Both the name and the size are the DOMINANT values, not the first
+    word's: a table's body is many words and one oddity must not speak
+    for it.
     """
     if not words:
         return None
     name = fonts.dominant([w.get("fontname") or "" for w in words]) or ""
     size = fonts.dominant([round(float(w.get("size") or 0.0), 2)
                            for w in words])
-    color = fonts.color_to_hex(fonts.dominant(
-        [tuple(w["non_stroking_color"]) for w in words
-         if w.get("non_stroking_color") is not None]))
+    color = fonts.color_in(chars, bbox) if bbox is not None else None
     return {"name": name, "size": size, **fonts.describe(name),
             "color": color}
 
@@ -479,6 +486,11 @@ def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
     found: list[dict] = []
     warnings: list[str] = []
     page_words = page.extract_words(extra_attrs=["fontname", "size"])
+    # Colour comes from the characters, not from extra_attrs -- see
+    # fonts.color_in. `getattr` tolerates the test doubles that stand in
+    # for a real pdfplumber Page (same tolerance as `table.rows` below);
+    # without chars, colour simply reports None.
+    page_chars = getattr(page, "chars", None) or []
     for strategy, settings, confidence in (("lattice", _LATTICE, 0.9),
                                            ("stream", _STREAM, 0.6)):
         try:
@@ -555,13 +567,13 @@ def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
                         [[round(float(v), 2) for v in cell] if cell is not None
                          else None for cell in row]
                         for row in cell_bbox]
-                body_words = _words_in(page_words, table.bbox)
-                entry["font"] = _font_of(body_words)
                 # The header row's own band. With per-cell geometry the
                 # first row's cells give it exactly; without (a stream
                 # table), fall back to the top 1/nrows of the table box,
                 # which is the best available estimate and is only ever
                 # used for a table whose structure is already distrusted.
+                # Computed BEFORE the body font because the body band is
+                # defined by subtracting it.
                 header_bbox = None
                 if cell_bbox and cell_bbox[0]:
                     present = [c for c in cell_bbox[0] if c is not None]
@@ -574,8 +586,30 @@ def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
                     x0, top, x1, bottom = table.bbox
                     header_bbox = [x0, top, x1,
                                    top + (bottom - top) / max(1, len(rows))]
+                # The BODY font is measured on the table box MINUS the
+                # header band, never on table.bbox whole. The header row
+                # sits inside table.bbox, fonts.dominant breaks ties by
+                # first appearance and extract_words returns words
+                # top-down, so measuring the whole box hands the body
+                # measurement to the header whenever the header's word
+                # count merely ties the body's -- e.g. a grade card or
+                # diploma, a wordy bold header over short values, which
+                # then converted to an entirely bold Word table. Only a
+                # large transcript escaped, and only by majority.
+                # Two consequences accepted deliberately: a two-row table
+                # measures its body on its single data row, and a table
+                # whose body carries no words yields font: None. None is
+                # the honest answer ("not measurable") and both
+                # converters already handle it -- better than falling
+                # back to the contaminated whole-box measurement.
+                x0, top, x1, bottom = table.bbox
+                body_bbox = ([x0, header_bbox[3], x1, bottom]
+                             if header_bbox else [x0, top, x1, bottom])
+                entry["font"] = _font_of(
+                    _words_in(page_words, body_bbox), page_chars, body_bbox)
                 entry["header_font"] = _font_of(
-                    _words_in(page_words, header_bbox)) if header_bbox else None
+                    _words_in(page_words, header_bbox), page_chars,
+                    header_bbox) if header_bbox else None
                 dupes = _duplicate_header_values(header)
                 if dupes:
                     entry["suspect"] = "duplicate_header"

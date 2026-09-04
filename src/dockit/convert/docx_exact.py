@@ -11,15 +11,21 @@ see the feature brief), and NOT a rasterized background image: this
 converter is purely data-driven from the docpack (blocks.json, tables/*.csv,
 the manifest) and never re-opens the original PDF.
 
-Font substitution is an accepted, disclosed limitation: font name/size are
-passed through as-is, and Word will substitute if the exact font isn't
-installed wherever the file is later opened.
+Fonts are read from the docpack's own measurements, not passed through
+blind: the PARSED family is used (never the raw, often subset-prefixed
+`name`, which names no installed font), and bold/italic ride along, with
+None preserved as UNKNOWN rather than collapsed to False. A size that is
+only a glyph-height estimate (an OCR'd page) is left unset -- see
+fonts.size_is_estimated. Font substitution remains an accepted, disclosed
+limitation: Word will substitute if the exact family isn't installed
+wherever the file is later opened.
 """
 
 from pathlib import Path
 
 from .. import backends
 from ..errors import DockitError
+from ..ingest import fonts
 
 _BOUND_ROUND = 1     # decimal places boundaries are rounded to before dedup
 
@@ -108,6 +114,29 @@ def build_grid(regions: list[dict], page_width: float, page_height: float) -> di
 # --- region gathering (docpack -> plain region dicts for build_grid) ------
 
 
+def _real_size(font: dict) -> float | None:
+    """A font's size only when it is a genuine point size.
+
+    An OCR'd page reports a glyph-height estimate under the same key (see
+    fonts.size_is_estimated); writing it as a Word point size renders
+    scanned body text ~24% too small and contradicts the spec's
+    non-goals. docx.py._apply_font applies the identical rule, so both
+    converters treat a scan the same way.
+    """
+    return None if fonts.size_is_estimated(font) else (font.get("size") or None)
+
+
+def _payload_font(font: dict) -> dict:
+    """The four run-level keys a region payload carries, from a docpack
+    font dict. Same shape and same rules as `_text_region`'s payload --
+    parsed `family` (never the raw subset-prefixed `name`), no estimated
+    size, and bold/italic passed through with None kept as UNKNOWN."""
+    return {"font_name": font.get("family") or "",
+            "font_size": _real_size(font),
+            "bold": font.get("bold"),
+            "italic": font.get("italic")}
+
+
 def _text_region(block: dict) -> dict:
     font = block.get("font") or {}
     # `family`, never `name`: the raw name is often subset-prefixed
@@ -123,7 +152,7 @@ def _text_region(block: dict) -> dict:
     return {"bbox": block["bbox"], "kind": "text",
             "payload": {"text": block.get("text", ""),
                         "font_name": family,
-                        "font_size": font.get("size") or None,
+                        "font_size": _real_size(font),
                         "bold": font.get("bold"),
                         "italic": font.get("italic")}}
 
@@ -159,6 +188,16 @@ def _table_regions(pack, block: dict) -> list[dict]:
         entry = pack.table_entry(table_id) or {}
         body_font = entry.get("font") or {}
         header_font = entry.get("header_font") or body_font
+        # `ri == 0` means "the header row" only for a table that has one.
+        # For a CONTINUATION table it does not: ingest copies the parent's
+        # header onto the manifest entry, never into the child's CSV, so
+        # this CSV's row 0 is a data row. The rule is self-neutralising
+        # there today -- `header_font` for a continuation is itself
+        # measured on that same physical data row, so header_font and
+        # body_font agree and row 0 gets the right face either way. It is
+        # a coincidence worth naming: docx.py handles the same case
+        # explicitly, by resolving the group's members (_resolve_member)
+        # before deciding which row is the header.
         regions = []
         for ri, bbox_row in enumerate(cell_bbox):
             if ri >= len(rows_text):
@@ -180,7 +219,7 @@ def _table_regions(pack, block: dict) -> list[dict]:
                 regions.append({"bbox": cell_bb, "kind": "text",
                                 "payload": {"text": text_row[ci],
                                             "font_name": cell_font.get("family") or "",
-                                            "font_size": cell_font.get("size") or None,
+                                            "font_size": _real_size(cell_font),
                                             "bold": cell_font.get("bold"),
                                             "italic": cell_font.get("italic"),
                                             "cell_row": ri}})
@@ -196,7 +235,19 @@ def _table_regions(pack, block: dict) -> list[dict]:
         return [_stub_region(block)]
     if not rows_text:
         return [_stub_region(block)]
-    return [{"bbox": block["bbox"], "kind": "table", "payload": {"rows": rows_text}}]
+    # Lower fidelity in POSITION, not in font: a stream table has the same
+    # two measured scalars as any other (tables._font_of runs whatever the
+    # strategy, and header_bbox has a stream fallback specifically so
+    # header_font exists here), and docx.py already applies them to stream
+    # tables. Carrying them into the payload keeps the two converters
+    # agreeing instead of this path silently discarding every face.
+    entry = pack.table_entry(table_id) or {}
+    body_font = entry.get("font") or {}
+    header_font = entry.get("header_font") or body_font
+    return [{"bbox": block["bbox"], "kind": "table",
+             "payload": {"rows": rows_text,
+                         "header_font": _payload_font(header_font),
+                         "body_font": _payload_font(body_font)}}]
 
 
 def _resolve_vertical_overlaps(regions: list[dict]) -> list[dict]:
@@ -323,6 +374,29 @@ def _apply_grid(document, grid: dict) -> None:
         _fill_cell(cell, region)
 
 
+def _apply_run_font(run, payload: dict) -> None:
+    """Set one run's face from a region payload's four font keys.
+
+    None means UNKNOWN (see _text_region/_table_regions), not "not
+    bold"/"not italic" -- leave the run's font.bold/italic unset so
+    Word's own default stands, mirroring docx.py._apply_font. Shared by
+    the per-cell text path and the nested stream-table path so the two
+    cannot drift.
+    """
+    from docx.shared import Pt
+
+    size = payload.get("font_size")
+    if size:
+        run.font.size = Pt(size)
+    if payload.get("bold") is not None:
+        run.font.bold = bool(payload["bold"])
+    if payload.get("italic") is not None:
+        run.font.italic = bool(payload["italic"])
+    name = payload.get("font_name")
+    if name:
+        run.font.name = name
+
+
 def _fill_cell(cell, region: dict) -> None:
     from docx.shared import Pt
 
@@ -333,7 +407,14 @@ def _fill_cell(cell, region: dict) -> None:
             return
         nested = cell.add_table(rows=len(rows), cols=len(rows[0]))
         nested.style = "Table Grid"
+        # Two per-table scalars, exactly like the per-cell path and like
+        # docx.py: row 0 gets the header face, every other row the body
+        # face. Both default to {} for a docpack written before font
+        # enrichment, in which case nothing is set at all.
+        header_font = payload.get("header_font") or {}
+        body_font = payload.get("body_font") or {}
         for r, row in enumerate(rows):
+            row_font = header_font if r == 0 else body_font
             for c, text in enumerate(row):
                 if c < len(nested.rows[r].cells):
                     nested_cell = nested.rows[r].cells[c]
@@ -351,25 +432,17 @@ def _fill_cell(cell, region: dict) -> None:
                         pf.space_before = Pt(0)
                         pf.space_after = Pt(0)
                         pf.line_spacing = 1.0
+                        # Same face rule as the per-cell path, applied to
+                        # every run `.text =` produced.
+                        for run in paragraph.runs:
+                            _apply_run_font(run, row_font)
         return
     text = payload.get("text") or ""
     if not text:
         return
     paragraph = cell.paragraphs[0]
     run = paragraph.add_run(text)
-    size = payload.get("font_size")
-    if size:
-        run.font.size = Pt(size)
-    # None means UNKNOWN (see _text_region/_table_regions), not "not
-    # bold"/"not italic" -- leave the run's font.bold/italic unset so Word's
-    # own default stands, mirroring docx.py._apply_font.
-    if payload.get("bold") is not None:
-        run.font.bold = bool(payload["bold"])
-    if payload.get("italic") is not None:
-        run.font.italic = bool(payload["italic"])
-    name = payload.get("font_name")
-    if name:
-        run.font.name = name
+    _apply_run_font(run, payload)
     # The blank `Document()` template's docDefaults apply 10pt trailing
     # space plus 1.15x line spacing to any paragraph that doesn't override
     # it (verified against a real generated file's styles.xml). Every grid

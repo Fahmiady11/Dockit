@@ -825,3 +825,52 @@ def test_table_header_font_is_measured_separately_from_the_body(table_pdf,
     assert entry["header_font"]["bold"] is True
     assert entry["font"]["family"] == "Helvetica"
     assert entry["font"]["bold"] is False
+
+
+def test_small_table_body_font_is_not_captured_by_its_header(small_table_pdf,
+                                                             tmp_path):
+    """The body font must be measured on the body BAND, not on the whole
+    table box -- which contains the header row.
+
+    `table_pdf` cannot catch this: its 4-word bold header is outvoted by
+    12 plain body words, so the body measurement comes out plain even
+    when it is taken over the header too. `small_table_pdf` is the real
+    document shape that does catch it (a grade card: bold 4-word header,
+    plain 2-word data row). With the header inside the body band,
+    fonts.dominant's first-appearance tie-break hands the body
+    measurement to the header, and both converters then render every
+    body cell bold.
+    """
+    from dockit.ingest import ingest
+    from dockit.docpack import DocPack
+
+    ingest(small_table_pdf, tmp_path / "dp")
+    entry = DocPack.open(tmp_path / "dp").manifest()["tables"][0]
+    assert entry["header_font"]["bold"] is True
+    assert entry["font"]["bold"] is False
+    assert entry["font"]["family"] == "Helvetica"
+
+
+def test_table_fonts_carry_a_measured_colour(table_pdf, tmp_path):
+    """`color` is one of the six keys _font_of promises, and it has to be
+    a real measurement, not a permanent null.
+
+    It used to be read off `extract_words`, which only ever emits the
+    extra attributes it was asked for -- and colour was not among them,
+    so the comprehension was always empty and every table reported
+    `color: None` while the table-stub BLOCK on the identical bbox
+    reported a measured value. Colour is now read from `page.chars`
+    through fonts.color_in, the same path textlayer._assign_colors uses.
+    """
+    from dockit.ingest import ingest
+    from dockit.docpack import DocPack
+
+    ingest(table_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    entry = pack.manifest()["tables"][0]
+    assert entry["font"]["color"] == "#000000"
+    assert entry["header_font"]["color"] == "#000000"
+    # ...and it agrees with the stub block sitting on the same region.
+    stub = next(b for b in pack.page_blocks(entry["page"])
+                if b.get("table_id") == entry["id"])
+    assert stub["font"]["color"] == entry["font"]["color"]

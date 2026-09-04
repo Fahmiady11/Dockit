@@ -49,7 +49,13 @@ OCRed page every text-role block reports all four of `family`/`bold`/
 `italic`/`color` as `null` — not because they are absent, but because OCR
 sees pixels: family, weight, slant and colour are genuinely unknown, and
 reporting `false` instead of `null` would fabricate a measurement a
-consumer could not tell apart from a real one.
+consumer could not tell apart from a real one. Its `size` is the one key
+that still carries a number, and that number is an ESTIMATE — the glyph
+bounding-box height, which varies with ascenders and descenders and on a
+real scan measured 8.4 where the same document's digital source says 11.0.
+Treat it as a rough relative signal (heading vs body), never as a point
+size: both Word converters deliberately leave the size unset for an OCRed
+block rather than write the estimate into the document as if measured.
 
 ## `role` values
 

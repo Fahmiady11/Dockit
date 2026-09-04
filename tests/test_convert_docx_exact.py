@@ -820,3 +820,89 @@ def test_fill_cell_leaves_run_bold_and_italic_unset_when_unknown():
     run = cell.paragraphs[0].runs[0]
     assert run.font.bold is None
     assert run.font.italic is None
+
+
+def test_stream_table_nested_cells_carry_the_table_font(tmp_path):
+    """The stream-table nested fallback must apply the measured fonts too.
+
+    Task 5 stopped table cells discarding their font -- but only on the
+    lattice/per-cell path. A table with no per-cell geometry renders as
+    one nested Word table, and that branch set text and paragraph spacing
+    and nothing else, so every face was silently dropped. Such a table
+    has the same two scalars as any other (`tables._font_of` runs
+    whatever the strategy, and `header_bbox` has a stream fallback
+    precisely so `header_font` exists), and `docx.py` already applied
+    them -- this pins the two converters agreeing.
+
+    Same hand-built, sidecar-less docpack as
+    test_docx_exact_stream_table_falls_back_to_nested_table, with the two
+    font scalars filled in and deliberately DIFFERENT (bold header over
+    plain body), so applying the body font to row 0 would be caught.
+    """
+    pack = DocPack.create(tmp_path / "dp")
+    blocks = [
+        {"id": "p0001_b01", "page": 1, "bbox": [10.0, 40.0, 200.0, 100.0],
+         "role": "table", "text": "[table p0001_t01 -- see tables/p0001_t01.csv]",
+         "font": {"name": "", "size": 0.0}, "table_id": "p0001_t01", "order": 0},
+    ]
+    pack.write_page(1, "", blocks)
+    pack.write_table("p0001_t01", [["A", "B"], ["1", "2"]])
+    pack.write_manifest(pack.build_manifest(
+        source="x", sha256="y", kind="digital", ocr=None, toc=[],
+        pages=[{"n": 1, "chars": 0, "est_tokens": 0, "tables": 1, "images": 0,
+                "heading": None, "ocr_conf": None, "width": 300.0, "height": 300.0}],
+        tables=[{"id": "p0001_t01", "page": 1, "row_count": 2, "cols": 2,
+                 "header": ["A", "B"], "strategy": "stream", "confidence": 0.6,
+                 "continues": None, "suspect": None,
+                 "font": {"name": "AAAAAA+LiberationSerif", "size": 9.0,
+                          "family": "LiberationSerif", "bold": False,
+                          "italic": False, "color": "#000000"},
+                 "header_font": {"name": "AAAAAA+LiberationSerif-Bold",
+                                 "size": 10.0, "family": "LiberationSerif",
+                                 "bold": True, "italic": False,
+                                 "color": "#000000"}}]))
+
+    from docx.shared import Pt
+
+    out = convert.run(pack, "docx-exact", tmp_path / "o.docx")
+    document = Document(str(out))
+    nested = [t for row in document.tables[0].rows for cell in row.cells
+              for t in cell.tables]
+    assert len(nested) == 1, "the table renders as one nested table"
+    table = nested[0]
+
+    header_runs = [run for cell in table.rows[0].cells
+                   for paragraph in cell.paragraphs for run in paragraph.runs]
+    body_runs = [run for row in table.rows[1:] for cell in row.cells
+                 for paragraph in cell.paragraphs for run in paragraph.runs]
+    assert len(header_runs) == 2 and len(body_runs) == 2
+    for run in header_runs:
+        # The PARSED family, never the subset-prefixed raw name.
+        assert run.font.name == "LiberationSerif"
+        assert run.font.bold is True
+        assert run.font.size == Pt(10.0)
+    for run in body_runs:
+        assert run.font.name == "LiberationSerif"
+        assert run.font.bold is False
+        assert run.font.size == Pt(9.0)
+
+
+def test_stream_table_payload_survives_a_docpack_with_no_font():
+    """A docpack written before font enrichment carries no `font` on its
+    table entries. The nested path must then set nothing at all rather
+    than crash or fabricate a face."""
+    from docx import Document
+
+    document = Document()
+    cell = document.add_table(rows=1, cols=1).cell(0, 0)
+    region = {"kind": "table",
+              "payload": {"rows": [["A", "B"], ["1", "2"]]}}
+    docx_exact._fill_cell(cell, region)
+
+    runs = [run for row in cell.tables[0].rows for c in row.cells
+            for paragraph in c.paragraphs for run in paragraph.runs]
+    assert runs
+    for run in runs:
+        assert run.font.name is None
+        assert run.font.bold is None
+        assert run.font.size is None

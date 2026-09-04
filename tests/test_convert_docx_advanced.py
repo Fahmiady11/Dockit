@@ -541,7 +541,17 @@ def test_docx_font_is_left_alone_when_the_source_reports_unknown(scanned_pdf,
                                                                   tmp_path):
     """An OCR'd page reports family/weight as None (unknown). The converter
     must then set nothing and let Word's default stand, rather than writing
-    a guessed value that looks measured."""
+    a guessed value that looks measured.
+
+    `.size` is asserted too, and that is the point of this docstring's
+    "nothing": an OCR block's `size` is NOT unknown-as-None, it is a
+    glyph-height estimate (ingest/ocr.py is explicit that it "varies with
+    ascenders and descenders"). Measured on this very fixture it reports
+    8.40 for body text whose digital source says 11.0 -- 24% too small,
+    and indistinguishable, once written into the .docx, from a real
+    measurement. The plan's Done-when #4 and the spec's non-goals both
+    rule it out, so the converter must skip it exactly as it skips the
+    unknown family."""
     from docx import Document
     from dockit import convert
     from dockit.docpack import DocPack
@@ -549,9 +559,66 @@ def test_docx_font_is_left_alone_when_the_source_reports_unknown(scanned_pdf,
 
     ingest(scanned_pdf, tmp_path / "dp", ocr="force", lang="eng")
     pack = DocPack.open(tmp_path / "dp")
+    # The estimate really is present on the docpack -- this test would be
+    # vacuous if ingest simply stopped reporting a size.
+    sizes = [b["font"]["size"] for b in pack.page_blocks(1) if b.get("font")]
+    assert any(s for s in sizes), "OCR blocks should still carry their estimate"
     out = convert.to_docx(pack, tmp_path / "o.docx")
     for paragraph in Document(str(out)).paragraphs:
         for run in paragraph.runs:
             assert run.font.name is None
             assert run.font.bold is None
             assert run.font.italic is None
+            assert run.font.size is None
+
+
+def test_docx_exact_also_skips_an_ocr_glyph_height_estimate(scanned_pdf,
+                                                            tmp_path):
+    """The two converters must agree on scanned input.
+
+    `docx-exact` applied the OCR size before font enrichment existed, so
+    fixing only `to_docx` would have left one converter writing 8.4pt
+    where the other writes nothing. Both now route the size through
+    fonts.size_is_estimated.
+    """
+    from docx import Document
+    from dockit import convert
+    from dockit.docpack import DocPack
+    from dockit.ingest import ingest
+
+    ingest(scanned_pdf, tmp_path / "dp", ocr="force", lang="eng")
+    pack = DocPack.open(tmp_path / "dp")
+    out = convert.run(pack, "docx-exact", tmp_path / "o.docx")
+    document = Document(str(out))
+    runs = [run for table in document.tables for row in table.rows
+            for cell in row.cells for paragraph in cell.paragraphs
+            for run in paragraph.runs]
+    assert runs, "the grid table should carry the page's text"
+    for run in runs:
+        assert run.font.size is None
+        assert run.font.bold is None
+        assert run.font.italic is None
+    # `run.font.name` is deliberately NOT asserted here: docx_exact falls
+    # back to the raw `name` when `family` is unknown (for docpacks
+    # written before font enrichment), so an OCR block still writes the
+    # literal sentinel "ocr" as a font name. That is a pre-existing
+    # divergence from docx.py, triaged as carry-over, and is a separate
+    # question from the glyph-height estimate this test pins.
+
+
+def test_apply_font_survives_a_hand_edited_non_string_colour():
+    """`_apply_font` used to catch only ValueError around the colour
+    conversion. The manifest is read off disk and is explicitly expected
+    to be hand-edited (see this module's _link_map/_walk_chain
+    docstrings), so `color` is not guaranteed to be a "#rrggbb" string:
+    an integer raises AttributeError on `.lstrip` and a list raises
+    TypeError -- neither a ValueError, so either killed the whole
+    conversion over one cosmetic field."""
+    from docx import Document
+    from dockit.convert.docx import _apply_font
+
+    for bad in (255, ["#00ff00"], {"r": 1}, object()):
+        run = Document().add_paragraph().add_run("x")
+        _apply_font(run, {"family": "Helvetica", "color": bad})
+        assert run.font.name == "Helvetica"   # the rest still applied
+        assert run.font.color.rgb is None     # the bad colour was skipped

@@ -11,6 +11,7 @@ from pathlib import Path
 
 from .. import backends
 from ..docpack import table_with_header
+from ..ingest import fonts
 
 _LEVEL = {"heading": 2}
 
@@ -209,7 +210,11 @@ def _apply_font(run, font: dict | None) -> None:
     if family:
         run.font.name = family
     size = font.get("size")
-    if size:
+    # An OCR'd page's `size` is a glyph-height estimate, not a point size
+    # (see fonts.size_is_estimated) -- left unset, exactly like its
+    # unknown family/bold/italic. docx_exact._text_region applies the
+    # same rule, so the two converters agree on scanned input.
+    if size and not fonts.size_is_estimated(font):
         run.font.size = Pt(size)
     if font.get("bold") is not None:
         run.font.bold = bool(font["bold"])
@@ -220,8 +225,14 @@ def _apply_font(run, font: dict | None) -> None:
         try:
             run.font.color.rgb = RGBColor.from_string(
                 color.lstrip("#").upper())
-        except ValueError:
-            pass   # a malformed colour is not worth failing a conversion
+        except (ValueError, AttributeError, TypeError):
+            # A malformed colour is not worth failing a conversion. The
+            # manifest is read off disk and may be hand-edited (see
+            # _link_map/_walk_chain), so `color` is not guaranteed to be
+            # a string: `"color": 255` raises AttributeError on
+            # .lstrip, and a list raises TypeError -- neither is a
+            # ValueError, and either used to kill the whole conversion.
+            pass
 
 
 def _set_repeat_header(table) -> None:

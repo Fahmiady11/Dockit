@@ -66,6 +66,39 @@ def test_describe_bold_matches_the_legacy_substring_rule_exactly(name):
     assert fonts.describe(name)["bold"] == ("bold" in name.lower())
 
 
+def test_make_block_takes_its_heading_bold_from_describe():
+    """The dependency `describe`'s docstring warns about must be REAL.
+
+    It used to be a mirror, not a dependency: `textlayer._make_block`
+    computed its own `"bold" in name.lower()` from the same raw name and
+    then separately spliced in `fonts.describe(name)`. Identical values,
+    so nothing was broken -- but the rule had two homes, and the
+    docstring was a trap in both directions (an "improvement" to
+    `describe` would look like it moved heading boundaries when it would
+    not, and a refactor of `_make_block` to reuse `describe` would look
+    like a no-op when it is precisely the change being warned about).
+    `_make_block` now reads the value from `describe`, so this asserts
+    the wiring rather than the arithmetic: monkeypatching `describe` to
+    report bold must move the role.
+    """
+    from dockit.ingest import textlayer
+
+    # A plain 10pt line against a 10pt body baseline: not big enough to be
+    # a heading on size, so `bold and size > body_size` is the only route.
+    group = [[{"text": "Ringkasan", "fontname": "Helvetica", "size": 10.5,
+               "x0": 10.0, "x1": 60.0, "top": 10.0, "bottom": 20.0}]]
+    assert textlayer._make_block(group, 1, 10.0)["role"] == "body"
+
+    real = fonts.describe
+    try:
+        fonts.describe = lambda name: {**real(name), "bold": True}
+        block = textlayer._make_block(group, 1, 10.0)
+    finally:
+        fonts.describe = real
+    assert block["role"] == "heading"
+    assert block["font"]["bold"] is True
+
+
 @pytest.mark.parametrize("raw, expected", [
     # pdfplumber gives grayscale as a 1-tuple, RGB as a 3-tuple, CMYK as a
     # 4-tuple. Both of the first two appear in one real document.

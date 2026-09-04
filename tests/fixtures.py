@@ -19,6 +19,14 @@ GROUND_TRUTH = {
                  ["South", "98", "101", "97"],
                  ["East", "77", "88", "90"]],
     },
+    # A grade-card / diploma shape: ONE bold header row over ONE plain
+    # data row, with the header carrying at least as many words as the
+    # body. That word-count parity is the whole point -- see
+    # make_small_table_pdf.
+    "small_table": {
+        "header": ["Mata Kuliah", "Nilai Akhir"],
+        "rows": [["Kalkulus", "A"]],
+    },
     "invoice": {
         "invoice_no": "INV-2026-0412",
         "invoice_date": "2026-04-12",
@@ -470,6 +478,34 @@ def make_table_pdf(path) -> Path:
     widths = [120, 80, 80, 80]
     rows = [GROUND_TRUTH["table"]["header"]] + GROUND_TRUTH["table"]["rows"]
     for index, row in enumerate(rows):
+        pdf.set_font("helvetica", "B" if index == 0 else "", 11)
+        for width, cell in zip(widths, row):
+            pdf.cell(width, 20, cell, border=1)
+        pdf.ln(20)
+    return _finish(pdf, path)
+
+
+def make_small_table_pdf(path) -> Path:
+    """A ruled table of exactly two rows: a BOLD 4-word header over a
+    PLAIN 2-word data row.
+
+    The small-table case `make_table_pdf` cannot expose. `table_pdf` has
+    a 4-word header against 12 body words, a 3:1 majority, so a body
+    font measured over the whole table box still comes out plain by
+    sheer word count -- the measurement is contaminated but the assertion
+    passes anyway. Here the bold header OUTWEIGHS the body 4 words to 2,
+    and `fonts.dominant` breaks ties by first appearance with
+    `extract_words` returning words top-down, so a body font measured
+    over the whole box reports the HEADER's bold face and the converters
+    render every body cell bold. This is a real document shape -- a grade
+    card, a diploma, a certificate: a wordy bold header over short
+    values.
+    """
+    pdf = _new_pdf()
+    pdf.add_page()
+    truth = GROUND_TRUTH["small_table"]
+    widths = [140, 100]
+    for index, row in enumerate([truth["header"]] + truth["rows"]):
         pdf.set_font("helvetica", "B" if index == 0 else "", 11)
         for width, cell in zip(widths, row):
             pdf.cell(width, 20, cell, border=1)

@@ -55,7 +55,12 @@ renders as one Word table, so it takes both fonts from its leftmost
 Unknown values are left alone rather than guessed: an OCR'd page cannot
 measure its own font, so `family`/`bold`/`italic` come back `None` on
 those blocks, and the corresponding Word run property is simply never
-set, leaving Word's own default face to stand. A subset-prefixed PDF
+set, leaving Word's own default face to stand. The size is skipped there
+too: an OCR'd block's `size` is a glyph bounding-box height, not a point
+size (it measured 8.4 against the same document's digital 11.0), so
+writing it would fabricate a measurement. `--to docx-exact` applies the
+identical rule, so the two converters agree on scanned input.
+A subset-prefixed PDF
 font name (e.g. `BAAAAA+LiberationSerif`) is never written to a run —
 only the parsed `family` is, since the raw name matches no installed
 font and would make Word substitute silently.

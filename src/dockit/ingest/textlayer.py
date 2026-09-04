@@ -242,15 +242,13 @@ def _assign_colors(blocks: list[dict], chars: list[dict]) -> None:
     A block's colour is the dominant colour of its characters, not the
     first one's: a single differently-coloured glyph must not repaint the
     run it sits in.
+
+    Both that reasoning and the measurement itself now live in
+    fonts.color_in, so this module and ingest/tables.py share one
+    implementation instead of two copies that can drift.
     """
     for block in blocks:
-        x0, top, x1, bottom = block["bbox"]
-        values = [tuple(char["non_stroking_color"])
-                  for char in chars
-                  if char.get("non_stroking_color") is not None
-                  and x0 <= (char["x0"] + char["x1"]) / 2 <= x1
-                  and top <= (char["top"] + char["bottom"]) / 2 <= bottom]
-        block["font"]["color"] = fonts.color_to_hex(fonts.dominant(values))
+        block["font"]["color"] = fonts.color_in(chars, block["bbox"])
 
 
 def _make_block(group, page_no: int, body_size: float) -> dict:
@@ -263,7 +261,14 @@ def _make_block(group, page_no: int, body_size: float) -> dict:
     # the first line still anchors its semantic role (heading vs body).
     size = _line_size(group[0])
     name = words[0].get("fontname") or ""
-    bold = "bold" in name.lower()
+    # One rule, one home: the heading score's `bold` and the block's
+    # reported font["bold"] are the SAME value, taken from
+    # fonts.describe. They used to be computed twice from the same raw
+    # name -- identical results, but a duplicated rule, which made
+    # describe's docstring ("role classification consults it") read as a
+    # warning about a dependency that did not exist.
+    described = fonts.describe(name)
+    bold = described["bold"]
     # A block spanning more than HEADING_MAX_LINES lines is never a heading,
     # regardless of its measured size -- see roles.py. Real headings run
     # 1-3 lines; a longer block is prose, and on real documents this rule
@@ -281,7 +286,7 @@ def _make_block(group, page_no: int, body_size: float) -> dict:
         "role": role,
         "text": "\n".join(" ".join(w["text"] for w in line) for line in group),
         "font": {"name": name, "size": round(size, 2),
-                 **fonts.describe(name), "color": None},
+                 **described, "color": None},
     }
 
 

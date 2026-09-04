@@ -56,10 +56,12 @@ def describe(name: str) -> dict:
     """`{"family", "bold", "italic"}` for a raw PDF font name.
 
     `bold` is computed from the RAW substring, not from the parsed style
-    token, and must stay that way: role classification consults it (see
-    textlayer._make_block), so deriving it differently would move heading
-    boundaries as a side effect of a font-metadata change. `family` and
-    `italic` come from the parsed token.
+    token, and must stay that way: role classification consults it --
+    textlayer._make_block takes its heading-scoring `bold` from THIS
+    function's result (one rule, one home), so deriving it differently
+    here would move heading boundaries as a side effect of what looks
+    like a font-metadata change. `family` and `italic` come from the
+    parsed token.
     """
     name = name or ""
     family, style = split_style(name)
@@ -97,6 +99,56 @@ def color_to_hex(raw) -> str | None:
         return None
     channels = [max(0, min(255, round(v * 255))) for v in rgb]
     return "#{:02x}{:02x}{:02x}".format(*channels)
+
+
+def size_is_estimated(font: dict | None) -> bool:
+    """True when a font dict's `size` is a glyph-height ESTIMATE, not a
+    real point size a converter may write into a document.
+
+    ingest/ocr.py is explicit that an OCR word's height "is a
+    bounding-box measurement that genuinely varies with ascenders and
+    descenders" -- on a real scan the same body text measured 8.4 where
+    its digital source says 11.0, 24% too small. Writing that into Word
+    as a point size fabricates a measurement, which the spec's non-goals
+    ("size from glyph height") and the plan's Done-when #4 ("its
+    converted output sets no font at all") both rule out.
+
+    The discriminator is the shape ocr.py writes and nothing else does:
+    `name == "ocr"` with `family` unknown. A dedicated flag on the
+    manifest was the alternative and was not worth widening the
+    contract for a single producer.
+    """
+    if not font:
+        return False
+    return font.get("name") == "ocr" and font.get("family") is None
+
+
+def color_in(chars, bbox) -> str | None:
+    """Dominant fill colour of the characters centred inside `bbox`.
+
+    Colour is read from a page's CHARACTERS, never by adding
+    `non_stroking_color` to `extract_words(extra_attrs=...)`. That looks
+    like the obvious place for it and is a trap: `extra_attrs` splits a
+    word wherever the attribute changes, so asking for colour there
+    changes word segmentation -- which in textlayer.py feeds _lines,
+    _columns and the gap thresholds, i.e. the block segmentation that is
+    off-limits. Doing it the same way everywhere means the two call sites
+    (textlayer._assign_colors and tables._font_of) cannot drift apart.
+
+    Dominant, not first: a single differently-coloured glyph must not
+    repaint the run it sits in. Returns None when nothing measurable
+    falls inside the box.
+
+    Takes plain dicts (pdfplumber's `page.chars` shape), keeping this
+    module free of any document dependency.
+    """
+    x0, top, x1, bottom = bbox
+    values = [tuple(char["non_stroking_color"])
+              for char in chars
+              if char.get("non_stroking_color") is not None
+              and x0 <= (char["x0"] + char["x1"]) / 2 <= x1
+              and top <= (char["top"] + char["bottom"]) / 2 <= bottom]
+    return color_to_hex(dominant(values))
 
 
 def dominant(values: list):
