@@ -984,10 +984,6 @@ from ..errors import DockitError
 Append:
 
 ```python
-def _page_column(pack, page_no: int, blocks: list[dict]) -> list[float] | None:
-    return text_column(blocks)
-
-
 def _emit_paragraph(document, block: dict, lines: list[dict],
                     column: list[float] | None, prev_block: dict | None):
     """One block -> one real Word paragraph carrying inferred properties."""
@@ -1062,7 +1058,7 @@ def to_docx_layout(pack, out) -> Path:
         for line in pack.page_lines(page_no):
             lines_by_block.setdefault(line["block"], []).append(line)
 
-        column = _page_column(pack, page_no, blocks)
+        column = text_column(blocks)
         # Margins from the content, never zero: flow needs somewhere to
         # lay out inside. docx_exact zeroes them because its grid owns
         # absolute position; this target does not.
@@ -1520,6 +1516,14 @@ and inside the block loop, after `_emit_paragraph` returns its paragraph:
 ```
 
 `to_docx_layout` gains an optional `warnings: list | None = None` parameter that it appends to when given, so the CLI receipt can carry them; `convert.run` passes `options.get("warnings")` through.
+
+**Guard it, or it crashes on the default path.** The parameter is `None` for every existing caller, and `None.extend(...)` raises. Normalise once at the top of `to_docx_layout`, keeping the caller's list when one was passed so the append is visible to them:
+
+```python
+    sink = warnings if warnings is not None else []
+```
+
+and use `sink.extend(deco_warnings)` everywhere below. Do not rebind the parameter name to a fresh list — that would silently drop the caller's warnings on the floor.
 
 - [ ] **Step 4: Run the tests to verify they pass**
 
