@@ -4,6 +4,18 @@ __pycache__/
 .pytest_cache/
 examples/samples/
 
+# Subagent-driven-development scratch: per-plan ledger, task briefs, reports
+# and review packages. Coordination state, not source; git history is the
+# durable record.
+.superpowers/
+
+# Real source documents used for manual verification. Listed here as well as
+# further down because this worktree was branched before the entry below was
+# committed, and a real student transcript sitting untracked-but-not-ignored
+# in a repo with a GitHub remote is one `git add -A` away from being
+# published -- the same hazard the note further down describes.
+/file_input/
+
 # Manual-verification scratch: docpacks and converter output produced by
 # running the CLI by hand at the repo root. Nothing in the suite reads them.
 /pack/
