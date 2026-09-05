@@ -267,6 +267,8 @@ def classify_decorations(blocks: list[dict], rules: list[dict],
     decorations: dict[str, dict] = {}
     used_rules: set[int] = set()
     used_boxes: set[int] = set()
+    discarded_rules = 0
+    discarded_boxes = 0
 
     if column is not None:
         span_min = (column[1] - column[0]) * SPAN_FRACTION
@@ -281,8 +283,16 @@ def classify_decorations(blocks: list[dict], rules: list[dict],
                     continue
                 gap = rtop - block["bbox"][3]
                 if 0 <= gap <= UNDERLINE_MAX_GAP:
-                    decorations.setdefault(block["id"], {})["underline"] = (
-                        float(rule.get("width") or 0.0))
+                    block_id = block["id"]
+                    width = float(rule.get("width") or 0.0)
+                    # If this block already has an underline, keep the thicker one
+                    if block_id in decorations and "underline" in decorations[block_id]:
+                        existing = decorations[block_id]["underline"]
+                        if width > existing:
+                            decorations[block_id]["underline"] = width
+                        discarded_rules += 1
+                    else:
+                        decorations.setdefault(block_id, {})["underline"] = width
                     used_rules.add(index)
                     break
 
@@ -295,7 +305,15 @@ def classify_decorations(blocks: list[dict], rules: list[dict],
         used_boxes.add(index)
         width = float(box.get("width") or 0.0)
         if len(inside) == 1:
-            decorations.setdefault(inside[0]["id"], {})["box"] = width
+            block_id = inside[0]["id"]
+            # If this block already has a box, keep the thicker one
+            if block_id in decorations and "box" in decorations[block_id]:
+                existing = decorations[block_id]["box"]
+                if width > existing:
+                    decorations[block_id]["box"] = width
+                discarded_boxes += 1
+            else:
+                decorations.setdefault(block_id, {})["box"] = width
             continue
         group = [b["id"] for b in inside]
         for block in inside:
@@ -305,8 +323,11 @@ def classify_decorations(blocks: list[dict], rules: list[dict],
     leftover_boxes = len([i for i in range(len(boxes)) if i not in used_boxes])
     leftover_rules = len([i for i in range(len(rules))
                           if i not in used_rules and rules[i]["dir"] == "h"])
-    if leftover_boxes or leftover_rules:
-        warnings.append(
-            f"docx-layout: {leftover_rules} rule(s) and {leftover_boxes} "
-            f"box(es) matched no block and were not drawn")
+    if leftover_boxes or leftover_rules or discarded_boxes or discarded_rules:
+        msg = (f"docx-layout: {leftover_rules} rule(s) and {leftover_boxes} "
+               f"box(es) matched no block and were not drawn")
+        if discarded_rules or discarded_boxes:
+            msg += (f"; {discarded_rules} rule(s) and {discarded_boxes} "
+                    f"box(es) discarded as duplicates")
+        warnings.append(msg)
     return decorations, warnings

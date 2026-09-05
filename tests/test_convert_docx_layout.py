@@ -302,3 +302,40 @@ def test_an_unmatched_box_is_warned_about():
 
 def test_nothing_to_classify_warns_about_nothing():
     assert dl.classify_decorations([], [], [], None) == ({}, [])
+
+
+def test_when_two_rules_match_a_heading_the_thicker_is_kept():
+    """When two horizontal rules both qualify as a heading's underline,
+    keep the thicker one and count the discard."""
+    blocks = [_blk("b1", "heading", [60.0, 100.0, 540.0, 118.0])]
+    rules = [_h(60.0, 124.0, 540.0, 0.5), _h(60.0, 124.0, 540.0, 1.2)]
+    deco, warnings = dl.classify_decorations(blocks, rules, [], [60.0, 540.0])
+    assert deco["b1"]["underline"] == 1.2
+    assert len(warnings) == 1
+    assert "discarded" in warnings[0].lower()
+
+
+def test_when_two_boxes_enclose_a_block_the_thicker_is_kept():
+    """When two stroked boxes both enclose the same single block,
+    keep the thicker one and count the discard."""
+    blocks = [_blk("b1", "body", [70.0, 210.0, 500.0, 240.0])]
+    boxes = [
+        {"bbox": [60.0, 200.0, 540.0, 250.0], "width": 0.5,
+         "stroke": True, "fill": None},
+        {"bbox": [60.0, 200.0, 540.0, 250.0], "width": 1.5,
+         "stroke": True, "fill": None}
+    ]
+    deco, warnings = dl.classify_decorations(blocks, [], boxes, [60.0, 540.0])
+    assert deco["b1"]["box"] == 1.5
+    assert len(warnings) == 1
+    assert "discarded" in warnings[0].lower()
+
+
+def test_vertical_rules_do_not_count_as_leftover():
+    """Vertical rules should be excluded from the leftover count.
+    A page with only vertical rules and no matching blocks reports
+    zero leftover rules."""
+    rules = [_v(100.0, 50.0, 300.0)]
+    deco, warnings = dl.classify_decorations([], rules, [], None)
+    assert deco == {}
+    assert warnings == []
