@@ -152,10 +152,21 @@ by `\n`. Alignment, line spacing and first-line indent are all properties of
 followed by a regular value — cannot be expressed by one font.
 
 `textlayer._lines()` already groups words into lines and then discards the
-grouping; this persists it. Runs are new: consecutive chars on a line are
-grouped while `(fontname, size, color)` is unchanged. `fonts.describe`
+grouping; this persists it. Runs are new: consecutive words on a line are
+grouped while `(fontname, size)` is unchanged. `fonts.describe`
 supplies `family`/`bold`/`italic` exactly as `_make_block` does today, so
 faces cannot drift between the two files.
+
+Runs split on `(fontname, size)`, not on colour. Colour is measured per
+finished run rather than participating in the split: grouping by colour would
+require char-level rather than word-level grouping, and the word/char
+boundary is exactly what `_assign_colors` documents as unsafe to disturb —
+asking `extract_words` for `non_stroking_color` re-splits words and silently
+changes block segmentation. The consequence is bounded and deliberate: a line
+whose colour changes mid-line while its face does not reports one run in its
+dominant colour. A face change, which is what this sidecar exists to
+preserve, is unaffected. Sub-project 2 should read a run's `color` as that
+run's dominant colour, not as a guarantee of uniformity.
 
 `block` keys each line to its parent so `blocks.json` remains the single
 source of reading order and role. Ordering within the file is top-down,

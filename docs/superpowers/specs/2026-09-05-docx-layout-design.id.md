@@ -165,11 +165,24 @@ wajah font — `JUDUL SKRIPSI :` bold diikuti nilai regular — tidak mungkin
 diungkapkan oleh satu font.
 
 `textlayer._lines()` sudah mengelompokkan kata menjadi baris lalu membuang
-pengelompokannya; ini mempertahankannya. Run adalah hal baru: char berurutan
-pada satu baris dikelompokkan selama `(fontname, size, color)`-nya tidak
+pengelompokannya; ini mempertahankannya. Run adalah hal baru: kata berurutan
+pada satu baris dikelompokkan selama `(fontname, size)`-nya tidak
 berubah. `fonts.describe` menyuplai `family`/`bold`/`italic` persis seperti
 yang dilakukan `_make_block` hari ini, sehingga wajah font tidak mungkin
 menyimpang antara kedua berkas.
+
+Run dipecah berdasarkan `(fontname, size)`, bukan berdasarkan warna. Warna
+diukur per run yang sudah jadi, bukan ikut menentukan pemecahannya:
+pengelompokan berdasarkan warna menuntut pengelompokan pada level char, bukan
+level kata, dan batas kata/char itulah yang justru didokumentasikan
+`_assign_colors` sebagai hal yang berbahaya untuk diusik — meminta
+`non_stroking_color` ke `extract_words` akan memecah ulang kata dan diam-diam
+mengubah segmentasi blok. Konsekuensinya terbatas dan disengaja: sebuah baris
+yang warnanya berubah di tengah sementara wajah fontnya tidak, akan dilaporkan
+sebagai satu run dengan warna dominannya. Perubahan wajah font — justru hal
+yang menjadi alasan keberadaan sidecar ini — tidak terpengaruh. Sub-proyek 2
+harus membaca `color` sebuah run sebagai warna dominan run tersebut, bukan
+sebagai jaminan keseragaman.
 
 `block` mengunci setiap baris ke induknya sehingga `blocks.json` tetap
 menjadi satu-satunya sumber urutan baca dan role. Urutan di dalam berkas

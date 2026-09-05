@@ -45,15 +45,17 @@ from the body (e.g. bold where the body is not).
 Use the manifest to decide which pages matter, then pull only those.
 
 Per-cell table geometry is deliberately **not** in the manifest. A lattice
-table's per-cell bboxes go to a sidecar, `tables/<id>.bbox.json`, beside its
-CSV; stream tables get none. They are consumed by exactly one command,
-`dockit convert --to docx-exact`, which needs them to position each cell.
-They are kept out of the manifest because they scale with CELL count (a 65×7
-table is 455 bboxes) and would swamp the small index you read first — inlined,
-they once made `manifest.json` cost 20× the document's own text. Never read
-them yourself; they are geometry, not content. `font` and `header_font` stay
-in the manifest precisely because they don't have this problem: they are two
-values per table regardless of row or column count.
+table's per-cell records go to a sidecar, `tables/<id>.bbox.json`, beside its
+CSV; stream tables get none. Each entry is `{"bbox": [x0, top, x1, bottom],
+"font": {...}}` or `null` for a cell with nothing in it — a bbox AND a font
+per cell, in the same six-key font shape as a block's. They are kept out of
+the manifest because they scale with CELL count (a 65×7 table is 455 records)
+and would swamp the small index you read first — inlined, they once made
+`manifest.json` cost 20× the document's own text. Never read them yourself;
+they are geometry, not content. `font` and `header_font` stay in the manifest
+precisely because they don't have this problem: they are two values per table
+regardless of row or column count, and they remain the values the converters
+actually render from.
 
 `continues` and `adjacent` are the two "this is really part of another table"
 links, and they are different axes: `continues` is VERTICAL and crosses pages
@@ -82,6 +84,32 @@ each member as its own separate table with its own `id` and its own
 `tables/<id>.csv`. So a value in the right-hand member is at
 `p0001_t02`-relative column indices there, not at the merged table's
 offsets.
+
+## Layout sidecars (docpack v2)
+
+`manifest.json` now carries `"version": 2`. A v2 docpack writes three more
+per-page sidecars beside `pages/NNNN.md` and `pages/NNNN.blocks.json`,
+recording layout geometry that ingest previously measured and threw away.
+They exist so a document can later be rebuilt as native Word output without
+reopening the source PDF — nothing after ingest ever does. Like
+`tables/<id>.bbox.json`, they scale with a page's own content rather than
+with page count, which is why they are files and not manifest fields.
+
+| File | Holds |
+| --- | --- |
+| `pages/NNNN.lines.json` | one record per text LINE: `{"block": "<block id>", "bbox": [...], "runs": [{"text": ..., "font": {...}}]}`. `blocks.json` keeps one bbox and one font per whole block, so alignment, line spacing, and a line that mixes faces (`JUDUL :` bold, then a regular value) can only be read here. Empty on an OCRed page — scan geometry is too imprecise to infer layout from. |
+| `pages/NNNN.graphics.json` | `{"rules": [...], "boxes": [...]}` — the page's vector strokes, merged back from the thousands of two-point segments a lattice is really drawn as into the rules a reader sees. A rule is `{"bbox", "width", "dir"}`, `dir` being `"h"` or `"v"`; a box adds `stroke` and `fill`. |
+| `pages/NNNN.images.json` | `{"name", "bbox", "src"}` per image — where each file in `images/` actually sits on the page. `src` is `"content"` or `"annot"` (an image reachable only through an annotation's appearance stream, e.g. a seal). `bbox` is `null` when the position could not be established; it is never guessed. |
+
+All of these, and the table sidecar, use this codebase's top-down point
+convention — `[x0, top, x1, bottom]`, the same as every other bbox in a
+docpack.
+
+Nothing you would normally run reads them: they are for a converter, not for
+an agent, and they cost far more to read than the page's own text. A docpack
+ingested by an older dockit reports `"version": 1` — no line, graphics or
+image sidecars, and bare bboxes with no fonts in `tables/<id>.bbox.json`. A
+command that needs v2 says so and asks for a re-ingest rather than guessing.
 
 ## Getting content, cheaply
 
