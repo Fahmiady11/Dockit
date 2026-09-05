@@ -477,7 +477,15 @@ def test_row_heights_are_not_forced_exact(table_pdf, tmp_path):
 
 def test_cell_borders_are_drawn_from_the_source_rules(table_pdf, tmp_path):
     """The one place this target must beat its reference: vertical
-    separators derived from vector data, not guessed from structure."""
+    separators derived from vector data, not guessed from structure.
+
+    Mere presence (`count(...) > 0`) would pass even if only a single
+    vertical rule survived out of dozens -- exactly the reference tool's
+    measured failure (396/395 top/bottom sides against only 29/31
+    start/end). On this fully-ruled fixture the four side counts come out
+    equal (17 each), so requiring `start`/`end` to be at least half of
+    `top` catches a collapse of the vertical sides while still tolerating
+    the ordinary asymmetry of a ragged or partially-ruled table."""
     from dockit.convert import run
     from dockit.docpack import DocPack
 
@@ -485,8 +493,13 @@ def test_cell_borders_are_drawn_from_the_source_rules(table_pdf, tmp_path):
     out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
     with __import__("zipfile").ZipFile(out) as zf:
         xml = zf.read("word/document.xml").decode()
-    assert xml.count("<w:start ") > 0
-    assert xml.count("<w:end ") > 0
+    top = xml.count("<w:top ")
+    start = xml.count("<w:start ")
+    end = xml.count("<w:end ")
+    assert start > 0
+    assert end > 0
+    assert start >= top / 2
+    assert end >= top / 2
 
 
 def test_a_bold_header_cell_keeps_its_face(table_pdf, tmp_path):

@@ -392,6 +392,13 @@ def _set_cell_borders(cell, sides: dict) -> None:
     and letting Word's own default stand is the honest rendering.
 
     Width is in eighths of a point, which is what `w:sz` means.
+
+    Children are written in `CT_TcBorders`' own schema order -- top, start,
+    bottom, end -- never dict order: `match_borders`' dict happens to
+    iterate top/bottom/start/end, which is valid Python but invalid OOXML
+    (the schema puts `start` before `bottom`), and a lenient reader like
+    Word hides that while LibreOffice and the Open XML SDK validator do
+    not.
     """
     from docx.oxml import OxmlElement
     from docx.oxml.ns import qn
@@ -401,7 +408,10 @@ def _set_cell_borders(cell, sides: dict) -> None:
         return
     tc_pr = cell._tc.get_or_add_tcPr()
     borders = OxmlElement("w:tcBorders")
-    for side, width in drawn.items():
+    for side in ("top", "start", "bottom", "end"):
+        if side not in drawn:
+            continue
+        width = drawn[side]
         element = OxmlElement(f"w:{side}")
         element.set(qn("w:val"), "single")
         element.set(qn("w:sz"), str(max(2, round(width * 8))))
@@ -419,6 +429,14 @@ def _zero_cell_margins(table) -> None:
     which took 40.1% of the usable width from the median cell on a real
     document and clipped text out of existence. Designed in here from the
     start rather than discovered again.
+
+    Inserted ahead of `w:tblLook`, never blindly appended: by the time this
+    runs, `document.add_table()` has already put `w:tblW`/`w:tblLook` into
+    `tblPr` and `table.autofit = False` has added `w:tblLayout`, so a plain
+    append lands `w:tblCellMar` last. `CT_TblPrBase`'s schema sequence is
+    `... tblLayout, tblCellMar, tblLook ...`, so it must land before
+    `tblLook` specifically. `insert_element_before` falls back to
+    appending when no `w:tblLook` child exists yet.
     """
     from docx.oxml import OxmlElement
     from docx.oxml.ns import qn
@@ -430,7 +448,7 @@ def _zero_cell_margins(table) -> None:
         element.set(qn("w:w"), "0")
         element.set(qn("w:type"), "dxa")
         margins.append(element)
-    tbl_pr.append(margins)
+    tbl_pr.insert_element_before(margins, "w:tblLook")
 
 
 def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
