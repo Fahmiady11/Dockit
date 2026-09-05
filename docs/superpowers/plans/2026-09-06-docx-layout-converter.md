@@ -1580,7 +1580,9 @@ print('w:end      :', xml.count('<w:end '))
 print('w:top      :', xml.count('<w:top '))
 print('w:bottom   :', xml.count('<w:bottom '))
 print('hRule exact:', xml.count('w:hRule="exact"'))
-print('tblCellMar :', xml.count('tblCellMar'))
+# Count the OPENING tag, not the bare substring: `<w:tblCellMar>…</w:tblCellMar>`
+# contains the name twice, so a substring count reports 2 for one element.
+print('tblCellMar :', xml.count('<w:tblCellMar>'))
 print('textboxes  :', xml.count('txbxContent'))
 PY
 ```
