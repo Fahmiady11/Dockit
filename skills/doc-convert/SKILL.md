@@ -14,14 +14,46 @@ first.
 
     dockit convert <docpack> --to <target> -o <out>
 
-Four targets, chosen with `--to`:
+Targets, chosen with `--to`:
 
 | Target | Output | Notes |
 | --- | --- | --- |
 | `docx` | Word document | Block roles map to Word styles (`heading` → Heading 2); detected tables become real Word tables via `python-docx`, never tab-aligned text. The only target that honors the manifest's `continues` and `adjacent` links — see below. |
+| `docx-exact` | Word document, positionally replicated | Every block placed at its own absolute coordinates in a zero-margin grid, so the page reads exactly as it did in the source. Right choice when position matters more than editing. |
+| `docx-layout` | Word document, editable flow | See below. |
 | `html` | One semantic HTML file | Small embedded stylesheet, dark/light aware. `--embed-images` inlines every image as a base64 data URI so the whole document is one self-contained file; without it, images are written alongside as relative `images/...` links. |
 | `json` | The canonical document tree, or resolved fields | See below. |
 | `pdf-searchable` | The original PDF with an invisible OCR text layer | **Requires `--source <original.pdf>`** — the original file the docpack was ingested from, not the docpack itself. |
+
+## `--to docx-layout` — editable flow, not positional replication
+
+Where `docx-exact` places every block at its own absolute coordinates so the
+page looks right, `docx-layout` rebuilds the page as native Word flow: real
+paragraphs whose alignment, line spacing, and indent are *inferred* from the
+source's own line geometry rather than copied as coordinates, real tables
+whose cell borders come from the source's own vector rules (`match_borders`),
+and images placed inline in reading order — a standalone image above the
+first heading (a masthead) becomes its own centred paragraph instead.
+Section margins come from the content's own bounding box, not zero, because
+flow needs somewhere to lay out inside.
+
+Choose `docx-exact` when absolute position matters more than editability —
+a form, a certificate, anything that must look identical to the source.
+Choose `docx-layout` when someone will open the file in Word and edit it —
+headings that reflow, paragraphs that rewrap, tables whose columns can be
+resized, none of it pinned to a coordinate.
+
+`docx-layout` needs a **docpack v2**: an older docpack raises a repairable
+`BAD_INPUT` naming re-ingestion, because the per-line, graphics, and image
+placement data it reads was never captured by v1 ingest and cannot be
+reconstructed after the fact (ingest is the only stage that ever opens the
+source PDF).
+
+`docx-layout` is **digital-only**. A scanned page has no per-line records —
+OCR recovers text, not geometry — so its blocks fall back to a single run
+carrying the block's own text and font, with no inferred alignment or
+spacing. OCR input is explicitly out of scope for this target; `docx` and
+`docx-exact` remain the ones to use there.
 
 ## `--to docx` — the only target that merges linked tables
 

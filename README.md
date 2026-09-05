@@ -90,7 +90,7 @@ dockit table <docpack> <table_id> [--format md|csv]
 dockit fields <docpack> --schema <schema.json> [-o out.json] [--threshold N]
 dockit schema-new <docpack> -o <schema.json> [--name NAME]
 dockit fields-learn --schema <schema.json> --field NAME --strategy JSON --sample FILE
-dockit convert <docpack> --to docx|html|json|pdf-searchable -o <out>
+dockit convert <docpack> --to docx|docx-exact|docx-layout|html|json|pdf-searchable -o <out>
                          [--embed-images] [--schema FILE] [--source PDF] [--lang eng|ind|eng+ind]
 dockit codegen <docpack> --target tcpdf|fpdf [--mode flow|absolute] -o <out.php>
                          [--pages RANGE] [--lib-path DIR] [--verify] [--source PDF]
