@@ -90,16 +90,42 @@ def test_fragmented_strokes_become_whole_rules(ruled_page_pdf, tmp_path):
     horizontals = [r for r in data["rules"] if r["dir"] == "h"]
     verticals = [r for r in data["rules"] if r["dir"] == "v"]
     # 60 strokes in, one rule out; 30 strokes in, one rule out. The box's
-    # own four sides are not strokes, so they do not appear here.
-    assert len(horizontals) == 1
+    # own four sides are not strokes, so they do not appear here. A second,
+    # distinct horizontal rule also appears -- the thin filled rect at
+    # y=280 (see test_a_thin_filled_rect_becomes_a_rule_not_a_box); picked
+    # out here by its top being well below the stroke rule's y=120.
+    assert len(horizontals) == 2
     assert len(verticals) == 1
-    assert horizontals[0]["bbox"][2] - horizontals[0]["bbox"][0] > 200
+    stroke_rule = next(r for r in horizontals if r["bbox"][1] < 200)
+    assert stroke_rule["bbox"][2] - stroke_rule["bbox"][0] > 200
 
 
 def test_a_box_is_recorded_as_a_box_not_a_rule(ruled_page_pdf, tmp_path):
     ingest(ruled_page_pdf, tmp_path / "dp")
     data = json.loads(
         (tmp_path / "dp" / "pages" / "0001.graphics.json").read_text())
+    assert len(data["boxes"]) == 1
+    x0, top, x1, bottom = data["boxes"][0]["bbox"]
+    assert round(x1 - x0) == 120
+    assert round(bottom - top) == 80
+
+
+def test_a_thin_filled_rect_becomes_a_rule_not_a_box(ruled_page_pdf, tmp_path):
+    """A rule drawn as a thin filled rect (not a stroke) arrives via
+    page.rects, not page.lines -- exactly like the real target document's
+    heavy rule under its masthead, measured there as a 1.42pt-tall rect.
+    extract_graphics's `orientation(bbox, THICK_MAX) is not None` branch
+    over page.rects exists to reclassify it into `rules` rather than
+    leaving it, wrongly, in `boxes`."""
+    ingest(ruled_page_pdf, tmp_path / "dp")
+    data = json.loads(
+        (tmp_path / "dp" / "pages" / "0001.graphics.json").read_text())
+    thin_rule = next(r for r in data["rules"]
+                     if r["dir"] == "h" and r["bbox"][1] > 200)
+    assert thin_rule["bbox"][2] - thin_rule["bbox"][0] > 200
+    assert thin_rule["bbox"][3] - thin_rule["bbox"][1] < graphics.THICK_MAX
+    # The genuinely box-shaped rect must still land in boxes, and the thin
+    # rect must not have leaked into boxes alongside it.
     assert len(data["boxes"]) == 1
     x0, top, x1, bottom = data["boxes"][0]["bbox"]
     assert round(x1 - x0) == 120
