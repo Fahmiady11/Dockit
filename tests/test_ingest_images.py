@@ -110,6 +110,79 @@ def test_a_content_image_records_a_bbox_too(image_pdf, tmp_path):
     assert records[0]["bbox"] is not None
 
 
+def test_a_rotated_annotation_lands_where_pdfplumber_puts_content(
+        rotated_annot_image_pdf, tmp_path):
+    """On a /Rotate 90 page an annotation /Rect must be rotated, not just
+    flipped against a page height.
+
+    A /Rect is written in UNROTATED user space; every other bbox in a
+    docpack -- text, lines, graphics, content images, pages_index
+    width/height -- comes from pdfplumber and is in the page's ROTATED
+    display space. Flipping against a height alone silently mixes the two,
+    which is why the fixture puts a content image on exactly the same
+    unrotated rectangle as the annotation: pdfplumber's own reading of that
+    content image is free ground truth for the space the answer must land
+    in.
+    """
+    manifest = ingest(rotated_annot_image_pdf, tmp_path / "dp")
+    records = json.loads(
+        (tmp_path / "dp" / "pages" / "0001.images.json").read_text())
+    content = next(r for r in records if r["src"] == "content")
+    annot = next(r for r in records if r["src"] == "annot")
+    assert annot["bbox"] == content["bbox"]
+
+    # And that shared answer is genuinely in rotated space: the page is
+    # reported landscape, and the bbox sits past the unrotated page's
+    # 595.28pt width, where a naive height-flip ([40, 90, 96, 142]) never
+    # could.
+    page = manifest["pages_index"][0]
+    assert page["width"] > page["height"]
+    assert annot["bbox"][0] > 595.28
+    assert annot["bbox"][2] <= page["width"]
+    assert annot["bbox"][3] <= page["height"]
+
+
+def test_content_images_pair_with_their_own_rectangles_by_name(
+        crossed_image_names_pdf, tmp_path):
+    """Resource-dictionary order and content-stream placement order are not
+    the same order, and an equal-count check cannot tell them apart.
+
+    The fixture crosses them deliberately: /I1 is the WIDE image drawn low
+    on the page and /I2 the tall one drawn high, so pairing by position
+    hands each image the other's rectangle while passing the count check.
+    Pairing by XObject name is exact.
+    """
+    ingest(crossed_image_names_pdf, tmp_path / "dp")
+    records = json.loads(
+        (tmp_path / "dp" / "pages" / "0001.images.json").read_text())
+    assert len(records) == 2
+    # Records come out in resource order: i01 is /I1 (the wide, low image),
+    # i02 is /I2 (the narrow, high one).
+    first, second = records[0], records[1]
+    assert round(first["bbox"][2] - first["bbox"][0]) == 100
+    assert round(first["bbox"][1]) == 400
+    assert round(second["bbox"][2] - second["bbox"][0]) == 56
+    assert round(second["bbox"][1]) == 90
+
+
+def test_an_unplaced_image_resource_gets_no_bbox(image_pdf, tmp_path,
+                                                 monkeypatch):
+    """No name match -> no position, not a borrowed one.
+
+    An XObject the content stream never draws has no rectangle at all, and
+    the honest answer is None -- the same policy `extract_images` already
+    applies everywhere else it cannot establish a position.
+    """
+    from dockit.ingest import images as images_mod
+
+    monkeypatch.setattr(images_mod, "_content_bboxes", lambda page: {})
+    ingest(image_pdf, tmp_path / "dp")
+    records = json.loads(
+        (tmp_path / "dp" / "pages" / "0001.images.json").read_text())
+    assert len(records) == 1
+    assert records[0]["bbox"] is None
+
+
 def test_a_page_with_no_images_still_gets_a_sidecar(text_pdf, tmp_path):
     ingest(text_pdf, tmp_path / "dp")
     records = json.loads(

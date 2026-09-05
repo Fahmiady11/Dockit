@@ -199,3 +199,15 @@ def ruled_page_pdf(tmp_path):
 @pytest.fixture
 def annot_image_pdf(tmp_path):
     return fixtures.make_annot_image_pdf(tmp_path / "annot_image.pdf")
+
+
+@pytest.fixture
+def rotated_annot_image_pdf(tmp_path):
+    return fixtures.make_rotated_annot_image_pdf(
+        tmp_path / "rotated_annot_image.pdf")
+
+
+@pytest.fixture
+def crossed_image_names_pdf(tmp_path):
+    return fixtures.make_crossed_image_names_pdf(
+        tmp_path / "crossed_image_names.pdf")

@@ -271,7 +271,13 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess_steps=(),
             page_graphics, graphics_warnings = graphics.extract_graphics(page, n)
             warnings.extend(graphics_warnings)
             pack.write_page_graphics(n, page_graphics)
-            page_images, image_warnings = images.extract_images(src, n)
+            # The live pdfplumber page goes in: extract_images used to
+            # reopen the whole document once per page to find its content
+            # images' rectangles (0.158s per page of duplicate parsing),
+            # and that reopened copy was not rotation-aware, so a /Rotate
+            # page's annotation rectangles landed in a different coordinate
+            # space from every other bbox in the docpack.
+            page_images, image_warnings = images.extract_images(src, n, page)
             warnings.extend(image_warnings)
             for record in page_images:
                 pack.write_image(record["name"], record["data"])

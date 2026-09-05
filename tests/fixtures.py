@@ -1329,6 +1329,118 @@ def make_annot_image_pdf(path) -> Path:
     return Path(path)
 
 
+def make_rotated_annot_image_pdf(path) -> Path:
+    """A /Rotate 90 page carrying an annotation image and a content image
+    that occupy the SAME rectangle in unrotated user space.
+
+    The point of the coincidence: pdfplumber reports the content image's
+    rectangle in the page's rotated display space, which is the space every
+    other bbox in a docpack lives in, so it is free ground truth. An
+    annotation `/Rect`, by contrast, is written in UNROTATED user space.
+    Set the two to the same rectangle and a correct conversion must produce
+    two identical bboxes; a naive flip against the page height produces two
+    different ones and nothing else on the page would notice.
+
+    The annotation's image XObject is built by hand rather than moved out of
+    page resources, so the content image can stay where it is and still be
+    reported.
+    """
+    import pikepdf
+    from PIL import Image
+
+    png = Path(path).with_suffix(".fixture.png")
+    Image.new("RGB", (64, 48), (200, 40, 40)).save(png)
+    staging = Path(path).with_suffix(".staging.pdf")
+    pdf = _new_pdf()
+    pdf.add_page()
+    pdf.set_font("helvetica", "", 12)
+    pdf.cell(0, 20, "Rotated Seal", new_x="LMARGIN", new_y="NEXT")
+    pdf.image(str(png), x=40, y=90, w=56, h=52)
+    _finish(pdf, staging)
+
+    with pikepdf.open(staging) as src:
+        page = src.pages[0]
+        page.obj["/Rotate"] = 90
+        height = float(page.obj["/MediaBox"][3])
+        # The content image's own rectangle, bottom-up: fpdf placed it
+        # top-down at y=90..142 on this mediabox.
+        rect = [40, height - 142, 96, height - 90]
+
+        # A 2x2 uncompressed RGB image, built here so that nothing has to be
+        # taken out of page resources.
+        seal = pikepdf.Stream(src, bytes([0, 160, 0] * 4))
+        seal.Type = pikepdf.Name("/XObject")
+        seal.Subtype = pikepdf.Name("/Image")
+        seal.Width = 2
+        seal.Height = 2
+        seal.ColorSpace = pikepdf.Name("/DeviceRGB")
+        seal.BitsPerComponent = 8
+
+        form = pikepdf.Stream(src, b"q 56 0 0 52 0 0 cm /Img Do Q")
+        form.Type = pikepdf.Name("/XObject")
+        form.Subtype = pikepdf.Name("/Form")
+        form.FormType = 1
+        form.BBox = pikepdf.Array([0, 0, 56, 52])
+        form.Resources = pikepdf.Dictionary(
+            XObject=pikepdf.Dictionary(Img=seal))
+
+        annot = pikepdf.Dictionary(
+            Type=pikepdf.Name("/Annot"),
+            Subtype=pikepdf.Name("/Screen"),
+            Rect=pikepdf.Array(rect),
+            F=4,
+            AP=pikepdf.Dictionary(N=form))
+        page.obj["/Annots"] = pikepdf.Array([src.make_indirect(annot)])
+        src.save(path)
+    staging.unlink()
+    return Path(path)
+
+
+def make_crossed_image_names_pdf(path) -> Path:
+    """Two content images whose RESOURCE order is the reverse of their
+    PLACEMENT order.
+
+    `page.get_images()` (pikepdf) walks the resource dictionary; pdfplumber
+    lists images in content-stream placement order. Those two orders
+    coincide by convention, never by rule, and an equal-count check cannot
+    tell them apart -- two images crossed like this pass it and then receive
+    each other's rectangles. Pairing on the XObject name is exact.
+
+    Built by swapping the two `/XObject` entries AND the two `Do` operands,
+    which together render identically to the unswapped page: the geometry is
+    untouched and only the naming is crossed.
+    """
+    import pikepdf
+    from PIL import Image
+
+    top_png = Path(path).with_suffix(".top.png")
+    low_png = Path(path).with_suffix(".low.png")
+    Image.new("RGB", (64, 48), (200, 40, 40)).save(top_png)
+    Image.new("RGB", (100, 20), (40, 40, 200)).save(low_png)
+    staging = Path(path).with_suffix(".staging.pdf")
+    pdf = _new_pdf()
+    pdf.add_page()
+    pdf.set_font("helvetica", "", 12)
+    pdf.cell(0, 20, "Two Figures", new_x="LMARGIN", new_y="NEXT")
+    pdf.image(str(top_png), x=40, y=90, w=56, h=52)     # -> /I1, placed 1st
+    pdf.image(str(low_png), x=40, y=400, w=100, h=20)   # -> /I2, placed 2nd
+    _finish(pdf, staging)
+
+    with pikepdf.open(staging) as src:
+        page = src.pages[0]
+        xobjects = page.obj["/Resources"]["/XObject"]
+        first, second = xobjects["/I1"], xobjects["/I2"]
+        xobjects["/I1"], xobjects["/I2"] = second, first
+        stream = page.obj["/Contents"].read_bytes()
+        stream = (stream.replace(b"/I1 Do", b"/IX Do")
+                        .replace(b"/I2 Do", b"/I1 Do")
+                        .replace(b"/IX Do", b"/I2 Do"))
+        page.obj["/Contents"] = src.make_indirect(pikepdf.Stream(src, stream))
+        src.save(path)
+    staging.unlink()
+    return Path(path)
+
+
 def make_scanned(src, dst, dpi: int = 200) -> Path:
     """Rasterize a PDF so the result carries page images and no text layer."""
     src, dst = Path(src), Path(dst)
