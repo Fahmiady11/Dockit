@@ -69,6 +69,19 @@ class DocPack:
             json.dumps(blocks, ensure_ascii=False, separators=(",", ":")),
             encoding="utf-8")
 
+    def write_page_graphics(self, n: int, data: dict) -> Path:
+        """One page's vector rules and boxes.
+
+        A sidecar, not a manifest field, for the reason
+        `write_table_cell_bbox` documents: this scales with the page's
+        segment count, and exactly one consumer reads it.
+        """
+        path = self.root / "pages" / f"{page_stem(n)}.graphics.json"
+        path.write_text(
+            json.dumps(data, ensure_ascii=False, separators=(",", ":")),
+            encoding="utf-8")
+        return path
+
     def write_table(self, table_id: str, rows: list[list[str]]) -> Path:
         path = self.root / "tables" / f"{table_id}.csv"
         buffer = io.StringIO()

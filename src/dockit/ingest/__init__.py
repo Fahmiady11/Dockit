@@ -10,7 +10,7 @@ from .. import backends
 from ..docpack import DocPack
 from ..errors import DockitError
 from ..tokens import est_tokens
-from . import detect, images, preprocess, raster, tables, textlayer
+from . import detect, graphics, images, preprocess, raster, tables, textlayer
 from . import ocr as ocr_mod
 
 
@@ -262,6 +262,9 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess_steps=(),
                                 # continuation to the wrong parent.
                                 "adjacent": entry.get("adjacent")}
                                for entry in page_tables]
+            page_graphics, graphics_warnings = graphics.extract_graphics(page, n)
+            warnings.extend(graphics_warnings)
+            pack.write_page_graphics(n, page_graphics)
             page_images, image_warnings = images.extract_images(src, n)
             warnings.extend(image_warnings)
             for name, data in page_images:

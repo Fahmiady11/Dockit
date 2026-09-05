@@ -189,3 +189,8 @@ def side_by_side_continued_pdf(tmp_path):
 @pytest.fixture
 def landscape_pdf(tmp_path):
     return fixtures.make_landscape_pdf(tmp_path / "landscape.pdf")
+
+
+@pytest.fixture
+def ruled_page_pdf(tmp_path):
+    return fixtures.make_ruled_page_pdf(tmp_path / "ruled_page.pdf")

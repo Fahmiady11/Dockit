@@ -12,6 +12,8 @@ established, for the same reason: it is novel, it is geometric, and a silent
 error in it would be expensive and invisible.
 """
 
+from . import fonts
+
 # A path this thin in one axis is a rule; anything thicker is a box. A real
 # document's "thick" rule under a masthead measured 1.42pt, and a table's
 # hairlines 0.0-0.57pt, so 3.0 sits clear of both without swallowing the
@@ -136,3 +138,66 @@ def _finish(run: list[dict], direction: str) -> dict:
                      round(max(b[3] for b in boxes), 2)],
             "width": round(max(float(s.get("width") or 0.0) for s in run), 2),
             "dir": direction}
+
+
+# A pathological page (a map, a chart, a traced signature) can carry tens of
+# thousands of segments whose merge is real work for no benefit. Over the
+# cap, capture is skipped and the page is reported rather than the ingest
+# failing -- the established ingest convention for document-shaped
+# surprises is to warn, not to raise.
+MAX_SEGMENTS = 20000
+
+
+def _bbox(item: dict) -> list[float]:
+    """A pdfplumber path object's TOP-DOWN bbox.
+
+    `top`/`bottom` deliberately, never `y0`/`y1`: pdfplumber carries both
+    coordinate spaces on the same object and every other consumer in this
+    codebase assumes top-down, so reading the bottom-up pair here would
+    flip every rule on the page with nothing to catch it.
+    """
+    return [float(item["x0"]), float(item["top"]),
+            float(item["x1"]), float(item["bottom"])]
+
+
+def _segment(item: dict) -> dict:
+    return {"bbox": _bbox(item),
+            "width": float(item.get("linewidth") or 0.0)}
+
+
+def extract_graphics(page, page_no: int) -> tuple[dict, list[str]]:
+    """One page's rules and boxes, plus any warnings.
+
+    `getattr` guards each collection because the test doubles that stand in
+    for a real pdfplumber Page elsewhere in this codebase do not model
+    them -- the same tolerance `tables.extract_tables` applies to
+    `page.chars` and `table.rows`.
+    """
+    raw_lines = list(getattr(page, "lines", None) or [])
+    raw_rects = list(getattr(page, "rects", None) or [])
+    total = len(raw_lines) + len(raw_rects)
+    if total > MAX_SEGMENTS:
+        return ({"rules": [], "boxes": []},
+                [f"page {page_no}: {total} vector segments exceeds the "
+                 f"{MAX_SEGMENTS} cap; graphics capture skipped, so table "
+                 f"borders will be absent from layout-aware conversions of "
+                 f"this page"])
+
+    segments = [_segment(item) for item in raw_lines]
+    boxes = []
+    for item in raw_rects:
+        bbox = _bbox(item)
+        if orientation(bbox, THICK_MAX) is not None:
+            # A rule drawn as a thin filled rect rather than a stroke. Real
+            # documents do this for the heavy line under a masthead.
+            segments.append(_segment(item))
+            continue
+        boxes.append({
+            "bbox": [round(v, 2) for v in bbox],
+            "width": round(float(item.get("linewidth") or 0.0), 2),
+            "stroke": bool(item.get("stroke")),
+            "fill": (fonts.color_to_hex(item.get("non_stroking_color"))
+                     if item.get("fill") else None),
+        })
+    boxes.sort(key=lambda b: (b["bbox"][1], b["bbox"][0]))
+    return {"rules": merge_collinear(segments), "boxes": boxes}, []

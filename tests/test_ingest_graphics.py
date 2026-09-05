@@ -70,3 +70,66 @@ def test_axis_grouping_does_not_chain_across_the_page():
 
 def test_empty_input_gives_no_rules():
     assert graphics.merge_collinear([]) == []
+
+
+import json
+
+from dockit.ingest import ingest
+
+
+def test_ingest_writes_a_graphics_sidecar(ruled_page_pdf, tmp_path):
+    ingest(ruled_page_pdf, tmp_path / "dp")
+    path = tmp_path / "dp" / "pages" / "0001.graphics.json"
+    assert path.is_file()
+
+
+def test_fragmented_strokes_become_whole_rules(ruled_page_pdf, tmp_path):
+    ingest(ruled_page_pdf, tmp_path / "dp")
+    data = json.loads(
+        (tmp_path / "dp" / "pages" / "0001.graphics.json").read_text())
+    horizontals = [r for r in data["rules"] if r["dir"] == "h"]
+    verticals = [r for r in data["rules"] if r["dir"] == "v"]
+    # 60 strokes in, one rule out; 30 strokes in, one rule out. The box's
+    # own four sides are not strokes, so they do not appear here.
+    assert len(horizontals) == 1
+    assert len(verticals) == 1
+    assert horizontals[0]["bbox"][2] - horizontals[0]["bbox"][0] > 200
+
+
+def test_a_box_is_recorded_as_a_box_not_a_rule(ruled_page_pdf, tmp_path):
+    ingest(ruled_page_pdf, tmp_path / "dp")
+    data = json.loads(
+        (tmp_path / "dp" / "pages" / "0001.graphics.json").read_text())
+    assert len(data["boxes"]) == 1
+    x0, top, x1, bottom = data["boxes"][0]["bbox"]
+    assert round(x1 - x0) == 120
+    assert round(bottom - top) == 80
+
+
+def test_graphics_uses_top_down_coordinates(ruled_page_pdf, tmp_path):
+    """A rule near the top of the page must have a small `top`, not a large
+    one -- pdfplumber exposes both spaces on the same object and writing the
+    bottom-up pair would silently flip every page."""
+    ingest(ruled_page_pdf, tmp_path / "dp")
+    data = json.loads(
+        (tmp_path / "dp" / "pages" / "0001.graphics.json").read_text())
+    horizontal = [r for r in data["rules"] if r["dir"] == "h"][0]
+    assert horizontal["bbox"][1] < 200
+
+
+def test_over_the_segment_cap_warns_and_skips(ruled_page_pdf, tmp_path,
+                                              monkeypatch):
+    from dockit.ingest import graphics
+    monkeypatch.setattr(graphics, "MAX_SEGMENTS", 5)
+    manifest = ingest(ruled_page_pdf, tmp_path / "dp")
+    data = json.loads(
+        (tmp_path / "dp" / "pages" / "0001.graphics.json").read_text())
+    assert data == {"rules": [], "boxes": []}
+    assert any("vector segments exceeds" in w for w in manifest["warnings"])
+
+
+def test_a_page_with_no_vectors_still_gets_a_sidecar(text_pdf, tmp_path):
+    ingest(text_pdf, tmp_path / "dp")
+    data = json.loads(
+        (tmp_path / "dp" / "pages" / "0001.graphics.json").read_text())
+    assert data == {"rules": [], "boxes": []}

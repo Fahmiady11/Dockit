@@ -1238,6 +1238,27 @@ def make_landscape_pdf(path) -> Path:
     return _finish(pdf, path)
 
 
+def make_ruled_page_pdf(path) -> Path:
+    """A page whose rules are drawn as MANY short strokes, plus one box.
+
+    Deliberately fragmented: a real document's lattice arrives as thousands
+    of two-point segments, and merge_collinear is the piece most likely to
+    regress, so the fixture must exercise it rather than hand it whole
+    rules. Also carries one box-shaped rect, which must NOT become a rule.
+    """
+    pdf = _new_pdf()
+    pdf.add_page()
+    pdf.set_font("helvetica", "", 12)
+    pdf.cell(0, 20, "Ruled Page", new_x="LMARGIN", new_y="NEXT")
+    pdf.set_line_width(0.6)
+    for x in range(60, 300, 4):          # one horizontal rule, 60 strokes
+        pdf.line(x, 120, x + 4, 120)
+    for y in range(140, 260, 4):         # one vertical rule, 30 strokes
+        pdf.line(60, y, 60, y + 4)
+    pdf.rect(340, 120, 120, 80)          # a box, not a rule
+    return _finish(pdf, path)
+
+
 def make_scanned(src, dst, dpi: int = 200) -> Path:
     """Rasterize a PDF so the result carries page images and no text layer."""
     src, dst = Path(src), Path(dst)
