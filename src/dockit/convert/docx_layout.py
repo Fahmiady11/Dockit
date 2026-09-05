@@ -382,6 +382,96 @@ def _emit_paragraph(document, block: dict, lines: list[dict],
     return paragraph
 
 
+def _set_cell_borders(cell, sides: dict) -> None:
+    """Write `<w:tcBorders>` for the sides the source actually draws.
+
+    python-docx exposes no border API, so the element is built directly --
+    the same approach `docx._set_repeat_header` already takes for
+    `w:tblHeader`. A side whose width is None is omitted entirely rather
+    than written as `none`: absent means "the source drew nothing here",
+    and letting Word's own default stand is the honest rendering.
+
+    Width is in eighths of a point, which is what `w:sz` means.
+    """
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    drawn = {k: v for k, v in sides.items() if v is not None}
+    if not drawn:
+        return
+    tc_pr = cell._tc.get_or_add_tcPr()
+    borders = OxmlElement("w:tcBorders")
+    for side, width in drawn.items():
+        element = OxmlElement(f"w:{side}")
+        element.set(qn("w:val"), "single")
+        element.set(qn("w:sz"), str(max(2, round(width * 8))))
+        element.set(qn("w:space"), "0")
+        element.set(qn("w:color"), "auto")
+        borders.append(element)
+    tc_pr.append(borders)
+
+
+def _zero_cell_margins(table) -> None:
+    """Set every side of `tblCellMar` to zero.
+
+    THE measured root cause of the grid converter's text loss: Word's
+    `TableNormal` carries 108 dxa (5.4pt) of left and right cell margin,
+    which took 40.1% of the usable width from the median cell on a real
+    document and clipped text out of existence. Designed in here from the
+    start rather than discovered again.
+    """
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    tbl_pr = table._tbl.tblPr
+    margins = OxmlElement("w:tblCellMar")
+    for side in ("top", "start", "bottom", "end"):
+        element = OxmlElement(f"w:{side}")
+        element.set(qn("w:w"), "0")
+        element.set(qn("w:type"), "dxa")
+        margins.append(element)
+    tbl_pr.append(margins)
+
+
+def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
+    from docx.shared import Pt
+
+    from .docx import _apply_font
+
+    table_id = block.get("table_id")
+    cells = pack.table_cells(table_id) if table_id else None
+    rows = pack.table_rows(table_id) if table_id else []
+    if not cells or not rows:
+        # No per-cell geometry (a stream table, or a hand-built docpack).
+        # Emitting nothing would silently drop content, so fall back to the
+        # block's own stub text as an ordinary paragraph.
+        paragraph = document.add_paragraph()
+        _apply_font(paragraph.add_run(block.get("text", "")), block.get("font"))
+        return
+
+    n_rows = min(len(cells), len(rows))
+    n_cols = max(len(r) for r in cells[:n_rows])
+    table = document.add_table(rows=n_rows, cols=n_cols)
+    table.autofit = False
+    _zero_cell_margins(table)
+
+    rows_list = list(table.rows)
+    for r in range(n_rows):
+        for c in range(n_cols):
+            record = cells[r][c] if c < len(cells[r]) else None
+            if record is None:
+                continue
+            cell = rows_list[r].cells[c]
+            cell.width = Pt(record["bbox"][2] - record["bbox"][0])
+            _set_cell_borders(cell, match_borders(record["bbox"], rules))
+            text = rows[r][c] if c < len(rows[r]) else ""
+            paragraph = cell.paragraphs[0]
+            _apply_font(paragraph.add_run(text), record.get("font"))
+            fmt = paragraph.paragraph_format
+            fmt.space_before = Pt(0)
+            fmt.space_after = Pt(0)
+
+
 def to_docx_layout(pack, out) -> Path:
     backends.require("docx")
     from docx import Document
@@ -411,6 +501,9 @@ def to_docx_layout(pack, out) -> Path:
         for line in pack.page_lines(page_no):
             lines_by_block.setdefault(line["block"], []).append(line)
 
+        graphics = pack.page_graphics(page_no)
+        border_rules = graphics["rules"] + box_edges(graphics["boxes"])
+
         column = text_column(blocks)
         # Margins from the content, never zero: flow needs somewhere to
         # lay out inside. docx_exact zeroes them because its grid owns
@@ -424,7 +517,9 @@ def to_docx_layout(pack, out) -> Path:
         prev_block = None
         for block in blocks:
             if block["role"] == "table":
-                continue          # Task 6
+                _emit_table(document, pack, block, border_rules)
+                prev_block = block
+                continue
             _emit_paragraph(document, block, lines_by_block.get(block["id"], []),
                             column, prev_block)
             prev_block = block

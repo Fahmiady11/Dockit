@@ -436,3 +436,67 @@ def test_a_mixed_face_line_keeps_both_faces(inline_bold_pdf, tmp_path):
     doc = Document(str(out))
     faces = {r.font.bold for p in doc.paragraphs for r in p.runs}
     assert True in faces and False in faces
+
+
+def test_a_lattice_table_becomes_a_real_word_table(table_pdf, tmp_path):
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(table_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    doc = Document(str(out))
+    assert len(doc.tables) == 1
+    assert doc.tables[0].cell(0, 0).text == "Region"
+
+
+def test_table_cell_margins_are_zeroed(table_pdf, tmp_path):
+    """The measured root cause of docx-exact's text loss: Word's default
+    108-dxa side margins take 10.8pt from every cell."""
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(table_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    with __import__("zipfile").ZipFile(out) as zf:
+        xml = zf.read("word/document.xml").decode()
+    assert "tblCellMar" in xml
+    assert 'w:left w:w="0"' in xml or 'w:start w:w="0"' in xml
+
+
+def test_row_heights_are_not_forced_exact(table_pdf, tmp_path):
+    """`hRule="exact"` is what turns an overflow into silent clipping."""
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(table_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    with __import__("zipfile").ZipFile(out) as zf:
+        xml = zf.read("word/document.xml").decode()
+    assert 'w:hRule="exact"' not in xml
+
+
+def test_cell_borders_are_drawn_from_the_source_rules(table_pdf, tmp_path):
+    """The one place this target must beat its reference: vertical
+    separators derived from vector data, not guessed from structure."""
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(table_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    with __import__("zipfile").ZipFile(out) as zf:
+        xml = zf.read("word/document.xml").decode()
+    assert xml.count("<w:start ") > 0
+    assert xml.count("<w:end ") > 0
+
+
+def test_a_bold_header_cell_keeps_its_face(table_pdf, tmp_path):
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(table_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    table = Document(str(out)).tables[0]
+    header_runs = [r for p in table.cell(0, 0).paragraphs for r in p.runs]
+    body_runs = [r for p in table.cell(1, 0).paragraphs for r in p.runs]
+    assert header_runs and header_runs[0].font.bold is True
+    assert body_runs and body_runs[0].font.bold is not True
