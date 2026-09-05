@@ -17,6 +17,8 @@ function over plain dicts, and `python-docx` is touched only at the
 emission edge. The pure core is where the tests are.
 """
 
+import statistics
+
 # Points of slack when deciding whether two edges "agree". Sized for the
 # sub-point wobble in extracted line bboxes, not for design tolerance: a
 # real centred title's two margins on the reference document agree to
@@ -83,3 +85,63 @@ def infer_alignment(line_bboxes: list[list[float]],
     if len(line_bboxes) >= 2 and right_const and not left_const:
         return "right"
     return "left"
+
+
+# Word takes line spacing as a multiple. Extracted geometry produces both
+# overlapping lines (a tightly-set table) and lines a page apart (a block
+# whose grouping went wrong), and neither is a spacing instruction -- the
+# clamp keeps a measurement error from becoming a layout instruction.
+MIN_SPACING = 0.8
+MAX_SPACING = 3.0
+
+
+def infer_spacing(line_bboxes: list[list[float]],
+                  font_size: float | None) -> float:
+    """A block's line spacing as a multiple of its font size.
+
+    Measured top-to-top rather than bottom-to-top: the top edge of a line
+    bbox is stable, while the bottom moves with whichever descender the
+    line happens to contain.
+    """
+    if not font_size or font_size <= 0 or len(line_bboxes) < 2:
+        return 1.0
+    pitches = [line_bboxes[i][1] - line_bboxes[i - 1][1]
+               for i in range(1, len(line_bboxes))]
+    ratio = statistics.median(pitches) / float(font_size)
+    return round(max(MIN_SPACING, min(MAX_SPACING, ratio)), 3)
+
+
+def infer_indent(block_bbox: list[float], line_bboxes: list[list[float]],
+                 column: list[float] | None) -> tuple[float, float]:
+    """``(left_indent, first_line_indent)`` in points, relative to the
+    column and to the block respectively.
+
+    `first_line_indent` may be NEGATIVE and is deliberately not clamped: a
+    bullet or a numbered item outdents its first line, Word expresses that
+    natively, and flattening it to zero would lose real structure.
+
+    Both are zero without a column -- there is nothing to indent from.
+    """
+    if column is None or not line_bboxes:
+        return (0.0, 0.0)
+    left = round(max(0.0, block_bbox[0] - column[0]), 2)
+    first = round(line_bboxes[0][0] - block_bbox[0], 2)
+    return (left, first)
+
+
+def infer_gaps(prev_block: dict | None, block: dict) -> float:
+    """Space before `block`, in points.
+
+    Only space-BEFORE, never space-after, and the signature takes no
+    following block on purpose. Spec §9 sketches a `(before, after)` pair;
+    setting both double-counts every gap, because one block's `after` and
+    the next block's `before` describe the same empty strip and Word adds
+    them together. One owner per gap, and it is the block below it.
+
+    Never negative: extracted bboxes overlap often enough that this is a
+    real case, not a defensive one, and Word rejects a negative
+    space-before.
+    """
+    if prev_block is None:
+        return 0.0
+    return round(max(0.0, block["bbox"][1] - prev_block["bbox"][3]), 2)
