@@ -90,11 +90,12 @@ def test_fragmented_strokes_become_whole_rules(ruled_page_pdf, tmp_path):
     horizontals = [r for r in data["rules"] if r["dir"] == "h"]
     verticals = [r for r in data["rules"] if r["dir"] == "v"]
     # 60 strokes in, one rule out; 30 strokes in, one rule out. The box's
-    # own four sides are not strokes, so they do not appear here. A second,
-    # distinct horizontal rule also appears -- the thin filled rect at
-    # y=280 (see test_a_thin_filled_rect_becomes_a_rule_not_a_box); picked
-    # out here by its top being well below the stroke rule's y=120.
-    assert len(horizontals) == 2
+    # own four sides are not strokes, so they do not appear here. Two more
+    # distinct horizontal rules also appear -- the masthead-style double
+    # rule at y=278/280, one half a curve and one half a thin filled rect
+    # (see test_a_double_rule_keeps_both_halves); both are picked out here
+    # by their tops being well below the stroke rule's y=120.
+    assert len(horizontals) == 3
     assert len(verticals) == 1
     stroke_rule = next(r for r in horizontals if r["bbox"][1] < 200)
     assert stroke_rule["bbox"][2] - stroke_rule["bbox"][0] > 200
@@ -120,8 +121,10 @@ def test_a_thin_filled_rect_becomes_a_rule_not_a_box(ruled_page_pdf, tmp_path):
     ingest(ruled_page_pdf, tmp_path / "dp")
     data = json.loads(
         (tmp_path / "dp" / "pages" / "0001.graphics.json").read_text())
+    # `> 279` and not `> 200`: the curve half of the double rule sits at
+    # y=278 and would otherwise be picked up here instead of the rect.
     thin_rule = next(r for r in data["rules"]
-                     if r["dir"] == "h" and r["bbox"][1] > 200)
+                     if r["dir"] == "h" and r["bbox"][1] > 279)
     assert thin_rule["bbox"][2] - thin_rule["bbox"][0] > 200
     assert thin_rule["bbox"][3] - thin_rule["bbox"][1] < graphics.THICK_MAX
     # The genuinely box-shaped rect must still land in boxes, and the thin
@@ -130,6 +133,31 @@ def test_a_thin_filled_rect_becomes_a_rule_not_a_box(ruled_page_pdf, tmp_path):
     x0, top, x1, bottom = data["boxes"][0]["bbox"]
     assert round(x1 - x0) == 120
     assert round(bottom - top) == 80
+
+
+def test_a_double_rule_keeps_both_halves(ruled_page_pdf, tmp_path):
+    """A masthead's double rule is drawn one half as a curve and one half as
+    a thin filled rect -- three pdfplumber collections, two rules.
+
+    The reference document does exactly this: a flat stroked curve at
+    y=175.75 sitting 2.84pt above a thin rect at y=178.59-180.01. Reading
+    only `page.lines` and `page.rects` captured the lower half and lost the
+    upper one silently, turning a double rule into a single one. The fixture
+    puts the same pair at y=278 (curve) and y=280 (rect).
+    """
+    ingest(ruled_page_pdf, tmp_path / "dp")
+    data = json.loads(
+        (tmp_path / "dp" / "pages" / "0001.graphics.json").read_text())
+    pair = sorted((r for r in data["rules"]
+                   if r["dir"] == "h" and r["bbox"][1] > 260),
+                  key=lambda r: r["bbox"][1])
+    # TWO rules, not one: they must neither be dropped nor merged together.
+    assert len(pair) == 2
+    upper, lower = pair
+    assert round(upper["bbox"][1]) == 278      # the curve
+    assert round(lower["bbox"][1]) == 280      # the thin filled rect
+    # Both are full-width rules, not fragments.
+    assert all(r["bbox"][2] - r["bbox"][0] > 200 for r in pair)
 
 
 def test_graphics_uses_top_down_coordinates(ruled_page_pdf, tmp_path):

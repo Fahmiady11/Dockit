@@ -168,14 +168,24 @@ def _segment(item: dict) -> dict:
 def extract_graphics(page, page_no: int) -> tuple[dict, list[str]]:
     """One page's rules and boxes, plus any warnings.
 
+    `page.curves` is read alongside `page.lines` because a straight rule is
+    not always emitted as a line operator: the reference document's masthead
+    is a DOUBLE rule whose upper half is a flat bezier (a curve object at
+    y=175.75) and whose lower half is a thin filled rect 2.84pt below it.
+    Reading only lines and rects captured the lower half and silently lost
+    the upper one. A curve needs no special case -- `orientation` judges it
+    by aspect exactly like everything else, and a genuinely curved path is
+    thin in neither axis and so is dropped.
+
     `getattr` guards each collection because the test doubles that stand in
     for a real pdfplumber Page elsewhere in this codebase do not model
     them -- the same tolerance `tables.extract_tables` applies to
     `page.chars` and `table.rows`.
     """
     raw_lines = list(getattr(page, "lines", None) or [])
+    raw_curves = list(getattr(page, "curves", None) or [])
     raw_rects = list(getattr(page, "rects", None) or [])
-    total = len(raw_lines) + len(raw_rects)
+    total = len(raw_lines) + len(raw_curves) + len(raw_rects)
     if total > MAX_SEGMENTS:
         return ({"rules": [], "boxes": []},
                 [f"page {page_no}: {total} vector segments exceeds the "
@@ -183,7 +193,7 @@ def extract_graphics(page, page_no: int) -> tuple[dict, list[str]]:
                  f"borders will be absent from layout-aware conversions of "
                  f"this page"])
 
-    segments = [_segment(item) for item in raw_lines]
+    segments = [_segment(item) for item in raw_lines + raw_curves]
     boxes = []
     for item in raw_rects:
         bbox = _bbox(item)

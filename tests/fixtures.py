@@ -1240,17 +1240,30 @@ def make_landscape_pdf(path) -> Path:
 
 def make_ruled_page_pdf(path) -> Path:
     """A page whose rules are drawn as MANY short strokes, plus one box,
-    plus one rule drawn as a thin filled rect rather than a stroke.
+    plus a masthead-style DOUBLE rule drawn one half as a curve and the
+    other as a thin filled rect.
 
     Deliberately fragmented: a real document's lattice arrives as thousands
     of two-point segments, and merge_collinear is the piece most likely to
     regress, so the fixture must exercise it rather than hand it whole
-    rules. Also carries one box-shaped rect, which must NOT become a rule,
-    and one THIN filled rect at y=280 (well clear of the y=120 stroke rule
-    and the box at (340, 120)), which mirrors a real document's heavy rule
-    under a masthead (measured there as a 1.42pt-tall rect, not a stroke)
-    and MUST be reclassified into a rule via extract_graphics's
-    `orientation(...) is not None` branch over page.rects.
+    rules. Also carries one box-shaped rect, which must NOT become a rule.
+
+    The double rule at the bottom mirrors the reference document's masthead
+    exactly, and each half arrives through a different pdfplumber
+    collection:
+
+      - a flat bezier at y=278, which pdfplumber reports in `page.curves`
+        (not `page.lines`), matching the real masthead's upper rule at
+        y=175.75. Reading only lines and rects lost this half entirely.
+      - a THIN filled rect at y=280, which arrives in `page.rects` and MUST
+        be reclassified into a rule via extract_graphics's
+        `orientation(...) is not None` branch, matching the real masthead's
+        lower rule (measured there as a 1.42pt-tall rect, not a stroke).
+
+    The two sit 2.6pt apart -- comfortably past graphics.AXIS_TOL, as the
+    real pair's 2.84pt is -- so they must stay TWO rules, never merge into
+    one. Both are well clear of the y=120 stroke rule and the box at
+    (340, 120).
     """
     pdf = _new_pdf()
     pdf.add_page()
@@ -1262,6 +1275,8 @@ def make_ruled_page_pdf(path) -> Path:
     for y in range(140, 260, 4):         # one vertical rule, 30 strokes
         pdf.line(60, y, 60, y + 4)
     pdf.rect(340, 120, 120, 80)          # a box, not a rule
+    # A flat cubic bezier: a genuine `page.curves` object, not a line.
+    pdf.bezier([(60, 278), (140, 278), (220, 278), (300, 278)])
     pdf.rect(60, 280, 240, 1.2, style="F")  # a thin filled rect -> a rule
     return _finish(pdf, path)
 
