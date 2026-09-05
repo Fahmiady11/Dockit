@@ -82,6 +82,15 @@ class DocPack:
             encoding="utf-8")
         return path
 
+    def write_page_lines(self, n: int, lines: list[dict]) -> Path:
+        """One page's per-line geometry and runs. Sidecar, not manifest --
+        this scales with line count, not page count."""
+        path = self.root / "pages" / f"{page_stem(n)}.lines.json"
+        path.write_text(
+            json.dumps(lines, ensure_ascii=False, separators=(",", ":")),
+            encoding="utf-8")
+        return path
+
     def write_table(self, table_id: str, rows: list[list[str]]) -> Path:
         path = self.root / "tables" / f"{table_id}.csv"
         buffer = io.StringIO()

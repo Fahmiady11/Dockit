@@ -110,6 +110,50 @@ def _line_height(line) -> float:
     return max(w["bottom"] for w in line) - min(w["top"] for w in line)
 
 
+def _runs_of_line(line: list[dict], chars: list[dict]) -> list[dict]:
+    """One line's words, grouped into runs of a single face.
+
+    A run breaks wherever `(fontname, size)` changes, which is what makes a
+    bold label followed by a regular value survive into the output --
+    blocks.json can only carry one font for the whole block, so that
+    distinction is lost there by construction.
+
+    Colour is measured per run from `chars`, not read off the words, for
+    the reason `_assign_colors` documents at length: asking
+    `extract_words` for `non_stroking_color` re-splits words and would
+    silently change block segmentation.
+    """
+    grouped: list[tuple[tuple[str, float], list[dict]]] = []
+    for word in line:
+        key = (word.get("fontname") or "",
+               round(float(word.get("size") or 0.0), 2))
+        if grouped and grouped[-1][0] == key:
+            grouped[-1][1].append(word)
+        else:
+            grouped.append((key, [word]))
+
+    runs = []
+    for (name, size), words in grouped:
+        bbox = [round(min(w["x0"] for w in words), 2),
+                round(min(w["top"] for w in words), 2),
+                round(max(w["x1"] for w in words), 2),
+                round(max(w["bottom"] for w in words), 2)]
+        runs.append({"text": " ".join(w["text"] for w in words),
+                     "font": {"name": name, "size": size,
+                              **fonts.describe(name),
+                              "color": fonts.color_in(chars, bbox)}})
+    return runs
+
+
+def _line_record(line: list[dict], block_id: str, chars: list[dict]) -> dict:
+    return {"block": block_id,
+            "bbox": [round(min(w["x0"] for w in line), 2),
+                     round(min(w["top"] for w in line), 2),
+                     round(max(w["x1"] for w in line), 2),
+                     round(max(w["bottom"] for w in line), 2)],
+            "runs": _runs_of_line(line, chars)}
+
+
 def _gap_threshold(gaps: list[float], line_heights: list[float] | None = None) -> float:
     """Self-calibrate a block-break threshold from THIS page's own observed
     line-to-line gaps (see the retired BLOCK_GAP_FACTOR note above).
@@ -175,29 +219,49 @@ def _starts_new_block(line, previous, gap_limit: float) -> bool:
 
 def extract_blocks(page, page_no: int,
                     table_bboxes: list[dict] | None = None) -> list[dict]:
-    """`table_bboxes`, when given, is a list of ``{"id": ..., "bbox": [x0,
+    """Blocks only. Kept as the stable entry point: every existing caller
+    and test takes a bare list from here, and this returns exactly what it
+    always did. `extract_blocks_with_lines` is the same work with the
+    per-line geometry retained rather than discarded."""
+    blocks, _lines_out = extract_blocks_with_lines(page, page_no, table_bboxes)
+    return blocks
+
+
+def extract_blocks_with_lines(
+        page, page_no: int,
+        table_bboxes: list[dict] | None = None) -> tuple[list[dict], list[dict]]:
+    """`(blocks, line_records)`.
+
+    `table_bboxes`, when given, is a list of ``{"id": ..., "bbox": [x0,
     top, x1, bottom]}`` entries for tables already detected on this page
     (see tables.extract_tables). Any word whose center falls inside one of
     these bboxes belongs to a table, not to prose, and is excluded from
     block-building; one short "table" role stub block is synthesized per
     entry instead, positioned (and later ordered) by the table's own bbox
-    -- see roles.make_table_stub_block / finalize_block_order. Defaults to
-    None so existing callers that pass only (page, page_no) are unaffected.
+    -- see roles.make_table_stub_block / finalize_block_order.
+
+    Line records are emitted only for real prose blocks. A table stub owns
+    no lines of its own -- its content lives in tables/<id>.csv and its
+    per-cell geometry in the table's own sidecar.
     """
     words = page.extract_words(extra_attrs=["fontname", "size"])
+    chars = getattr(page, "chars", None) or []
     if table_bboxes:
         words = [w for w in words
                  if not word_in_any_table(w["x0"], w["top"], w["x1"],
                                           w["bottom"], table_bboxes)]
     if not words:
         if not table_bboxes:
-            return []
+            return [], []
         stubs = [make_table_stub_block(entry, page_no) for entry in table_bboxes]
-        _assign_colors(stubs, page.chars)
-        return finalize_block_order(stubs, page_no)
+        _assign_colors(stubs, chars)
+        return finalize_block_order(stubs, page_no), []
     body_size = statistics.median([float(w.get("size") or 0.0) for w in words]) or 1.0
 
-    blocks: list[dict] = []
+    # Each entry pairs a block with the line group it was built from, so
+    # line records can be emitted after ids are assigned below -- a block's
+    # id is not known until then.
+    built: list[tuple[dict, list[list[dict]]]] = []
     for column in _columns(words, float(page.width)):
         lines = _lines(column)
         gaps = [lines[i][0]["top"] - lines[i - 1][0]["bottom"]
@@ -207,25 +271,44 @@ def extract_blocks(page, page_no: int,
         group: list[list[dict]] = []
         for line in lines:
             if group and _starts_new_block(line, group[-1], gap_limit):
-                blocks.append(_make_block(group, page_no, body_size))
+                built.append((_make_block(group, page_no, body_size), group))
                 group = []
             group.append(line)
         if group:
-            blocks.append(_make_block(group, page_no, body_size))
+            built.append((_make_block(group, page_no, body_size), group))
+
+    blocks = [block for block, _ in built]
+    groups = {id(block): group for block, group in built}
 
     if not table_bboxes:
         # Original, unaffected behavior: order/id follow insertion order
         # (column-major, top-to-bottom within each column).
-        _assign_colors(blocks, page.chars)
+        _assign_colors(blocks, chars)
         for order, block in enumerate(blocks):
             block["order"] = order
             block["id"] = f"p{page_no:04d}_b{order + 1:02d}"
-        return blocks
+        return blocks, _records(blocks, groups, chars)
 
     for entry in table_bboxes:
         blocks.append(make_table_stub_block(entry, page_no))
-    _assign_colors(blocks, page.chars)
-    return finalize_block_order(blocks, page_no)
+    _assign_colors(blocks, chars)
+    ordered = finalize_block_order(blocks, page_no)
+    return ordered, _records(ordered, groups, chars)
+
+
+def _records(blocks: list[dict], groups: dict[int, list[list[dict]]],
+             chars: list[dict]) -> list[dict]:
+    """Line records for every block that has a line group, in block order.
+
+    Keyed by `id(block)` rather than by the block's own id field because
+    the mapping is built before ids are assigned; the dicts are the same
+    objects throughout, so identity is stable here.
+    """
+    out = []
+    for block in blocks:
+        for line in groups.get(id(block), []):
+            out.append(_line_record(line, block["id"], chars))
+    return out
 
 
 def _assign_colors(blocks: list[dict], chars: list[dict]) -> None:

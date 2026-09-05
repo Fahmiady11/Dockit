@@ -147,12 +147,19 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess_steps=(),
                 if conf < ocr_mod.LOW_CONFIDENCE:
                     low_conf_pages.append(n)
                 page_conf = round(conf, 3)
+                # No line records for a scanned page: OCR bboxes are
+                # imprecise and its font sizes are glyph-height estimates
+                # (see fonts.size_is_estimated). Layout-aware conversion is
+                # digital-only by design.
+                page_lines = []
             else:
-                blocks = textlayer.extract_blocks(page, n, table_bboxes=table_bboxes)
+                blocks, page_lines = textlayer.extract_blocks_with_lines(
+                    page, n, table_bboxes=table_bboxes)
                 page_conf = None
 
             markdown = textlayer.blocks_to_markdown(blocks)
             pack.write_page(n, markdown, blocks)
+            pack.write_page_lines(n, page_lines)
             full_text.append(markdown)
             heading = next((b["text"] for b in blocks if b["role"] == "heading"),
                            None)
