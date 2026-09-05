@@ -1461,7 +1461,14 @@ def make_scanned(src, dst, dpi: int = 200) -> Path:
 
 def make_boxed_heading_pdf(path) -> Path:
     """A heading with a full-width rule under it, and a box around one
-    paragraph -- the two decoration shapes the converter must recognise."""
+    paragraph -- the two decoration shapes the converter must recognise.
+
+    A second body paragraph, below and outside the box, is included
+    purely so `text_column` has the two body blocks it requires to return
+    a real column. With only one body block, `text_column` returns None
+    and `classify_decorations` never even tests the rule against the
+    heading -- the underline path would go completely unexercised by this
+    fixture."""
     pdf = _new_pdf()
     pdf.add_page()
     pdf.set_font("helvetica", "B", 16)
@@ -1473,4 +1480,6 @@ def make_boxed_heading_pdf(path) -> Path:
     pdf.cell(0, 18, "Total payable on receipt", new_x="LMARGIN", new_y="NEXT")
     pdf.set_line_width(0.6)
     pdf.rect(30, 110, 530, 40)
+    pdf.set_xy(40, 170)
+    pdf.cell(0, 18, "Account: 123456", new_x="LMARGIN", new_y="NEXT")
     return _finish(pdf, path)

@@ -606,21 +606,47 @@ def to_docx_layout(pack, out, warnings: list | None = None) -> Path:
             blocks, graphics["rules"], graphics["boxes"], column)
         sink.extend(deco_warnings)
 
-        # "Above the first block" means above the first HEADING (the
-        # masthead-logo case _emit_image's docstring describes): a page
-        # with no heading at all has nothing to gate an image against, so
-        # every image on it is treated as standalone and placed. Gating on
-        # every block instead would leave an image that merely follows an
-        # ungated body paragraph -- exactly this module's own fixture --
-        # unplaced despite there being no heading for it to be "below".
+        # The masthead gate is "above the first HEADING" (the case
+        # _emit_image's docstring describes). Without a heading, fall back
+        # to the page's first block of ANY role: a heading-less page is
+        # the ordinary shape of page 2+ of a multi-page section, and
+        # falling back to the page height there would pull every image on
+        # it to the very top regardless of where it actually sits. Only a
+        # genuinely empty page (no blocks at all) falls back to the page
+        # height, where an image is unambiguously the only thing on it.
         headings = [b for b in blocks if b.get("role") == "heading"]
-        first_top = min((b["bbox"][1] for b in headings), default=height)
+        if headings:
+            first_top = min(b["bbox"][1] for b in headings)
+        else:
+            first_top = min((b["bbox"][1] for b in blocks), default=height)
+
+        # Spec §11: images are placed inline in reading order; a
+        # standalone image above the first heading is the sole exception,
+        # becoming its own centred paragraph ahead of everything else.
+        # Every record in `page_images` lands in exactly one of these two
+        # lists -- never both, never neither -- so every image ends up
+        # somewhere in the document once.
+        masthead_images = []
+        inline_images = []
         for record in pack.page_images(page_no):
             if record["bbox"][3] <= first_top:
-                _emit_image(document, pack, record)
+                masthead_images.append(record)
+            else:
+                inline_images.append(record)
+        for record in masthead_images:
+            _emit_image(document, pack, record)
+        inline_images.sort(key=lambda r: r["bbox"][1])
 
         prev_block = None
+        img_index = 0
         for block in blocks:
+            # Flush any inline image that sits above this block before
+            # emitting it, so images interleave with blocks in reading
+            # order instead of all trailing the text.
+            while (img_index < len(inline_images)
+                   and inline_images[img_index]["bbox"][1] < block["bbox"][1]):
+                _emit_image(document, pack, inline_images[img_index])
+                img_index += 1
             if block["role"] == "table":
                 _emit_table(document, pack, block, border_rules)
                 prev_block = block
@@ -630,6 +656,11 @@ def to_docx_layout(pack, out, warnings: list | None = None) -> Path:
                                         column, prev_block)
             _apply_decorations(paragraph, decorations.get(block["id"], {}))
             prev_block = block
+        # Any inline image below every block on the page still has to land
+        # somewhere -- at the end of it, in reading order.
+        while img_index < len(inline_images):
+            _emit_image(document, pack, inline_images[img_index])
+            img_index += 1
 
     out = Path(out)
     document.save(str(out))

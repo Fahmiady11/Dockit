@@ -545,6 +545,12 @@ def test_an_image_is_sized_from_its_bbox(annot_image_pdf, tmp_path):
 
 def test_a_heading_rule_becomes_a_paragraph_bottom_border(boxed_heading_pdf,
                                                           tmp_path):
+    """Strengthened past mere presence: this project has been burned by
+    OOXML child order twice already (Task 6's review), so the one test
+    touching `pBdr` must see the underline and the box as the distinct
+    shapes they are, not just confirm that some `pBdr` exists somewhere."""
+    import re
+
     from dockit.convert import run
     from dockit.docpack import DocPack
 
@@ -552,7 +558,23 @@ def test_a_heading_rule_becomes_a_paragraph_bottom_border(boxed_heading_pdf,
     out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
     with __import__("zipfile").ZipFile(out) as zf:
         xml = zf.read("word/document.xml").decode()
-    assert "<w:pBdr>" in xml
+
+    borders = re.findall(r"<w:pBdr>(.*?)</w:pBdr>", xml, re.S)
+    assert len(borders) == 2, "expected one underline pBdr and one box pBdr"
+
+    def side_names(inner: str) -> list[str]:
+        return re.findall(r"<w:(top|left|bottom|right)\b", inner)
+
+    sides_per_border = [side_names(b) for b in borders]
+    underline = next((s for s in sides_per_border if s == ["bottom"]), None)
+    box = next((s for s in sides_per_border
+               if s == ["top", "left", "bottom", "right"]), None)
+    assert underline == ["bottom"], (
+        "the heading's rule must become a pBdr whose ONLY child is "
+        f"bottom, got {sides_per_border}")
+    assert box == ["top", "left", "bottom", "right"], (
+        "the box's four sides must appear in CT_PBdr schema order "
+        f"(top, left, bottom, right), got {sides_per_border}")
 
 
 def test_unmatched_graphics_are_reported_not_drawn(ruled_page_pdf, tmp_path):
@@ -572,3 +594,36 @@ def test_unmatched_graphics_are_reported_not_drawn(ruled_page_pdf, tmp_path):
     assert warnings, "unmatched graphics must produce a warning"
     assert "matched no block" in warnings[0]
     assert "0 rule(s) and 0 box(es)" not in warnings[0]
+
+
+def test_every_page_image_is_placed_exactly_once(image_pdf, tmp_path):
+    """Spec §11: images are placed inline in reading order, not just the
+    masthead exception. Every record `page_images` lists must reach the
+    document exactly once -- a chart or photo in the body of a report
+    must never silently vanish because it failed the masthead gate."""
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(image_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    out = run(pack, "docx-layout", tmp_path / "o.docx")
+    shapes = Document(str(out)).inline_shapes
+    assert len(pack.page_images(1)) == 1
+    assert len(shapes) == len(pack.page_images(1))
+
+
+def test_a_mid_page_image_on_a_headingless_page_stays_in_reading_order(
+        image_pdf, tmp_path):
+    """`image_pdf` has no heading at all -- only a body paragraph
+    ("Figure 1") followed, well below it, by a content image. Falling
+    back to the page height when a page has no heading would pull that
+    image to the very top, ahead of the text it actually follows; it must
+    stay in reading order instead."""
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(image_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    with __import__("zipfile").ZipFile(out) as zf:
+        xml = zf.read("word/document.xml").decode()
+    assert xml.index("Figure 1") < xml.index("<w:drawing")
