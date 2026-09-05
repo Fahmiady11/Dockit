@@ -877,6 +877,13 @@ def test_table_fonts_carry_a_measured_colour(table_pdf, tmp_path):
 
 
 def test_each_table_cell_carries_its_own_font(table_pdf, tmp_path):
+    """`make_table_pdf` sets a BOLD header row over PLAIN body rows, so a
+    genuinely per-cell measurement must report that split. A regression
+    back to one dominant font stamped onto every cell -- the exact bug
+    this task fixes -- would report the same `bold` value for every cell
+    and slip past a merely-some-cell-has-a-size assertion; addressing
+    cells positionally (row 0 vs. a body row) instead of searching for
+    whichever cell happens to be bold is what catches that regression."""
     from dockit.docpack import DocPack
     from dockit.ingest import ingest
 
@@ -889,6 +896,11 @@ def test_each_table_cell_carries_its_own_font(table_pdf, tmp_path):
     assert present
     assert all("bbox" in c and "font" in c for c in present)
     assert any(c["font"] and c["font"].get("size") for c in present)
+
+    header_cell = next(c for c in cells[0] if c is not None)
+    body_cell = next(c for c in cells[1] if c is not None)
+    assert header_cell["font"]["bold"] is True
+    assert body_cell["font"]["bold"] is False
 
 
 def test_table_cell_bbox_still_returns_bare_bboxes(table_pdf, tmp_path):
