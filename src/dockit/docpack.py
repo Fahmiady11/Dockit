@@ -133,6 +133,32 @@ class DocPack:
             encoding="utf-8")
         return path
 
+    def write_table_cells(self, table_id: str, cells: list) -> Path:
+        """One table's per-cell geometry AND face, as a sidecar beside its
+        CSV.
+
+        Deliberately NOT a manifest field. `manifest.json` is the small,
+        cheap index every agent reads first on every operation, and its
+        whole value rests on staying a small fraction of the document it
+        indexes; per-cell records scale with CELL count (a 65x7 table is
+        455 of them), so carrying them inline made the manifest cost 20x
+        the document's own text on a real two-page transcript. Only the
+        docx converters read them, on demand.
+
+        Each cell is ``{"bbox": [x0, top, x1, bottom], "font": {...}}`` or
+        None. This is the docpack v2 shape; v1 wrote a bare bbox in the
+        same file, and `table_cell_bbox` reads both.
+
+        Compact separators for the same reason `write_manifest` uses them:
+        this is machine-read numeric data, never human-diffed, and the
+        whitespace is pure size.
+        """
+        path = self.root / "tables" / f"{table_id}.bbox.json"
+        path.write_text(
+            json.dumps(cells, ensure_ascii=False, separators=(",", ":")),
+            encoding="utf-8")
+        return path
+
     def write_image(self, name: str, data: bytes) -> Path:
         path = self.root / "images" / name
         path.write_bytes(data)
@@ -183,16 +209,32 @@ class DocPack:
         with open(path, newline="", encoding="utf-8") as handle:
             return [row for row in csv.reader(handle)]
 
-    def table_cell_bbox(self, table_id: str) -> list | None:
-        """One table's per-cell bboxes, or None when it has none.
+    def table_cells(self, table_id: str) -> list | None:
+        """One table's per-cell records, or None when it has none.
 
         None -- not an error -- is the normal answer for most tables: only
         lattice-strategy tables ever get per-cell geometry captured (see
-        ingest/tables.py), so a stream table simply has no sidecar. Mirrors
-        `table_entry`'s "absent is a legitimate state, return None" rather
-        than `table_rows`' NOT_FOUND raise, and the one consumer
-        (`convert --to docx-exact`) already has a tested no-geometry
-        fallback for exactly that answer.
+        ingest/tables.py), so a stream table simply has no sidecar. Returns
+        the v2 shape only; a v1 docpack's bare bboxes are not upgraded here
+        because their fonts were never measured, and inventing a face is
+        worse than reporting its absence.
+        """
+        path = self.root / "tables" / f"{table_id}.bbox.json"
+        if not path.is_file():
+            return None
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not any(cell is not None for row in data for cell in row):
+            return data
+        sample = next(cell for row in data for cell in row if cell is not None)
+        return data if isinstance(sample, dict) else None
+
+    def table_cell_bbox(self, table_id: str) -> list | None:
+        """One table's per-cell bboxes, or None when it has none.
+
+        The contract `convert --to docx-exact` depends on: bare
+        ``[x0, top, x1, bottom]`` lists, never the v2 record shape. A v2
+        sidecar is normalised down here so that converter needs no change
+        at all.
 
         BACKWARD COMPATIBILITY (deliberate): a docpack ingested before the
         sidecar existed has `cell_bbox` on its manifest table entry and no
@@ -204,7 +246,11 @@ class DocPack:
         """
         path = self.root / "tables" / f"{table_id}.bbox.json"
         if path.is_file():
-            return json.loads(path.read_text(encoding="utf-8"))
+            data = json.loads(path.read_text(encoding="utf-8"))
+            return [[None if cell is None
+                     else (cell["bbox"] if isinstance(cell, dict) else cell)
+                     for cell in row]
+                    for row in data]
         entry = self.table_entry(table_id)
         return (entry or {}).get("cell_bbox")
 

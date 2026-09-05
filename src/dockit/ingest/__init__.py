@@ -235,13 +235,12 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess_steps=(),
                     f"row is correct")
             for entry in page_tables:
                 pack.write_table(entry["id"], entry["rows"])
-                if entry.get("cell_bbox") is not None:
-                    # Per-cell geometry goes to a sidecar beside the CSV,
-                    # NOT into the manifest: it scales with cell count and
-                    # would swamp the small index every agent reads first
-                    # (see DocPack.write_table_cell_bbox). Only
-                    # `convert --to docx-exact` reads it.
-                    pack.write_table_cell_bbox(entry["id"], entry["cell_bbox"])
+                if entry.get("cell_records") is not None:
+                    # docpack v2: each cell is {"bbox": [...], "font": {...}}
+                    # rather than a bare bbox. DocPack.table_cell_bbox
+                    # normalises it back down for docx-exact, which wants
+                    # only geometry.
+                    pack.write_table_cells(entry["id"], entry["cell_records"])
                 table_index.append({
                     "id": entry["id"], "page": n,
                     "row_count": len(entry["rows"]),

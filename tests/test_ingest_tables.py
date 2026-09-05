@@ -874,3 +874,44 @@ def test_table_fonts_carry_a_measured_colour(table_pdf, tmp_path):
     stub = next(b for b in pack.page_blocks(entry["page"])
                 if b.get("table_id") == entry["id"])
     assert stub["font"]["color"] == entry["font"]["color"]
+
+
+def test_each_table_cell_carries_its_own_font(table_pdf, tmp_path):
+    from dockit.docpack import DocPack
+    from dockit.ingest import ingest
+
+    ingest(table_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    table_id = pack.manifest()["tables"][0]["id"]
+    cells = pack.table_cells(table_id)
+    assert cells is not None
+    present = [c for row in cells for c in row if c is not None]
+    assert present
+    assert all("bbox" in c and "font" in c for c in present)
+    assert any(c["font"] and c["font"].get("size") for c in present)
+
+
+def test_table_cell_bbox_still_returns_bare_bboxes(table_pdf, tmp_path):
+    """docx-exact's 32 tests depend on this shape; the v2 sidecar must be
+    normalised down rather than leaking through."""
+    from dockit.docpack import DocPack
+    from dockit.ingest import ingest
+
+    ingest(table_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    table_id = pack.manifest()["tables"][0]["id"]
+    bboxes = pack.table_cell_bbox(table_id)
+    present = [c for row in bboxes for c in row if c is not None]
+    assert present
+    assert all(isinstance(c, list) and len(c) == 4 for c in present)
+    assert all(isinstance(v, (int, float)) for c in present for v in c)
+
+
+def test_cell_records_align_with_the_rows_csv(table_pdf, tmp_path):
+    from dockit.docpack import DocPack
+    from dockit.ingest import ingest
+
+    ingest(table_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    table_id = pack.manifest()["tables"][0]["id"]
+    assert len(pack.table_cells(table_id)) == len(pack.table_rows(table_id))

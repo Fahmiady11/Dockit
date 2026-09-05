@@ -563,9 +563,18 @@ def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
                     "bbox": [round(v, 2) for v in table.bbox],
                 }
                 if cell_bbox is not None:
-                    entry["cell_bbox"] = [
-                        [[round(float(v), 2) for v in cell] if cell is not None
-                         else None for cell in row]
+                    # Per-cell fonts, not two per-table scalars. The old
+                    # header/body pair renders a bold summary row inside
+                    # the body -- "Jumlah SKS", an IPK total -- as regular,
+                    # because the body measurement is one dominant value
+                    # for the whole band. _font_of is reused unchanged;
+                    # only the region it measures gets smaller.
+                    entry["cell_records"] = [
+                        [None if cell is None else {
+                            "bbox": [round(float(v), 2) for v in cell],
+                            "font": _font_of(_words_in(page_words, cell),
+                                             page_chars, cell),
+                        } for cell in row]
                         for row in cell_bbox]
                 # The header row's own band. With per-cell geometry the
                 # first row's cells give it exactly; without (a stream
