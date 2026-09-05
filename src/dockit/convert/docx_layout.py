@@ -145,3 +145,91 @@ def infer_gaps(prev_block: dict | None, block: dict) -> float:
     if prev_block is None:
         return 0.0
     return round(max(0.0, block["bbox"][1] - prev_block["bbox"][3]), 2)
+
+
+# A rule this close to a cell edge is that edge's border. Wider than
+# ALIGN_TOL because a rule's recorded position is its stroke's centre
+# while a cell's bbox edge is its inside face, so the two legitimately
+# differ by half a stroke width plus extraction noise.
+BORDER_TOL = 2.0
+
+# A rule must cover at least this fraction of the cell's edge to be that
+# edge's border. Without it, a short rule belonging to a neighbouring cell
+# -- or a stray tick at the right coordinate -- would draw a full border.
+MIN_SPAN_OVERLAP = 0.5
+
+
+def box_edges(boxes: list[dict]) -> list[dict]:
+    """The four sides of every stroked box, as rule dicts.
+
+    Some generators draw a table's lattice as one stroked rectangle per
+    cell rather than as lines. `pdfplumber` reports those under `rects`,
+    ingest files them as `boxes`, and `match_borders` reads rules -- so
+    without this, such a table converts with no borders at all. The
+    reference document draws its lattice with lines and is unaffected;
+    other documents are not.
+
+    Unstroked boxes contribute nothing: a fill with no stroke is a shaded
+    region, not a border.
+    """
+    edges: list[dict] = []
+    for box in boxes:
+        if not box.get("stroke"):
+            continue
+        x0, top, x1, bottom = box["bbox"]
+        width = box.get("width") or 0.0
+        edges.append({"bbox": [x0, top, x1, top], "width": width, "dir": "h"})
+        edges.append({"bbox": [x0, bottom, x1, bottom], "width": width, "dir": "h"})
+        edges.append({"bbox": [x0, top, x0, bottom], "width": width, "dir": "v"})
+        edges.append({"bbox": [x1, top, x1, bottom], "width": width, "dir": "v"})
+    return edges
+
+
+def _covers(rule_lo: float, rule_hi: float, cell_lo: float,
+            cell_hi: float) -> bool:
+    extent = cell_hi - cell_lo
+    if extent <= 0:
+        return False
+    overlap = min(rule_hi, cell_hi) - max(rule_lo, cell_lo)
+    return overlap / extent >= MIN_SPAN_OVERLAP
+
+
+def _side_width(cell_bbox: list[float], rules: list[dict], side: str,
+                tol: float) -> float | None:
+    x0, top, x1, bottom = cell_bbox
+    horizontal = side in ("top", "bottom")
+    target = {"top": top, "bottom": bottom, "start": x0, "end": x1}[side]
+    best: float | None = None
+    for rule in rules:
+        if (rule["dir"] == "h") != horizontal:
+            continue
+        rx0, rtop, rx1, rbottom = rule["bbox"]
+        axis = (rtop + rbottom) / 2.0 if horizontal else (rx0 + rx1) / 2.0
+        if abs(axis - target) > tol:
+            continue
+        if horizontal:
+            if not _covers(rx0, rx1, x0, x1):
+                continue
+        elif not _covers(rtop, rbottom, top, bottom):
+            continue
+        width = float(rule.get("width") or 0.0)
+        if best is None or width > best:
+            best = width
+    return best
+
+
+def match_borders(cell_bbox: list[float], rules: list[dict],
+                  tol: float = BORDER_TOL) -> dict:
+    """Which of one cell's four sides the source actually draws.
+
+    Returns ``{"top", "bottom", "start", "end"}``, each a stroke width or
+    None. `start`/`end` rather than `left`/`right` because that is what
+    OOXML calls them, and writing the logical names avoids a translation
+    step at the emission edge.
+
+    Every side is DERIVED from the source's vector data, never inferred
+    from table structure. That is the whole point of this function -- see
+    the design's §10 for the measured failure it exists to avoid.
+    """
+    return {side: _side_width(cell_bbox, rules, side, tol)
+            for side in ("top", "bottom", "start", "end")}

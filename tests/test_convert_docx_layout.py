@@ -159,3 +159,85 @@ def test_an_overlapping_previous_block_gives_no_negative_gap():
     prev = {"bbox": [60.0, 10.0, 500.0, 60.0]}
     block = {"bbox": [60.0, 58.0, 500.0, 80.0]}
     assert dl.infer_gaps(prev, block) == 0.0
+
+
+def _h(x0, y, x1, w=0.57):
+    return {"bbox": [x0, y, x1, y], "width": w, "dir": "h"}
+
+
+def _v(x, top, bottom, w=0.57):
+    return {"bbox": [x, top, x, bottom], "width": w, "dir": "v"}
+
+
+def test_a_fully_ruled_cell_gets_four_borders():
+    cell = [100.0, 200.0, 200.0, 220.0]
+    rules = [_h(50.0, 200.0, 400.0), _h(50.0, 220.0, 400.0),
+             _v(100.0, 150.0, 300.0), _v(200.0, 150.0, 300.0)]
+    assert dl.match_borders(cell, rules) == {
+        "top": 0.57, "bottom": 0.57, "start": 0.57, "end": 0.57}
+
+
+def test_a_cell_with_no_rules_gets_no_borders():
+    cell = [100.0, 200.0, 200.0, 220.0]
+    assert dl.match_borders(cell, []) == {
+        "top": None, "bottom": None, "start": None, "end": None}
+
+
+def test_a_rule_elsewhere_on_the_same_axis_is_not_this_cell_s_border():
+    """The failure that matters: a rule at the right y but spanning a
+    different part of the page belongs to another cell."""
+    cell = [100.0, 200.0, 200.0, 220.0]
+    rules = [_h(400.0, 200.0, 550.0)]
+    assert dl.match_borders(cell, rules)["top"] is None
+
+
+def test_a_rule_covering_most_of_the_cell_still_counts():
+    cell = [100.0, 200.0, 200.0, 220.0]
+    rules = [_h(105.0, 200.0, 195.0)]
+    assert dl.match_borders(cell, rules)["top"] == 0.57
+
+
+def test_a_rule_barely_grazing_the_cell_does_not_count():
+    cell = [100.0, 200.0, 200.0, 220.0]
+    rules = [_h(100.0, 200.0, 120.0)]
+    assert dl.match_borders(cell, rules)["top"] is None
+
+
+def test_the_thickest_matching_rule_wins():
+    cell = [100.0, 200.0, 200.0, 220.0]
+    rules = [_h(50.0, 200.0, 400.0, 0.5), _h(50.0, 200.4, 400.0, 1.8)]
+    assert dl.match_borders(cell, rules)["top"] == 1.8
+
+
+def test_orientation_is_respected():
+    """A vertical rule lying at the cell's top y must not become a top
+    border."""
+    cell = [100.0, 200.0, 200.0, 220.0]
+    rules = [_v(150.0, 200.0, 200.4)]
+    assert dl.match_borders(cell, rules)["top"] is None
+
+
+def test_box_edges_turns_one_box_into_four_rules():
+    boxes = [{"bbox": [10.0, 20.0, 110.0, 70.0], "width": 0.75,
+              "stroke": True, "fill": None}]
+    edges = dl.box_edges(boxes)
+    assert len(edges) == 4
+    assert sorted(e["dir"] for e in edges) == ["h", "h", "v", "v"]
+    assert all(e["width"] == 0.75 for e in edges)
+
+
+def test_a_lattice_drawn_as_stroked_rects_still_yields_borders():
+    """A generator that draws each cell as a stroked rectangle produces
+    `boxes`, not `rules`. Without box_edges such a table would come out
+    with no borders at all."""
+    cell = [10.0, 20.0, 110.0, 70.0]
+    boxes = [{"bbox": [10.0, 20.0, 110.0, 70.0], "width": 0.75,
+              "stroke": True, "fill": None}]
+    got = dl.match_borders(cell, dl.box_edges(boxes))
+    assert got == {"top": 0.75, "bottom": 0.75, "start": 0.75, "end": 0.75}
+
+
+def test_an_unstroked_box_contributes_no_edges():
+    boxes = [{"bbox": [10.0, 20.0, 110.0, 70.0], "width": 0.0,
+              "stroke": False, "fill": "#eeeeee"}]
+    assert dl.box_edges(boxes) == []
