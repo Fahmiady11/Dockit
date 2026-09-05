@@ -563,12 +563,23 @@ def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
                     "bbox": [round(v, 2) for v in table.bbox],
                 }
                 if cell_bbox is not None:
-                    # Per-cell fonts, not two per-table scalars. The old
-                    # header/body pair renders a bold summary row inside
-                    # the body -- "Jumlah SKS", an IPK total -- as regular,
+                    # Per-cell fonts, measured and stored for a FUTURE
+                    # converter. They are ADDITIONAL data, not a
+                    # replacement: `entry["font"]` and
+                    # `entry["header_font"]` are still computed below and
+                    # still shipped on the manifest, and the docx and
+                    # docx-exact converters still read only those two, so
+                    # nothing about today's Word output changes here.
+                    #
+                    # What the extra resolution is for: two per-table
+                    # scalars cannot express a bold summary row sitting
+                    # inside the body -- "Jumlah SKS", an IPK total --
                     # because the body measurement is one dominant value
-                    # for the whole band. _font_of is reused unchanged;
-                    # only the region it measures gets smaller.
+                    # for the whole band, so such a row renders regular.
+                    # Fixing that is rendering work and belongs to
+                    # sub-project 2; this branch only measures and stores.
+                    # _font_of is reused unchanged; only the region it
+                    # measures gets smaller.
                     entry["cell_records"] = [
                         [None if cell is None else {
                             "bbox": [round(float(v), 2) for v in cell],

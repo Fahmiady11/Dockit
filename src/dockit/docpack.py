@@ -62,12 +62,27 @@ class DocPack:
 
     # -- writers ---------------------------------------------------------
 
+    def _write_json(self, path: Path, data) -> Path:
+        """Every JSON file this class writes goes through here.
+
+        Compact separators are not a formatting preference, they are the
+        contract: a docpack's JSON is machine-read numeric data, never
+        human-diffed, and the whitespace a pretty printer adds is pure size
+        on files that scale with cell, line and segment counts. Three tests
+        assert it directly (`test_page_blocks_json_is_written_compactly`,
+        `test_cell_bbox_sidecar_round_trip`,
+        `test_manifest_is_written_compactly_not_pretty_printed`), and one
+        place to change beats seven places to keep in step.
+        """
+        path.write_text(
+            json.dumps(data, ensure_ascii=False, separators=(",", ":")),
+            encoding="utf-8")
+        return path
+
     def write_page(self, n: int, markdown: str, blocks: list[dict]) -> None:
         stem = page_stem(n)
         (self.root / "pages" / f"{stem}.md").write_text(markdown, encoding="utf-8")
-        (self.root / "pages" / f"{stem}.blocks.json").write_text(
-            json.dumps(blocks, ensure_ascii=False, separators=(",", ":")),
-            encoding="utf-8")
+        self._write_json(self.root / "pages" / f"{stem}.blocks.json", blocks)
 
     def write_page_graphics(self, n: int, data: dict) -> Path:
         """One page's vector rules and boxes.
@@ -76,20 +91,14 @@ class DocPack:
         `write_table_cell_bbox` documents: this scales with the page's
         segment count, and exactly one consumer reads it.
         """
-        path = self.root / "pages" / f"{page_stem(n)}.graphics.json"
-        path.write_text(
-            json.dumps(data, ensure_ascii=False, separators=(",", ":")),
-            encoding="utf-8")
-        return path
+        return self._write_json(
+            self.root / "pages" / f"{page_stem(n)}.graphics.json", data)
 
     def write_page_lines(self, n: int, lines: list[dict]) -> Path:
         """One page's per-line geometry and runs. Sidecar, not manifest --
         this scales with line count, not page count."""
-        path = self.root / "pages" / f"{page_stem(n)}.lines.json"
-        path.write_text(
-            json.dumps(lines, ensure_ascii=False, separators=(",", ":")),
-            encoding="utf-8")
-        return path
+        return self._write_json(
+            self.root / "pages" / f"{page_stem(n)}.lines.json", lines)
 
     def write_page_images(self, n: int, records: list[dict]) -> Path:
         """One page's image placements: name, page rectangle, provenance.
@@ -97,11 +106,8 @@ class DocPack:
         The bytes are written separately by `write_image`; this records
         only where each one sits, which nothing captured before.
         """
-        path = self.root / "pages" / f"{page_stem(n)}.images.json"
-        path.write_text(
-            json.dumps(records, ensure_ascii=False, separators=(",", ":")),
-            encoding="utf-8")
-        return path
+        return self._write_json(
+            self.root / "pages" / f"{page_stem(n)}.images.json", records)
 
     def write_table(self, table_id: str, rows: list[list[str]]) -> Path:
         path = self.root / "tables" / f"{table_id}.csv"
@@ -113,6 +119,11 @@ class DocPack:
     def write_table_cell_bbox(self, table_id: str,
                               cell_bbox: list[list[list[float] | None]]) -> Path:
         """One table's per-cell geometry, as a sidecar beside its CSV.
+
+        The docpack v1 shape: a bare ``[x0, top, x1, bottom]`` per cell.
+        Retained for hand-built docpacks and existing tests; ingest writes
+        `write_table_cells` instead, which puts a font beside each bbox.
+        `table_cell_bbox` reads both shapes.
 
         Deliberately NOT a manifest field. `manifest.json` is the small,
         cheap index every agent reads first on every operation, and its
@@ -127,11 +138,8 @@ class DocPack:
         this is machine-read numeric data, never human-diffed, and the
         whitespace is pure size.
         """
-        path = self.root / "tables" / f"{table_id}.bbox.json"
-        path.write_text(
-            json.dumps(cell_bbox, ensure_ascii=False, separators=(",", ":")),
-            encoding="utf-8")
-        return path
+        return self._write_json(
+            self.root / "tables" / f"{table_id}.bbox.json", cell_bbox)
 
     def write_table_cells(self, table_id: str, cells: list) -> Path:
         """One table's per-cell geometry AND face, as a sidecar beside its
@@ -153,11 +161,8 @@ class DocPack:
         this is machine-read numeric data, never human-diffed, and the
         whitespace is pure size.
         """
-        path = self.root / "tables" / f"{table_id}.bbox.json"
-        path.write_text(
-            json.dumps(cells, ensure_ascii=False, separators=(",", ":")),
-            encoding="utf-8")
-        return path
+        return self._write_json(
+            self.root / "tables" / f"{table_id}.bbox.json", cells)
 
     def write_image(self, name: str, data: bytes) -> Path:
         path = self.root / "images" / name
@@ -175,11 +180,7 @@ class DocPack:
         return path
 
     def write_manifest(self, data: dict) -> Path:
-        path = self.root / "manifest.json"
-        path.write_text(
-            json.dumps(data, ensure_ascii=False, separators=(",", ":")),
-            encoding="utf-8")
-        return path
+        return self._write_json(self.root / "manifest.json", data)
 
     # -- readers ---------------------------------------------------------
 
