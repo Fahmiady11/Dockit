@@ -233,3 +233,80 @@ def match_borders(cell_bbox: list[float], rules: list[dict],
     """
     return {side: _side_width(cell_bbox, rules, side, tol)
             for side in ("top", "bottom", "start", "end")}
+
+
+# A rule further than this below a heading's baseline belongs to something
+# else on the page, not to that heading.
+UNDERLINE_MAX_GAP = 12.0
+
+# A heading's underline runs the width of the text column, near enough. A
+# short rule at the same height is a table edge or a form field, not an
+# underline.
+SPAN_FRACTION = 0.8
+
+
+def _encloses(box_bbox: list[float], block_bbox: list[float]) -> bool:
+    bx0, btop, bx1, bbottom = box_bbox
+    x0, top, x1, bottom = block_bbox
+    return bx0 <= x0 and btop <= top and bx1 >= x1 and bbottom >= bottom
+
+
+def classify_decorations(blocks: list[dict], rules: list[dict],
+                         boxes: list[dict],
+                         column: list[float] | None) -> tuple[dict, list[str]]:
+    """Rules and boxes that no table consumed -> per-block decorations.
+
+    Returns ``(decorations, warnings)``. `decorations` maps a block id to
+    some of ``{"underline": width, "box": width, "box_group": [ids]}``.
+
+    Deliberately conservative: anything that does not match one of the
+    three shapes the design names is COUNTED and warned about rather than
+    approximated onto the nearest block. A wrong rule drawn confidently is
+    worse than a missing one the receipt told you about.
+    """
+    decorations: dict[str, dict] = {}
+    used_rules: set[int] = set()
+    used_boxes: set[int] = set()
+
+    if column is not None:
+        span_min = (column[1] - column[0]) * SPAN_FRACTION
+        for index, rule in enumerate(rules):
+            if rule["dir"] != "h":
+                continue
+            rx0, rtop, rx1, _ = rule["bbox"]
+            if rx1 - rx0 < span_min:
+                continue
+            for block in blocks:
+                if block.get("role") != "heading":
+                    continue
+                gap = rtop - block["bbox"][3]
+                if 0 <= gap <= UNDERLINE_MAX_GAP:
+                    decorations.setdefault(block["id"], {})["underline"] = (
+                        float(rule.get("width") or 0.0))
+                    used_rules.add(index)
+                    break
+
+    for index, box in enumerate(boxes):
+        if not box.get("stroke"):
+            continue
+        inside = [b for b in blocks if _encloses(box["bbox"], b["bbox"])]
+        if not inside:
+            continue
+        used_boxes.add(index)
+        width = float(box.get("width") or 0.0)
+        if len(inside) == 1:
+            decorations.setdefault(inside[0]["id"], {})["box"] = width
+            continue
+        group = [b["id"] for b in inside]
+        for block in inside:
+            decorations.setdefault(block["id"], {})["box_group"] = group
+
+    warnings = []
+    leftover_boxes = len([i for i in range(len(boxes)) if i not in used_boxes])
+    leftover_rules = len([i for i in range(len(rules))
+                          if i not in used_rules and rules[i]["dir"] == "h"])
+    if leftover_boxes or leftover_rules:
+        warnings.append(
+            f"docx-layout: {leftover_rules} rule(s) and {leftover_boxes} "
+            f"box(es) matched no block and were not drawn")
+    return decorations, warnings

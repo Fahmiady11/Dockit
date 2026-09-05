@@ -241,3 +241,64 @@ def test_an_unstroked_box_contributes_no_edges():
     boxes = [{"bbox": [10.0, 20.0, 110.0, 70.0], "width": 0.0,
               "stroke": False, "fill": "#eeeeee"}]
     assert dl.box_edges(boxes) == []
+
+
+def _blk(bid, role, bbox):
+    return {"id": bid, "role": role, "bbox": bbox}
+
+
+def test_a_rule_under_a_heading_becomes_its_underline():
+    blocks = [_blk("b1", "heading", [60.0, 100.0, 540.0, 118.0])]
+    rules = [_h(60.0, 124.0, 540.0)]
+    deco, warnings = dl.classify_decorations(blocks, rules, [], [60.0, 540.0])
+    assert deco["b1"]["underline"] == 0.57
+    assert warnings == []
+
+
+def test_a_rule_far_below_a_heading_is_not_its_underline():
+    blocks = [_blk("b1", "heading", [60.0, 100.0, 540.0, 118.0])]
+    rules = [_h(60.0, 300.0, 540.0)]
+    deco, warnings = dl.classify_decorations(blocks, rules, [], [60.0, 540.0])
+    assert "b1" not in deco
+    assert len(warnings) == 1
+
+
+def test_a_short_rule_under_a_heading_is_not_an_underline():
+    blocks = [_blk("b1", "heading", [60.0, 100.0, 540.0, 118.0])]
+    rules = [_h(60.0, 124.0, 150.0)]
+    deco, _ = dl.classify_decorations(blocks, rules, [], [60.0, 540.0])
+    assert "b1" not in deco
+
+
+def test_a_box_around_one_block_becomes_that_paragraph_s_border():
+    blocks = [_blk("b1", "body", [70.0, 210.0, 500.0, 240.0])]
+    boxes = [{"bbox": [60.0, 200.0, 540.0, 250.0], "width": 0.75,
+              "stroke": True, "fill": None}]
+    deco, warnings = dl.classify_decorations(blocks, [], boxes, [60.0, 540.0])
+    assert deco["b1"]["box"] == 0.75
+    assert warnings == []
+
+
+def test_a_box_around_several_blocks_is_reported_not_applied():
+    """Wrapping several paragraphs in a single-cell table is emission's
+    job; classification only says which blocks it covers."""
+    blocks = [_blk("b1", "body", [70.0, 210.0, 500.0, 225.0]),
+              _blk("b2", "body", [70.0, 228.0, 500.0, 240.0])]
+    boxes = [{"bbox": [60.0, 200.0, 540.0, 250.0], "width": 0.75,
+              "stroke": True, "fill": None}]
+    deco, _ = dl.classify_decorations(blocks, [], boxes, [60.0, 540.0])
+    assert deco["b1"]["box_group"] == ["b1", "b2"]
+    assert deco["b2"]["box_group"] == ["b1", "b2"]
+
+
+def test_an_unmatched_box_is_warned_about():
+    boxes = [{"bbox": [60.0, 200.0, 540.0, 250.0], "width": 0.75,
+              "stroke": True, "fill": None}]
+    deco, warnings = dl.classify_decorations([], [], boxes, None)
+    assert deco == {}
+    assert len(warnings) == 1
+    assert "1" in warnings[0]
+
+
+def test_nothing_to_classify_warns_about_nothing():
+    assert dl.classify_decorations([], [], [], None) == ({}, [])
