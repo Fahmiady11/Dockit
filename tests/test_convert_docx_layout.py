@@ -339,3 +339,100 @@ def test_vertical_rules_do_not_count_as_leftover():
     deco, warnings = dl.classify_decorations([], rules, [], None)
     assert deco == {}
     assert warnings == []
+
+
+import json
+
+from docx import Document
+
+from dockit.errors import DockitError
+from dockit.ingest import ingest
+
+
+def test_docx_layout_is_a_registered_target():
+    from dockit.convert import TARGETS
+    assert "docx-layout" in TARGETS
+
+
+def test_a_v1_docpack_is_refused_with_a_repairable_error(text_pdf, tmp_path):
+    import pytest
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(text_pdf, tmp_path / "dp")
+    manifest_path = tmp_path / "dp" / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["version"] = 1
+    manifest_path.write_text(json.dumps(manifest))
+
+    with pytest.raises(DockitError) as caught:
+        run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    assert caught.value.code == "BAD_INPUT"
+    assert "re-ingest" in caught.value.hint
+
+
+def test_every_block_becomes_a_paragraph(text_pdf, tmp_path):
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(text_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    doc = Document(str(out))
+    written = "\n".join(p.text for p in doc.paragraphs)
+    assert "Quarterly Operations Review" in written
+
+
+def test_output_uses_real_paragraphs_not_a_positioning_grid(text_pdf, tmp_path):
+    """The distinction from docx-exact, asserted rather than assumed."""
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(text_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    doc = Document(str(out))
+    assert len(doc.tables) == 0
+    assert len(doc.paragraphs) > 1
+
+
+def test_page_size_comes_from_the_manifest(text_pdf, tmp_path):
+    import pytest
+
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    pack = ingest(text_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    doc = Document(str(out))
+    page = pack["pages_index"][0]
+    # approx, not ==: OOXML's <w:pgSz> stores whole twips (1/20 pt), and
+    # this fixture's A4 dimensions (595.28 x 841.89) are not twip-aligned,
+    # so python-docx's own round-trip through Length.twips necessarily
+    # perturbs the value by a fraction of a point. docx_exact's analogous
+    # test hits the same artifact and uses the same tolerance (abs=0.5).
+    assert doc.sections[0].page_width.pt == pytest.approx(page["width"], abs=0.5)
+    assert doc.sections[0].page_height.pt == pytest.approx(page["height"], abs=0.5)
+
+
+def test_margins_are_not_zero(text_pdf, tmp_path):
+    """docx_exact zeroes them because its grid owns absolute position; flow
+    needs real margins or Word lays paragraphs against the paper edge."""
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(text_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    section = Document(str(out)).sections[0]
+    assert section.left_margin > 0
+    assert section.top_margin > 0
+
+
+def test_a_mixed_face_line_keeps_both_faces(inline_bold_pdf, tmp_path):
+    """The reason lines.json exists, asserted end to end."""
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(inline_bold_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    doc = Document(str(out))
+    faces = {r.font.bold for p in doc.paragraphs for r in p.runs}
+    assert True in faces and False in faces

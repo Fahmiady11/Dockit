@@ -1,13 +1,13 @@
 """Dispatch to a conversion target. Each target is one module."""
 
 from ..errors import DockitError
-from . import docx_exact
+from . import docx_exact, docx_layout
 from .docx import to_docx
 from .html import to_html
 from .json import to_json
 from .searchable import to_searchable_pdf
 
-TARGETS = ("docx", "docx-exact", "html", "json", "pdf-searchable")
+TARGETS = ("docx", "docx-exact", "docx-layout", "html", "json", "pdf-searchable")
 
 
 def run(pack, target: str, out, **options):
@@ -15,6 +15,8 @@ def run(pack, target: str, out, **options):
         return to_docx(pack, out)
     if target == "docx-exact":
         return docx_exact.to_docx_exact(pack, out)
+    if target == "docx-layout":
+        return docx_layout.to_docx_layout(pack, out)
     if target == "html":
         return to_html(pack, out, embed_images=options.get("embed_images", False))
     if target == "json":

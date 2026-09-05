@@ -457,8 +457,8 @@ def build_parser() -> argparse.ArgumentParser:
     convert_parser = sub.add_parser("convert", help="docpack -> another format")
     convert_parser.add_argument("docpack")
     convert_parser.add_argument("--to", required=True,
-                                choices=("docx", "docx-exact", "html", "json",
-                                        "pdf-searchable"))
+                                choices=("docx", "docx-exact", "docx-layout",
+                                        "html", "json", "pdf-searchable"))
     convert_parser.add_argument("-o", "--out", required=True)
     convert_parser.add_argument("--embed-images", action="store_true")
     convert_parser.add_argument("--schema", default=None)

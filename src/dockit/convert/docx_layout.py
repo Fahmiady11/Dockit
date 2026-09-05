@@ -18,6 +18,10 @@ emission edge. The pure core is where the tests are.
 """
 
 import statistics
+from pathlib import Path
+
+from .. import backends
+from ..errors import DockitError
 
 # Points of slack when deciding whether two edges "agree". Sized for the
 # sub-point wobble in extracted line bboxes, not for design tolerance: a
@@ -331,3 +335,100 @@ def classify_decorations(blocks: list[dict], rules: list[dict],
                     f"box(es) discarded as duplicates")
         warnings.append(msg)
     return decorations, warnings
+
+
+def _emit_paragraph(document, block: dict, lines: list[dict],
+                    column: list[float] | None, prev_block: dict | None):
+    """One block -> one real Word paragraph carrying inferred properties."""
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.shared import Pt
+
+    from .docx import _apply_font
+
+    paragraph = document.add_paragraph()
+    bboxes = [line["bbox"] for line in lines]
+
+    alignment = infer_alignment(bboxes, column)
+    paragraph.alignment = {
+        "left": WD_ALIGN_PARAGRAPH.LEFT,
+        "center": WD_ALIGN_PARAGRAPH.CENTER,
+        "right": WD_ALIGN_PARAGRAPH.RIGHT,
+        "justify": WD_ALIGN_PARAGRAPH.JUSTIFY,
+    }[alignment]
+
+    size = (block.get("font") or {}).get("size")
+    fmt = paragraph.paragraph_format
+    fmt.line_spacing = infer_spacing(bboxes, size)
+    left, first = infer_indent(block["bbox"], bboxes, column)
+    fmt.left_indent = Pt(left)
+    fmt.first_line_indent = Pt(first)
+    fmt.space_before = Pt(infer_gaps(prev_block, block))
+    # Never space_after -- see infer_gaps. One owner per gap.
+    fmt.space_after = Pt(0)
+
+    if lines:
+        for index, line in enumerate(lines):
+            if index:
+                paragraph.add_run().add_break()
+            for run_spec in line["runs"]:
+                run = paragraph.add_run(run_spec["text"])
+                _apply_font(run, run_spec.get("font"))
+        return paragraph
+
+    # No line records: an OCR'd page, which this target does not target but
+    # must not crash on. The block's own text and font are all there is.
+    run = paragraph.add_run(block.get("text", ""))
+    _apply_font(run, block.get("font"))
+    return paragraph
+
+
+def to_docx_layout(pack, out) -> Path:
+    backends.require("docx")
+    from docx import Document
+    from docx.enum.section import WD_SECTION
+    from docx.shared import Pt
+
+    pack.require_version(2)
+    manifest = pack.manifest()
+    document = Document()
+
+    for index, page in enumerate(manifest["pages_index"]):
+        width, height = page.get("width"), page.get("height")
+        if width is None or height is None:
+            raise DockitError(
+                "BAD_INPUT",
+                "docpack is missing page dimensions needed for docx-layout",
+                hint="re-ingest the source PDF")
+
+        section = (document.sections[0] if index == 0
+                   else document.add_section(WD_SECTION.NEW_PAGE))
+        section.page_width = Pt(width)
+        section.page_height = Pt(height)
+
+        page_no = page["n"]
+        blocks = pack.page_blocks(page_no)
+        lines_by_block: dict[str, list[dict]] = {}
+        for line in pack.page_lines(page_no):
+            lines_by_block.setdefault(line["block"], []).append(line)
+
+        column = text_column(blocks)
+        # Margins from the content, never zero: flow needs somewhere to
+        # lay out inside. docx_exact zeroes them because its grid owns
+        # absolute position; this target does not.
+        content = [b["bbox"] for b in blocks] or [[0.0, 0.0, width, height]]
+        section.left_margin = Pt(max(0.0, min(b[0] for b in content)))
+        section.right_margin = Pt(max(0.0, width - max(b[2] for b in content)))
+        section.top_margin = Pt(max(0.0, min(b[1] for b in content)))
+        section.bottom_margin = Pt(max(0.0, height - max(b[3] for b in content)))
+
+        prev_block = None
+        for block in blocks:
+            if block["role"] == "table":
+                continue          # Task 6
+            _emit_paragraph(document, block, lines_by_block.get(block["id"], []),
+                            column, prev_block)
+            prev_block = block
+
+    out = Path(out)
+    document.save(str(out))
+    return out
