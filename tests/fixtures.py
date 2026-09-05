@@ -1457,3 +1457,20 @@ def make_scanned(src, dst, dpi: int = 200) -> Path:
     pdf.output(str(dst))
     _strip_variable_metadata(dst)
     return dst
+
+
+def make_boxed_heading_pdf(path) -> Path:
+    """A heading with a full-width rule under it, and a box around one
+    paragraph -- the two decoration shapes the converter must recognise."""
+    pdf = _new_pdf()
+    pdf.add_page()
+    pdf.set_font("helvetica", "B", 16)
+    pdf.cell(0, 24, "Annual Statement", new_x="LMARGIN", new_y="NEXT")
+    pdf.set_line_width(1.2)
+    pdf.line(30, 60, 560, 60)
+    pdf.set_font("helvetica", "", 11)
+    pdf.set_xy(40, 120)
+    pdf.cell(0, 18, "Total payable on receipt", new_x="LMARGIN", new_y="NEXT")
+    pdf.set_line_width(0.6)
+    pdf.rect(30, 110, 530, 40)
+    return _finish(pdf, path)

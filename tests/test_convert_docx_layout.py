@@ -513,3 +513,62 @@ def test_a_bold_header_cell_keeps_its_face(table_pdf, tmp_path):
     body_runs = [r for p in table.cell(1, 0).paragraphs for r in p.runs]
     assert header_runs and header_runs[0].font.bold is True
     assert body_runs and body_runs[0].font.bold is not True
+
+
+def test_an_annotation_image_is_placed(annot_image_pdf, tmp_path):
+    """The logo that page-level extraction could not even see."""
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(annot_image_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    with __import__("zipfile").ZipFile(out) as zf:
+        names = zf.namelist()
+    assert any(n.startswith("word/media/") for n in names)
+
+
+def test_an_image_is_sized_from_its_bbox(annot_image_pdf, tmp_path):
+    from docx.shared import Pt
+
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(annot_image_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    record = pack.page_images(1)[0]
+    out = run(pack, "docx-layout", tmp_path / "o.docx")
+    shapes = Document(str(out)).inline_shapes
+    assert len(shapes) == 1
+    expected = record["bbox"][2] - record["bbox"][0]
+    assert abs(shapes[0].width - Pt(expected)) < Pt(1)
+
+
+def test_a_heading_rule_becomes_a_paragraph_bottom_border(boxed_heading_pdf,
+                                                          tmp_path):
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(boxed_heading_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    with __import__("zipfile").ZipFile(out) as zf:
+        xml = zf.read("word/document.xml").decode()
+    assert "<w:pBdr>" in xml
+
+
+def test_unmatched_graphics_are_reported_not_drawn(ruled_page_pdf, tmp_path):
+    """A decoration the converter cannot place must be COUNTED in the
+    receipt, never approximated onto the nearest block.
+
+    `ruled_page_pdf` draws rules and a box that enclose no text block at
+    all, so every one of them is unmatched and the warning must say so
+    with a non-zero count."""
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(ruled_page_pdf, tmp_path / "dp")
+    warnings: list[str] = []
+    run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx",
+        warnings=warnings)
+    assert warnings, "unmatched graphics must produce a warning"
+    assert "matched no block" in warnings[0]
+    assert "0 rule(s) and 0 box(es)" not in warnings[0]

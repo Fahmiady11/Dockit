@@ -490,12 +490,82 @@ def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
             fmt.space_after = Pt(0)
 
 
-def to_docx_layout(pack, out) -> Path:
+def _apply_decorations(paragraph, deco: dict) -> None:
+    """Draw a heading's underline or a box around one paragraph.
+
+    `box_group` is deliberately NOT handled here: a rectangle enclosing
+    several blocks needs a wrapping single-cell table, which cannot be
+    added around paragraphs already written. It is recorded by
+    `classify_decorations` for a later round rather than approximated
+    into four separate paragraph borders, which would draw a line between
+    every pair of blocks inside the box.
+    """
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    sides = []
+    if deco.get("underline") is not None:
+        sides = [("bottom", deco["underline"])]
+    if deco.get("box") is not None:
+        sides = [(s, deco["box"]) for s in ("top", "left", "bottom", "right")]
+    if not sides:
+        return
+    p_pr = paragraph._p.get_or_add_pPr()
+    borders = OxmlElement("w:pBdr")
+    for side, width in sides:
+        element = OxmlElement(f"w:{side}")
+        element.set(qn("w:val"), "single")
+        element.set(qn("w:sz"), str(max(2, round(width * 8))))
+        element.set(qn("w:space"), "1")
+        element.set(qn("w:color"), "auto")
+        borders.append(element)
+    # `python-docx`'s own property setters (alignment, spacing, indents)
+    # already put `w:jc`/`w:spacing`/`w:ind` into this pPr before this
+    # function ever runs, so a plain append would land `w:pBdr` after them
+    # -- `CT_PPr`'s schema sequence puts it well before all three (right
+    # after `w:suppressLineNumbers`). `insert_element_before` walks past
+    # whichever of pBdr's schema successors are already present and lands
+    # it just ahead of the first one that exists, falling back to append
+    # when none do -- the same pattern `_zero_cell_margins` uses for
+    # `w:tblCellMar` ahead of `w:tblLook`.
+    p_pr.insert_element_before(
+        borders, "w:shd", "w:tabs", "w:suppressAutoHyphens", "w:kinsoku",
+        "w:wordWrap", "w:overflowPunct", "w:topLinePunct", "w:autoSpaceDE",
+        "w:autoSpaceDN", "w:bidi", "w:adjustRightInd", "w:snapToGrid",
+        "w:spacing", "w:ind", "w:contextualSpacing", "w:mirrorIndents",
+        "w:suppressOverlap", "w:jc", "w:textDirection", "w:textAlignment",
+        "w:textboxTightWrap", "w:outlineLvl", "w:divId", "w:cnfStyle",
+        "w:rPr", "w:sectPr", "w:pPrChange")
+
+
+def _emit_image(document, pack, record: dict) -> None:
+    """One image as its own centred paragraph, sized from its bbox.
+
+    A standalone image above the first heading -- a masthead logo -- is
+    what this path exists for. Sizing from the bbox rather than the
+    file's pixel dimensions keeps it the size the page drew it, not the
+    size it happens to be stored at.
+    """
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.shared import Pt
+
+    path = pack.root / "images" / record["name"]
+    if not path.is_file():
+        return
+    x0, top, x1, bottom = record["bbox"]
+    paragraph = document.add_paragraph()
+    paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    paragraph.add_run().add_picture(str(path), width=Pt(x1 - x0),
+                                    height=Pt(bottom - top))
+
+
+def to_docx_layout(pack, out, warnings: list | None = None) -> Path:
     backends.require("docx")
     from docx import Document
     from docx.enum.section import WD_SECTION
     from docx.shared import Pt
 
+    sink = warnings if warnings is not None else []
     pack.require_version(2)
     manifest = pack.manifest()
     document = Document()
@@ -532,14 +602,33 @@ def to_docx_layout(pack, out) -> Path:
         section.top_margin = Pt(max(0.0, min(b[1] for b in content)))
         section.bottom_margin = Pt(max(0.0, height - max(b[3] for b in content)))
 
+        decorations, deco_warnings = classify_decorations(
+            blocks, graphics["rules"], graphics["boxes"], column)
+        sink.extend(deco_warnings)
+
+        # "Above the first block" means above the first HEADING (the
+        # masthead-logo case _emit_image's docstring describes): a page
+        # with no heading at all has nothing to gate an image against, so
+        # every image on it is treated as standalone and placed. Gating on
+        # every block instead would leave an image that merely follows an
+        # ungated body paragraph -- exactly this module's own fixture --
+        # unplaced despite there being no heading for it to be "below".
+        headings = [b for b in blocks if b.get("role") == "heading"]
+        first_top = min((b["bbox"][1] for b in headings), default=height)
+        for record in pack.page_images(page_no):
+            if record["bbox"][3] <= first_top:
+                _emit_image(document, pack, record)
+
         prev_block = None
         for block in blocks:
             if block["role"] == "table":
                 _emit_table(document, pack, block, border_rules)
                 prev_block = block
                 continue
-            _emit_paragraph(document, block, lines_by_block.get(block["id"], []),
-                            column, prev_block)
+            paragraph = _emit_paragraph(document, block,
+                                        lines_by_block.get(block["id"], []),
+                                        column, prev_block)
+            _apply_decorations(paragraph, decorations.get(block["id"], {}))
             prev_block = block
 
     out = Path(out)

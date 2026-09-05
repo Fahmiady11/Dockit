@@ -208,6 +208,10 @@ def rotated_annot_image_pdf(tmp_path):
 
 
 @pytest.fixture
+def boxed_heading_pdf(tmp_path):
+    return fixtures.make_boxed_heading_pdf(tmp_path / "boxed_heading.pdf")
+
+@pytest.fixture
 def crossed_image_names_pdf(tmp_path):
     return fixtures.make_crossed_image_names_pdf(
         tmp_path / "crossed_image_names.pdf")
