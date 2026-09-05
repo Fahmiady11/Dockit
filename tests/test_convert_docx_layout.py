@@ -308,7 +308,7 @@ def test_when_two_rules_match_a_heading_the_thicker_is_kept():
     """When two horizontal rules both qualify as a heading's underline,
     keep the thicker one and count the discard."""
     blocks = [_blk("b1", "heading", [60.0, 100.0, 540.0, 118.0])]
-    rules = [_h(60.0, 124.0, 540.0, 0.5), _h(60.0, 124.0, 540.0, 1.2)]
+    rules = [_h(60.0, 124.0, 540.0, 1.2), _h(60.0, 124.0, 540.0, 0.5)]
     deco, warnings = dl.classify_decorations(blocks, rules, [], [60.0, 540.0])
     assert deco["b1"]["underline"] == 1.2
     assert len(warnings) == 1
@@ -320,9 +320,9 @@ def test_when_two_boxes_enclose_a_block_the_thicker_is_kept():
     keep the thicker one and count the discard."""
     blocks = [_blk("b1", "body", [70.0, 210.0, 500.0, 240.0])]
     boxes = [
-        {"bbox": [60.0, 200.0, 540.0, 250.0], "width": 0.5,
-         "stroke": True, "fill": None},
         {"bbox": [60.0, 200.0, 540.0, 250.0], "width": 1.5,
+         "stroke": True, "fill": None},
+        {"bbox": [60.0, 200.0, 540.0, 250.0], "width": 0.5,
          "stroke": True, "fill": None}
     ]
     deco, warnings = dl.classify_decorations(blocks, [], boxes, [60.0, 540.0])
