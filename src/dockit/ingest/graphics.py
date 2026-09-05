@@ -1,0 +1,138 @@
+"""A page's stroked paths, reduced to the rules and boxes a converter needs.
+
+`pdfplumber` reports every stroke operator separately: a real document's
+table lattice arrives as thousands of two-point segments, not as the
+dozens of rules a reader sees. `merge_collinear` puts them back together.
+
+That merge is the highest-risk logic in the geometry-capture work (see the
+docx-layout design, section 6), so it is a pure function -- plain dicts in,
+plain dicts out, no pdfplumber, no I/O -- and carries the isolated-unit-test
+discipline `docx_exact.build_grid` and `textlayer._gap_threshold` already
+established, for the same reason: it is novel, it is geometric, and a silent
+error in it would be expensive and invisible.
+"""
+
+# A path this thin in one axis is a rule; anything thicker is a box. A real
+# document's "thick" rule under a masthead measured 1.42pt, and a table's
+# hairlines 0.0-0.57pt, so 3.0 sits clear of both without swallowing the
+# short side of a genuinely box-shaped rect.
+THICK_MAX = 3.0
+
+# Two parallel strokes whose axis coordinates differ by less than this are
+# the same rule drawn twice (or drawn with sub-point jitter), not two rules.
+AXIS_TOL = 1.0
+
+# Two collinear strokes whose extents come this close are one rule with a
+# gap in it, not two rules. Kept larger than AXIS_TOL because a lattice's
+# segments frequently stop a point short of each other at a cell corner.
+JOIN_TOL = 2.0
+
+
+def orientation(bbox: list[float], thick_max: float = THICK_MAX) -> str | None:
+    """"h", "v", or None for a path that is neither.
+
+    Judged by aspect, not by exact equality: a rule drawn as a filled rect
+    has real thickness (1.42pt on the sample document) and would fail an
+    `x0 == x1` test, while a zero-width stroked line has none. Both must
+    read as rules. A path that is thin in neither axis is a box, and one
+    thin in both is a degenerate point; both return None.
+    """
+    x0, top, x1, bottom = bbox
+    width, height = x1 - x0, bottom - top
+    if height <= thick_max and width > height:
+        return "h"
+    if width <= thick_max and height > width:
+        return "v"
+    return None
+
+
+def merge_collinear(segments: list[dict], axis_tol: float = AXIS_TOL,
+                    join_tol: float = JOIN_TOL) -> list[dict]:
+    """Stroke segments -> the rules they actually draw.
+
+    Each input segment is ``{"bbox": [x0, top, x1, bottom], "width": w}``
+    where `width` is STROKE THICKNESS, not extent -- pdfplumber calls that
+    `linewidth` and uses `width` for the horizontal extent, so the caller
+    converts before reaching here and this function never sees a raw
+    pdfplumber dict.
+
+    Segments are bucketed by direction, then grouped into lanes sharing an
+    axis coordinate, then merged along that axis wherever their extents
+    touch. A merged rule reports the thickest stroke in the run: a table
+    border drawn once hairline and once heavy is heavy.
+    """
+    buckets: dict[str, list[dict]] = {"h": [], "v": []}
+    for segment in segments:
+        direction = orientation(segment["bbox"], THICK_MAX)
+        if direction is not None:
+            buckets[direction].append(segment)
+
+    rules: list[dict] = []
+    for direction, items in buckets.items():
+        rules.extend(_merge_axis(items, direction, axis_tol, join_tol))
+    rules.sort(key=lambda r: (r["dir"], r["bbox"][1], r["bbox"][0]))
+    return rules
+
+
+def _axis_of(segment: dict, direction: str) -> float:
+    x0, top, x1, bottom = segment["bbox"]
+    return (top + bottom) / 2.0 if direction == "h" else (x0 + x1) / 2.0
+
+
+def _span_of(segment: dict, direction: str) -> tuple[float, float]:
+    x0, top, x1, bottom = segment["bbox"]
+    return (x0, x1) if direction == "h" else (top, bottom)
+
+
+def _merge_axis(segments: list[dict], direction: str, axis_tol: float,
+                join_tol: float) -> list[dict]:
+    if not segments:
+        return []
+    out: list[dict] = []
+    ordered = sorted(segments, key=lambda s: _axis_of(s, direction))
+    lane = [ordered[0]]
+    # Membership is judged against the lane's FIRST member, never its last.
+    # Chaining off the last lets a ladder of segments each just inside the
+    # tolerance drift into a single lane spanning the whole page, which
+    # would merge genuinely distinct rules. Comparing to the first bounds
+    # every lane's width at axis_tol.
+    lane_axis = _axis_of(ordered[0], direction)
+    for segment in ordered[1:]:
+        if _axis_of(segment, direction) - lane_axis <= axis_tol:
+            lane.append(segment)
+        else:
+            out.extend(_merge_lane(lane, direction, join_tol))
+            lane = [segment]
+            lane_axis = _axis_of(segment, direction)
+    out.extend(_merge_lane(lane, direction, join_tol))
+    return out
+
+
+def _merge_lane(lane: list[dict], direction: str,
+                join_tol: float) -> list[dict]:
+    out: list[dict] = []
+    run: list[dict] | None = None
+    run_end = 0.0
+    for segment in sorted(lane, key=lambda s: _span_of(s, direction)):
+        start, end = _span_of(segment, direction)
+        if run is None:
+            run, run_end = [segment], end
+        elif start <= run_end + join_tol:
+            run.append(segment)
+            run_end = max(run_end, end)
+        else:
+            out.append(_finish(run, direction))
+            run, run_end = [segment], end
+    if run is not None:
+        out.append(_finish(run, direction))
+    return out
+
+
+def _finish(run: list[dict], direction: str) -> dict:
+    boxes = [s["bbox"] for s in run]
+    return {"bbox": [round(min(b[0] for b in boxes), 2),
+                     round(min(b[1] for b in boxes), 2),
+                     round(max(b[2] for b in boxes), 2),
+                     round(max(b[3] for b in boxes), 2)],
+            "width": round(max(float(s.get("width") or 0.0) for s in run), 2),
+            "dir": direction}
