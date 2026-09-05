@@ -1,3 +1,5 @@
+import json
+
 from PIL import Image
 
 from dockit.ingest import ingest, raster
@@ -72,3 +74,44 @@ def test_no_warnings_when_images_extract_cleanly(image_pdf, tmp_path):
     assert len(image_warnings) == 0, f"Unexpected image warnings: {image_warnings}"
     # The image count should match the extracted count
     assert manifest["pages_index"][0]["images"] == 1
+
+
+def test_an_annotation_only_image_is_found(annot_image_pdf, tmp_path):
+    """pikepdf's page-level get_images() reports zero here; the annotation
+    walk is the only way to reach it."""
+    manifest = ingest(annot_image_pdf, tmp_path / "dp")
+    files = sorted(p.name for p in (tmp_path / "dp" / "images").glob("*"))
+    assert len(files) == 1
+    assert manifest["pages_index"][0]["images"] == 1
+
+
+def test_an_annotation_image_records_its_page_rectangle(annot_image_pdf,
+                                                        tmp_path):
+    ingest(annot_image_pdf, tmp_path / "dp")
+    records = json.loads(
+        (tmp_path / "dp" / "pages" / "0001.images.json").read_text())
+    assert len(records) == 1
+    assert records[0]["src"] == "annot"
+    x0, top, x1, bottom = records[0]["bbox"]
+    # /Rect is [100, 700, 156, 752] bottom-up. Fixtures in this codebase are
+    # A4 (see fixtures._new_pdf), so the page is 841.89pt tall, not the
+    # 792pt US-Letter page a naive reading of /Rect might assume -- top-down
+    # that is top=841.89-752=89.89, bottom=841.89-700=141.89.
+    assert round(x0) == 100 and round(x1) == 156
+    assert round(top) == 90 and round(bottom) == 142
+
+
+def test_a_content_image_records_a_bbox_too(image_pdf, tmp_path):
+    ingest(image_pdf, tmp_path / "dp")
+    records = json.loads(
+        (tmp_path / "dp" / "pages" / "0001.images.json").read_text())
+    assert len(records) == 1
+    assert records[0]["src"] == "content"
+    assert records[0]["bbox"] is not None
+
+
+def test_a_page_with_no_images_still_gets_a_sidecar(text_pdf, tmp_path):
+    ingest(text_pdf, tmp_path / "dp")
+    records = json.loads(
+        (tmp_path / "dp" / "pages" / "0001.images.json").read_text())
+    assert records == []

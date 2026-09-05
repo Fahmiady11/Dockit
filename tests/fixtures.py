@@ -1266,6 +1266,54 @@ def make_ruled_page_pdf(path) -> Path:
     return _finish(pdf, path)
 
 
+def make_annot_image_pdf(path) -> Path:
+    """An image reachable ONLY through an annotation appearance stream.
+
+    Models the real failure exactly: a university seal placed as a /Screen
+    annotation, which pikepdf's page-level image walk cannot see. Built by
+    making an ordinary image PDF, then moving the image XObject out of page
+    resources and into an annotation's appearance stream.
+    """
+    import pikepdf
+    from PIL import Image
+
+    png = Path(path).with_suffix(".fixture.png")
+    Image.new("RGB", (64, 48), (200, 40, 40)).save(png)
+    staging = Path(path).with_suffix(".staging.pdf")
+    pdf = _new_pdf()
+    pdf.add_page()
+    pdf.set_font("helvetica", "", 12)
+    pdf.cell(0, 20, "Sealed Document", new_x="LMARGIN", new_y="NEXT")
+    pdf.image(str(png), x=40, y=90, w=64)
+    _finish(pdf, staging)
+
+    with pikepdf.open(staging) as src:
+        page = src.pages[0]
+        xobjects = page.obj["/Resources"]["/XObject"]
+        key = list(xobjects.keys())[0]
+        image = xobjects[key]
+        del xobjects[key]
+
+        form = pikepdf.Stream(src, b"q 56 0 0 52 0 0 cm /Img Do Q")
+        form.Type = pikepdf.Name("/XObject")
+        form.Subtype = pikepdf.Name("/Form")
+        form.FormType = 1
+        form.BBox = pikepdf.Array([0, 0, 56, 52])
+        form.Resources = pikepdf.Dictionary(
+            XObject=pikepdf.Dictionary(Img=image))
+
+        annot = pikepdf.Dictionary(
+            Type=pikepdf.Name("/Annot"),
+            Subtype=pikepdf.Name("/Screen"),
+            Rect=pikepdf.Array([100, 700, 156, 752]),
+            F=4,
+            AP=pikepdf.Dictionary(N=form))
+        page.obj["/Annots"] = pikepdf.Array([src.make_indirect(annot)])
+        src.save(path)
+    staging.unlink()
+    return Path(path)
+
+
 def make_scanned(src, dst, dpi: int = 200) -> Path:
     """Rasterize a PDF so the result carries page images and no text layer."""
     src, dst = Path(src), Path(dst)

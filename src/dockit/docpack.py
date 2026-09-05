@@ -91,6 +91,18 @@ class DocPack:
             encoding="utf-8")
         return path
 
+    def write_page_images(self, n: int, records: list[dict]) -> Path:
+        """One page's image placements: name, page rectangle, provenance.
+
+        The bytes are written separately by `write_image`; this records
+        only where each one sits, which nothing captured before.
+        """
+        path = self.root / "pages" / f"{page_stem(n)}.images.json"
+        path.write_text(
+            json.dumps(records, ensure_ascii=False, separators=(",", ":")),
+            encoding="utf-8")
+        return path
+
     def write_table(self, table_id: str, rows: list[list[str]]) -> Path:
         path = self.root / "tables" / f"{table_id}.csv"
         buffer = io.StringIO()

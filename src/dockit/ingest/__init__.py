@@ -274,8 +274,11 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess_steps=(),
             pack.write_page_graphics(n, page_graphics)
             page_images, image_warnings = images.extract_images(src, n)
             warnings.extend(image_warnings)
-            for name, data in page_images:
-                pack.write_image(name, data)
+            for record in page_images:
+                pack.write_image(record["name"], record["data"])
+            pack.write_page_images(n, [
+                {"name": r["name"], "bbox": r["bbox"], "src": r["src"]}
+                for r in page_images])
             page_index.append({
                 "n": n, "chars": len(markdown), "est_tokens": est_tokens(markdown),
                 "tables": len(page_tables), "images": len(page_images), "heading": heading,
