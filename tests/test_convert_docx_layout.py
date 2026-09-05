@@ -75,3 +75,19 @@ def test_centred_multi_line_block_is_centred():
 
 def test_no_lines_is_left():
     assert dl.infer_alignment([], [60.0, 540.0]) == "left"
+
+
+def test_justify_wins_over_centre_when_the_last_line_is_itself_centred():
+    """Pins the order of the two column-based checks.
+
+    A justified block's full-width lines have margins of ~0 on both sides,
+    which the centre test reads as "the margins agree" -- so if centre ran
+    first it would swallow every justified block whose short last line
+    also happens to sit centred. This is the only shape where the two
+    checks disagree, so it is the only shape that pins their order.
+    """
+    column = [60.0, 540.0]
+    lines = [[60.0, 10.0, 540.0, 22.0],
+             [60.0, 24.0, 540.0, 36.0],
+             [200.0, 38.0, 400.0, 50.0]]   # margins 140 / 140 — centre would match
+    assert dl.infer_alignment(lines, column) == "justify"
