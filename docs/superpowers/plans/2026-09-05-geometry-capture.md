@@ -1632,9 +1632,18 @@ print('lines:', len(json.load(open('/tmp/tes_v2/pages/0001.lines.json'))))
 "
 ```
 
-Expected: on the order of 45 horizontal and 13 vertical rules (not 2960, and not 2); at least one box; exactly one image record with `"src": "annot"` and a bbox near `[281, 24, 337, 76]`; a non-empty line list.
+Expected: **38 horizontal and 13 vertical** rules (not 2960, and not 2); at least one box; exactly one image record with `"src": "annot"` and a bbox near `[281, 24, 337, 76]`; a non-empty line list.
 
-These are the numbers measured from the source during design. Treat a large deviation as a bug in `merge_collinear`'s tolerances, not as a reason to adjust the expectation.
+Treat a large deviation as a bug in `merge_collinear`'s tolerances, not as a reason to adjust the expectation.
+
+Note on where 38 comes from, since an earlier draft of this plan said "on the order of
+45": that 45 was measured by counting dark pixel *rows* in a 200 dpi render, which
+overcounts, because a rule thicker than one device pixel occupies several rows. The
+vector data is the real ground truth, and it holds exactly **38** distinct horizontal
+lanes even at a 0.1 pt grouping tolerance — so 38 rules out of 724 raw horizontal
+segments means `merge_collinear` joined every fragment of every rule and merged no two
+distinct rules together. The vertical count was unaffected by that measurement error and
+was right at 13.
 
 - [ ] **Step 9: Commit**
 
