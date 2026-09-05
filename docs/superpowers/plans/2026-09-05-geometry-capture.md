@@ -1313,13 +1313,6 @@ with:
                                              page_chars, cell),
                         } for cell in row]
                         for row in cell_bbox]
-                    # Kept for the manifest-entry fallback path in
-                    # DocPack.table_cell_bbox, and because entry["bbox"]
-                    # consumers elsewhere expect the bare shape in memory.
-                    entry["cell_bbox"] = [
-                        [[round(float(v), 2) for v in cell] if cell is not None
-                         else None for cell in row]
-                        for row in cell_bbox]
 ```
 
 - [ ] **Step 4: Write the richer sidecar from the page loop**
@@ -1344,7 +1337,14 @@ with:
 
 - [ ] **Step 5: Add the writer and readers to `src/dockit/docpack.py`**
 
-Replace `write_table_cell_bbox` (lines 79-100) with:
+**Do NOT remove `write_table_cell_bbox`.** Three existing tests call it with the
+v1 bare-bbox shape — `tests/test_convert_docx_exact.py:679`,
+`tests/test_docpack.py:138` and `:191` — and the Global Constraints require all
+57 docx tests to stay green with no edits. Leave it exactly as it is, and add
+the new writer **beside** it. Both write the same file in different shapes;
+`table_cell_bbox` below reads either, which is what makes that coherent.
+
+Add immediately after `write_table_cell_bbox` (which ends at line 100):
 
 ```python
     def write_table_cells(self, table_id: str, cells: list) -> Path:
