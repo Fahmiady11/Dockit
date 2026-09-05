@@ -243,3 +243,59 @@ def test_open_rejects_a_directory_that_is_not_a_docpack(tmp_path):
     with pytest.raises(DockitError) as caught:
         DocPack.open(tmp_path / "empty")
     assert caught.value.code == "BAD_INPUT"
+
+
+def test_a_fresh_docpack_reports_version_two(text_pdf, tmp_path):
+    from dockit.ingest import ingest
+    manifest = ingest(text_pdf, tmp_path / "dp")
+    assert manifest["version"] == 2
+
+
+def test_readers_round_trip_the_new_sidecars(ruled_page_pdf, tmp_path):
+    from dockit.docpack import DocPack
+    from dockit.ingest import ingest
+
+    ingest(ruled_page_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    assert isinstance(pack.page_lines(1), list)
+    assert set(pack.page_graphics(1)) == {"rules", "boxes"}
+    assert isinstance(pack.page_images(1), list)
+
+
+def test_missing_sidecars_read_as_empty_not_an_error(tmp_path):
+    """A hand-built docpack, and a page that legitimately has none."""
+    from dockit.docpack import DocPack
+
+    pack = DocPack.create(tmp_path / "dp")
+    assert pack.page_lines(1) == []
+    assert pack.page_graphics(1) == {"rules": [], "boxes": []}
+    assert pack.page_images(1) == []
+
+
+def test_require_version_rejects_an_old_docpack(text_pdf, tmp_path):
+    import json
+
+    import pytest
+
+    from dockit.docpack import DocPack
+    from dockit.errors import DockitError
+    from dockit.ingest import ingest
+
+    ingest(text_pdf, tmp_path / "dp")
+    path = tmp_path / "dp" / "manifest.json"
+    manifest = json.loads(path.read_text())
+    manifest["version"] = 1
+    path.write_text(json.dumps(manifest))
+
+    pack = DocPack.open(tmp_path / "dp")
+    with pytest.raises(DockitError) as excinfo:
+        pack.require_version(2)
+    assert "re-ingest" in str(excinfo.value.hint)
+
+
+def test_require_version_accepts_a_current_docpack(text_pdf, tmp_path):
+    from dockit.docpack import DocPack
+    from dockit.ingest import ingest
+
+    ingest(text_pdf, tmp_path / "dp")
+    DocPack.open(tmp_path / "dp").require_version(2)  # must not raise

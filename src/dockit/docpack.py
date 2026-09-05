@@ -12,7 +12,7 @@ from pathlib import Path
 from .errors import DockitError
 from .tokens import est_tokens
 
-DOCPACK_VERSION = 1
+DOCPACK_VERSION = 2
 _SUBDIRS = ("pages", "tables", "images", "render", "slices")
 
 
@@ -201,6 +201,54 @@ class DocPack:
         if not path.is_file():
             return []
         return json.loads(path.read_text(encoding="utf-8"))
+
+    def page_lines(self, n: int) -> list[dict]:
+        """One page's per-line geometry and runs; empty when absent.
+
+        Absent is legitimate, not an error: a scanned page gets no line
+        records (OCR geometry is too imprecise to infer alignment from --
+        see fonts.size_is_estimated), and a v1 docpack has none at all.
+        Callers that genuinely require them should call `require_version`
+        first and get a repairable error, rather than reading emptiness as
+        a document with no text.
+        """
+        path = self.root / "pages" / f"{page_stem(n)}.lines.json"
+        if not path.is_file():
+            return []
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def page_graphics(self, n: int) -> dict:
+        """One page's vector rules and boxes; both empty when absent."""
+        path = self.root / "pages" / f"{page_stem(n)}.graphics.json"
+        if not path.is_file():
+            return {"rules": [], "boxes": []}
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def page_images(self, n: int) -> list[dict]:
+        """One page's image placements; empty when absent."""
+        path = self.root / "pages" / f"{page_stem(n)}.images.json"
+        if not path.is_file():
+            return []
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def require_version(self, minimum: int) -> None:
+        """Raise unless this docpack is at least `minimum`.
+
+        The geometry sidecars cannot be reconstructed from a v1 docpack --
+        the source PDF is the only place that data exists, and by contract
+        nothing after ingest reopens it. So the honest answer to an old
+        docpack is a repairable error naming the fix, which is the shape
+        `docx_exact.to_docx_exact` already uses for missing page
+        dimensions.
+        """
+        version = int(self.manifest().get("version") or 1)
+        if version < minimum:
+            raise DockitError(
+                "BAD_INPUT",
+                f"this docpack is version {version}; version {minimum} or "
+                f"later is needed for the per-line, graphics and image "
+                f"placement data this conversion reads",
+                hint="re-ingest the source PDF with this version of dockit")
 
     def table_rows(self, table_id: str) -> list[list[str]]:
         path = self.root / "tables" / f"{table_id}.csv"
