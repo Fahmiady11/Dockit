@@ -47,6 +47,14 @@ unmerged instead, with a warning naming it, rather than guessed at — a table
 that has silently swallowed a cell is a wrong document that looks right,
 which is worse than one that is merely untidy.
 
+A cell's text is placed where the source places it, not always at the top
+left: horizontal alignment and vertical alignment are both inferred from
+where the cell's own characters sit inside its own lattice rectangle,
+measured cell by cell rather than assumed from the cell's row, column, or
+role in the table. A cell whose alignment can't be established this way —
+because it holds no text — keeps Word's ordinary default, top left, rather
+than being guessed at.
+
 Choose `docx-exact` when absolute position matters more than editability —
 a form, a certificate, anything that must look identical to the source.
 Choose `docx-layout` when someone will open the file in Word and edit it —
@@ -56,11 +64,11 @@ break (`<w:br/>`), not joined into rewrappable prose — a multi-line
 paragraph will not reflow if you edit one of its lines, only the
 line-by-line structure is kept faithfully.
 
-`docx-layout` needs a **docpack v2**: an older docpack raises a repairable
-`BAD_INPUT` naming re-ingestion, because the per-line, graphics, and image
-placement data it reads was never captured by v1 ingest and cannot be
-reconstructed after the fact (ingest is the only stage that ever opens the
-source PDF).
+`docx-layout` needs a **docpack v3**: a v1 or v2 docpack raises a repairable
+`BAD_INPUT` naming re-ingestion. v1 lacks the per-line, graphics, and image
+placement data entirely; v2 has all of that but not the per-cell text
+extent that lets a cell's own alignment be read. Neither gap can be closed
+after the fact — ingest is the only stage that ever opens the source PDF.
 
 `docx-layout` is **digital-only**. A scanned page has no per-line records —
 OCR recovers text, not geometry — so its blocks fall back to a single run
