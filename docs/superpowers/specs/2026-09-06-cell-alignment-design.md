@@ -175,6 +175,12 @@ reverses one of its stated rules, and its docstring's reasoning would
 then be true only half the time. A separate function with its own
 reasoning is the honest shape.
 
+The reference document settles that this is not a hypothetical. Its
+`516.5` summary cell holds a single line with margins of 40.8 pt left
+against 2.8 pt right — unambiguously right-aligned, and the one cell in
+the whole table that reads right. `infer_alignment`'s rule would return
+"left" for it, correctly by its own lights and wrongly for this cell.
+
 ### Empty and unmeasurable cells
 
 `lines == []` yields "left" and "top" — the same rendering as today. A
