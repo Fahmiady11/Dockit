@@ -513,6 +513,40 @@ def make_small_table_pdf(path) -> Path:
     return _finish(pdf, path)
 
 
+def make_merged_header_table_pdf(path) -> Path:
+    """A ruled table whose header row has one cell spanning two columns --
+    a "Merged Header" cell drawn 120pt wide over what the two data rows
+    below rule as two separate 60pt columns, plus an ordinary 60pt "C"
+    column. pdfplumber's lattice strategy reports a spanning cell as the
+    wide bbox at its LEFTMOST column index and `None` at the column(s) it
+    covers to the right (confirmed by probing pdfplumber directly: row 0's
+    cells come back as [(x0..x0+120), None, (x0+120..x0+180)]) -- so column
+    0 alone sees a width sample (120) wider than its true 60pt width, while
+    column 1 only ever sees the two data rows' genuine 60pt cells.
+
+    This is the regression fixture for `_emit_table`'s column-width
+    derivation: taking the MAX per-column cell width folds that merged
+    cell's span into column 0 (60 -> 120, table width 180 -> 240), while
+    the MIN recovers the true 60pt column regardless of the merge. Every
+    other table_pdf-family fixture in this file draws each header cell at
+    the same width as the column below it, so `min` and `max` agree on
+    them and cannot discriminate between the two derivations -- only a
+    fixture with a genuine span, like this one, can.
+    """
+    pdf = _new_pdf()
+    pdf.add_page()
+    pdf.set_font("helvetica", "B", 11)
+    pdf.cell(120, 20, "Merged Header", border=1)
+    pdf.cell(60, 20, "C", border=1)
+    pdf.ln(20)
+    pdf.set_font("helvetica", "", 11)
+    for row in (("A1", "B1", "C1"), ("A2", "B2", "C2")):
+        for cell in row:
+            pdf.cell(60, 20, cell, border=1)
+        pdf.ln(20)
+    return _finish(pdf, path)
+
+
 def make_table_only_pdf(path) -> Path:
     """A page containing nothing but a ruled table -- no heading, no
     prose, not even an untabled title cell like make_table_pdf's "Regional

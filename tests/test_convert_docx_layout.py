@@ -598,6 +598,56 @@ def test_grid_col_widths_track_the_source_not_a_uniform_default(table_pdf, tmp_p
     assert max(widths_pt) > min(widths_pt) * 1.2
 
 
+def test_grid_col_widths_sum_to_the_table_width_despite_a_merged_cell(
+        merged_header_table_pdf, tmp_path):
+    """The derivation this converter must get right: a per-column width is
+    the MIN non-None cell width in that column, not the MAX.
+
+    `merged_header_table_pdf` genuinely contains a merged cell -- its
+    header row draws one bordered cell 120pt wide over what the two data
+    rows below rule as two separate 60pt columns. Probing pdfplumber
+    directly (see the fixture's docstring) confirms this is reported as a
+    real merge: row 0's per-cell bboxes come back as
+    `[wide(0..120), None, narrow(120..180)]`, so only column 0 ever sees a
+    width sample (120) bigger than its true 60pt column width.
+
+    Taking the MAX per column folds that span into column 0 and inflates
+    the whole table: emitted widths [120, 60, 60] sum to 240pt against a
+    true table width of 180pt (60+60+60, confirmed below from the same
+    per-cell bboxes the converter reads) -- 33% too wide, the same shape of
+    error the user re-reported on the real transcript table (881.6pt
+    emitted against a true 555.6pt). Taking the MIN recovers the table's
+    real width exactly: every column has at least one unmerged cell, and a
+    merged cell can only ever be wider than the column it is measured
+    against, never narrower.
+    """
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(merged_header_table_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    table_id = pack.manifest()["tables"][0]["id"]
+    cells = pack.table_cells(table_id)
+    assert cells is not None, "fixture must be lattice-detected with cell bboxes"
+    # Confirm the merge actually survived ingestion: some row must have a
+    # None cell sitting next to a non-None one, or this fixture proves
+    # nothing (a merge-free table can't discriminate min from max).
+    has_merge = any(cell is None for row in cells for cell in row)
+    assert has_merge, "fixture must contain a genuine merged (None) cell"
+
+    x0s = [cell["bbox"][0] for row in cells for cell in row if cell is not None]
+    x1s = [cell["bbox"][2] for row in cells for cell in row if cell is not None]
+    table_width = max(x1s) - min(x0s)
+
+    out = run(pack, "docx-layout", tmp_path / "o.docx")
+    table = Document(str(out)).tables[0]
+    widths_pt = [col.w.pt for col in table._tbl.tblGrid.gridCol_lst]
+
+    assert abs(sum(widths_pt) - table_width) < 1.0, (
+        f"gridCol widths {widths_pt} sum to {sum(widths_pt):.1f}, "
+        f"table's true width is {table_width:.1f}")
+
+
 def test_a_stroked_rect_lattice_produces_no_false_box_warning(table_pdf, tmp_path):
     """I2 follow-up (whole-branch review): a table whose lattice is drawn
     as stroked rects (`table_pdf`'s own shape -- `pdf.cell(..., border=1)`

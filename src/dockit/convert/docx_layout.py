@@ -664,7 +664,15 @@ def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
         widths = [cells[r][c]["bbox"][2] - cells[r][c]["bbox"][0]
                   for r in range(n_rows)
                   if c < len(cells[r]) and cells[r][c] is not None]
-        col_widths.append(max(widths) if widths else 0.0)
+        # min, not max: a cell that spans multiple columns (a merged
+        # header like "Jumlah SKS" over No+Mata Kuliah, or "Nilai" over
+        # Huruf+Angka) is wider than any single column by construction,
+        # so max would fold that span's width into this one column and
+        # inflate the whole table. Every real column has at least one
+        # unmerged cell whose width equals the column's true width, and
+        # a merged cell's width is always >= that, so min recovers the
+        # true column width regardless of how many merges touch it.
+        col_widths.append(min(widths) if widths else 0.0)
     _set_grid_widths(table, col_widths)
 
     rows_list = list(table.rows)
