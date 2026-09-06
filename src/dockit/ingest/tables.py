@@ -455,6 +455,23 @@ def _words_in(words, bbox) -> list[dict]:
             and top <= (w["top"] + w["bottom"]) / 2 <= bottom]
 
 
+def _chars_in(chars, bbox) -> list[dict]:
+    """Characters whose centre falls inside `bbox`.
+
+    The same test `_words_in` applies to words and `fonts.color_in`
+    applies to colour, kept here as its own name because `_font_of`
+    needs the characters themselves rather than a colour derived from
+    them. Deliberately not merged with `color_in`: that one answers
+    "what colour is this region", this one answers "which glyphs are
+    in it", and collapsing the two would put a font concern inside a
+    colour helper.
+    """
+    x0, top, x1, bottom = bbox
+    return [c for c in chars
+            if x0 <= (c["x0"] + c["x1"]) / 2 <= x1
+            and top <= (c["top"] + c["bottom"]) / 2 <= bottom]
+
+
 def _font_of(words, chars=(), bbox=None) -> dict | None:
     """One font dict for a set of words, or None if there are none.
 
@@ -472,11 +489,29 @@ def _font_of(words, chars=(), bbox=None) -> dict | None:
     word's: a table's body is many words and one oddity must not speak
     for it.
     """
-    if not words:
+    measured = words
+    if not measured:
+        # A cell can hold text and still own no word. pdfplumber merges
+        # two adjacent cell texts into ONE word wherever the source draws
+        # them with no gap: the reference transcript's "Huruf"/"Angka"
+        # header pair arrives as a single `HurufAngka` whose centre falls
+        # 0.32pt past the "Huruf" cell's right edge, so `_words_in` gives
+        # it to "Angka" and leaves "Huruf" with nothing.
+        #
+        # The cell's TEXT is right regardless, because extract_table
+        # assigns CHARACTERS to cells -- so the two halves of one cell's
+        # description were arriving on different bases, and the converter
+        # saw a cell with text but no font and fell back to Word's own
+        # default face. Falling back to the characters puts the font on
+        # the same basis as the text it describes. Same centre-inside-bbox
+        # test as fonts.color_in, so a neighbour's glyphs cannot speak for
+        # this cell.
+        measured = _chars_in(chars, bbox) if bbox is not None else []
+    if not measured:
         return None
-    name = fonts.dominant([w.get("fontname") or "" for w in words]) or ""
+    name = fonts.dominant([w.get("fontname") or "" for w in measured]) or ""
     size = fonts.dominant([round(float(w.get("size") or 0.0), 2)
-                           for w in words])
+                           for w in measured])
     color = fonts.color_in(chars, bbox) if bbox is not None else None
     return {"name": name, "size": size, **fonts.describe(name),
             "color": color}

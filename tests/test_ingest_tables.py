@@ -927,3 +927,61 @@ def test_cell_records_align_with_the_rows_csv(table_pdf, tmp_path):
     pack = DocPack.open(tmp_path / "dp")
     table_id = pack.manifest()["tables"][0]["id"]
     assert len(pack.table_cells(table_id)) == len(pack.table_rows(table_id))
+
+
+def _char(text, x0, x1, name="Garamond-Bold", size=9.0):
+    """One `page.chars`-shaped dict, positioned on a single text line."""
+    return {"text": text, "fontname": name, "size": size,
+            "x0": x0, "x1": x1, "top": 10.0, "bottom": 19.0,
+            "non_stroking_color": (0, 0, 0)}
+
+
+def test_a_cell_font_falls_back_to_characters_when_no_word_lands_in_it():
+    """A cell can hold text and yet own no word.
+
+    pdfplumber merges two adjacent cell texts into ONE word when the
+    source draws them with no gap between. The reference transcript's
+    "Huruf"/"Angka" header pair comes out as a single `HurufAngka` word
+    whose centre sits 0.32pt past the "Huruf" cell's right edge, so it
+    is assigned to "Angka" and "Huruf" gets nothing.
+
+    The cell still carries the right TEXT, because extract_table assigns
+    CHARACTERS to cells; only the font was missing, because `_words_in`
+    assigns WORDS by centre. Two different assignments inside one
+    ingest, and the converter then fell back to Word's default face.
+    Measuring from the characters when no word lands puts the font on
+    the same basis as the text it describes.
+    """
+    from dockit.ingest.tables import _font_of
+
+    # The left cell's view of "HurufAngka": its own glyphs are here, but
+    # the merged word's centre is not.
+    chars = [_char(c, 20.0 + i, 21.0 + i) for i, c in enumerate("Huruf")]
+    font = _font_of([], chars, (19.0, 5.0, 27.0, 25.0))
+
+    assert font is not None, "a cell holding characters must report a font"
+    assert font["name"] == "Garamond-Bold"
+    assert font["size"] == 9.0
+    assert font["family"] == "Garamond"
+    assert font["bold"] is True
+
+
+def test_a_cell_font_ignores_characters_outside_its_own_box():
+    """The fallback uses the same centre-inside-bbox test as
+    `fonts.color_in`, so a neighbour's glyphs cannot speak for this
+    cell. Without that, the fallback would relocate the bug rather than
+    fix it -- handing "Huruf" whatever font sits beside it."""
+    from dockit.ingest.tables import _font_of
+
+    outside = [_char("A", 90.0, 91.0, name="Helvetica", size=20.0)]
+    assert _font_of([], outside, (19.0, 5.0, 27.0, 25.0)) is None
+
+
+def test_a_cell_with_neither_words_nor_characters_still_reports_none():
+    """The fallback must not turn an empty cell into a measured font.
+    `None` is the honest answer where there are no glyphs, and both
+    converters rely on it to leave such a cell's font alone."""
+    from dockit.ingest.tables import _font_of
+
+    assert _font_of([], (), (19.0, 5.0, 27.0, 25.0)) is None
+    assert _font_of([], (), None) is None
