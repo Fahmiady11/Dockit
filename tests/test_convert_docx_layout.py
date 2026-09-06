@@ -996,7 +996,24 @@ def test_a_plain_table_gains_no_spans(table_pdf, tmp_path):
 
 def test_borders_survive_a_merge(spanned_table_pdf, tmp_path):
     """Merging combines cells, so a border written before the merge would be
-    lost -- this pins the ordering."""
+    lost -- this pins the ordering.
+
+    Scoped to the merged cells' OWN `<w:tc>` elements, not the whole
+    document: `xml.count("<w:tcBorders>") > 0` alone would pass on this
+    fixture even if the merged cells' borders specifically were dropped --
+    the fixture's plain, unmerged cells ("A", "B", "First", "1", ...)
+    already contribute `<w:tcBorders>` independent of merging. Verified
+    directly (a throwaway python-docx experiment, not taken on faith) that
+    writing a border to the cell `cell.merge()` is about to SWALLOW,
+    before merging, silently drops it -- the resulting merged `tc` then has
+    no `<w:tcBorders>` at all -- while writing it to the post-merge object
+    (this codebase's order) keeps it. Isolating each merged cell's own
+    `<w:tc>...</w:tc>` and asserting THAT element contains `<w:tcBorders>`
+    is what actually catches the regression the whole-document count could
+    not.
+    """
+    import re
+
     from dockit.convert import run
     from dockit.docpack import DocPack
 
@@ -1004,4 +1021,51 @@ def test_borders_survive_a_merge(spanned_table_pdf, tmp_path):
     out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
     with __import__("zipfile").ZipFile(out) as zf:
         xml = zf.read("word/document.xml").decode()
-    assert xml.count("<w:tcBorders>") > 0
+    tcs = re.findall(r"<w:tc>.*?</w:tc>", xml, re.DOTALL)
+    vmerge_tcs = [tc for tc in tcs if 'w:vMerge w:val="restart"' in tc]
+    gridspan_tcs = [tc for tc in tcs if "<w:gridSpan " in tc]
+    assert vmerge_tcs and all("<w:tcBorders>" in tc for tc in vmerge_tcs)
+    assert gridspan_tcs and all("<w:tcBorders>" in tc for tc in gridspan_tcs)
+
+
+def test_a_span_violation_merges_nothing_at_the_emission_layer(
+        spanned_table_pdf, tmp_path, monkeypatch):
+    """spec sect5's safety invariant -- an intrusion means NO merges for the
+    whole table, not just skipping the offending span -- is pinned at the
+    pure layer by Task 1's `cell_spans` tests. This pins the same guarantee
+    at the emission layer: monkeypatch `cell_spans` to return exactly the
+    shape a real invariant violation returns (`_plain()` -- every
+    record-holding position collapsed to `(1, 1)`, every `None` position
+    still `None` -- NOT a partial grid with only the offending span
+    removed) plus a warning, and confirm the emitted table gains no merges
+    at all, that a warning is actually raised, and that it names the table.
+    """
+    import pytest
+
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(spanned_table_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    manifest = pack.manifest()
+    page_no = manifest["pages_index"][0]["n"]
+    table_id = next(b["table_id"] for b in pack.page_blocks(page_no)
+                    if b.get("role") == "table")
+
+    def _fake_cell_spans(cells, tol=dl.SPAN_TOL):
+        plain = [[None if cell is None else (1, 1) for cell in row]
+                 for row in cells]
+        return plain, ["docx-layout: table span detection would have "
+                       "merged over 1 cell(s) holding content; no cells "
+                       "merged"]
+
+    monkeypatch.setattr(dl, "cell_spans", _fake_cell_spans)
+
+    with pytest.warns(UserWarning) as caught:
+        out = run(pack, "docx-layout", tmp_path / "o.docx")
+    with __import__("zipfile").ZipFile(out) as zf:
+        xml = zf.read("word/document.xml").decode()
+    assert "<w:gridSpan " not in xml
+    assert "w:vMerge" not in xml
+    messages = [str(w.message) for w in caught]
+    assert any(table_id in m for m in messages)
