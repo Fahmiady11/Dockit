@@ -931,3 +931,77 @@ def test_a_wholly_empty_column_is_not_spanned_into():
 
 def test_an_empty_grid_is_handled():
     assert dl.cell_spans([]) == ([], [])
+
+
+def test_a_column_span_becomes_gridspan(spanned_table_pdf, tmp_path):
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(spanned_table_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    with __import__("zipfile").ZipFile(out) as zf:
+        xml = zf.read("word/document.xml").decode()
+    assert "<w:gridSpan " in xml
+
+
+def test_a_row_span_becomes_vmerge(spanned_table_pdf, tmp_path):
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(spanned_table_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    with __import__("zipfile").ZipFile(out) as zf:
+        xml = zf.read("word/document.xml").decode()
+    assert 'w:vMerge w:val="restart"' in xml
+
+
+def test_a_merged_cell_keeps_its_text_exactly_once(spanned_table_pdf, tmp_path):
+    """Merging combines cells; the text must land on the merged result and
+    must not be duplicated into the positions it swallowed.
+
+    Checked against the raw XML, not against `table.rows`/`.cells`:
+    python-docx's own `_Row.cells` FANS a merged cell out to one entry per
+    grid position it covers -- for a horizontal `gridSpan` and for a
+    vertical `vMerge` continuation alike -- so counting over `.cells`
+    reports the same cell's text more than once even when the underlying
+    XML holds it exactly once. Verified directly and independent of this
+    converter: a bare python-docx table with two columns merged and set to
+    "Score" reports `['', 'Score', 'Score']` from `row.cells`. Counting
+    `<w:t>` occurrences in the XML is what actually distinguishes "written
+    once" from "written twice".
+    """
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(spanned_table_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    with __import__("zipfile").ZipFile(out) as zf:
+        xml = zf.read("word/document.xml").decode()
+    assert xml.count(">Score<") == 1
+
+
+def test_a_plain_table_gains_no_spans(table_pdf, tmp_path):
+    """A table with no merged cells must emit no gridSpan and no vMerge --
+    otherwise the detection is inventing structure."""
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(table_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    with __import__("zipfile").ZipFile(out) as zf:
+        xml = zf.read("word/document.xml").decode()
+    assert "<w:gridSpan " not in xml
+    assert "<w:vMerge" not in xml
+
+
+def test_borders_survive_a_merge(spanned_table_pdf, tmp_path):
+    """Merging combines cells, so a border written before the merge would be
+    lost -- this pins the ordering."""
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(spanned_table_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    with __import__("zipfile").ZipFile(out) as zf:
+        xml = zf.read("word/document.xml").decode()
+    assert xml.count("<w:tcBorders>") > 0

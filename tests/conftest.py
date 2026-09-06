@@ -44,6 +44,11 @@ def merged_header_table_pdf(tmp_path):
 
 
 @pytest.fixture
+def spanned_table_pdf(tmp_path):
+    return fixtures.make_spanned_table_pdf(tmp_path / "spanned_table.pdf")
+
+
+@pytest.fixture
 def table_only_pdf(tmp_path):
     return fixtures.make_table_only_pdf(tmp_path / "table_only.pdf")
 

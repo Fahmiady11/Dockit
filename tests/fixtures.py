@@ -547,6 +547,39 @@ def make_merged_header_table_pdf(path) -> Path:
     return _finish(pdf, path)
 
 
+def make_spanned_table_pdf(path) -> Path:
+    """A lattice table with a two-column header span and a two-row entry.
+
+    Drawn with explicit cell rectangles rather than fpdf's table helper, so
+    the spans are real lattice geometry that pdfplumber reports as merged
+    (the spanned-over positions come back as None), not text that merely
+    looks wide.
+    """
+    pdf = _new_pdf()
+    pdf.add_page()
+    pdf.set_font("helvetica", "", 10)
+    pdf.set_line_width(0.6)
+    # header: "Item" (1x2 rows), "Score" spanning two columns
+    pdf.rect(40, 40, 80, 40)
+    pdf.rect(120, 40, 120, 20)
+    pdf.rect(120, 60, 60, 20)
+    pdf.rect(180, 60, 60, 20)
+    # body: two rows
+    pdf.rect(40, 80, 80, 20)
+    pdf.rect(120, 80, 60, 20)
+    pdf.rect(180, 80, 60, 20)
+    pdf.rect(40, 100, 80, 20)
+    pdf.rect(120, 100, 60, 20)
+    pdf.rect(180, 100, 60, 20)
+    for x, y, t in ((44, 54, "Item"), (124, 46, "Score"), (124, 66, "A"),
+                    (184, 66, "B"), (44, 86, "First"), (124, 86, "1"),
+                    (184, 86, "2"), (44, 106, "Second"), (124, 106, "3"),
+                    (184, 106, "4")):
+        pdf.set_xy(x, y)
+        pdf.cell(0, 10, t)
+    return _finish(pdf, path)
+
+
 def make_table_only_pdf(path) -> Path:
     """A page containing nothing but a ruled table -- no heading, no
     prose, not even an untabled title cell like make_table_pdf's "Regional

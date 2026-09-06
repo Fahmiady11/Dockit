@@ -797,13 +797,51 @@ def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
     col_widths = column_widths(cells[:n_rows])
     _set_grid_widths(table, col_widths)
 
+    spans, span_warnings = cell_spans(cells[:n_rows])
+    for message in span_warnings:
+        warnings.warn(f"docx-layout: table {table_id!r}: {message}", stacklevel=2)
+
+    # Merge BEFORE writing anything into a cell. `cell.merge()` combines two
+    # cells into one, so borders or text written first would be lost. The
+    # merged object is kept and used below rather than re-fetched, because a
+    # position a span covers holds `None` in `cells` and is never visited by
+    # the write loop's own `record is None` skip -- there is nothing to
+    # re-fetch it FOR. (Verified separately, for `rows_list` itself:
+    # python-docx's `_Row.cells` recomputes from the row's live `<w:tr>`
+    # element on every access rather than caching a list captured at
+    # `list(table.rows)` time, so `rows_list[r].cells[c]` keeps reading the
+    # current XML correctly after a merge -- confirmed by reading
+    # `_Row.cells`'s source and cross-checked against `docx_exact.py`, which
+    # already relies on the same fact across repeated merges in one table.)
     rows_list = list(table.rows)
+    merged: dict[tuple[int, int], object] = {}
+    for r in range(n_rows):
+        for c in range(n_cols):
+            span = spans[r][c] if c < len(spans[r]) else None
+            if span is None or span == (1, 1):
+                continue
+            colspan, rowspan = span
+            last_row = min(r + rowspan - 1, n_rows - 1)
+            last_col = min(c + colspan - 1, n_cols - 1)
+            merged[(r, c)] = (rows_list[r].cells[c]
+                              .merge(rows_list[last_row].cells[last_col]))
+
     for r in range(n_rows):
         for c in range(n_cols):
             record = cells[r][c] if c < len(cells[r]) else None
             if record is None:
                 continue
-            cell = rows_list[r].cells[c]
+            cell = merged.get((r, c)) or rows_list[r].cells[c]
+            # `cell.width` stays meaningful even on a merged cell: for a
+            # column span, `record["bbox"]` is the merged cell's own full
+            # (already-widened) bbox -- the correct `tcW` for a span is the
+            # SUM of the grid columns it covers, which is exactly what that
+            # bbox width already is; for a row-only span the bbox width is
+            # just that one column's width, unaffected by how many rows it
+            # covers. Either way this is the same value a plain cell would
+            # get, so no distortion, no special-casing needed -- and moot
+            # in practice besides, since `_set_grid_widths` already fixed
+            # the layout via `tblGrid` under `table.autofit = False`.
             cell.width = Pt(record["bbox"][2] - record["bbox"][0])
             _set_cell_borders(cell, match_borders(record["bbox"], rules))
             text = rows[r][c] if c < len(rows[r]) else ""
