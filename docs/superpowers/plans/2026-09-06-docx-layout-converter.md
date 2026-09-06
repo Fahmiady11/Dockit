@@ -1565,6 +1565,15 @@ uv run ./bin/dockit convert /tmp/acc --to docx-layout -o /tmp/acc.docx
 
 - [ ] **Step 2: Assert the structural facts**
 
+**Amended by the whole-branch fix wave** (2026-09-06): the original snippet
+below counts borders, images, text boxes and row rules — none of which can
+see a paragraph 114pt off its mark or a column 2.7x too wide. Both defects
+(C1, C2) reached the final review because this gate never measured them.
+Three checks are added: the `w:ind` on a centred paragraph (must be
+absent), the `gridCol` widths (must vary, tracking the source), and the
+section's top margin against the topmost image bbox on the page (must sit
+at or above it, per C3).
+
 ```bash
 uv run python - <<'PY'
 import zipfile
@@ -1584,6 +1593,26 @@ print('hRule exact:', xml.count('w:hRule="exact"'))
 # contains the name twice, so a substring count reports 2 for one element.
 print('tblCellMar :', xml.count('<w:tblCellMar>'))
 print('textboxes  :', xml.count('txbxContent'))
+
+# C1: every CENTRED paragraph's own w:ind, if any -- must be empty.
+from docx.enum.text import WD_ALIGN_PARAGRAPH
+centred_ind = [p.text[:32] for p in doc.paragraphs
+              if p.alignment == WD_ALIGN_PARAGRAPH.CENTER
+              and '<w:ind' in p._p.xml]
+print('centred w/ind (must be empty):', centred_ind)
+
+# C2: gridCol widths per table -- must vary, not repeat one uniform number.
+for i, table in enumerate(doc.tables):
+    widths = [c.w.pt for c in table._tbl.tblGrid.gridCol_lst]
+    print(f'table {i} gridCol pt:', widths[:6], '...' if len(widths) > 6 else '')
+
+# C3: top margin vs. the topmost image bbox on page 1.
+import json
+from pathlib import Path
+images = json.loads(Path('/tmp/acc/pages/0001.images.json').read_text())
+image_top = min((r['bbox'][1] for r in images), default=None)
+print('section top margin pt:', doc.sections[0].top_margin.pt)
+print('topmost image top pt :', image_top)
 PY
 ```
 
@@ -1595,8 +1624,11 @@ Expected, and each number means something:
 - **`hRule="exact"`: 0** — that rule is what turns overflow into silent clipping.
 - **`tblCellMar`: 1** — present and zeroed.
 - **`txbxContent`: 0** — no text boxes; the output must be genuine flow.
+- **`centred w/ind`: `[]`** — a centred paragraph carrying ANY `w:ind` is exactly the C1 defect: the masthead landing 98-114pt off centre.
+- **`gridCol` widths: unequal, and tracking the source's own column widths** — a uniform ~46.3pt repeated across every column is exactly the C2 defect (up to 9x off a narrow column).
+- **top margin ≤ topmost image top** — a top margin BELOW the topmost image (or no image found at all when one is on the page) is exactly the C3 defect: the masthead sitting inside a margin sized to the first text block instead of the logo above it.
 
-**If the vertical/horizontal border counts are badly imbalanced, report it — do not adjust the expectation.** That imbalance is the exact defect this target exists to beat.
+**If the vertical/horizontal border counts are badly imbalanced, report it — do not adjust the expectation.** That imbalance is the exact defect this target exists to beat. The same rule now applies to all three added checks.
 
 - [ ] **Step 3: Document the target**
 

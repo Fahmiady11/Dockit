@@ -32,16 +32,19 @@ page looks right, `docx-layout` rebuilds the page as native Word flow: real
 paragraphs whose alignment, line spacing, and indent are *inferred* from the
 source's own line geometry rather than copied as coordinates, real tables
 whose cell borders come from the source's own vector rules (`match_borders`),
-and images placed inline in reading order — a standalone image above the
-first heading (a masthead) becomes its own centred paragraph instead.
-Section margins come from the content's own bounding box, not zero, because
-flow needs somewhere to lay out inside.
+and each image becomes its own centred paragraph, in reading order. Section
+margins come from the content's own bounding box — including any image on
+the page, not just text blocks — not zero, because flow needs somewhere to
+lay out inside.
 
 Choose `docx-exact` when absolute position matters more than editability —
 a form, a certificate, anything that must look identical to the source.
 Choose `docx-layout` when someone will open the file in Word and edit it —
-headings that reflow, paragraphs that rewrap, tables whose columns can be
-resized, none of it pinned to a coordinate.
+headings that reflow, tables whose columns can be resized, none of it
+pinned to a coordinate. A source line break is preserved as its own line
+break (`<w:br/>`), not joined into rewrappable prose — a multi-line
+paragraph will not reflow if you edit one of its lines, only the
+line-by-line structure is kept faithfully.
 
 `docx-layout` needs a **docpack v2**: an older docpack raises a repairable
 `BAD_INPUT` naming re-ingestion, because the per-line, graphics, and image
