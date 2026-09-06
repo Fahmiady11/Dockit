@@ -378,14 +378,33 @@ def table_consumed_box_indices(cell_bboxes: list[list[float]],
     return consumed
 
 
-# A rule further than this below a heading's baseline belongs to something
-# else on the page, not to that heading.
+# A rule further than this below a block's baseline belongs to something
+# else on the page, not to that block.
 UNDERLINE_MAX_GAP = 12.0
 
-# A heading's underline runs the width of the text column, near enough. A
-# short rule at the same height is a table edge or a form field, not an
-# underline.
+# An underline runs the width of the text column, near enough. A short rule
+# at the same height is a table edge or a form field, not an underline.
 SPAN_FRACTION = 0.8
+
+# Two strokes separated by a gap in this band are one DOUBLE rule rather
+# than two decorations competing for the same paragraph's bottom border.
+# The reference transcript's letterhead is exactly this shape: two 0.57pt
+# strokes 2.84pt apart across the full column.
+#
+# The band is bounded at BOTH ends, and the lower bound is the load-bearing
+# one. Two strokes at the same y are not a double rule -- they are the same
+# line drawn twice, which this codebase already handles by keeping the
+# thicker and reporting the discard. Requiring a real gap keeps that case
+# where it was. The upper bound stays well under UNDERLINE_MAX_GAP so a
+# genuine second decoration further down still reads as its own rule.
+DOUBLE_RULE_MIN_GAP = 1.0
+DOUBLE_RULE_MAX_GAP = 4.0
+
+# Roles that can carry an underline. `table` is excluded deliberately: a
+# table draws its borders from its own cell geometry, and the rules that
+# belong to it are consumed before decorations are classified, so a rule
+# still unclaimed at the table's edge is one the table did NOT want.
+UNDERLINABLE_ROLES = ("heading", "body")
 
 
 def _encloses(box_bbox: list[float], block_bbox: list[float]) -> bool:
@@ -414,6 +433,11 @@ def classify_decorations(blocks: list[dict], rules: list[dict],
     discarded_boxes = 0
     box_group_count = 0
 
+    # Where each block's recorded underline sits, so a second rule can be
+    # told apart from a duplicate: close below means one double rule,
+    # further down means a second decoration the paragraph cannot carry.
+    underline_y: dict[str, float] = {}
+
     if column is not None:
         span_min = (column[1] - column[0]) * SPAN_FRACTION
         for index, rule in enumerate(rules):
@@ -422,23 +446,41 @@ def classify_decorations(blocks: list[dict], rules: list[dict],
             rx0, rtop, rx1, _ = rule["bbox"]
             if rx1 - rx0 < span_min:
                 continue
-            for block in blocks:
-                if block.get("role") != "heading":
-                    continue
-                gap = rtop - block["bbox"][3]
-                if 0 <= gap <= UNDERLINE_MAX_GAP:
-                    block_id = block["id"]
-                    width = float(rule.get("width") or 0.0)
-                    # If this block already has an underline, keep the thicker one
-                    if block_id in decorations and "underline" in decorations[block_id]:
-                        existing = decorations[block_id]["underline"]
-                        if width > existing:
-                            decorations[block_id]["underline"] = width
-                        discarded_rules += 1
-                    else:
-                        decorations.setdefault(block_id, {})["underline"] = width
-                    used_rules.add(index)
-                    break
+            # The NEAREST block above the rule, not the first one in
+            # document order. With `body` now underlinable there are many
+            # more candidates than when only headings qualified, and two
+            # blocks can easily both end within UNDERLINE_MAX_GAP of one
+            # rule -- taking whichever came first in the list would then
+            # hang the rule off the wrong paragraph.
+            candidates = [b for b in blocks
+                          if b.get("role") in UNDERLINABLE_ROLES
+                          and 0 <= rtop - b["bbox"][3] <= UNDERLINE_MAX_GAP]
+            if not candidates:
+                continue
+            block = min(candidates, key=lambda b: rtop - b["bbox"][3])
+            block_id = block["id"]
+            width = float(rule.get("width") or 0.0)
+            if block_id in decorations and "underline" in decorations[block_id]:
+                existing = decorations[block_id]["underline"]
+                separation = abs(rtop - underline_y[block_id])
+                if DOUBLE_RULE_MIN_GAP <= separation <= DOUBLE_RULE_MAX_GAP:
+                    # Two strokes this close are one double rule. Drawn,
+                    # so neither discarded nor left over -- the receipt
+                    # must stay silent about a rule that IS rendered.
+                    decorations[block_id]["underline_double"] = True
+                    if width > existing:
+                        decorations[block_id]["underline"] = width
+                else:
+                    # Genuinely separate decorations, and a paragraph has
+                    # only one bottom border: keep the thicker, and say so.
+                    if width > existing:
+                        decorations[block_id]["underline"] = width
+                        underline_y[block_id] = rtop
+                    discarded_rules += 1
+            else:
+                decorations.setdefault(block_id, {})["underline"] = width
+                underline_y[block_id] = rtop
+            used_rules.add(index)
 
     for index, box in enumerate(boxes):
         if not box.get("stroke"):
@@ -1006,17 +1048,28 @@ def _apply_decorations(paragraph, deco: dict) -> None:
     from docx.oxml.ns import qn
 
     sides = []
+    style = "single"
     if deco.get("underline") is not None:
         sides = [("bottom", deco["underline"])]
+        # Two strokes the source drew as one double rule. Word has a
+        # border value for exactly this, so the pair survives as a pair
+        # instead of collapsing to one line -- see DOUBLE_RULE_MIN_GAP.
+        if deco.get("underline_double"):
+            style = "double"
     if deco.get("box") is not None:
         sides = [(s, deco["box"]) for s in ("top", "left", "bottom", "right")]
+        # A box replaces the underline outright, so it also drops the
+        # doubling: `underline_double` describes the bottom rule of a
+        # PAIR of stacked strokes, and says nothing about a rectangle's
+        # four sides.
+        style = "single"
     if not sides:
         return
     p_pr = paragraph._p.get_or_add_pPr()
     borders = OxmlElement("w:pBdr")
     for side, width in sides:
         element = OxmlElement(f"w:{side}")
-        element.set(qn("w:val"), "single")
+        element.set(qn("w:val"), style)
         element.set(qn("w:sz"), str(max(2, round(width * 8))))
         element.set(qn("w:space"), "1")
         element.set(qn("w:color"), "auto")

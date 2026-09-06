@@ -314,6 +314,110 @@ def test_a_short_rule_under_a_heading_is_not_an_underline():
     assert "b1" not in deco
 
 
+def test_a_rule_under_a_body_block_becomes_its_underline():
+    """The masthead rule of the reference transcript sits below the
+    ADDRESS line, which ingest classifies as `body`, not `heading`.
+    Restricting underlines to headings dropped it with a warning and
+    left the letterhead with no rule at all -- the user reported it as
+    "garis kop hilang".
+
+    Nothing about a rule's meaning depends on the role of the block it
+    sits under, so the role test was arbitrary. What actually
+    distinguishes a decoration is its geometry: full width, and close
+    below the block.
+    """
+    blocks = [_blk("b1", "body", [164.0, 160.0, 449.0, 170.0])]
+    rules = [_h(31.0, 176.0, 587.0)]
+    deco, warnings = dl.classify_decorations(blocks, rules, [], [31.0, 587.0])
+    assert deco["b1"]["underline"] == 0.57
+    assert warnings == []
+
+
+def test_a_table_block_never_takes_an_underline():
+    """Relaxing the role test must not reach the table stub. A table
+    draws its own borders from its own cell geometry, and the rules that
+    belong to it are consumed before decorations are classified -- one
+    that survives is a rule the table did NOT claim, so hanging it off
+    the stub would draw a line the source never had, directly under a
+    table that already has its own.
+    """
+    blocks = [_blk("t1", "table", [31.0, 338.0, 587.0, 638.0])]
+    rules = [_h(31.0, 638.0, 587.0)]
+    deco, warnings = dl.classify_decorations(blocks, rules, [], [31.0, 587.0])
+    assert "t1" not in deco
+    assert len(warnings) == 1
+
+
+def test_a_close_pair_of_rules_becomes_one_double_underline():
+    """The reference transcript's letterhead rule is a DOUBLE rule: two
+    0.57pt strokes 2.84pt apart, spanning the same width. Treating the
+    second as a duplicate and discarding it would draw a single line
+    where the source has two, so the pair is recorded as one underline
+    asking for Word's own `double` border style.
+    """
+    blocks = [_blk("b1", "body", [164.0, 160.0, 449.0, 170.0])]
+    rules = [_h(31.0, 175.75, 587.0), _h(31.0, 178.59, 587.0)]
+    deco, warnings = dl.classify_decorations(blocks, rules, [], [31.0, 587.0])
+    assert deco["b1"]["underline"] == 0.57
+    assert deco["b1"]["underline_double"] is True
+    assert warnings == []
+
+
+def test_two_rules_far_apart_under_one_block_are_not_a_double_rule():
+    """Two strokes far enough apart are two decorations, not one double
+    rule, and only one of them can be a paragraph's bottom border. The
+    existing keep-the-thicker behaviour stands, and the receipt still
+    reports the discard -- this pins the boundary of the double-rule
+    rule so it cannot quietly swallow an unrelated second line.
+    """
+    blocks = [_blk("b1", "body", [164.0, 160.0, 449.0, 170.0])]
+    rules = [_h(31.0, 172.0, 587.0), _h(31.0, 181.0, 587.0, w=1.2)]
+    deco, warnings = dl.classify_decorations(blocks, rules, [], [31.0, 587.0])
+    assert deco["b1"]["underline"] == 1.2
+    assert "underline_double" not in deco["b1"]
+    assert len(warnings) == 1
+
+
+def test_a_double_underline_emits_word_s_own_double_border():
+    """Detecting the pair is only half of it -- Word has a `double`
+    border value, so the two strokes become one border drawn twice
+    rather than one line where the source has two."""
+    from docx import Document
+
+    paragraph = Document().add_paragraph("x")
+    dl._apply_decorations(paragraph, {"underline": 0.57,
+                                      "underline_double": True})
+    xml = paragraph._p.xml
+    assert "<w:pBdr>" in xml
+    assert 'w:val="double"' in xml
+    assert 'w:val="single"' not in xml
+
+
+def test_a_plain_underline_is_still_a_single_border():
+    """The double style must be opt-in: every underline that is not a
+    detected pair keeps rendering exactly as it did."""
+    from docx import Document
+
+    paragraph = Document().add_paragraph("x")
+    dl._apply_decorations(paragraph, {"underline": 0.57})
+    xml = paragraph._p.xml
+    assert 'w:val="single"' in xml
+    assert 'w:val="double"' not in xml
+
+
+def test_a_box_is_never_drawn_double():
+    """`underline_double` describes the bottom rule only. A block that
+    somehow carried both must not get four doubled sides -- the box's
+    own four borders are a different decoration with its own width."""
+    from docx import Document
+
+    paragraph = Document().add_paragraph("x")
+    dl._apply_decorations(paragraph, {"box": 0.75, "underline_double": True})
+    xml = paragraph._p.xml
+    assert 'w:val="double"' not in xml
+    assert xml.count('w:val="single"') == 4
+
+
 def test_a_box_around_one_block_becomes_that_paragraph_s_border():
     blocks = [_blk("b1", "body", [70.0, 210.0, 500.0, 240.0])]
     boxes = [{"bbox": [60.0, 200.0, 540.0, 250.0], "width": 0.75,
