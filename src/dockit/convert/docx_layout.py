@@ -55,7 +55,7 @@ CELL_ALIGN_TOL = 1.0
 # band and wrong for the other. A quarter of the font size is 2.25pt in
 # the header and 1.75pt in the body, which absorbs the header's `Nilai`
 # cell (2.4pt above against 1.3pt below, on plainly centred text) in both
-# bands without reaching the asymmetry a genuinely bottom-set cell shows.
+# bands.
 CELL_VALIGN_FRACTION = 0.25
 
 

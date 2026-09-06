@@ -553,6 +553,14 @@ def _cell_lines(chars, bbox, font_size) -> list[list[float]]:
     within-line spread of zero makes the two anchors agree on every real
     line measured so far. Without a measurable font size there is no
     pitch to reason from, so the whole cell is one line.
+
+    No consumer distinguishes this per-line decomposition today: both
+    `cell_alignment` and `cell_vertical` (in `convert/docx_layout.py`)
+    reduce `lines` with `min`/`max` across every line, which is exactly
+    the union box -- collapsing this to one union line leaves the
+    emitted alignment byte-identical. So the band above, the
+    reading-order sort and the first-member anchor affect no current
+    output; they exist for the sidecar's own future consumers.
     """
     inside = [c for c in _chars_in(chars, bbox)
               if (c.get("text") or "").strip()]
@@ -692,7 +700,8 @@ def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
                     # `entry["header_font"]` are still computed below and
                     # still shipped on the manifest, and the docx and
                     # docx-exact converters still read only those two, so
-                    # nothing about today's Word output changes here.
+                    # nothing about today's Word output changes because of
+                    # the FONT this measures and stores here.
                     #
                     # What the extra resolution is for: two per-table
                     # scalars cannot express a bold summary row sitting
@@ -700,11 +709,16 @@ def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
                     # because the body measurement is one dominant value
                     # for the whole band, so such a row renders regular.
                     # Fixing that is rendering work and belongs to
-                    # sub-project 2; this branch only measures and stores.
-                    # _font_of is reused unchanged; only the region it
-                    # measures gets smaller. Each record also now carries
-                    # `lines`, the cell's own text extent, riding along
-                    # with the font it was measured beside.
+                    # sub-project 2; this branch only measures and stores
+                    # the font. _font_of is reused unchanged; only the
+                    # region it measures gets smaller.
+                    #
+                    # Each record also now carries `lines`, the cell's own
+                    # text extent -- riding along with the font it was
+                    # measured beside, but NOT covered by the three claims
+                    # above: `docx-layout` reads `lines` today (the
+                    # per-cell alignment spec), and today's Word output
+                    # does change because of it.
                     entry["cell_records"] = [
                         [None if cell is None
                          else _cell_record(page_words, page_chars, cell)

@@ -1734,7 +1734,15 @@ def test_a_centred_cell_emits_a_centred_paragraph(centred_table_pdf, tmp_path):
 def test_every_cell_gets_an_explicit_vertical_alignment(table_pdf, tmp_path):
     """`w:vAlign` is written for every cell holding a record, so a cell's
     vertical position is stated rather than inherited from whatever Word
-    defaults to."""
+    defaults to.
+
+    Counted inside `<w:tbl>` only, mirroring its horizontal twin
+    (`test_every_cell_gets_an_explicit_horizontal_alignment`) for the same
+    reason: a heading paragraph above the table gets its own inferred
+    `w:jc` but no `w:vAlign`, so this fixture's count happens to agree
+    document-wide, but scoping it the same way as the horizontal test
+    keeps that agreement from being an accident this test relies on.
+    """
     import re
     import zipfile
 
@@ -1750,7 +1758,8 @@ def test_every_cell_gets_an_explicit_vertical_alignment(table_pdf, tmp_path):
     out = run(pack, "docx-layout", tmp_path / "o.docx")
     with zipfile.ZipFile(out) as zf:
         xml = zf.read("word/document.xml").decode()
-    assert len(re.findall(r"<w:vAlign ", xml)) == records
+    tbl = re.search(r"<w:tbl>.*?</w:tbl>", xml, re.DOTALL).group()
+    assert len(re.findall(r"<w:vAlign ", tbl)) == records
 
 
 def test_every_cell_gets_an_explicit_horizontal_alignment(table_pdf, tmp_path):
@@ -1790,10 +1799,25 @@ def test_every_cell_gets_an_explicit_horizontal_alignment(table_pdf, tmp_path):
 
 
 def test_alignment_survives_a_merge(spanned_table_pdf, tmp_path):
-    """A merged cell takes the alignment of the record that owns it. Its
-    bbox is already the union of what it covers, so the margins compare
-    against the right box -- this pins that no special case is needed,
-    and that merging does not strip the alignment written to the cell."""
+    """A merged cell takes the alignment of the record that owns it, and
+    its bbox is already the union of what it covers, so the margins
+    compare against the right (merged) box with no special case.
+
+    Pinned on both merge shapes `spanned_table_pdf` produces:
+
+    - `Score`, the `gridSpan` owner (two columns unioned): `left` / `center`.
+    - `Item`, the `vMerge` owner (two rows unioned, height 40 against
+      ~10pt text placed near the union's true centre): `left` / `center`.
+
+    `Item` is the one that actually distinguishes "the right box" from a
+    plausible wrong one: were `cell_vertical` given a single un-merged
+    row's bbox (height 20) instead of the true 40pt union, its text would
+    sit BELOW that narrower box's bottom edge -- `above` would end up
+    larger than `below`, and the verdict would flip from `center` to
+    `bottom`. `Score`'s own margins do not happen to discriminate this
+    (either box still reads `left`), which is why `Item` -- not `Score`
+    -- is the cell this test leans on for that claim.
+    """
     import re
     import zipfile
 
@@ -1806,10 +1830,21 @@ def test_alignment_survives_a_merge(spanned_table_pdf, tmp_path):
               tmp_path / "o.docx")
     with zipfile.ZipFile(out) as zf:
         xml = zf.read("word/document.xml").decode()
-    spanned = [tc for tc in re.findall(r"<w:tc>.*?</w:tc>", xml, re.DOTALL)
-               if "<w:gridSpan " in tc]
+    tcs = re.findall(r"<w:tc>.*?</w:tc>", xml, re.DOTALL)
+    spanned = [tc for tc in tcs if "<w:gridSpan " in tc]
     assert spanned
     assert all("<w:vAlign " in tc for tc in spanned)
+
+    score_tc = next(tc for tc in tcs
+                     if "<w:gridSpan " in tc and ">Score<" in tc)
+    assert '<w:jc w:val="left"' in score_tc
+    assert '<w:vAlign w:val="center"' in score_tc
+
+    item_tc = next(tc for tc in tcs
+                    if 'w:vMerge w:val="restart"' in tc and ">Item<" in tc)
+    assert '<w:jc w:val="left"' in item_tc
+    assert '<w:vAlign w:val="center"' in item_tc
+    assert '<w:vAlign w:val="bottom"' not in item_tc
 
 
 def test_alignment_targets_the_right_cell(centred_table_pdf, tmp_path):

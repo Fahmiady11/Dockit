@@ -236,10 +236,10 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess_steps=(),
             for entry in page_tables:
                 pack.write_table(entry["id"], entry["rows"])
                 if entry.get("cell_records") is not None:
-                    # docpack v2: each cell is {"bbox": [...], "font": {...}}
-                    # rather than a bare bbox. DocPack.table_cell_bbox
-                    # normalises it back down for docx-exact, which wants
-                    # only geometry.
+                    # docpack v3: each cell is {"bbox": [...], "font": {...},
+                    # "lines": [...]} rather than a bare bbox.
+                    # DocPack.table_cell_bbox normalises it back down for
+                    # docx-exact, which wants only geometry.
                     pack.write_table_cells(entry["id"], entry["cell_records"])
                 table_index.append({
                     "id": entry["id"], "page": n,

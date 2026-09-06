@@ -63,7 +63,10 @@ spec supplies the missing box.
    sit left inside their wide merged spans. The 1 is `516.5`. Stated as
    counts rather than as "every header cell is centred", because that
    shorter phrasing is false — and was, in the first draft of this spec.
-2. Each cell carries a `w:vAlign` that matches where its text sits.
+2. Each cell record carries a `w:vAlign` that matches where its text
+   sits. This is false of the 38 of 399 `tc` elements that carry no
+   record at all — 32 `vMerge` continuations and 6 uncovered grid
+   positions — which is correct: there is nothing there to align.
 3. `docx`, `docx-exact`, `html`, `json`, `pdf-searchable` and both
    `codegen` targets are unchanged, and their tests stay green with no
    edits.
@@ -118,6 +121,15 @@ Each record in the `table_cells` sidecar gains one key:
 
 `lines` is the bounding box of each line of text inside that cell, in
 reading order. An empty cell gets `[]`.
+
+No consumer distinguishes this decomposition today: both `cell_alignment`
+and `cell_vertical` (§5) reduce `lines` with `min`/`max` across every
+line, which is exactly the union box — `lines = [a, b]` and `lines =
+[union(a, b)]` emit byte-identical output. The band constant below, the
+reading-order sort and the first-member anchor therefore affect no
+current output. The per-line sidecar is stored anyway because it is the
+right shape for a future consumer (a right-aligned last line, a hanging
+indent, per-line runs), not because today's alignment rule needs it.
 
 Three decisions inside that:
 
@@ -249,6 +261,18 @@ alignment wrong is more visible than leaving it alone, because a
 mis-set `w:vAlign` moves one cell's text against its neighbours in the
 same row, and top is both today's behaviour and the commonest truth.
 
+**Most vertical "center" verdicts are forced, not measured.** Since
+`above + below = cell_height − text_height`, a row whose height exceeds
+its text by less than the tolerance cannot produce any answer but
+"center" — there is no other value the arithmetic can reach. On the
+reference document this covers 315 of the 341 centre verdicts; the
+informative vertical verdicts number 46 (26 measured centres + 20 tops).
+This is correct behaviour — an 8.5 pt row holding 7 pt text genuinely
+has no distinguishable vertical position, and "center" is the right
+thing to write — but the raw count of 341-against-20 overstates how much
+of it was actually measured, and a later reader reasoning about the
+vertical rule should know that.
+
 ## 7. Emission
 
 - Horizontal becomes the cell paragraph's alignment, through
@@ -286,10 +310,10 @@ The pure functions are unit tested on hand-built cells with no
 3. A cell with a trailing space returns the same answer as the same cell
    without one.
 
-At the emission level, the reference document must show every header
-cell and every body cell but `Mata Kuliah` centred, `Mata Kuliah` left,
-and the span counts, border counts, column widths, image and margins
-unchanged from today.
+At the emission level, the reference document must match §1 criterion
+1's counts — 301 of 361 cell records centred, 59 left, 1 right — and the
+span counts, border counts, column widths, image and margins unchanged
+from today.
 
 Automated visual regression remains a non-goal, for the reason the
 parent design gives: rendering a `.docx` needs Word or LibreOffice, and

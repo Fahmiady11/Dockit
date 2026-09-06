@@ -51,9 +51,12 @@ A cell's text is placed where the source places it, not always at the top
 left: horizontal alignment and vertical alignment are both inferred from
 where the cell's own characters sit inside its own lattice rectangle,
 measured cell by cell rather than assumed from the cell's row, column, or
-role in the table. A cell whose alignment can't be established this way —
-because it holds no text — keeps Word's ordinary default, top left, rather
-than being guessed at.
+role in the table. A cell that holds a record but no text writes an
+explicit left/top rather than guessing further — the same values Word
+would default to, stated rather than left implicit. Only a grid position
+with no record at all (a `vMerge` continuation, or a position the source
+never covered) is left to Word's own default, since there is nothing
+there to state an alignment for.
 
 Choose `docx-exact` when absolute position matters more than editability —
 a form, a certificate, anything that must look identical to the source.

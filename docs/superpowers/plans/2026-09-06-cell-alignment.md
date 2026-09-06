@@ -341,12 +341,14 @@ def test_a_wrapped_cell_reads_from_its_widest_line():
 
 
 def test_vertical_tolerance_scales_with_the_font():
-    """A cell's text extent runs from its tallest ascender to its
-    deepest descender, so two cells holding "A" and "g" report
-    different margins for text that sits identically. The reference
-    document's `Nilai` header reads 2.4pt above against 1.3pt below on
-    plainly centred text -- a fixed 1.0pt tolerance would call it
-    bottom-aligned, while a quarter of its 9pt font (2.25pt) does not.
+    """A lattice cell's box comes from ruling positions that do not
+    centre the text exactly, not from any per-glyph ink difference --
+    pdfplumber derives a character's top/bottom from font metrics, so
+    the measured within-line centre spread on the reference document is
+    exactly 0.000. The reference document's `Nilai` header reads 2.4pt
+    above against 1.3pt below on plainly centred text -- a fixed 1.0pt
+    tolerance would call it bottom-aligned, while a quarter of its 9pt
+    font (2.25pt) does not.
     """
     box = [100.0, 200.0, 200.0, 213.7]
     lines = [[140.0, 202.4, 160.0, 212.4]]
@@ -386,13 +388,13 @@ Put the constants beside `ALIGN_TOL` near the top of the module, and the functio
 # differently.
 CELL_ALIGN_TOL = 1.0
 
-# Vertical cannot use a fixed number. A cell's text extent runs from its
-# tallest ascender to its deepest descender, so two cells in one row
-# holding "A" and "g" report different margins for text that sits
-# identically. A quarter of the font size is 2.25pt on a 9pt table, which
-# absorbs the reference document's `Nilai` header (2.4pt above against
-# 1.3pt below, on plainly centred text) without reaching the asymmetry a
-# genuinely bottom-set cell shows.
+# Vertical cannot use a fixed number. A lattice cell's box comes from
+# ruling positions that do not centre the text exactly, and the reference
+# table holds two font sizes -- a 9pt header (14 cells) over a 7pt body
+# (347 cells) -- so a fixed point value would be tuned for one band and
+# wrong for the other. A quarter of the font size is 2.25pt in the header
+# and 1.75pt in the body, which absorbs the header's `Nilai` cell (2.4pt
+# above against 1.3pt below, on plainly centred text) in both bands.
 CELL_VALIGN_FRACTION = 0.25
 
 

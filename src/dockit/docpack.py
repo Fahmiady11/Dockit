@@ -279,9 +279,9 @@ class DocPack:
         None -- not an error -- is the normal answer for most tables: only
         lattice-strategy tables ever get per-cell geometry captured (see
         ingest/tables.py), so a stream table simply has no sidecar. Returns
-        the v2 shape only; a v1 docpack's bare bboxes are not upgraded here
-        because their fonts were never measured, and inventing a face is
-        worse than reporting its absence.
+        the record shape (v2 or later) only; a v1 docpack's bare bboxes are
+        not upgraded here because their fonts were never measured, and
+        inventing a face is worse than reporting its absence.
         """
         path = self.root / "tables" / f"{table_id}.bbox.json"
         if not path.is_file():
@@ -296,9 +296,9 @@ class DocPack:
         """One table's per-cell bboxes, or None when it has none.
 
         The contract `convert --to docx-exact` depends on: bare
-        ``[x0, top, x1, bottom]`` lists, never the v2 record shape. A v2
-        sidecar is normalised down here so that converter needs no change
-        at all.
+        ``[x0, top, x1, bottom]`` lists, never the record shape (v2 or
+        later). A record-shaped sidecar is normalised down here so that
+        converter needs no change at all.
 
         BACKWARD COMPATIBILITY (deliberate): a docpack ingested before the
         sidecar existed has `cell_bbox` on its manifest table entry and no
