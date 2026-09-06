@@ -16,7 +16,7 @@ Structure mirrors `docx_exact`: every piece of judgment is a pure
 function over plain dicts, and `python-docx` is touched only at the
 emission edge. The pure core is where the tests are.
 
-Open question (I5, whole-branch review): every source line becomes a
+Open question: every source line becomes a
 hard `<w:br/>` (see `_emit_paragraph`), so a multi-line paragraph does not
 rewrap when edited in Word -- a change made to one line does not reflow
 onto the next. Joining a block's lines with spaces instead would let
@@ -151,7 +151,7 @@ def paragraph_indents(alignment: str, block_bbox: list[float],
     """``(left_indent, right_indent, first_line_indent)`` -- SAFE to write
     as ``w:ind`` regardless of `alignment`.
 
-    C1 (whole-branch review): `infer_indent`'s `left` is `block.x0 -
+    Indent-vs-centring composition bug: `infer_indent`'s `left` is `block.x0 -
     column.x0`. That is a real left indent only for a block anchored to
     the column's left edge -- "left" and "justify". For a CENTRED block
     the same number is half of the centring gap, not a margin, and
@@ -256,9 +256,9 @@ def _matches_side(cell_bbox: list[float], rule: dict, side: str,
     tolerance and spanning enough of it? The single geometric predicate
     `_best_rule_index` and `table_consumed_box_indices` both need -- the
     former picks the thickest MATCH, the latter cares only THAT something
-    matched, ties and losers included (see I2's box-side follow-up:
-    a box that ties or loses a width contest at a cell's border still
-    drew that line, so it is still consumed, not a leftover)."""
+    matched, ties and losers included (a box that ties or loses a width
+    contest at a cell's border still drew that line, so it is still
+    consumed, not a leftover)."""
     x0, top, x1, bottom = cell_bbox
     horizontal = side in ("top", "bottom")
     if (rule["dir"] == "h") != horizontal:
@@ -279,7 +279,7 @@ def _best_rule_index(cell_bbox: list[float], rules: list[dict], side: str,
     None. The shared search `_side_width` and `table_consumed_rule_indices`
     both need -- the former to report a width, the latter to report WHICH
     rule won, so a rule that answered some cell's border can be told apart
-    from one that answered nothing (see I2)."""
+    from one that answered nothing (see `table_consumed_rule_indices`)."""
     best_index: int | None = None
     best_width: float | None = None
     for index, rule in enumerate(rules):
@@ -320,11 +320,11 @@ def table_consumed_rule_indices(cell_bboxes: list[list[float]],
                                 tol: float = BORDER_TOL) -> set[int]:
     """Indices into `rules` that at least one table cell's border matched.
 
-    I2 (whole-branch review): `classify_decorations`'s docstring and spec
-    §10 both promise it sees "rules that no table consumed", but the
-    unfiltered `graphics["rules"]` was passed in regardless -- so a
-    horizontal rule that WAS a cell's own top/bottom border also counted as
-    an unmatched leftover. Measured on the reference document: "38 rule(s)
+    `classify_decorations`'s docstring and spec §10 both promise it sees
+    "rules that no table consumed", but the unfiltered `graphics["rules"]`
+    was passed in regardless -- so a horizontal rule that WAS a cell's own
+    top/bottom border also counted as an unmatched leftover. Measured on
+    the reference document: "38 rule(s)
     ... not drawn" when all 38 were drawn, as the table's own 364 cell
     borders. Worse, a heading sitting close above a table's top rule could
     then have that same rule misread as its own underline -- a reachable
@@ -348,9 +348,9 @@ def table_consumed_box_indices(cell_bboxes: list[list[float]],
     drawn borders (a lattice drawn as stroked rects rather than lines), not
     a leftover decoration.
 
-    Follow-up to I2 (whole-branch review): `_emit_table` matches cells
-    against `rules + box_edges(boxes)` combined, so a box supplying a
-    cell's border is exactly as "consumed" as a plain rule is, and
+    Follow-up: `_emit_table` matches cells against `rules +
+    box_edges(boxes)` combined, so a box supplying a cell's border is
+    exactly as "consumed" as a plain rule is, and
     `classify_decorations` must not see it as an unmatched leftover either
     -- feeding it every box made a lattice-of-rects table report "N box(es)
     ... not drawn" for boxes that were every one of them drawn, as cell
@@ -476,7 +476,7 @@ def classify_decorations(blocks: list[dict], rules: list[dict],
             msg += (f"; {discarded_rules} rule(s) and {discarded_boxes} "
                     f"box(es) discarded as duplicates")
         if box_group_count:
-            # I3 (whole-branch review): `used_boxes.add(index)` above runs
+            # `used_boxes.add(index)` above runs
             # BEFORE this branch decides one-block-vs-many, so a box_group
             # box never reached `leftover_boxes` and this warning would
             # otherwise say nothing about it at all -- the plan's own
@@ -642,7 +642,7 @@ def _emit_paragraph(document, block: dict, lines: list[dict],
     fmt = paragraph.paragraph_format
     fmt.line_spacing = infer_spacing(bboxes, size)
     left, right, first = paragraph_indents(alignment, block["bbox"], bboxes, column)
-    # C1: a zero is left UNSET, not written as `Pt(0)`. python-docx writes
+    # A zero is left UNSET here, not written as `Pt(0)`. python-docx writes
     # a `w:ind` attribute for a literal zero exactly as it would a real
     # value, so a centred block -- which `paragraph_indents` always answers
     # (0.0, 0.0, 0.0) for -- must skip the assignment entirely to end up
@@ -745,7 +745,7 @@ def _zero_cell_margins(table) -> None:
 def _set_grid_widths(table, col_widths: list[float]) -> None:
     """Rewrite `<w:tblGrid>`'s `gridCol` widths from measured column widths.
 
-    C2 (whole-branch review): `document.add_table(rows, cols)` writes a
+    Grid-column default-width bug: `document.add_table(rows, cols)` writes a
     `tblGrid` of EQUAL default widths (roughly a 12th of the default table
     width each, ~46.3pt on this project's fixtures), and nothing before this
     function ever touched it -- only per-cell `tcW` was set. With
@@ -787,8 +787,8 @@ def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
     table.autofit = False
     _zero_cell_margins(table)
 
-    # C2: `tblGrid` from the same per-cell bboxes `tcW` is about to use
-    # below, BEFORE any cell is touched -- see `_set_grid_widths`'s
+    # `tblGrid` is rewritten from the same per-cell bboxes `tcW` is about to
+    # use below, BEFORE any cell is touched -- see `_set_grid_widths`'s
     # docstring for why the grid, not the per-cell width, is what Word
     # actually lays out to under a fixed layout.
     #
@@ -800,9 +800,9 @@ def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
 
     spans, span_warnings = cell_spans(cells[:n_rows])
     for message in span_warnings:
-        # M1 (fix round 2): `message` already carries `cell_spans`' own
-        # "docx-layout: " prefix -- interpolating it again produced a
-        # doubled "docx-layout: table 'x': docx-layout: ...". Strip the
+        # `message` already carries `cell_spans`' own "docx-layout: "
+        # prefix -- interpolating it again would double it into
+        # "docx-layout: table 'x': docx-layout: ...". Strip the
         # known prefix before attaching the table identity, so the table
         # name is added exactly once and the composed message reads once,
         # not twice.
@@ -810,11 +810,11 @@ def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
         warnings.warn(f"docx-layout: table {table_id!r}: {detail}",
                       stacklevel=2)
 
-    # I1 (fix round 2, whole-branch review): `cell_spans`' own invariant is
-    # `covered ∩ holds_cell == ∅` -- it does NOT forbid two DIFFERENT
-    # owners' covered sets from overlapping EACH OTHER. When two derived
-    # spans claim the same grid position, `cell.merge()` resolves the
-    # target through `_tc_above` and computes a larger, non-rectangular
+    # Two spans claiming the same grid position: `cell_spans`' own
+    # invariant is `covered ∩ holds_cell == ∅` -- it does NOT forbid two
+    # DIFFERENT owners' covered sets from overlapping EACH OTHER. When two
+    # derived spans claim the same grid position, `cell.merge()` resolves
+    # the target through `_tc_above` and computes a larger, non-rectangular
     # region than either span intended: a real cell gets swallowed, two
     # cells' text gets concatenated with no separator, and a third cell's
     # `tc` is detached from the tree by one merge before a LATER merge (or
@@ -823,7 +823,7 @@ def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
     # reports no warning at all (see
     # `test_two_spans_claiming_the_same_position_merge_nothing_and_warn`).
     #
-    # Same all-or-nothing fallback spec S5 already mandates for an intruded
+    # Same all-or-nothing fallback spec §5 already mandates for an intruded
     # span: on a collision, warn (naming the table) and merge NOTHING for
     # this table -- not "skip the offending span". Precedent for the SHAPE
     # of this check: `docx_exact.py:352-369`'s "grid cell claimed by more
@@ -833,6 +833,7 @@ def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
     # geometry off a real, if pathological, source table, and spec §5's
     # own answer for exactly this shape of problem is "warn and don't
     # merge" -- so this follows the warn-and-fall-back path, not the raise.
+    #
     # Collect every genuine span (colspan/rowspan > 1) first, and detect
     # whether two of them claim the same grid position, before merging
     # anything.
@@ -862,8 +863,8 @@ def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
     # Merge BEFORE writing anything into a cell. `cell.merge()` combines two
     # cells into one, so borders or text written first would be lost.
     #
-    # M2 (fix round 2): no `merged` dict here any more. `rows_list[r].cells[c]`
-    # alone already returns the merged `_Cell` for the owning position --
+    # No `merged` dict here -- `rows_list[r].cells[c]` alone already
+    # returns the merged `_Cell` for the owning position --
     # `_Row.cells` recomputes from the row's live `<w:tr>` element on every
     # access rather than caching a list captured at `list(table.rows)` time,
     # so it reads the CURRENT XML, post-merge, correctly (confirmed by
@@ -879,6 +880,10 @@ def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
     for r, c, last_row, last_col in real_spans:
         rows_list[r].cells[c].merge(rows_list[last_row].cells[last_col])
 
+    # Every written cell's own border sides, kept by grid position so the
+    # continuation-cell loop below can reuse a rowspan owner's sides rather
+    # than re-deriving `match_borders` for the same bbox a second time.
+    border_by_position: dict[tuple[int, int], dict] = {}
     for r in range(n_rows):
         for c in range(n_cols):
             record = cells[r][c] if c < len(cells[r]) else None
@@ -896,15 +901,17 @@ def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
             # in practice besides, since `_set_grid_widths` already fixed
             # the layout via `tblGrid` under `table.autofit = False`.
             cell.width = Pt(record["bbox"][2] - record["bbox"][0])
-            _set_cell_borders(cell, match_borders(record["bbox"], rules))
+            sides = match_borders(record["bbox"], rules)
+            border_by_position[(r, c)] = sides
+            _set_cell_borders(cell, sides)
             text = rows[r][c] if c < len(rows[r]) else ""
             paragraph = cell.paragraphs[0]
             _apply_font(paragraph.add_run(text), record.get("font"))
             fmt = paragraph.paragraph_format
             fmt.space_before = Pt(0)
             fmt.space_after = Pt(0)
-            # I4 (whole-branch review) wanted cell text alignment inferred
-            # from where the text sits inside its own cell bbox, reusing
+            # One idea considered here: infer cell text alignment from
+            # where the text sits inside its own cell bbox, reusing
             # infer_alignment's margin-comparison idea with the cell as the
             # column. That idea needs a text bbox narrower than the cell to
             # compare against the cell's own edges. `record["bbox"]` here
@@ -921,49 +928,68 @@ def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
             # alignment. Left honestly unimplemented; do not relitigate
             # without a docpack sidecar that records per-cell text extent.
 
-    # M3 (fix round 3, whole-branch review, confirmed twice): Word resolves
-    # a vertically merged region's BOTTOM rule from the LAST `<w:tc>` in the
-    # vMerge chain, not from the `vMerge="restart"` owner. The owner's own
-    # `record` bbox spans the whole merged region by construction, so its
-    # bottom edge IS the region's bottom edge -- but the continuation
-    # cell's own position in `cells` is `None`, so the write loop above's
-    # `if record is None: continue` never reaches it, and it gets no
-    # `<w:tcBorders>` at all. Measured directly on the reference document
-    # before this fix: 32 continuation `tc`s, 0 with any `tcBorders`, 0
-    # with a bottom border, and no `<w:tblBorders>` fallback -- every one
-    # of the document's 32 vertically merged regions rendered with no
-    # bottom rule.
+    # A vertically merged region's continuation cells need their own
+    # `tcBorders` and their own width -- their position in `cells` is
+    # `None`, so the write loop above's `if record is None: continue` never
+    # reaches them, and python-docx's own default `tcW` (~46.3pt) is left
+    # standing on all of them, contradicting the real `tblGrid` columns
+    # (340-3118 dxa on the reference document) it sits inside. Inert under
+    # `<w:tblLayout w:type="fixed"/>`, but wrong -- the same stale-default
+    # problem `_set_grid_widths` exists to eliminate for ordinary cells,
+    # now reappearing on merged ones.
     #
-    # `rows_list[last_row].cells[c]` will NOT reach the continuation `tc` --
-    # `_Row.cells` recurses through `tc._tc_above` for a `vMerge="continue"`
-    # position and yields the OWNING `_Cell` instead (the same live-property
-    # behaviour this module relies on elsewhere, working against us here).
-    # Reached directly through the row's own XML instead: `tc_at_grid_offset`
-    # walks `tr.tc_lst` by grid position, exactly like `CT_Tc.merge()`'s own
+    # Word resolves a vertically merged region's rules per edge, not only
+    # from the `vMerge="restart"` owner: the BOTTOM rule comes from the
+    # LAST `<w:tc>` in the chain, confirmed on the reference document
+    # (before this existed: 32 continuation `tc`s, 0 with any `tcBorders`,
+    # every merged region rendering with no bottom rule at all). Whether
+    # the START/END rules are read the same way -- per row segment, from
+    # each row's own `tc` -- was not settled against a real renderer (no
+    # local Word/LibreOffice available), so both readings are made correct
+    # at once: every continuation row gets the owner's `start` and `end`,
+    # and only the LAST row also gets the owner's `bottom`. Under the
+    # per-edge reading the vertical rules are then present where each row
+    # actually looks for them; under the restart-cell reading these are
+    # the SAME values the owner already carries on its own `tc`, so they
+    # are inert there. Never `top` on a continuation -- that would draw a
+    # rule through the middle of a merged entry, under either reading.
+    #
+    # `rows_list[last_row].cells[c]` (or any other continuation row's)
+    # will NOT reach the continuation `tc` -- `_Row.cells` recurses through
+    # `tc._tc_above` for a `vMerge="continue"` position and yields the
+    # OWNING `_Cell` instead (the same live-property behaviour this module
+    # relies on elsewhere, working against us here). Reached directly
+    # through each row's own XML instead: `tc_at_grid_offset` walks
+    # `tr.tc_lst` by grid position, exactly like `CT_Tc.merge()`'s own
     # internals do (`docx/oxml/table.py`, `CT_Tc.merge`), so it returns the
     # continuation `tc` itself, confirmed by inspection to carry
     # `<w:vMerge/>` (bare, "continue"), never `<w:vMerge w:val="restart"/>`.
     #
-    # Only the LAST row of a group is touched -- an intermediate
-    # continuation must not get a bottom, or a rule gets drawn through the
-    # middle of a merged entry. Reusing `_set_cell_borders` (never a
-    # hand-built element -- this project has shipped out-of-order OOXML
-    # children twice) keeps `CT_TcBorders`' schema order intact; wrapping
-    # the raw `tc` in a fresh `_Cell` is enough for that helper, since it
-    # only ever touches `cell._tc`.
+    # Reusing `_set_cell_borders` (never a hand-built element -- this
+    # project has shipped out-of-order OOXML children twice) keeps
+    # `CT_TcBorders`' schema order intact; wrapping the raw `tc` in a fresh
+    # `_Cell` is enough for that helper and for `.width`, since both only
+    # ever touch `cell._tc`. Exactly one call per continuation `tc` --
+    # never call `_set_cell_borders` on the same `tc` twice, or it grows a
+    # second `<w:tcBorders>` element.
     #
     # The horizontal case needs none of this: a `gridSpan` merge is a
-    # single `tc`, so its bottom border already lands correctly in the
-    # write loop above.
+    # single `tc`, so its own border and width already land correctly in
+    # the write loop above.
     for r, c, last_row, last_col in real_spans:
         if last_row == r:
-            continue  # colspan-only span: no continuation ROW to fix up
-        owner_record = cells[r][c]
-        bottom = match_borders(owner_record["bbox"], rules)["bottom"]
-        if bottom is None:
-            continue
-        last_tc = rows_list[last_row]._tr.tc_at_grid_offset(c)
-        _set_cell_borders(_Cell(last_tc, table), {"bottom": bottom})
+            continue  # colspan-only span: no continuation rows to fix up
+        sides = border_by_position[(r, c)]
+        owner_bbox = cells[r][c]["bbox"]
+        owner_width = Pt(owner_bbox[2] - owner_bbox[0])
+        for cont_row in range(r + 1, last_row + 1):
+            cont_tc = rows_list[cont_row]._tr.tc_at_grid_offset(c)
+            cont_cell = _Cell(cont_tc, table)
+            cont_cell.width = owner_width
+            cont_sides = {"start": sides["start"], "end": sides["end"]}
+            if cont_row == last_row:
+                cont_sides["bottom"] = sides["bottom"]
+            _set_cell_borders(cont_cell, cont_sides)
 
 
 def _apply_decorations(paragraph, deco: dict) -> None:
@@ -1017,9 +1043,9 @@ def _apply_decorations(paragraph, deco: dict) -> None:
 def _emit_image(document, pack, record: dict) -> None:
     """One image as its own centred paragraph, sized from its bbox.
 
-    M1 (whole-branch review): every image is placed this way, in reading
-    order -- not only a masthead logo above the first heading. `SKILL.md`
-    used to claim the masthead was an exception "instead" of inline
+    Every image is placed this way, in reading order -- not only a
+    masthead logo above the first heading. `SKILL.md` used to claim the
+    masthead was an exception "instead" of inline
     placement; this function has never treated it as one, so the docs were
     corrected to match the code rather than the other way round. Sizing
     from the bbox rather than the file's pixel dimensions keeps it the size
@@ -1028,11 +1054,11 @@ def _emit_image(document, pack, record: dict) -> None:
     from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.shared import Pt
 
-    # M5 (whole-branch review): `record["name"]` comes straight from a
-    # docpack JSON sidecar, which this project's own docstrings argue a
-    # human may hand-edit -- `Path(...).name` strips any `../`-style
-    # component before it is joined onto `pack.root`, so a doctored name
-    # cannot read a file outside the images directory.
+    # `record["name"]` comes straight from a docpack JSON sidecar, which
+    # this project's own docstrings argue a human may hand-edit --
+    # `Path(...).name` strips any `../`-style component before it is
+    # joined onto `pack.root`, so a doctored name cannot read a file
+    # outside the images directory.
     path = pack.root / "images" / Path(record["name"]).name
     if not path.is_file():
         return
@@ -1046,9 +1072,10 @@ def _emit_image(document, pack, record: dict) -> None:
 def to_docx_layout(pack, out) -> Path:
     """docpack -> ``.docx`` at `out`, using native Word flow.
 
-    I1 (whole-branch review): this used to take a bespoke `warnings: list
-    | None = None` sink that `convert.run` forwarded but `cli._cmd_convert`
-    never passed -- so the sink was always a throwaway list and the
+    Warnings routed through stdlib `warnings.warn`: this used to take a
+    bespoke `warnings: list | None = None` sink that `convert.run`
+    forwarded but `cli._cmd_convert` never passed -- so the sink was
+    always a throwaway list and the
     decoration warning never reached the JSON receipt. Every sibling
     converter (`convert/docx.py`) discloses structural surprises through
     stdlib `warnings.warn` instead, which `cli._cmd_convert` already
@@ -1094,11 +1121,11 @@ def to_docx_layout(pack, out) -> Path:
         # lay out inside. docx_exact zeroes them because its grid owns
         # absolute position; this target does not.
         #
-        # C3 (whole-branch review): the union now includes IMAGE bboxes,
-        # not just blocks. An annotation-sourced masthead logo carries no
-        # text and gets no block record at all, so a union of block bboxes
-        # alone missed it entirely -- on the reference page the logo sits
-        # at top 23.84 while the first BLOCK sits at top 99.85, so the top
+        # Margins measured including IMAGE bboxes, not just blocks. An
+        # annotation-sourced masthead logo carries no text and gets no
+        # block record at all, so a union of block bboxes alone missed it
+        # entirely -- on the reference page the logo sits at top 23.84
+        # while the first BLOCK sits at top 99.85, so the top
         # margin came out 99.85 and the masthead paragraph then added its
         # own ~52pt height on top of that, pushing the whole page down by
         # the logo's full extent.
@@ -1109,7 +1136,6 @@ def to_docx_layout(pack, out) -> Path:
         section.top_margin = Pt(max(0.0, min(b[1] for b in content)))
         section.bottom_margin = Pt(max(0.0, height - max(b[3] for b in content)))
 
-        # I2 (whole-branch review, plus the follow-up on boxes):
         # `classify_decorations` must see only the rules and boxes NO TABLE
         # consumed -- see `table_consumed_rule_indices` and
         # `table_consumed_box_indices`'s docstrings for the measured false

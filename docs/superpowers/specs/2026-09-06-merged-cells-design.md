@@ -216,7 +216,7 @@ dependency.
 | The minimum-width derivation is wrong for a table with no unmerged cell in some column | That column has no unspanned instance to measure; the width falls back as it does today, and the parked zero-width-column finding covers it |
 | `cell.merge()` behaves unexpectedly on an already-merged cell | Merge each span exactly once, from its owning position; never merge into a position another span covers |
 | Row-boundary derivation is noisier than column | Row heights vary by content (8.5-13.5 pt on the reference table) where column widths do not; the minimum-per-row rule handles it, and case 3 above pins the shape |
-| The two-half table is really two tables | Out of scope and unchanged. Spans make its rows line up visually, which is what the user asked for; genuinely splitting it stays deferred |
+| The two-half table is really two tables | Out of scope and unchanged. Spans make its rows line up visually, which is what the user asked for; genuinely splitting it stays deferred. Concretely: `x_bounds`/`y_bounds` are cumulative sums of per-column/per-row minima from a single origin, so a gap between two genuinely separate side-by-side tables shifts every boundary right of it, silently suppressing any span detection there -- in the safe direction (fewer merges, no warning), never the unsafe one. Measured on the reference document (itself a side-by-side pair): 0.00 pt of drift on all 12 columns, because its two halves abut exactly (column 5 ends at 308.98, column 6 starts at 308.98) |
 
 ## 10. What this leaves for later
 

@@ -1098,6 +1098,20 @@ def test_a_span_violation_merges_nothing_at_the_emission_layer(
     messages = [str(w.message) for w in caught]
     assert any(table_id in m for m in messages)
 
+    # Positive control: the same fixture, same table, converted again with
+    # `cell_spans` left unpatched. Without this, the assertions above
+    # cannot tell "the guard suppressed real merges" from "this fixture
+    # never had any merges to begin with" -- both look identical (no
+    # gridSpan, no vMerge). Confirming merges DO appear here is what makes
+    # the monkeypatched run above an actual guard test rather than a
+    # no-op.
+    monkeypatch.undo()
+    out2 = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o2.docx")
+    with __import__("zipfile").ZipFile(out2) as zf:
+        xml2 = zf.read("word/document.xml").decode()
+    assert "<w:gridSpan " in xml2
+    assert "w:vMerge" in xml2
+
 
 def test_two_spans_claiming_the_same_position_merge_nothing_and_warn(tmp_path):
     """I1 (fix round 2, whole-branch review): `cell_spans`' own invariant is
@@ -1184,24 +1198,27 @@ def test_two_spans_claiming_the_same_position_merge_nothing_and_warn(tmp_path):
             f"more than one cell's text landed in a single <w:tc>: {present}")
 
 
-def test_a_vertical_merges_bottom_rule_lands_on_the_continuation_tc(
+def test_a_vertical_merge_gives_its_continuation_cell_borders_and_width(
         spanned_table_pdf, tmp_path):
-    """M3 (fix round 3, whole-branch review, confirmed twice): Word resolves
-    a vertically merged region's BOTTOM rule from the LAST `<w:tc>` in its
-    vMerge chain, not from the `vMerge="restart"` owner. The owner's own
-    position holds the full merged bbox and gets a `tcBorders` from the
-    ordinary write loop, but the CONTINUATION cell's position in `cells` is
-    `None` and was, before this fix, never visited at all -- so it carried
-    no `tcBorders`, and therefore no bottom rule, despite the owner's own
-    `<w:tcBorders>` (which Word does NOT use for the merged region's bottom
-    edge).
+    """Word resolves a vertically merged region's rules from more than the
+    `vMerge="restart"` owner -- the BOTTOM rule specifically comes from the
+    LAST `<w:tc>` in the chain (confirmed on the reference document: before
+    this existed, all 32 continuation `tc`s carried no `tcBorders` at all,
+    so every merged region rendered with no bottom rule). Whether the
+    per-row START/END rules are read the same way -- from each row's own
+    `tc`, not only the restart cell's -- was never settled against a real
+    renderer, so the continuation gets the owner's start and end
+    regardless: correct under the per-row reading, inert (same values the
+    owner already carries) under the restart-cell one. It must never get a
+    top -- that would draw a rule through the middle of the merged entry --
+    and its width must match the owner's, not python-docx's own stale
+    per-cell default.
 
     Isolates the continuation `tc` specifically -- the one carrying a bare
-    `<w:vMerge/>` ("continue"), NOT `<w:vMerge w:val="restart"/>` (the
-    owner) -- and asserts THAT element carries a bottom border. Asserting
-    on the owner's own tc, or on the document as a whole, would not
-    distinguish "the right cell has the border" from "some cell somewhere
-    does".
+    `<w:vMerge/>` ("continue"), never `<w:vMerge w:val="restart"/>` (the
+    owner) -- since asserting on the owner's own tc, or on the document as
+    a whole, would not distinguish "the right cell has the border" from
+    "some cell somewhere does".
     """
     import re
 
@@ -1215,12 +1232,145 @@ def test_a_vertical_merges_bottom_rule_lands_on_the_continuation_tc(
     tcs = re.findall(r"<w:tc>.*?</w:tc>", xml, re.DOTALL)
     continuation_tcs = [tc for tc in tcs if "<w:vMerge/>" in tc]
     restart_tcs = [tc for tc in tcs if 'w:vMerge w:val="restart"' in tc]
-    assert continuation_tcs and restart_tcs
-    assert all("<w:bottom " in tc for tc in continuation_tcs)
-    # Not merely present anywhere -- present on the CONTINUATION element,
-    # never smuggled onto the restart owner instead (which already has its
-    # own borders from the ordinary write loop, for its own top/start/end).
+    assert len(continuation_tcs) == 1 and len(restart_tcs) == 1
+    cont_tc, owner_tc = continuation_tcs[0], restart_tcs[0]
+    assert "<w:start " in cont_tc
+    assert "<w:end " in cont_tc
+    assert "<w:bottom " in cont_tc
+    assert "<w:top " not in cont_tc
+    # The width must match the OWNER's, not python-docx's own stale
+    # per-cell default (~926 dxa) -- inert under the fixed `tblGrid`
+    # layout, but wrong, and it is exactly the stale-default problem
+    # `_set_grid_widths` exists to eliminate for ordinary cells.
+    owner_width = re.search(r'<w:tcW w:type="dxa" w:w="(\d+)"/>', owner_tc).group(1)
+    cont_width = re.search(r'<w:tcW w:type="dxa" w:w="(\d+)"/>', cont_tc).group(1)
+    assert cont_width == owner_width
+    assert cont_width != "926"
+
+
+def test_a_three_row_vertical_merge_bottoms_only_the_last_continuation(tmp_path):
+    """The continuation-cell fix-up must not draw a bottom through the
+    middle of a merged entry: only the LAST row of a chain longer than two
+    rows may carry `bottom`; every intermediate continuation gets the
+    owner's start/end (per the test above) but no bottom and no top. The
+    reference document's own vMerge groups are all exactly 2 rows deep, so
+    this shape -- and the `last_row` logic that handles it -- was
+    previously unexercised by any test or real data; mutating `last_row` to
+    `r + 1` in `_emit_table` left the whole suite green before this test
+    existed.
+
+    Built directly against `_emit_table` with a hand-built pack stub (the
+    collision test above shows the same `_FakePack` pattern) rather than a
+    PDF fixture, since no real lattice PDF has been found to produce a
+    genuine 3-row-deep span.
+    """
+    import re
+    import zipfile
+
+    from docx import Document
+
+    cells = [
+        [_cell(0, 0, 10, 15), _cell(10, 0, 20, 5)],
+        [None, _cell(10, 5, 20, 10)],
+        [None, _cell(10, 10, 20, 15)],
+        [_cell(0, 15, 10, 20), _cell(10, 15, 20, 20)],
+    ]
+    rows = [["TALL", "B0"], ["", "B1"], ["", "B2"], ["C0", "C1"]]
+
+    spans, span_warnings = dl.cell_spans(cells)
+    assert spans[0][0] == (1, 3)   # TALL: rowspan 3, no colspan
+    assert span_warnings == []
+
+    class _FakePack:
+        def table_cells(self, table_id):
+            return cells
+
+        def table_rows(self, table_id):
+            return rows
+
+    # Real border rules, generated from each record's own bbox as a
+    # stroked box (matching how a lattice-of-rects source table's borders
+    # reach `_emit_table` for real) -- without these, `match_borders`
+    # would return all-None sides and this test could not tell a border
+    # being written from one silently being skipped.
+    boxes = [{"bbox": rec["bbox"], "stroke": True, "width": 1.0}
+             for row in cells for rec in row if rec is not None]
+    rules = dl.box_edges(boxes)
+
+    document = Document()
+    block = {"table_id": "t-three-row", "role": "table"}
+    dl._emit_table(document, _FakePack(), block, rules)
+
+    out = tmp_path / "three_row.docx"
+    document.save(str(out))
+    with zipfile.ZipFile(out) as zf:
+        xml = zf.read("word/document.xml").decode()
+    tcs = re.findall(r"<w:tc>.*?</w:tc>", xml, re.DOTALL)
+    continuation_tcs = [tc for tc in tcs if "<w:vMerge/>" in tc]
+    assert len(continuation_tcs) == 2  # rows 1 and 2 continue the chain
+    with_bottom = [tc for tc in continuation_tcs if "<w:bottom " in tc]
+    without_bottom = [tc for tc in continuation_tcs if "<w:bottom " not in tc]
+    assert len(with_bottom) == 1        # only the LAST continuation
+    assert len(without_bottom) == 1     # the intermediate one gets none
+    # Both continuations still get start/end (the per-row reading), and
+    # neither ever gets a top.
     for tc in continuation_tcs:
-        assert "<w:tcBorders>" in tc
-        borders_start = tc.index("<w:tcBorders>")
-        assert "<w:bottom " in tc[borders_start:]
+        assert "<w:start " in tc
+        assert "<w:end " in tc
+        assert "<w:top " not in tc
+
+
+def test_a_row_and_column_spanned_cell_still_bottoms_its_continuation(tmp_path):
+    """A cell that is both row- AND column-spanned resolves to a
+    continuation `tc` that itself carries `gridSpan` (from the horizontal
+    swallow) AND `vMerge` continue -- `tc_at_grid_offset` must still find
+    it. The reference document has no cell spanning both directions at
+    once, and `spanned_table_pdf`'s two spans are on separate cells, so
+    this shape was previously unexercised by any test or real data.
+    """
+    import re
+    import zipfile
+
+    from docx import Document
+
+    cells = [
+        [_cell(0, 0, 20, 10), None, _cell(20, 0, 30, 5)],
+        [None, None, _cell(20, 5, 30, 10)],
+        [_cell(0, 10, 10, 15), _cell(10, 10, 20, 15), _cell(20, 10, 30, 15)],
+    ]
+    rows = [["BIG", "", "C"], ["", "", "D"], ["E0", "E1", "E2"]]
+
+    spans, span_warnings = dl.cell_spans(cells)
+    assert spans[0][0] == (2, 2)   # BIG: colspan 2 AND rowspan 2
+    assert span_warnings == []
+
+    class _FakePack:
+        def table_cells(self, table_id):
+            return cells
+
+        def table_rows(self, table_id):
+            return rows
+
+    # Real border rules, generated from each record's own bbox as a
+    # stroked box -- see the three-row test above for why this matters.
+    boxes = [{"bbox": rec["bbox"], "stroke": True, "width": 1.0}
+             for row in cells for rec in row if rec is not None]
+    rules = dl.box_edges(boxes)
+
+    document = Document()
+    block = {"table_id": "t-row-and-col", "role": "table"}
+    dl._emit_table(document, _FakePack(), block, rules)
+
+    out = tmp_path / "row_and_col.docx"
+    document.save(str(out))
+    with zipfile.ZipFile(out) as zf:
+        xml = zf.read("word/document.xml").decode()
+    tcs = re.findall(r"<w:tc>.*?</w:tc>", xml, re.DOTALL)
+    continuation_tcs = [tc for tc in tcs
+                        if "<w:vMerge/>" in tc and "<w:gridSpan " in tc]
+    assert len(continuation_tcs) == 1
+    tc = continuation_tcs[0]
+    assert "<w:start " in tc
+    assert "<w:end " in tc
+    assert "<w:bottom " in tc
+    assert "<w:top " not in tc
