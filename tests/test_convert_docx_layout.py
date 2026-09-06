@@ -143,6 +143,50 @@ def test_indent_without_a_column_is_zero():
     assert dl.infer_indent(block, lines, None) == (0.0, 0.0)
 
 
+def test_paragraph_indents_left_alignment_keeps_infer_indents_values():
+    """C1: `infer_indent`'s numbers are a real left margin only for a
+    block anchored to the column's left edge."""
+    block = [90.0, 10.0, 500.0, 40.0]
+    lines = [[110.0, 10.0, 500.0, 22.0], [90.0, 24.0, 480.0, 36.0]]
+    left, right, first = dl.paragraph_indents("left", block, lines, [60.0, 540.0])
+    assert (left, right, first) == (30.0, 0.0, 20.0)
+
+
+def test_paragraph_indents_justify_keeps_infer_indents_values():
+    block = [90.0, 10.0, 500.0, 40.0]
+    lines = [[110.0, 10.0, 500.0, 22.0], [90.0, 24.0, 480.0, 36.0]]
+    left, right, first = dl.paragraph_indents("justify", block, lines, [60.0, 540.0])
+    assert (left, right, first) == (30.0, 0.0, 20.0)
+
+
+def test_paragraph_indents_centre_writes_no_indent_at_all():
+    """C1 (whole-branch review): the reference document's regression --
+    `infer_indent`'s raw number is HALF of a centred block's centring gap,
+    not a margin. Writing it as `w:ind w:left` on top of `w:jc="center"`
+    pushed the masthead 98-114pt right of where it belonged. The fix is to
+    write no indent at all for a centred block."""
+    block = [90.0, 10.0, 500.0, 40.0]
+    lines = [[110.0, 10.0, 500.0, 22.0], [90.0, 24.0, 480.0, 36.0]]
+    left, right, first = dl.paragraph_indents("center", block, lines, [60.0, 540.0])
+    assert (left, right, first) == (0.0, 0.0, 0.0)
+
+
+def test_paragraph_indents_right_writes_only_a_right_indent():
+    """A right-aligned block's real margin is on the OTHER side --
+    `column.x1 - block.x1` -- never the left-edge number."""
+    block = [90.0, 10.0, 500.0, 40.0]
+    lines = [[110.0, 10.0, 500.0, 22.0], [90.0, 24.0, 480.0, 36.0]]
+    left, right, first = dl.paragraph_indents("right", block, lines, [60.0, 540.0])
+    assert (left, right, first) == (0.0, 40.0, 0.0)
+
+
+def test_paragraph_indents_without_a_column_is_all_zero():
+    block = [90.0, 10.0, 500.0, 40.0]
+    lines = [[90.0, 10.0, 500.0, 22.0]]
+    assert dl.paragraph_indents("left", block, lines, None) == (0.0, 0.0, 0.0)
+    assert dl.paragraph_indents("center", block, lines, None) == (0.0, 0.0, 0.0)
+
+
 def test_gap_is_the_vertical_distance_from_the_previous_block():
     prev = {"bbox": [60.0, 10.0, 500.0, 40.0]}
     block = {"bbox": [60.0, 58.0, 500.0, 80.0]}
@@ -281,14 +325,21 @@ def test_a_box_around_one_block_becomes_that_paragraph_s_border():
 
 def test_a_box_around_several_blocks_is_reported_not_applied():
     """Wrapping several paragraphs in a single-cell table is emission's
-    job; classification only says which blocks it covers."""
+    job; classification only says which blocks it covers.
+
+    I3 (whole-branch review): a box_group box used to vanish from BOTH
+    `decorations` (correctly, since it is not drawn) AND the warning --
+    `used_boxes.add(index)` ran before the one-block-vs-many branch, so it
+    never reached `leftover_boxes` either. The receipt must name it."""
     blocks = [_blk("b1", "body", [70.0, 210.0, 500.0, 225.0]),
               _blk("b2", "body", [70.0, 228.0, 500.0, 240.0])]
     boxes = [{"bbox": [60.0, 200.0, 540.0, 250.0], "width": 0.75,
               "stroke": True, "fill": None}]
-    deco, _ = dl.classify_decorations(blocks, [], boxes, [60.0, 540.0])
+    deco, warnings = dl.classify_decorations(blocks, [], boxes, [60.0, 540.0])
     assert deco["b1"]["box_group"] == ["b1", "b2"]
     assert deco["b2"]["box_group"] == ["b1", "b2"]
+    assert len(warnings) == 1
+    assert "1 box(es) enclose multiple blocks" in warnings[0]
 
 
 def test_an_unmatched_box_is_warned_about():
@@ -438,6 +489,28 @@ def test_a_mixed_face_line_keeps_both_faces(inline_bold_pdf, tmp_path):
     assert True in faces and False in faces
 
 
+def test_emit_paragraph_writes_no_indent_for_a_centred_block():
+    """C1 end to end: `_emit_paragraph` must write NO `w:ind` at all for a
+    centred paragraph -- the measured defect (the reference masthead
+    landing 98-114pt right of centre because `infer_indent`'s number, half
+    of the centring gap, got written as `w:ind w:left` on top of
+    `w:jc="center"`)."""
+    from dockit.convert import docx_layout as _dl
+
+    document = Document()
+    block = {"bbox": [150.0, 10.0, 450.0, 30.0], "font": {"size": 16.0}}
+    lines = [{"bbox": [150.0, 10.0, 450.0, 30.0],
+             "runs": [{"text": "TRANSKRIP AKADEMIK", "font": None}]}]
+    column = [60.0, 540.0]
+    paragraph = _dl._emit_paragraph(document, block, lines, column, None)
+
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    assert paragraph.alignment == WD_ALIGN_PARAGRAPH.CENTER
+    p_pr = paragraph._p.find("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}pPr")
+    assert p_pr is not None
+    assert "w:ind" not in p_pr.xml
+
+
 def test_a_lattice_table_becomes_a_real_word_table(table_pdf, tmp_path):
     from dockit.convert import run
     from dockit.docpack import DocPack
@@ -502,6 +575,29 @@ def test_cell_borders_are_drawn_from_the_source_rules(table_pdf, tmp_path):
     assert end >= top / 2
 
 
+def test_grid_col_widths_track_the_source_not_a_uniform_default(table_pdf, tmp_path):
+    """C2 (whole-branch review): `document.add_table` writes a `tblGrid`
+    of EQUAL default widths, and with `tblLayout` fixed that grid wins over
+    any per-cell `tcW` -- measured on the reference document as every
+    column rendering at a uniform ~46.3pt regardless of the source, up to
+    9x off a narrow 17pt column. `table_pdf`'s columns are drawn at 120,
+    80, 80, 80 -- genuinely unequal -- so a fixed converter's `gridCol`
+    values must be unequal too, not collapsed to one repeated number."""
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(table_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    table = Document(str(out)).tables[0]
+    grid_cols = table._tbl.tblGrid.gridCol_lst
+    widths_pt = [col.w.pt for col in grid_cols]
+    assert len(set(round(w, 1) for w in widths_pt)) > 1, (
+        f"gridCol widths must vary with the source, got {widths_pt}")
+    # The widest drawn column (120pt) must read back noticeably wider than
+    # the narrowest (80pt) -- not merely "not all equal" by rounding noise.
+    assert max(widths_pt) > min(widths_pt) * 1.2
+
+
 def test_a_bold_header_cell_keeps_its_face(table_pdf, tmp_path):
     from dockit.convert import run
     from dockit.docpack import DocPack
@@ -513,6 +609,29 @@ def test_a_bold_header_cell_keeps_its_face(table_pdf, tmp_path):
     body_runs = [r for p in table.cell(1, 0).paragraphs for r in p.runs]
     assert header_runs and header_runs[0].font.bold is True
     assert body_runs and body_runs[0].font.bold is not True
+
+
+def test_top_margin_covers_a_masthead_image_above_every_block(
+        masthead_image_pdf, tmp_path):
+    """C3 (whole-branch review): the content union that sets margins used
+    to cover BLOCK bboxes only. An annotation-sourced masthead carries no
+    text and gets no block record at all, so on the reference document the
+    union missed the logo (top 23.84) entirely, the top margin came out at
+    the first BLOCK's top (99.85), and the masthead paragraph then added
+    its own ~52pt height on top of that margin -- pushing the whole page
+    down. `masthead_image_pdf`'s image sits at y=10, its first block at
+    y=90; the top margin must land at or above the image, not the block."""
+    from docx.shared import Pt
+
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(masthead_image_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    image_top = pack.page_images(1)[0]["bbox"][1]
+    out = run(pack, "docx-layout", tmp_path / "o.docx")
+    section = Document(str(out)).sections[0]
+    assert section.top_margin <= Pt(image_top) + Pt(0.5)
 
 
 def test_an_annotation_image_is_placed(annot_image_pdf, tmp_path):
@@ -583,17 +702,27 @@ def test_unmatched_graphics_are_reported_not_drawn(ruled_page_pdf, tmp_path):
 
     `ruled_page_pdf` draws rules and a box that enclose no text block at
     all, so every one of them is unmatched and the warning must say so
-    with a non-zero count."""
+    with a non-zero count.
+
+    I1 (whole-branch review): the bespoke `warnings=` list parameter is
+    gone -- `to_docx_layout` now discloses this the way every sibling
+    converter does, through stdlib `warnings.warn`, which is what
+    `cli._cmd_convert` already captures into the JSON receipt for every
+    target. Asserted here the same way `catch_warnings` is used in
+    production, not through a parameter unique to this one function."""
+    import warnings as warnings_module
+
     from dockit.convert import run
     from dockit.docpack import DocPack
 
     ingest(ruled_page_pdf, tmp_path / "dp")
-    warnings: list[str] = []
-    run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx",
-        warnings=warnings)
-    assert warnings, "unmatched graphics must produce a warning"
-    assert "matched no block" in warnings[0]
-    assert "0 rule(s) and 0 box(es)" not in warnings[0]
+    with warnings_module.catch_warnings(record=True) as caught:
+        warnings_module.simplefilter("always")
+        run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    messages = [str(entry.message) for entry in caught]
+    assert messages, "unmatched graphics must produce a warning"
+    assert any("matched no block" in m for m in messages)
+    assert not any("0 rule(s) and 0 box(es)" in m for m in messages)
 
 
 def test_every_page_image_is_placed_exactly_once(image_pdf, tmp_path):

@@ -1483,3 +1483,40 @@ def make_boxed_heading_pdf(path) -> Path:
     pdf.set_xy(40, 170)
     pdf.cell(0, 18, "Account: 123456", new_x="LMARGIN", new_y="NEXT")
     return _finish(pdf, path)
+
+
+def make_masthead_image_pdf(path) -> Path:
+    """A logo-style image sitting well above the page's first text block --
+    the shape C3 exists to fix.
+
+    Models the reference document exactly: the image's own top (y=10) sits
+    far above the first BLOCK's top (~y=90), and the image carries no text
+    of its own so it never becomes a block at all. A margin union taken
+    from blocks alone would set the top margin to the first block's top
+    (~90pt), and the masthead paragraph emitted above it would then add its
+    own height on top of that margin -- pushing the whole page down by the
+    image's full extent. The section's top margin must come out at or
+    above the image's own top instead.
+
+    Two body paragraphs, so `text_column` has the two body blocks it
+    needs to return a real column (not required for the margin assertion
+    itself, but keeps this fixture reusable for alignment tests too).
+    """
+    from PIL import Image
+
+    png = Path(path).with_suffix(".fixture.png")
+    Image.new("RGB", (120, 56), (20, 90, 180)).save(png)
+    pdf = _new_pdf()
+    pdf.add_page()
+    pdf.image(str(png), x=200, y=10, w=120, h=56)
+    pdf.set_font("helvetica", "B", 16)
+    pdf.set_xy(40, 90)
+    pdf.cell(0, 24, "Annual Statement", new_x="LMARGIN", new_y="NEXT")
+    pdf.set_font("helvetica", "", 11)
+    pdf.set_xy(40, 130)
+    pdf.cell(0, 18, "First body paragraph for the record.",
+             new_x="LMARGIN", new_y="NEXT")
+    pdf.set_xy(40, 160)
+    pdf.cell(0, 18, "Second body paragraph for the record.",
+             new_x="LMARGIN", new_y="NEXT")
+    return _finish(pdf, path)

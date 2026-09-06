@@ -16,8 +16,7 @@ def run(pack, target: str, out, **options):
     if target == "docx-exact":
         return docx_exact.to_docx_exact(pack, out)
     if target == "docx-layout":
-        return docx_layout.to_docx_layout(pack, out,
-                                          warnings=options.get("warnings"))
+        return docx_layout.to_docx_layout(pack, out)
     if target == "html":
         return to_html(pack, out, embed_images=options.get("embed_images", False))
     if target == "json":

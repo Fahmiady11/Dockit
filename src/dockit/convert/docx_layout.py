@@ -15,9 +15,21 @@ non-goals rather than hidden.
 Structure mirrors `docx_exact`: every piece of judgment is a pure
 function over plain dicts, and `python-docx` is touched only at the
 emission edge. The pure core is where the tests are.
+
+Open question (I5, whole-branch review): every source line becomes a
+hard `<w:br/>` (see `_emit_paragraph`), so a multi-line paragraph does not
+rewrap when edited in Word -- a change made to one line does not reflow
+onto the next. Joining a block's lines with spaces instead would let
+prose rewrap, but it would also mash a multi-line "Label : Value" biodata
+block (one fact per source line) into one run-on line; the two shapes
+need different treatment and telling them apart is new per-block
+inference, not a mechanical fix, so it is deliberately NOT done here.
+`skills/doc-convert/SKILL.md` states the current behaviour (line breaks
+preserved, not rewrapping) rather than the aspirational one.
 """
 
 import statistics
+import warnings
 from pathlib import Path
 
 from .. import backends
@@ -133,6 +145,46 @@ def infer_indent(block_bbox: list[float], line_bboxes: list[list[float]],
     return (left, first)
 
 
+def paragraph_indents(alignment: str, block_bbox: list[float],
+                      line_bboxes: list[list[float]],
+                      column: list[float] | None) -> tuple[float, float, float]:
+    """``(left_indent, right_indent, first_line_indent)`` -- SAFE to write
+    as ``w:ind`` regardless of `alignment`.
+
+    C1 (whole-branch review): `infer_indent`'s `left` is `block.x0 -
+    column.x0`. That is a real left indent only for a block anchored to
+    the column's left edge -- "left" and "justify". For a CENTRED block
+    the same number is half of the centring gap, not a margin, and
+    writing it as `w:ind w:left` on top of `w:jc="center"` makes Word
+    centre the text inside a box that starts that far in -- measured on
+    the reference document as the masthead landing 98-114pt right of
+    where it belongs. `infer_alignment` and `infer_indent` are each
+    individually correct and individually well tested; the defect lived
+    only in their composition, which is why it gets its own function and
+    its own tests rather than being inlined at the call site again.
+
+    - `"left"` / `"justify"`: keep `infer_indent`'s left and first-line
+      values, no right indent.
+    - `"right"`: the block's real margin is on the OTHER side --
+      `column.x1 - block.x1` -- as a right indent; no left indent, no
+      first-line indent (there is no left edge to offset it from).
+    - `"center"`: no indent at all. Centring is already expressed by
+      `w:jc="center"`; the box `w:jc` centres is the full column, not one
+      narrowed by a leftover left-margin number.
+    """
+    if column is None:
+        return (0.0, 0.0, 0.0)
+    if alignment in ("left", "justify"):
+        left, first = infer_indent(block_bbox, line_bboxes, column)
+        return (left, 0.0, first)
+    if alignment == "right":
+        right = round(max(0.0, column[1] - block_bbox[2]), 2)
+        return (0.0, right, 0.0)
+    # "center": infer_indent's number is half the centring gap, not a
+    # margin -- see the docstring above.
+    return (0.0, 0.0, 0.0)
+
+
 def infer_gaps(prev_block: dict | None, block: dict) -> float:
     """Space before `block`, in points.
 
@@ -198,13 +250,19 @@ def _covers(rule_lo: float, rule_hi: float, cell_lo: float,
     return overlap / extent >= MIN_SPAN_OVERLAP
 
 
-def _side_width(cell_bbox: list[float], rules: list[dict], side: str,
-                tol: float) -> float | None:
+def _best_rule_index(cell_bbox: list[float], rules: list[dict], side: str,
+                     tol: float) -> int | None:
+    """Index into `rules` of the thickest rule matching one cell side, or
+    None. The shared search `_side_width` and `table_consumed_rule_indices`
+    both need -- the former to report a width, the latter to report WHICH
+    rule won, so a rule that answered some cell's border can be told apart
+    from one that answered nothing (see I2)."""
     x0, top, x1, bottom = cell_bbox
     horizontal = side in ("top", "bottom")
     target = {"top": top, "bottom": bottom, "start": x0, "end": x1}[side]
-    best: float | None = None
-    for rule in rules:
+    best_index: int | None = None
+    best_width: float | None = None
+    for index, rule in enumerate(rules):
         if (rule["dir"] == "h") != horizontal:
             continue
         rx0, rtop, rx1, rbottom = rule["bbox"]
@@ -217,9 +275,16 @@ def _side_width(cell_bbox: list[float], rules: list[dict], side: str,
         elif not _covers(rtop, rbottom, top, bottom):
             continue
         width = float(rule.get("width") or 0.0)
-        if best is None or width > best:
-            best = width
-    return best
+        if best_width is None or width > best_width:
+            best_width = width
+            best_index = index
+    return best_index
+
+
+def _side_width(cell_bbox: list[float], rules: list[dict], side: str,
+                tol: float) -> float | None:
+    index = _best_rule_index(cell_bbox, rules, side, tol)
+    return None if index is None else float(rules[index].get("width") or 0.0)
 
 
 def match_borders(cell_bbox: list[float], rules: list[dict],
@@ -237,6 +302,31 @@ def match_borders(cell_bbox: list[float], rules: list[dict],
     """
     return {side: _side_width(cell_bbox, rules, side, tol)
             for side in ("top", "bottom", "start", "end")}
+
+
+def table_consumed_rule_indices(cell_bboxes: list[list[float]],
+                                rules: list[dict],
+                                tol: float = BORDER_TOL) -> set[int]:
+    """Indices into `rules` that at least one table cell's border matched.
+
+    I2 (whole-branch review): `classify_decorations`'s docstring and spec
+    §10 both promise it sees "rules that no table consumed", but the
+    unfiltered `graphics["rules"]` was passed in regardless -- so a
+    horizontal rule that WAS a cell's own top/bottom border also counted as
+    an unmatched leftover. Measured on the reference document: "38 rule(s)
+    ... not drawn" when all 38 were drawn, as the table's own 364 cell
+    borders. Worse, a heading sitting close above a table's top rule could
+    then have that same rule misread as its own underline -- a reachable
+    double-draw. Callers pass the complement of this set to
+    `classify_decorations`.
+    """
+    consumed: set[int] = set()
+    for cell_bbox in cell_bboxes:
+        for side in ("top", "bottom", "start", "end"):
+            index = _best_rule_index(cell_bbox, rules, side, tol)
+            if index is not None:
+                consumed.add(index)
+    return consumed
 
 
 # A rule further than this below a heading's baseline belongs to something
@@ -273,6 +363,7 @@ def classify_decorations(blocks: list[dict], rules: list[dict],
     used_boxes: set[int] = set()
     discarded_rules = 0
     discarded_boxes = 0
+    box_group_count = 0
 
     if column is not None:
         span_min = (column[1] - column[0]) * SPAN_FRACTION
@@ -320,21 +411,34 @@ def classify_decorations(blocks: list[dict], rules: list[dict],
                 decorations.setdefault(block_id, {})["box"] = width
             continue
         group = [b["id"] for b in inside]
+        box_group_count += 1
         for block in inside:
             decorations.setdefault(block["id"], {})["box_group"] = group
 
-    warnings = []
+    messages = []
     leftover_boxes = len([i for i in range(len(boxes)) if i not in used_boxes])
     leftover_rules = len([i for i in range(len(rules))
                           if i not in used_rules and rules[i]["dir"] == "h"])
-    if leftover_boxes or leftover_rules or discarded_boxes or discarded_rules:
+    if (leftover_boxes or leftover_rules or discarded_boxes or discarded_rules
+            or box_group_count):
         msg = (f"docx-layout: {leftover_rules} rule(s) and {leftover_boxes} "
                f"box(es) matched no block and were not drawn")
         if discarded_rules or discarded_boxes:
             msg += (f"; {discarded_rules} rule(s) and {discarded_boxes} "
                     f"box(es) discarded as duplicates")
-        warnings.append(msg)
-    return decorations, warnings
+        if box_group_count:
+            # I3 (whole-branch review): `used_boxes.add(index)` above runs
+            # BEFORE this branch decides one-block-vs-many, so a box_group
+            # box never reached `leftover_boxes` and this warning would
+            # otherwise say nothing about it at all -- the plan's own
+            # self-review claimed "the receipt warns"; it did not. Spec §10
+            # wants a wrapping single-cell table for this shape; that is
+            # deliberately NOT implemented (see `_apply_decorations`), so
+            # the receipt must at least name what it dropped.
+            msg += (f"; {box_group_count} box(es) enclose multiple blocks "
+                    f"and were not drawn (wrapping table not implemented)")
+        messages.append(msg)
+    return decorations, messages
 
 
 def _emit_paragraph(document, block: dict, lines: list[dict],
@@ -359,9 +463,18 @@ def _emit_paragraph(document, block: dict, lines: list[dict],
     size = (block.get("font") or {}).get("size")
     fmt = paragraph.paragraph_format
     fmt.line_spacing = infer_spacing(bboxes, size)
-    left, first = infer_indent(block["bbox"], bboxes, column)
-    fmt.left_indent = Pt(left)
-    fmt.first_line_indent = Pt(first)
+    left, right, first = paragraph_indents(alignment, block["bbox"], bboxes, column)
+    # C1: a zero is left UNSET, not written as `Pt(0)`. python-docx writes
+    # a `w:ind` attribute for a literal zero exactly as it would a real
+    # value, so a centred block -- which `paragraph_indents` always answers
+    # (0.0, 0.0, 0.0) for -- must skip the assignment entirely to end up
+    # with no `w:ind` element at all, not one whose every attribute is 0.
+    if left:
+        fmt.left_indent = Pt(left)
+    if right:
+        fmt.right_indent = Pt(right)
+    if first:
+        fmt.first_line_indent = Pt(first)
     fmt.space_before = Pt(infer_gaps(prev_block, block))
     # Never space_after -- see infer_gaps. One owner per gap.
     fmt.space_after = Pt(0)
@@ -451,6 +564,26 @@ def _zero_cell_margins(table) -> None:
     tbl_pr.insert_element_before(margins, "w:tblLook")
 
 
+def _set_grid_widths(table, col_widths: list[float]) -> None:
+    """Rewrite `<w:tblGrid>`'s `gridCol` widths from measured column widths.
+
+    C2 (whole-branch review): `document.add_table(rows, cols)` writes a
+    `tblGrid` of EQUAL default widths (roughly a 12th of the default table
+    width each, ~46.3pt on this project's fixtures), and nothing before this
+    function ever touched it -- only per-cell `tcW` was set. With
+    `tblLayout` fixed (`table.autofit = False`), the grid wins over any
+    per-cell width, so every column rendered at that uniform default
+    regardless of the source: a 17pt `No` column came out 46.3pt, up to 9x
+    off. `col_widths` must be the max non-None cell width per column index,
+    matching what `_emit_table` already derives per cell.
+    """
+    from docx.shared import Pt
+
+    grid_cols = table._tbl.tblGrid.gridCol_lst
+    for col, width in zip(grid_cols, col_widths):
+        col.w = Pt(width)
+
+
 def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
     from docx.shared import Pt
 
@@ -473,6 +606,18 @@ def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
     table.autofit = False
     _zero_cell_margins(table)
 
+    # C2: `tblGrid` from the same per-cell bboxes `tcW` is about to use
+    # below, BEFORE any cell is touched -- see `_set_grid_widths`'s
+    # docstring for why the grid, not the per-cell width, is what Word
+    # actually lays out to under a fixed layout.
+    col_widths = []
+    for c in range(n_cols):
+        widths = [cells[r][c]["bbox"][2] - cells[r][c]["bbox"][0]
+                  for r in range(n_rows)
+                  if c < len(cells[r]) and cells[r][c] is not None]
+        col_widths.append(max(widths) if widths else 0.0)
+    _set_grid_widths(table, col_widths)
+
     rows_list = list(table.rows)
     for r in range(n_rows):
         for c in range(n_cols):
@@ -488,6 +633,23 @@ def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
             fmt = paragraph.paragraph_format
             fmt.space_before = Pt(0)
             fmt.space_after = Pt(0)
+            # I4 (whole-branch review) wanted cell text alignment inferred
+            # from where the text sits inside its own cell bbox, reusing
+            # infer_alignment's margin-comparison idea with the cell as the
+            # column. That idea needs a text bbox narrower than the cell to
+            # compare against the cell's own edges. `record["bbox"]` here
+            # IS the cell's lattice rectangle -- the same box the "column"
+            # would be -- not the text's extent within it; ingest never
+            # persists a per-cell text bbox (only per-cell FONT, via
+            # `_font_of`), and nothing else in the docpack recovers it at
+            # convert time (verified: table-region text has no `lines.json`
+            # entries -- table blocks are excluded from line grouping
+            # entirely). Comparing the cell bbox to itself is not an
+            # inference, it is a tautology that would always read "centred"
+            # or always "left" depending on which edge is picked first, so
+            # rather than guess, cell paragraphs keep Word's default (left)
+            # alignment. Left honestly unimplemented; do not relitigate
+            # without a docpack sidecar that records per-cell text extent.
 
 
 def _apply_decorations(paragraph, deco: dict) -> None:
@@ -541,15 +703,23 @@ def _apply_decorations(paragraph, deco: dict) -> None:
 def _emit_image(document, pack, record: dict) -> None:
     """One image as its own centred paragraph, sized from its bbox.
 
-    A standalone image above the first heading -- a masthead logo -- is
-    what this path exists for. Sizing from the bbox rather than the
-    file's pixel dimensions keeps it the size the page drew it, not the
-    size it happens to be stored at.
+    M1 (whole-branch review): every image is placed this way, in reading
+    order -- not only a masthead logo above the first heading. `SKILL.md`
+    used to claim the masthead was an exception "instead" of inline
+    placement; this function has never treated it as one, so the docs were
+    corrected to match the code rather than the other way round. Sizing
+    from the bbox rather than the file's pixel dimensions keeps it the size
+    the page drew it, not the size it happens to be stored at.
     """
     from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.shared import Pt
 
-    path = pack.root / "images" / record["name"]
+    # M5 (whole-branch review): `record["name"]` comes straight from a
+    # docpack JSON sidecar, which this project's own docstrings argue a
+    # human may hand-edit -- `Path(...).name` strips any `../`-style
+    # component before it is joined onto `pack.root`, so a doctored name
+    # cannot read a file outside the images directory.
+    path = pack.root / "images" / Path(record["name"]).name
     if not path.is_file():
         return
     x0, top, x1, bottom = record["bbox"]
@@ -559,13 +729,25 @@ def _emit_image(document, pack, record: dict) -> None:
                                     height=Pt(bottom - top))
 
 
-def to_docx_layout(pack, out, warnings: list | None = None) -> Path:
+def to_docx_layout(pack, out) -> Path:
+    """docpack -> ``.docx`` at `out`, using native Word flow.
+
+    I1 (whole-branch review): this used to take a bespoke `warnings: list
+    | None = None` sink that `convert.run` forwarded but `cli._cmd_convert`
+    never passed -- so the sink was always a throwaway list and the
+    decoration warning never reached the JSON receipt. Every sibling
+    converter (`convert/docx.py`) discloses structural surprises through
+    stdlib `warnings.warn` instead, which `cli._cmd_convert` already
+    captures with `warnings.catch_warnings(record=True)` and forwards into
+    the receipt's `warnings` array for EVERY target, this one included with
+    no further wiring. Routing through the same mechanism fixes the leak
+    and deletes a parameter, rather than adding a second path next to it.
+    """
     backends.require("docx")
     from docx import Document
     from docx.enum.section import WD_SECTION
     from docx.shared import Pt
 
-    sink = warnings if warnings is not None else []
     pack.require_version(2)
     manifest = pack.manifest()
     document = Document()
@@ -591,20 +773,50 @@ def to_docx_layout(pack, out, warnings: list | None = None) -> Path:
 
         graphics = pack.page_graphics(page_no)
         border_rules = graphics["rules"] + box_edges(graphics["boxes"])
+        page_images = pack.page_images(page_no)
 
         column = text_column(blocks)
         # Margins from the content, never zero: flow needs somewhere to
         # lay out inside. docx_exact zeroes them because its grid owns
         # absolute position; this target does not.
-        content = [b["bbox"] for b in blocks] or [[0.0, 0.0, width, height]]
+        #
+        # C3 (whole-branch review): the union now includes IMAGE bboxes,
+        # not just blocks. An annotation-sourced masthead logo carries no
+        # text and gets no block record at all, so a union of block bboxes
+        # alone missed it entirely -- on the reference page the logo sits
+        # at top 23.84 while the first BLOCK sits at top 99.85, so the top
+        # margin came out 99.85 and the masthead paragraph then added its
+        # own ~52pt height on top of that, pushing the whole page down by
+        # the logo's full extent.
+        content = ([b["bbox"] for b in blocks] + [r["bbox"] for r in page_images]
+                  or [[0.0, 0.0, width, height]])
         section.left_margin = Pt(max(0.0, min(b[0] for b in content)))
         section.right_margin = Pt(max(0.0, width - max(b[2] for b in content)))
         section.top_margin = Pt(max(0.0, min(b[1] for b in content)))
         section.bottom_margin = Pt(max(0.0, height - max(b[3] for b in content)))
 
+        # I2 (whole-branch review): `classify_decorations` must see only
+        # the rules NO TABLE consumed -- see `table_consumed_rule_indices`'s
+        # docstring for the measured false warning this avoids.
+        table_cell_bboxes: list[list[float]] = []
+        for tblock in blocks:
+            if tblock.get("role") != "table":
+                continue
+            table_id = tblock.get("table_id")
+            cells = pack.table_cells(table_id) if table_id else None
+            if not cells:
+                continue
+            table_cell_bboxes.extend(
+                cell["bbox"] for row in cells for cell in row if cell is not None)
+        consumed_rules = table_consumed_rule_indices(table_cell_bboxes,
+                                                      graphics["rules"])
+        unconsumed_rules = [r for i, r in enumerate(graphics["rules"])
+                            if i not in consumed_rules]
+
         decorations, deco_warnings = classify_decorations(
-            blocks, graphics["rules"], graphics["boxes"], column)
-        sink.extend(deco_warnings)
+            blocks, unconsumed_rules, graphics["boxes"], column)
+        for message in deco_warnings:
+            warnings.warn(message, stacklevel=2)
 
         # The masthead gate is "above the first HEADING" (the case
         # _emit_image's docstring describes). Without a heading, fall back
@@ -628,7 +840,7 @@ def to_docx_layout(pack, out, warnings: list | None = None) -> Path:
         # somewhere in the document once.
         masthead_images = []
         inline_images = []
-        for record in pack.page_images(page_no):
+        for record in page_images:
             if record["bbox"][3] <= first_top:
                 masthead_images.append(record)
             else:
