@@ -41,6 +41,23 @@ from ..errors import DockitError
 # within 2pt, while a left-aligned block's disagree by hundreds.
 ALIGN_TOL = 6.0
 
+# A cell's box is tight around its content, so its margins are small and
+# a fixed tolerance is right. Measured on the reference document: centred
+# cells agree to within 0.1pt while the one left-aligned column shows
+# 2.8pt against 103.0pt. No plausible value in that gap behaves
+# differently.
+CELL_ALIGN_TOL = 1.0
+
+# Vertical cannot use a fixed number. A lattice cell's box comes from
+# ruling positions that do not centre the text exactly, and this one
+# reference table holds two font sizes -- a 9pt header (14 cells) over a
+# 7pt body (347 cells) -- so a fixed point value would be tuned for one
+# band and wrong for the other. A quarter of the font size is 2.25pt in
+# the header and 1.75pt in the body, which absorbs the header's `Nilai`
+# cell (2.4pt above against 1.3pt below, on plainly centred text) in both
+# bands without reaching the asymmetry a genuinely bottom-set cell shows.
+CELL_VALIGN_FRACTION = 0.25
+
 
 def text_column(blocks: list[dict]) -> list[float] | None:
     """The page's body text column as ``[x0, x1]``, or None if unknown.
@@ -101,6 +118,65 @@ def infer_alignment(line_bboxes: list[list[float]],
     if len(line_bboxes) >= 2 and right_const and not left_const:
         return "right"
     return "left"
+
+
+def cell_alignment(lines: list[list[float]], bbox: list[float],
+                   tol: float = CELL_ALIGN_TOL) -> str:
+    """"left" | "center" | "right" for one cell's text.
+
+    Deliberately NOT `infer_alignment` with different arguments. That
+    function refuses to call a single line right-aligned, and it is right
+    to: a block's column is the page's text column, and one short line
+    sitting anywhere inside it is genuinely ambiguous. A cell is the
+    opposite -- its box is tight around its content by construction, so
+    both margins are small, measured and meaningful, and one line is
+    enough. Giving `infer_alignment` a flag that reverses one of its own
+    stated rules would leave its docstring true only half the time.
+
+    No extent means no alignment to recover: "left", which is what the
+    cell renders as today.
+
+    Margins are signed and compared as such, not clamped or made
+    absolute: a character is assigned to a cell by its centre during
+    ingest, so a glyph straddling a cell edge can push a line's extent
+    slightly past the cell's own bbox, making a margin negative. Left as
+    a signed value, a negative margin is simply "very close to that
+    edge", which is the correct reading -- clamping it to zero or taking
+    its absolute value would either wash out real position or invert
+    which side reads smaller.
+    """
+    if not lines:
+        return "left"
+    left = min(line[0] for line in lines) - bbox[0]
+    right = bbox[2] - max(line[2] for line in lines)
+    if abs(left - right) <= tol:
+        return "center"
+    return "left" if left < right else "right"
+
+
+def cell_vertical(lines: list[list[float]], bbox: list[float],
+                  font_size: float | None) -> str:
+    """"top" | "center" | "bottom" for one cell's text.
+
+    The ambiguous answer is "top", not the nearer edge: a mis-set
+    `w:vAlign` moves one cell's text against its neighbours in the same
+    row, which is more visible than leaving it where it already sits. An
+    unmeasurable font size is not an argument for guessing a tolerance in
+    points, so it takes the same default -- and a font size of zero
+    counts as unmeasurable too, not as a valid zero-width tolerance.
+
+    Margins are signed, for the same reason as `cell_alignment`: a
+    straddling glyph can make "above" or "below" negative, and a signed
+    comparison still reads that as close to the edge it overshot rather
+    than flipping to the far side.
+    """
+    if not lines or not font_size or font_size <= 0:
+        return "top"
+    above = min(line[1] for line in lines) - bbox[1]
+    below = bbox[3] - max(line[3] for line in lines)
+    if abs(above - below) <= float(font_size) * CELL_VALIGN_FRACTION:
+        return "center"
+    return "top" if above < below else "bottom"
 
 
 # Word takes line spacing as a multiple. Extracted geometry produces both

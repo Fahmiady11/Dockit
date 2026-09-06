@@ -119,6 +119,123 @@ def test_spacing_is_clamped_against_absurd_geometry():
     assert dl.infer_spacing(wide, 12.0) == dl.MAX_SPACING
 
 
+def _cell_box():
+    return [100.0, 200.0, 200.0, 220.0]
+
+
+def test_a_cell_whose_margins_agree_is_centred():
+    assert dl.cell_alignment([[145.0, 205.0, 155.0, 215.0]],
+                             _cell_box()) == "center"
+
+
+def test_a_cell_hugging_its_left_edge_is_left_aligned():
+    assert dl.cell_alignment([[102.0, 205.0, 150.0, 215.0]],
+                             _cell_box()) == "left"
+
+
+def test_a_single_line_cell_can_still_be_right_aligned():
+    """The case `infer_alignment` deliberately refuses, and the reason
+    this is a separate function rather than that one widened.
+
+    A block's column is the page's text column, so one short line
+    sitting anywhere in it is genuinely ambiguous and guessing "right"
+    would be a guess. A cell's box is tight around its content, so both
+    margins are measured and meaningful. The reference document settles
+    that this is not hypothetical: its `516.5` summary cell is a single
+    line with 40.8pt of space to its left and 2.8pt to its right.
+    """
+    assert dl.cell_alignment([[160.0, 205.0, 197.2, 215.0]],
+                             _cell_box()) == "right"
+
+
+def test_a_cell_with_no_text_extent_is_left_aligned():
+    """No glyphs means no alignment to recover. Left is both today's
+    rendering and the honest answer."""
+    assert dl.cell_alignment([], _cell_box()) == "left"
+
+
+def test_a_wrapped_cell_reads_from_its_widest_line():
+    """Several left-aligned lines have a small left margin and a large
+    right one between them, so a wrapped cell still reads left rather
+    than being called centred by its union box."""
+    lines = [[102.0, 202.0, 190.0, 209.0], [102.0, 211.0, 140.0, 218.0]]
+    assert dl.cell_alignment(lines, _cell_box()) == "left"
+
+
+def test_a_negative_margin_still_resolves_sensibly():
+    """Ingest assigns a character to a cell by the character's centre, so a
+    glyph straddling a cell edge can push a line's extent slightly outside
+    the cell's own bbox, making a margin negative (`min(line[0]) - bbox[0]`
+    goes below zero). The margin stays signed rather than clamped or
+    made absolute: a line overshooting the left edge by 5pt (margin -5.0)
+    against a 3.0pt right margin must still read "left" because -5.0 is
+    still the smaller signed value -- an implementation that compared
+    absolute margins instead would see 5.0 > 3.0 and wrongly call this
+    "right".
+    """
+    lines = [[95.0, 205.0, 197.0, 215.0]]
+    assert dl.cell_alignment(lines, _cell_box()) == "left"
+
+
+def test_cell_align_tolerance_is_exactly_one_point():
+    """Pins the actual value of `CELL_ALIGN_TOL` (1.0), not just "margins
+    that already agree exactly are centred": a 0.9pt disagreement is
+    still within tolerance, a 1.1pt disagreement is not."""
+    within = [[145.0, 205.0, 154.1, 215.0]]   # left 45.0, right 45.9
+    outside = [[145.0, 205.0, 153.9, 215.0]]  # left 45.0, right 46.1
+    assert dl.cell_alignment(within, _cell_box()) == "center"
+    assert dl.cell_alignment(outside, _cell_box()) == "left"
+
+
+def test_vertical_tolerance_scales_with_the_font():
+    """A cell's text extent runs from its tallest ascender to its
+    deepest descender, so two cells holding "A" and "g" report
+    different margins for text that sits identically. The reference
+    document's `Nilai` header reads 2.4pt above against 1.3pt below on
+    plainly centred text -- a fixed 1.0pt tolerance would call it
+    bottom-aligned, while a quarter of its 9pt font (2.25pt) does not.
+    """
+    box = [100.0, 200.0, 200.0, 213.7]
+    lines = [[140.0, 202.4, 160.0, 212.4]]
+    assert dl.cell_vertical(lines, box, 9.0) == "center"
+    assert dl.cell_vertical(lines, box, 1.0) == "bottom"
+
+
+def test_text_in_the_upper_half_of_a_tall_cell_is_top_aligned():
+    lines = [[140.0, 202.0, 160.0, 209.0]]
+    assert dl.cell_vertical(lines, [100.0, 200.0, 200.0, 240.0], 9.0) == "top"
+
+
+def test_vertical_alignment_defaults_to_top_when_unmeasurable():
+    """No extent, or no font size to scale the tolerance by. Getting
+    vertical alignment wrong is more visible than leaving it alone,
+    because a mis-set vAlign moves one cell's text against its
+    neighbours in the same row."""
+    assert dl.cell_vertical([], _cell_box(), 9.0) == "top"
+    assert dl.cell_vertical([[140.0, 205.0, 160.0, 215.0]],
+                            _cell_box(), None) == "top"
+
+
+def test_vertical_alignment_treats_a_zero_font_size_as_unknown():
+    """`_font_of` can return `{"size": 0.0}` when its source lacks a size
+    key (pinned for `_cell_lines` in Task 1); `cell_vertical` must treat
+    that the same way -- as unmeasurable, not as a valid zero-width
+    tolerance that would call almost anything off-centre "bottom"."""
+    lines = [[140.0, 205.0, 160.0, 215.0]]
+    assert dl.cell_vertical(lines, _cell_box(), 0.0) == "top"
+
+
+def test_a_negative_vertical_margin_still_resolves_sensibly():
+    """The same straddling-glyph case as horizontal, applied to the top
+    edge: a line's extent overshoots the cell's top, producing a signed
+    negative "above" margin (-5.0) against a "below" margin of 2.0. -5.0
+    is still the smaller signed value, so this reads "top" -- an
+    implementation comparing absolute margins instead would see
+    abs(-5.0)=5.0 > 2.0 and wrongly call this "bottom"."""
+    lines = [[140.0, 195.0, 160.0, 218.0]]
+    assert dl.cell_vertical(lines, _cell_box(), 9.0) == "top"
+
+
 def test_indent_is_measured_from_the_column():
     block = [90.0, 10.0, 500.0, 40.0]
     lines = [[110.0, 10.0, 500.0, 22.0], [90.0, 24.0, 480.0, 36.0]]
