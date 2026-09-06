@@ -298,8 +298,13 @@ def test_require_version_rejects_an_old_docpack(text_pdf, tmp_path):
 
 
 def test_require_version_accepts_a_current_docpack(text_pdf, tmp_path):
-    from dockit.docpack import DocPack
+    """Tracks `DOCPACK_VERSION` rather than a literal 2: a fresh docpack
+    is always exactly the current version, so this must keep testing
+    the boundary (current == minimum) as the constant moves, not drift
+    into testing "one version ahead of an old minimum"."""
+    from dockit.docpack import DOCPACK_VERSION, DocPack
     from dockit.ingest import ingest
 
     ingest(text_pdf, tmp_path / "dp")
-    DocPack.open(tmp_path / "dp").require_version(2)  # must not raise
+    # must not raise
+    DocPack.open(tmp_path / "dp").require_version(DOCPACK_VERSION)

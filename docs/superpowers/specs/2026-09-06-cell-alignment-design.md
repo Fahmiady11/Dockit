@@ -56,8 +56,13 @@ spec supplies the missing box.
 
 ### Success criteria
 
-1. On the reference document, every header cell and every body cell but
-   the `Mata Kuliah` column emits centred text; `Mata Kuliah` emits left.
+1. On the reference document, 301 of the 361 cell records emit centred
+   text, 59 left and 1 right. The 59 are the two `Mata Kuliah` columns
+   (31 and 26 rows of course names) plus the two summary labels
+   `Jumlah SKS` and `Indeks Prestasi Kumulatif (IPK)`, which genuinely
+   sit left inside their wide merged spans. The 1 is `516.5`. Stated as
+   counts rather than as "every header cell is centred", because that
+   shorter phrasing is false — and was, in the first draft of this spec.
 2. Each cell carries a `w:vAlign` that matches where its text sits.
 3. `docx`, `docx-exact`, `html`, `json`, `pdf-searchable` and both
    `codegen` targets are unchanged, and their tests stay green with no
@@ -122,8 +127,10 @@ implementation.
 
 **Lines are grouped by vertical band.** Two characters belong to the
 same line when their vertical centres differ by less than **half the
-cell's font size** — 4.5 pt on this 9 pt table, against a real line
-pitch of 11 pt or more, so the two are never confused. The band scales
+cell's font size** — 4.5 pt in this table's 9 pt header and 3.5 pt in
+its 7 pt body. Measured against real geometry, the margin is wide in
+both: within-line centre spread is 0.000, and the smallest gap between
+two genuine lines is 2.43× the band. The band scales
 with the font rather than being a fixed number of points, because a 9 pt
 table and a 14 pt one do not share a line pitch. Where a cell has no
 measurable font size, its whole character set is one line: a single
@@ -194,20 +201,36 @@ directly: centred cells on the reference table show margins equal to
 within 0.1 pt, and the one left-aligned column shows 2.8 against 103.0.
 No plausible tolerance in that gap behaves differently.
 
-Vertical cannot use the same number. A cell's text extent runs from its
-tallest ascender to its deepest descender, so two cells in one row
-holding `A` and `g` report different vertical margins for text that sits
-identically. Measured on the reference document: most cells read middle,
-but the `Nilai` header reads 2.4 pt above against 1.3 pt below — a
-1.1 pt asymmetry on text that is plainly centred, which a 1.0 pt
-tolerance would call bottom-aligned.
+Vertical cannot use the same number, but **not** for the reason first
+written here. The original argument was that a cell's extent runs from
+its tallest ascender to its deepest descender, so two cells holding `A`
+and `g` would report different margins for text sitting identically.
+That is false, and measurement settled it: pdfplumber derives a
+character's `top` and `bottom` from font metrics rather than from the
+glyph's own ink, so every character on one line reports the same pair.
+The measured spread of within-line centres on the reference table is
+exactly 0.000.
+
+The real reason is twofold, and both halves are measured.
+
+A lattice cell's box comes from the ruling positions, which do not
+centre the text exactly. The `Nilai` header reads 2.45 pt above against
+1.31 pt below — a 1.14 pt asymmetry on text that is plainly centred, and
+a 1.0 pt tolerance would call it bottom-aligned.
+
+And the tolerance must scale with the font because **this one table
+contains two font sizes**: a 9 pt header over a 7 pt body, 14 cells
+against 347. A fixed number of points is a different fraction of the
+line in each band, so it would be tuned for one and wrong for the other.
+A quarter of the font size is 2.25 pt in the header and 1.75 pt in the
+body, which is the same judgment applied twice rather than one
+compromise applied everywhere.
 
 Vertical tolerance is therefore **a quarter of the cell's font size**,
-not a fixed number of points: 2.25 pt on this 9 pt table, which absorbs
-the `Nilai` header's 1.1 pt with room to spare while staying far below
-the asymmetry a genuinely bottom-set cell shows. Where the font size is
-unknown, the cell falls back to "top" rather than to some default number
-of points — an unmeasurable cell is not an argument for guessing.
+not a fixed number of points. Where the font size is unknown, the cell
+falls back to "top" rather than to some default number of points — an
+unmeasurable cell is not an argument for guessing. A font size of zero
+counts as unknown, not as a measurable zero.
 
 The ambiguous answer is **"top"**, not the nearer edge. Getting vertical
 alignment wrong is more visible than leaving it alone, because a

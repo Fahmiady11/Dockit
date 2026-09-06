@@ -1039,7 +1039,15 @@ def test_each_table_cell_carries_its_own_text_extent(table_pdf, tmp_path):
     """The record gains `lines` beside `bbox` and `font`. Every cell
     holding text must report at least one line, and every line must sit
     inside the cell that owns it -- an extent wider than its own cell
-    would make every margin comparison against it meaningless."""
+    would make every margin comparison against it meaningless.
+
+    Containment and non-emptiness are not enough on their own: a cell's
+    own bbox trivially satisfies both, and that is exactly the wrong
+    answer -- it would make every margin zero and every cell read
+    "centred" downstream. So the `Region` header cell (left-aligned by
+    the fixture's own `fpdf2` default, never centred) is pinned by its
+    margins: its extent must sit unmistakably closer to the cell's left
+    edge than its right, not merely somewhere inside the box."""
     from dockit.docpack import DocPack
     from dockit.ingest import ingest
 
@@ -1064,6 +1072,19 @@ def test_each_table_cell_carries_its_own_text_extent(table_pdf, tmp_path):
             if (rows[r][c] or "").strip():
                 assert rec["lines"], f"cell ({r},{c}) has text but no extent"
 
+    assert rows[0][0] == "Region"
+    region = cells[0][0]
+    x0, _, x1, _ = region["bbox"]
+    line_x0, _, line_x1, _ = region["lines"][0]
+    left_margin = line_x0 - x0
+    right_margin = x1 - line_x1
+    assert right_margin > left_margin + 20, (
+        "the 'Region' cell's text is drawn left-aligned by the fixture; "
+        "its extent must be narrower than its own box on the right by a "
+        "wide, measurable margin -- an extent equal to the cell's own "
+        "bbox (lines == [bbox]) would report a right margin equal to "
+        "the left one instead")
+
 
 def test_the_docpack_version_is_three(table_pdf, tmp_path):
     from dockit.ingest import ingest
@@ -1086,3 +1107,76 @@ def test_require_version_names_the_reason_it_was_given(table_pdf, tmp_path):
     with pytest.raises(DockitError) as caught:
         pack.require_version(99, reason="per-cell text extents")
     assert "per-cell text extents" in str(caught.value)
+
+
+def test_require_version_default_reason_is_pinned(table_pdf, tmp_path):
+    """The default `reason` has no production caller any more --
+    `docx_layout` now always passes its own explicit one -- but a future
+    caller that omits it still gets this text, and today's message must
+    not silently drift. Pinned so a mutated default string is caught
+    rather than shipped unnoticed."""
+    import pytest
+
+    from dockit.docpack import DocPack
+    from dockit.errors import DockitError
+    from dockit.ingest import ingest
+
+    ingest(table_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    with pytest.raises(DockitError) as caught:
+        pack.require_version(99)
+    assert ("the per-line, graphics and image placement data"
+            in str(caught.value))
+
+
+def test_cell_lines_sorts_lines_top_to_bottom_regardless_of_input_order():
+    """Deleting the sort entirely would leave the two lines in whatever
+    order the caller fed their characters. Feeding the lower line's
+    characters before the upper line's pins that the output order is
+    genuinely reading order, not incidentally so because callers
+    happen to hand characters in top-to-bottom order already."""
+    from dockit.ingest.tables import _cell_lines
+
+    top_line = [_char(c, 20.0 + i, 21.0 + i) for i, c in enumerate("AB")]
+    lower = [dict(ch, top=25.0, bottom=34.0) for ch in top_line]
+
+    lines = _cell_lines(lower + top_line, (10.0, 5.0, 60.0, 40.0), 9.0)
+
+    assert lines == [[20.0, 10.0, 22.0, 19.0], [20.0, 25.0, 22.0, 34.0]]
+
+
+def test_cell_lines_first_member_anchor_bounds_drift_across_a_long_line():
+    """A synthetic steadily-drifting line, since real geometry never
+    exercises the difference (see the docstring): anchoring each new
+    character against its group's FIRST member re-anchors as soon as
+    the drift since that first member reaches the band, so five
+    characters stepping by 0.9x the band split into three short groups.
+    Anchoring on the group's LAST (i.e. immediately preceding) member
+    instead lets the same drift accumulate unchecked step by step, and
+    never splits at all. The two rules are not interchangeable in
+    general, even though they agree on every cell measured so far."""
+    from dockit.ingest.tables import _cell_lines
+
+    font_size = 4.0  # band = 2.0
+    step = 1.8  # < band pairwise, but two steps together >= band
+    chars = [dict(_char(chr(65 + i), 20.0, 21.0),
+                  top=10.0 + i * step - 0.5, bottom=10.0 + i * step + 0.5)
+             for i in range(5)]
+
+    lines = _cell_lines(chars, (10.0, 5.0, 60.0, 40.0), font_size)
+
+    assert len(lines) == 3
+
+
+def test_cell_lines_treats_a_font_size_of_zero_as_unmeasurable():
+    """`_font_of` can report `{"size": 0.0}` when its source lacks a
+    `size` key at all (`round(float(w.get("size") or 0.0), 2)`). Zero
+    must be treated the same as no font size -- one conservative union
+    line -- rather than as a real zero-width band, which would put
+    every character on its own line."""
+    from dockit.ingest.tables import _cell_lines
+
+    glyphs = [_char("A", 20.0, 21.0)] + [
+        dict(_char("B", 20.0, 21.0), top=25.0, bottom=34.0)]
+
+    assert len(_cell_lines(glyphs, (10.0, 5.0, 60.0, 40.0), 0.0)) == 1

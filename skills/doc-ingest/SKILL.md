@@ -47,8 +47,12 @@ Use the manifest to decide which pages matter, then pull only those.
 Per-cell table geometry is deliberately **not** in the manifest. A lattice
 table's per-cell records go to a sidecar, `tables/<id>.bbox.json`, beside its
 CSV; stream tables get none. Each entry is `{"bbox": [x0, top, x1, bottom],
-"font": {...}}` or `null` for a cell with nothing in it — a bbox AND a font
-per cell, in the same six-key font shape as a block's. They are kept out of
+"font": {...}, "lines": [[x0, top, x1, bottom], ...]}` or `null` for a cell
+with nothing in it — a bbox, a font in the same six-key shape as a block's,
+and `lines`, the bounding box of each line of text inside that cell (`[]`
+for an empty one). `lines` is what lets a converter place a cell's text
+where the source places it — centred, left, right — instead of always at
+the cell's top left; it needs a v3 docpack (see below). They are kept out of
 the manifest because they scale with CELL count (a 65×7 table is 455 records)
 and would swamp the small index you read first — inlined, they once made
 `manifest.json` cost 20× the document's own text. Never read them yourself;
@@ -85,15 +89,18 @@ each member as its own separate table with its own `id` and its own
 `p0001_t02`-relative column indices there, not at the merged table's
 offsets.
 
-## Layout sidecars (docpack v2)
+## Layout sidecars (docpack v3)
 
-`manifest.json` now carries `"version": 2`. A v2 docpack writes three more
-per-page sidecars beside `pages/NNNN.md` and `pages/NNNN.blocks.json`,
+`manifest.json` now carries `"version": 3`. Since v2, a docpack writes three
+more per-page sidecars beside `pages/NNNN.md` and `pages/NNNN.blocks.json`,
 recording layout geometry that ingest previously measured and threw away.
 They exist so a document can later be rebuilt as native Word output without
 reopening the source PDF — nothing after ingest ever does. Like
 `tables/<id>.bbox.json`, they scale with a page's own content rather than
-with page count, which is why they are files and not manifest fields.
+with page count, which is why they are files and not manifest fields. v3
+adds one more piece of the same kind: each table's per-cell record (see
+above) gained `lines`, the cell's own text extent, so a converter can place
+a cell's text where the source places it instead of always at its top left.
 
 | File | Holds |
 | --- | --- |
@@ -108,8 +115,10 @@ docpack.
 Nothing you would normally run reads them: they are for a converter, not for
 an agent, and they cost far more to read than the page's own text. A docpack
 ingested by an older dockit reports `"version": 1` — no line, graphics or
-image sidecars, and bare bboxes with no fonts in `tables/<id>.bbox.json`. A
-command that needs v2 says so and asks for a re-ingest rather than guessing.
+image sidecars, and bare bboxes with no fonts in `tables/<id>.bbox.json` — or
+`"version": 2`, which has all of that but no `lines` on a cell record. A
+command that needs a later version says so and asks for a re-ingest rather
+than guessing or rendering silently un-aligned.
 
 ## Getting content, cheaply
 

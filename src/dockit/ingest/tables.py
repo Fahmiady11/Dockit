@@ -528,17 +528,30 @@ def _cell_lines(chars, bbox, font_size) -> list[list[float]]:
     text and own no word at all. Characters are also what extract_table
     assigns to cells, so text, font and extent all rest on one basis.
 
-    Whitespace is excluded. A trailing space inside a cell would push
-    the measured right edge outward and turn a centred cell into a
-    left-aligned one -- the quietest way for the alignment inference
-    downstream to be wrong.
+    Whitespace is excluded via `str.strip()`, which is Unicode-whitespace
+    semantics rather than zero-ink semantics: it drops NBSP (the case
+    that matters -- a trailing one is exactly the failure this guards
+    against), but not U+200B, U+FEFF, U+00AD, nor a space a subset font
+    with no ToUnicode surfaces as `(cid:3)`. None of those occur in the
+    reference corpus, so this is a stated limitation, not a fix for
+    every way a "blank" character can arrive.
 
     Two characters share a line when their vertical centres differ by
-    less than HALF the font size: 4.5pt on the reference document's 9pt
-    table, against a real line pitch of 11pt or more. Membership is
-    tested against the group's FIRST member rather than its last, which
-    bounds drift across a long line -- the same rule `graphics.merge_collinear`
-    uses for its lanes. Without a measurable font size there is no
+    less than HALF the font size: 4.5pt in the reference document's 9pt
+    header and 3.5pt in its 7pt body, against a real line pitch of 11pt
+    and 8.5pt respectively -- measured headroom of 2.4x and up, because
+    pdfplumber derives a character's top/bottom from font metrics rather
+    than glyph ink, so every character on one line reports the same
+    pair and the within-line spread this band has to absorb is exactly
+    zero. A font size of zero counts as unmeasurable, the same as no
+    font size at all -- `_font_of` can report a `size` of `0.0` when its
+    source lacks a `size` key, and treating that as a real (zero-width)
+    band would put every character on its own line. Membership is tested
+    against the group's FIRST member rather than its last, the same rule
+    `graphics.merge_collinear` uses for its lanes -- the safer of the two
+    choices, not one the reference geometry is known to need, since a
+    within-line spread of zero makes the two anchors agree on every real
+    line measured so far. Without a measurable font size there is no
     pitch to reason from, so the whole cell is one line.
     """
     inside = [c for c in _chars_in(chars, bbox)
@@ -566,14 +579,29 @@ def _cell_record(words, chars, bbox) -> dict:
     """One cell's geometry, face and text extent.
 
     The font is measured first because the line-grouping band is
-    derived from its size -- the two are not independent, and computing
-    them in one place keeps them from drifting onto different sizes.
+    derived from its size. Computing them in one place keeps the two
+    from being computed on visibly different regions -- it does NOT
+    make them agree: `_font_of` prefers a WORD-derived size (falling
+    back to characters only when no word lands in the cell), while the
+    band it hands to `_cell_lines` bands CHARACTER positions. A merged
+    cross-cell word could in principle lend a cell a neighbour's size.
+    Measured across every lattice cell of the reference corpus the two
+    never disagree, and the band's own headroom (2.4x and up, see
+    `_cell_lines`) means a word-derived size would have to be wrong by
+    at least that factor to mis-band a real line -- so this is accepted
+    as harmless in practice, not proven impossible.
+
+    `chars` is filtered to `bbox` once, here, and the result handed to
+    both `_font_of` (for its own no-word fallback and its colour
+    measurement) and `_cell_lines`, rather than each independently
+    re-scanning the full page character list.
     """
-    font = _font_of(_words_in(words, bbox), chars, bbox)
+    chars_in = _chars_in(chars, bbox)
+    font = _font_of(_words_in(words, bbox), chars_in, bbox)
     return {
         "bbox": [round(float(v), 2) for v in bbox],
         "font": font,
-        "lines": _cell_lines(chars, bbox, (font or {}).get("size")),
+        "lines": _cell_lines(chars_in, bbox, (font or {}).get("size")),
     }
 
 

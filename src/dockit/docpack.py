@@ -153,9 +153,12 @@ class DocPack:
         the document's own text on a real two-page transcript. Only the
         docx converters read them, on demand.
 
-        Each cell is ``{"bbox": [x0, top, x1, bottom], "font": {...}}`` or
-        None. This is the docpack v2 shape; v1 wrote a bare bbox in the
-        same file, and `table_cell_bbox` reads both.
+        Each cell is ``{"bbox": [x0, top, x1, bottom], "font": {...},
+        "lines": [[x0, top, x1, bottom], ...]}`` or None. This is the
+        docpack v3 shape; v2 wrote the same two keys without `lines`, v1
+        wrote a bare bbox in the same file, and `table_cell_bbox` reads
+        both the bare and the record shape regardless of which version
+        wrote it.
 
         Compact separators for the same reason `write_manifest` uses them:
         this is machine-read numeric data, never human-diffed, and the

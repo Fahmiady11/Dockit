@@ -526,6 +526,29 @@ def test_a_v1_docpack_is_refused_with_a_repairable_error(text_pdf, tmp_path):
     assert "re-ingest" in caught.value.hint
 
 
+def test_a_v2_docpack_is_also_refused_pending_per_cell_text_extents(text_pdf, tmp_path):
+    """A v2 docpack has every geometry sidecar `require_version(2)` used to
+    guard, but not `lines` -- so it must be refused too, exactly like v1.
+    §4 is a deliberate user choice (fail loudly rather than render silently
+    un-aligned), and nothing short of a v2 manifest exercises it: v1 alone
+    fails against a minimum of 2 *and* 3 alike, so a regression back to
+    `require_version(2)` would still refuse v1 and pass every other test."""
+    import pytest
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(text_pdf, tmp_path / "dp")
+    manifest_path = tmp_path / "dp" / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["version"] = 2
+    manifest_path.write_text(json.dumps(manifest))
+
+    with pytest.raises(DockitError) as caught:
+        run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    assert caught.value.code == "BAD_INPUT"
+    assert "re-ingest" in caught.value.hint
+
+
 def test_every_block_becomes_a_paragraph(text_pdf, tmp_path):
     from dockit.convert import run
     from dockit.docpack import DocPack
