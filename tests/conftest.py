@@ -54,6 +54,12 @@ def spanned_table_pdf(tmp_path):
 
 
 @pytest.fixture
+def top_and_centred_table_pdf(tmp_path):
+    return fixtures.make_top_and_centred_table_pdf(
+        tmp_path / "top_and_centred_table.pdf")
+
+
+@pytest.fixture
 def table_only_pdf(tmp_path):
     return fixtures.make_table_only_pdf(tmp_path / "table_only.pdf")
 

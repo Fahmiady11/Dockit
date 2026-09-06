@@ -605,6 +605,50 @@ def make_spanned_table_pdf(path) -> Path:
     return _finish(pdf, path)
 
 
+def make_top_and_centred_table_pdf(path) -> Path:
+    """A 2x2 lattice table whose first row is drawn 80pt tall against
+    ~11pt text, with each of its two cells' text placed by hand at a
+    known offset from the rect's own top -- one hard against the top
+    edge, one at the row's true vertical centre -- so the row holds one
+    genuinely `top` cell and one genuinely `center` cell to pin the
+    vertical axis against.
+
+    Neither existing fixture can do this. `centred_table_pdf` draws every
+    cell through fpdf2's own `cell()` helper, which centres text
+    vertically inside whatever height it is given -- true of the
+    horizontal axis (why that fixture exists) but it means every one of
+    its cells is vertically centred by construction, with no top or
+    bottom to contrast it against. `spanned_table_pdf` draws rects by
+    hand, but every one of its ten cells is 20pt tall against ~10pt text
+    with the same +6pt offset from the rect's top, which works out to
+    genuine vertical centring everywhere (confirmed directly: every one
+    of its records reports `cell_vertical() == "center"`) -- so it cannot
+    express `top` either, despite drawing its own geometry.
+
+    The second row here is filler text, present only so pdfplumber's
+    lattice strategy recognises a real 2-row grid -- a single row of two
+    side-by-side rects was tried first and was not detected as a table at
+    all.
+    """
+    pdf = _new_pdf()
+    pdf.add_page()
+    pdf.set_font("helvetica", "", 11)
+    pdf.set_line_width(0.6)
+    pdf.rect(40, 40, 100, 80)
+    pdf.rect(140, 40, 100, 80)
+    pdf.rect(40, 120, 100, 20)
+    pdf.rect(140, 120, 100, 20)
+    pdf.set_xy(46, 44)
+    pdf.cell(0, 10, "Top")
+    pdf.set_xy(146, 75)
+    pdf.cell(0, 10, "Center")
+    pdf.set_xy(46, 126)
+    pdf.cell(0, 10, "R2C0")
+    pdf.set_xy(146, 126)
+    pdf.cell(0, 10, "R2C1")
+    return _finish(pdf, path)
+
+
 def make_table_only_pdf(path) -> Path:
     """A page containing nothing but a ruled table -- no heading, no
     prose, not even an untabled title cell like make_table_pdf's "Regional

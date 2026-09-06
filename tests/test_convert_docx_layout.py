@@ -1849,3 +1849,60 @@ def test_alignment_targets_the_right_cell(centred_table_pdf, tmp_path):
         assert '<w:jc w:val="center"' in centred_cell
         assert '<w:jc w:val="center"' not in left_cell
         assert '<w:jc w:val="left"' in left_cell
+
+
+def test_vertical_alignment_targets_the_right_cell(
+        top_and_centred_table_pdf, tmp_path):
+    """The vertical twin of `test_alignment_targets_the_right_cell` above.
+    Presence or count -- what every existing `w:vAlign` assertion in this
+    file checks -- proves an emitted value exists somewhere, never that
+    it is the RIGHT value on the RIGHT cell: a `w:vAlign w:val="center"`
+    written for every cell would satisfy a count, and hardcoding "top" for
+    every cell would satisfy a bare `"<w:vAlign " in tc` presence check.
+
+    Verified by hand against the three mutations this test must defeat:
+
+    - `cell_vertical(lines, record["bbox"], size)` mutated to pass `None`
+      for `size` -- every cell falls back to "top" (the unmeasurable-font
+      branch), so the "center" cell below would read "top" and this test
+      goes red.
+    - `_CELL_V_ALIGN` with its values swapped (`{"top": "CENTER", "center":
+      "TOP"}`) -- the two cells' emitted values trade places, and this
+      test's "not the other value" assertions catch the swap even though
+      every cell still carries *a* `w:vAlign`.
+    - the vertical call given a bbox that is not the cell's own -- changes
+      the above/below margins computed against the wrong box, which for
+      this fixture's tall first row flips at least one verdict.
+
+    `top_and_centred_table_pdf` draws a real 80pt-tall row against ~11pt
+    text, with column 0's text hard against the top edge and column 1's
+    text placed at the row's true vertical centre -- see the fixture's
+    own docstring for why neither `centred_table_pdf` (fpdf2 centres
+    every cell it draws) nor `spanned_table_pdf` (every one of its cells
+    measures out to "center", by construction) can express this. This
+    walks `<w:tbl>` -> `<w:tr>` -> `<w:tc>` in document order and pins
+    each grid position in the first row to the vertical value its own
+    text placement must carry.
+    """
+    import re
+    import zipfile
+
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+    from dockit.ingest import ingest
+
+    ingest(top_and_centred_table_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout",
+              tmp_path / "o.docx")
+    with zipfile.ZipFile(out) as zf:
+        xml = zf.read("word/document.xml").decode()
+    tbl = re.search(r"<w:tbl>.*?</w:tbl>", xml, re.DOTALL).group()
+    trs = re.findall(r"<w:tr>.*?</w:tr>", tbl, re.DOTALL)
+    assert len(trs) == 2
+    tcs = re.findall(r"<w:tc>.*?</w:tc>", trs[0], re.DOTALL)
+    assert len(tcs) == 2
+    top_cell, centred_cell = tcs
+    assert '<w:vAlign w:val="top"' in top_cell
+    assert '<w:vAlign w:val="center"' not in top_cell
+    assert '<w:vAlign w:val="center"' in centred_cell
+    assert '<w:vAlign w:val="top"' not in centred_cell
