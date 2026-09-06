@@ -598,6 +598,34 @@ def test_grid_col_widths_track_the_source_not_a_uniform_default(table_pdf, tmp_p
     assert max(widths_pt) > min(widths_pt) * 1.2
 
 
+def test_a_stroked_rect_lattice_produces_no_false_box_warning(table_pdf, tmp_path):
+    """I2 follow-up (whole-branch review): a table whose lattice is drawn
+    as stroked rects (`table_pdf`'s own shape -- `pdf.cell(..., border=1)`
+    per cell) reports its lattice under `graphics["boxes"]`, not `rules`.
+    `box_edges` feeds those into the same cell-border matching `_emit_table`
+    uses, so every one of those boxes is genuinely drawn, as a cell border
+    -- yet `classify_decorations` used to see them unfiltered and report
+    "0 rule(s) and 16 box(es) matched no block and were not drawn" for a
+    table whose 16 cells were every one of them bordered. The complement
+    computed from `table_consumed_box_indices` must exclude all of them, so
+    no such warning fires at all."""
+    import warnings as warnings_module
+
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(table_pdf, tmp_path / "dp")
+    with warnings_module.catch_warnings(record=True) as caught:
+        warnings_module.simplefilter("always")
+        run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    box_warnings = [str(entry.message) for entry in caught
+                    if "box(es)" in str(entry.message)
+                    and "0 box(es)" not in str(entry.message)]
+    assert box_warnings == [], (
+        f"a fully-bordered stroked-rect lattice must not be reported as "
+        f"unmatched boxes, got {box_warnings}")
+
+
 def test_a_bold_header_cell_keeps_its_face(table_pdf, tmp_path):
     from dockit.convert import run
     from dockit.docpack import DocPack

@@ -250,6 +250,29 @@ def _covers(rule_lo: float, rule_hi: float, cell_lo: float,
     return overlap / extent >= MIN_SPAN_OVERLAP
 
 
+def _matches_side(cell_bbox: list[float], rule: dict, side: str,
+                  tol: float) -> bool:
+    """Does one rule (or box-derived edge) lie along one cell side, within
+    tolerance and spanning enough of it? The single geometric predicate
+    `_best_rule_index` and `table_consumed_box_indices` both need -- the
+    former picks the thickest MATCH, the latter cares only THAT something
+    matched, ties and losers included (see I2's box-side follow-up:
+    a box that ties or loses a width contest at a cell's border still
+    drew that line, so it is still consumed, not a leftover)."""
+    x0, top, x1, bottom = cell_bbox
+    horizontal = side in ("top", "bottom")
+    if (rule["dir"] == "h") != horizontal:
+        return False
+    target = {"top": top, "bottom": bottom, "start": x0, "end": x1}[side]
+    rx0, rtop, rx1, rbottom = rule["bbox"]
+    axis = (rtop + rbottom) / 2.0 if horizontal else (rx0 + rx1) / 2.0
+    if abs(axis - target) > tol:
+        return False
+    if horizontal:
+        return _covers(rx0, rx1, x0, x1)
+    return _covers(rtop, rbottom, top, bottom)
+
+
 def _best_rule_index(cell_bbox: list[float], rules: list[dict], side: str,
                      tol: float) -> int | None:
     """Index into `rules` of the thickest rule matching one cell side, or
@@ -257,22 +280,10 @@ def _best_rule_index(cell_bbox: list[float], rules: list[dict], side: str,
     both need -- the former to report a width, the latter to report WHICH
     rule won, so a rule that answered some cell's border can be told apart
     from one that answered nothing (see I2)."""
-    x0, top, x1, bottom = cell_bbox
-    horizontal = side in ("top", "bottom")
-    target = {"top": top, "bottom": bottom, "start": x0, "end": x1}[side]
     best_index: int | None = None
     best_width: float | None = None
     for index, rule in enumerate(rules):
-        if (rule["dir"] == "h") != horizontal:
-            continue
-        rx0, rtop, rx1, rbottom = rule["bbox"]
-        axis = (rtop + rbottom) / 2.0 if horizontal else (rx0 + rx1) / 2.0
-        if abs(axis - target) > tol:
-            continue
-        if horizontal:
-            if not _covers(rx0, rx1, x0, x1):
-                continue
-        elif not _covers(rtop, rbottom, top, bottom):
+        if not _matches_side(cell_bbox, rule, side, tol):
             continue
         width = float(rule.get("width") or 0.0)
         if best_width is None or width > best_width:
@@ -326,6 +337,44 @@ def table_consumed_rule_indices(cell_bboxes: list[list[float]],
             index = _best_rule_index(cell_bbox, rules, side, tol)
             if index is not None:
                 consumed.add(index)
+    return consumed
+
+
+def table_consumed_box_indices(cell_bboxes: list[list[float]],
+                               boxes: list[dict],
+                               tol: float = BORDER_TOL) -> set[int]:
+    """Indices into `boxes` whose derived edges (`box_edges`) satisfy at
+    least one table cell's border -- i.e. the box IS one of the table's own
+    drawn borders (a lattice drawn as stroked rects rather than lines), not
+    a leftover decoration.
+
+    Follow-up to I2 (whole-branch review): `_emit_table` matches cells
+    against `rules + box_edges(boxes)` combined, so a box supplying a
+    cell's border is exactly as "consumed" as a plain rule is, and
+    `classify_decorations` must not see it as an unmatched leftover either
+    -- feeding it every box made a lattice-of-rects table report "N box(es)
+    ... not drawn" for boxes that were every one of them drawn, as cell
+    borders. Measured on `table_pdf` (this project's own stroked-rect
+    lattice fixture): "0 rule(s) and 16 box(es) matched no block" for a
+    table whose 16 cells were all correctly bordered.
+
+    Unlike `table_consumed_rule_indices`, this checks every edge for a
+    MATCH, not just the thickest per side: a box's edge that ties or loses
+    a width contest against a plain rule at the same location still drew
+    that line (redundantly), so it is still consumed, never a leftover.
+    """
+    consumed: set[int] = set()
+    indexed_edges: list[tuple[int, dict]] = []
+    for index, box in enumerate(boxes):
+        for edge in box_edges([box]):
+            indexed_edges.append((index, edge))
+    for cell_bbox in cell_bboxes:
+        for side in ("top", "bottom", "start", "end"):
+            for box_index, edge in indexed_edges:
+                if box_index in consumed:
+                    continue
+                if _matches_side(cell_bbox, edge, side, tol):
+                    consumed.add(box_index)
     return consumed
 
 
@@ -795,9 +844,18 @@ def to_docx_layout(pack, out) -> Path:
         section.top_margin = Pt(max(0.0, min(b[1] for b in content)))
         section.bottom_margin = Pt(max(0.0, height - max(b[3] for b in content)))
 
-        # I2 (whole-branch review): `classify_decorations` must see only
-        # the rules NO TABLE consumed -- see `table_consumed_rule_indices`'s
-        # docstring for the measured false warning this avoids.
+        # I2 (whole-branch review, plus the follow-up on boxes):
+        # `classify_decorations` must see only the rules and boxes NO TABLE
+        # consumed -- see `table_consumed_rule_indices` and
+        # `table_consumed_box_indices`'s docstrings for the measured false
+        # warnings this avoids on both dimensions. A lattice drawn as
+        # stroked rects (`table_pdf`'s own fixture shape) reports its
+        # boxes, not rules, to `graphics["boxes"]`, and `box_edges` feeds
+        # those into the same cell-border matching `_emit_table` uses --
+        # so a box that supplied a cell's border needed the same
+        # complement-only treatment a consumed rule already got, or the
+        # false "N rule(s) ... not drawn" warning just moved dimensions
+        # from rules to boxes instead of disappearing.
         table_cell_bboxes: list[list[float]] = []
         for tblock in blocks:
             if tblock.get("role") != "table":
@@ -812,9 +870,13 @@ def to_docx_layout(pack, out) -> Path:
                                                       graphics["rules"])
         unconsumed_rules = [r for i, r in enumerate(graphics["rules"])
                             if i not in consumed_rules]
+        consumed_boxes = table_consumed_box_indices(table_cell_bboxes,
+                                                     graphics["boxes"])
+        unconsumed_boxes = [b for i, b in enumerate(graphics["boxes"])
+                           if i not in consumed_boxes]
 
         decorations, deco_warnings = classify_decorations(
-            blocks, unconsumed_rules, graphics["boxes"], column)
+            blocks, unconsumed_rules, unconsumed_boxes, column)
         for message in deco_warnings:
             warnings.warn(message, stacklevel=2)
 
