@@ -1182,3 +1182,45 @@ def test_two_spans_claiming_the_same_position_merge_nothing_and_warn(tmp_path):
         present = [t for t in texts if f">{t}<" in tc]
         assert len(present) <= 1, (
             f"more than one cell's text landed in a single <w:tc>: {present}")
+
+
+def test_a_vertical_merges_bottom_rule_lands_on_the_continuation_tc(
+        spanned_table_pdf, tmp_path):
+    """M3 (fix round 3, whole-branch review, confirmed twice): Word resolves
+    a vertically merged region's BOTTOM rule from the LAST `<w:tc>` in its
+    vMerge chain, not from the `vMerge="restart"` owner. The owner's own
+    position holds the full merged bbox and gets a `tcBorders` from the
+    ordinary write loop, but the CONTINUATION cell's position in `cells` is
+    `None` and was, before this fix, never visited at all -- so it carried
+    no `tcBorders`, and therefore no bottom rule, despite the owner's own
+    `<w:tcBorders>` (which Word does NOT use for the merged region's bottom
+    edge).
+
+    Isolates the continuation `tc` specifically -- the one carrying a bare
+    `<w:vMerge/>` ("continue"), NOT `<w:vMerge w:val="restart"/>` (the
+    owner) -- and asserts THAT element carries a bottom border. Asserting
+    on the owner's own tc, or on the document as a whole, would not
+    distinguish "the right cell has the border" from "some cell somewhere
+    does".
+    """
+    import re
+
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(spanned_table_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    with __import__("zipfile").ZipFile(out) as zf:
+        xml = zf.read("word/document.xml").decode()
+    tcs = re.findall(r"<w:tc>.*?</w:tc>", xml, re.DOTALL)
+    continuation_tcs = [tc for tc in tcs if "<w:vMerge/>" in tc]
+    restart_tcs = [tc for tc in tcs if 'w:vMerge w:val="restart"' in tc]
+    assert continuation_tcs and restart_tcs
+    assert all("<w:bottom " in tc for tc in continuation_tcs)
+    # Not merely present anywhere -- present on the CONTINUATION element,
+    # never smuggled onto the restart owner instead (which already has its
+    # own borders from the ordinary write loop, for its own top/start/end).
+    for tc in continuation_tcs:
+        assert "<w:tcBorders>" in tc
+        borders_start = tc.index("<w:tcBorders>")
+        assert "<w:bottom " in tc[borders_start:]

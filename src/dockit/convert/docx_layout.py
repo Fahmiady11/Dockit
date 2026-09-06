@@ -766,6 +766,7 @@ def _set_grid_widths(table, col_widths: list[float]) -> None:
 
 def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
     from docx.shared import Pt
+    from docx.table import _Cell
 
     from .docx import _apply_font
 
@@ -919,6 +920,50 @@ def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
             # rather than guess, cell paragraphs keep Word's default (left)
             # alignment. Left honestly unimplemented; do not relitigate
             # without a docpack sidecar that records per-cell text extent.
+
+    # M3 (fix round 3, whole-branch review, confirmed twice): Word resolves
+    # a vertically merged region's BOTTOM rule from the LAST `<w:tc>` in the
+    # vMerge chain, not from the `vMerge="restart"` owner. The owner's own
+    # `record` bbox spans the whole merged region by construction, so its
+    # bottom edge IS the region's bottom edge -- but the continuation
+    # cell's own position in `cells` is `None`, so the write loop above's
+    # `if record is None: continue` never reaches it, and it gets no
+    # `<w:tcBorders>` at all. Measured directly on the reference document
+    # before this fix: 32 continuation `tc`s, 0 with any `tcBorders`, 0
+    # with a bottom border, and no `<w:tblBorders>` fallback -- every one
+    # of the document's 32 vertically merged regions rendered with no
+    # bottom rule.
+    #
+    # `rows_list[last_row].cells[c]` will NOT reach the continuation `tc` --
+    # `_Row.cells` recurses through `tc._tc_above` for a `vMerge="continue"`
+    # position and yields the OWNING `_Cell` instead (the same live-property
+    # behaviour this module relies on elsewhere, working against us here).
+    # Reached directly through the row's own XML instead: `tc_at_grid_offset`
+    # walks `tr.tc_lst` by grid position, exactly like `CT_Tc.merge()`'s own
+    # internals do (`docx/oxml/table.py`, `CT_Tc.merge`), so it returns the
+    # continuation `tc` itself, confirmed by inspection to carry
+    # `<w:vMerge/>` (bare, "continue"), never `<w:vMerge w:val="restart"/>`.
+    #
+    # Only the LAST row of a group is touched -- an intermediate
+    # continuation must not get a bottom, or a rule gets drawn through the
+    # middle of a merged entry. Reusing `_set_cell_borders` (never a
+    # hand-built element -- this project has shipped out-of-order OOXML
+    # children twice) keeps `CT_TcBorders`' schema order intact; wrapping
+    # the raw `tc` in a fresh `_Cell` is enough for that helper, since it
+    # only ever touches `cell._tc`.
+    #
+    # The horizontal case needs none of this: a `gridSpan` merge is a
+    # single `tc`, so its bottom border already lands correctly in the
+    # write loop above.
+    for r, c, last_row, last_col in real_spans:
+        if last_row == r:
+            continue  # colspan-only span: no continuation ROW to fix up
+        owner_record = cells[r][c]
+        bottom = match_borders(owner_record["bbox"], rules)["bottom"]
+        if bottom is None:
+            continue
+        last_tc = rows_list[last_row]._tr.tc_at_grid_offset(c)
+        _set_cell_borders(_Cell(last_tc, table), {"bottom": bottom})
 
 
 def _apply_decorations(paragraph, deco: dict) -> None:
