@@ -834,3 +834,100 @@ def test_a_mid_page_image_on_a_headingless_page_stays_in_reading_order(
     with __import__("zipfile").ZipFile(out) as zf:
         xml = zf.read("word/document.xml").decode()
     assert xml.index("Figure 1") < xml.index("<w:drawing")
+
+
+def _cell(x0, top, x1, bottom):
+    return {"bbox": [x0, top, x1, bottom], "font": None}
+
+
+def _grid_2x2():
+    """Two plain columns, two plain rows, 10pt x 5pt cells."""
+    return [[_cell(0, 0, 10, 5), _cell(10, 0, 20, 5)],
+            [_cell(0, 5, 10, 10), _cell(10, 5, 20, 10)]]
+
+
+def test_column_widths_take_the_narrowest_cell_per_column():
+    """A merged cell is wider than its column by construction, so the
+    narrowest cell in a column is the one that measures it."""
+    cells = [[_cell(0, 0, 20, 5), None],
+             [_cell(0, 5, 10, 10), _cell(10, 5, 20, 10)]]
+    assert dl.column_widths(cells) == [10.0, 10.0]
+
+
+def test_row_heights_take_the_shortest_cell_per_row():
+    cells = [[_cell(0, 0, 10, 10), _cell(10, 0, 20, 5)],
+             [_cell(0, 10, 10, 15), _cell(10, 5, 20, 15)]]
+    assert dl.row_heights(cells) == [5.0, 5.0]
+
+
+def test_a_plain_grid_has_no_spans():
+    spans, warnings = dl.cell_spans(_grid_2x2())
+    assert spans == [[(1, 1), (1, 1)], [(1, 1), (1, 1)]]
+    assert warnings == []
+
+
+def test_a_column_span_is_detected():
+    cells = [[_cell(0, 0, 20, 5), None],
+             [_cell(0, 5, 10, 10), _cell(10, 5, 20, 10)]]
+    spans, warnings = dl.cell_spans(cells)
+    assert spans[0][0] == (2, 1)
+    assert spans[0][1] is None
+    assert spans[1] == [(1, 1), (1, 1)]
+    assert warnings == []
+
+
+def test_a_row_span_is_detected():
+    cells = [[_cell(0, 0, 10, 10), _cell(10, 0, 20, 5)],
+             [None, _cell(10, 5, 20, 10)]]
+    spans, warnings = dl.cell_spans(cells)
+    assert spans[0][0] == (1, 2)
+    assert spans[1][0] is None
+    assert warnings == []
+
+
+def test_a_span_covering_a_real_cell_merges_nothing_and_warns():
+    """The safety invariant, tested from the dangerous side. The wide cell
+    claims both columns, but the second column holds real content on the
+    same row -- merging would destroy it."""
+    cells = [[_cell(0, 0, 20, 5), _cell(10, 0, 20, 5)],
+             [_cell(0, 5, 10, 10), _cell(10, 5, 20, 10)]]
+    spans, warnings = dl.cell_spans(cells)
+    assert all(s in (None, (1, 1)) for row in spans for s in row)
+    assert len(warnings) == 1
+    assert "merged over" in warnings[0]
+
+
+def test_an_uncovered_none_is_tolerated():
+    """The reference document's row-33 shape: a two-column table whose
+    right-hand half simply ends, leaving None positions no span covers.
+    A symmetric equality check would refuse to merge the whole table; the
+    subset check must let the real span through.
+
+    Column 1 must hold a cell in at least one row -- otherwise it has no
+    measurable width, its boundary interval is degenerate, and every cell
+    touching that coordinate appears to span into it."""
+    cells = [[_cell(0, 0, 20, 5), None],                      # spans both columns
+             [_cell(0, 5, 10, 10), _cell(10, 5, 20, 10)],     # gives col 1 its width
+             [_cell(0, 10, 10, 15), None]]                    # None nothing covers
+    spans, warnings = dl.cell_spans(cells)
+    assert spans[0][0] == (2, 1)
+    assert spans[1] == [(1, 1), (1, 1)]
+    assert spans[2][0] == (1, 1)
+    assert warnings == []
+
+
+def test_a_wholly_empty_column_is_not_spanned_into():
+    """A column with no cell in any row has zero measured width -- its
+    boundary interval is degenerate ([x, x]) and would otherwise be trivially
+    contained inside any neighbouring cell's tolerance window, making that
+    cell look like it spans into a column it never touches."""
+    cells = [[_cell(0, 0, 10, 5), None],
+             [_cell(0, 5, 10, 10), None]]
+    spans, warnings = dl.cell_spans(cells)
+    assert spans[0][0] == (1, 1)
+    assert spans[1][0] == (1, 1)
+    assert warnings == []
+
+
+def test_an_empty_grid_is_handled():
+    assert dl.cell_spans([]) == ([], [])

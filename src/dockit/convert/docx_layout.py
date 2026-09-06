@@ -490,6 +490,135 @@ def classify_decorations(blocks: list[dict], rules: list[dict],
     return decorations, messages
 
 
+# Points of slack when asking whether a cell's edge lands on a column or row
+# boundary. Boundaries are accumulated sums of measured widths, so the error
+# grows across a wide table; 1.0pt absorbs that without being loose enough to
+# swallow a real column (the narrowest on the reference table is 17.0pt).
+SPAN_TOL = 1.0
+
+
+def column_widths(cells: list[list[dict | None]]) -> list[float]:
+    """Each column's true width: the NARROWEST cell in it.
+
+    Minimum, not maximum. A cell spanning several columns is wider than any
+    one of them by construction, so a maximum folds the span's width into a
+    single column -- on the reference table that inflated the total from
+    555.6pt to 881.6pt. Every real column has at least one unmerged cell
+    whose width IS the column's width, and every other cell in it is at
+    least that wide, so the minimum recovers the truth however many merges
+    cross it.
+
+    A column with no cell at all yields 0.0; the caller decides what that
+    means.
+    """
+    n_cols = max((len(row) for row in cells), default=0)
+    out = []
+    for c in range(n_cols):
+        widths = [row[c]["bbox"][2] - row[c]["bbox"][0]
+                  for row in cells if c < len(row) and row[c] is not None]
+        out.append(min(widths) if widths else 0.0)
+    return out
+
+
+def row_heights(cells: list[list[dict | None]]) -> list[float]:
+    """Each row's true height: the SHORTEST cell in it, for the same reason
+    `column_widths` takes the narrowest."""
+    out = []
+    for row in cells:
+        heights = [cell["bbox"][3] - cell["bbox"][1]
+                   for cell in row if cell is not None]
+        out.append(min(heights) if heights else 0.0)
+    return out
+
+
+def cell_spans(cells: list[list[dict | None]],
+               tol: float = SPAN_TOL) -> tuple[list[list[tuple[int, int] | None]],
+                                               list[str]]:
+    """How many columns and rows each cell spans.
+
+    Returns a grid parallel to `cells` -- `(colspan, rowspan)` wherever
+    `cells` holds a record, `None` wherever it holds `None` -- plus any
+    warnings.
+
+    **The safety rule is one-directional.** Every position a span covers
+    must be a `None` in `cells`; a `None` need not be covered by anything.
+    Two independent signals say a cell spans: its own geometry, and
+    pdfplumber reporting `None` for the positions it covers. Requiring
+    geometry never to contradict `None` catches the destructive case -- a
+    span swallowing a position that holds real content -- while tolerating
+    the benign one.
+
+    The benign one is not hypothetical. The reference document's 34x12 table
+    holds 47 `None` positions against 41 covered ones; the six extra are its
+    last row's right half, where the right-hand table ended while the left
+    still had a course to show. A symmetric equality check would refuse to
+    merge anything on every document of that shape.
+
+    When the rule is violated, NOTHING in that table is merged and a warning
+    names the count. A table that is merely un-merged looks untidy; a table
+    that has silently eaten a row of grades is a wrong document that looks
+    right.
+    """
+    n_rows = len(cells)
+    n_cols = max((len(row) for row in cells), default=0)
+    if not n_rows or not n_cols:
+        return [], []
+
+    origin_x = min((row[c]["bbox"][0] for row in cells
+                    for c in range(len(row)) if row[c] is not None), default=0.0)
+    origin_y = min((row[c]["bbox"][1] for row in cells
+                    for c in range(len(row)) if row[c] is not None), default=0.0)
+    widths = column_widths(cells)
+    heights = row_heights(cells)
+    x_bounds = [origin_x]
+    for width in widths:
+        x_bounds.append(x_bounds[-1] + width)
+    y_bounds = [origin_y]
+    for height in heights:
+        y_bounds.append(y_bounds[-1] + height)
+
+    def _plain() -> list[list[tuple[int, int] | None]]:
+        return [[None if (c >= len(cells[r]) or cells[r][c] is None) else (1, 1)
+                 for c in range(n_cols)] for r in range(n_rows)]
+
+    spans = _plain()
+    covered: set[tuple[int, int]] = set()
+    holds_cell: set[tuple[int, int]] = set()
+    for r in range(n_rows):
+        for c in range(n_cols):
+            record = cells[r][c] if c < len(cells[r]) else None
+            if record is None:
+                continue
+            holds_cell.add((r, c))
+            x0, top, x1, bottom = record["bbox"]
+            # A column or row of zero measured extent (no cell anywhere
+            # gave it a width/height) has a degenerate boundary interval
+            # -- [x, x] -- which is trivially contained inside any nearby
+            # cell's tolerance window. Excluding zero-extent intervals from
+            # the count stops a neighbouring cell from appearing to span
+            # into a column or row it never actually touches.
+            colspan = max(1, sum(1 for i in range(n_cols)
+                                 if widths[i] > 0
+                                 and x_bounds[i] >= x0 - tol
+                                 and x_bounds[i + 1] <= x1 + tol))
+            rowspan = max(1, sum(1 for i in range(n_rows)
+                                 if heights[i] > 0
+                                 and y_bounds[i] >= top - tol
+                                 and y_bounds[i + 1] <= bottom + tol))
+            spans[r][c] = (colspan, rowspan)
+            for dr in range(rowspan):
+                for dc in range(colspan):
+                    if dr or dc:
+                        covered.add((r + dr, c + dc))
+
+    intruded = covered & holds_cell
+    if intruded:
+        return _plain(), [
+            f"docx-layout: table span detection would have merged over "
+            f"{len(intruded)} cell(s) holding content; no cells merged"]
+    return spans, []
+
+
 def _emit_paragraph(document, block: dict, lines: list[dict],
                     column: list[float] | None, prev_block: dict | None):
     """One block -> one real Word paragraph carrying inferred properties."""
@@ -623,8 +752,10 @@ def _set_grid_widths(table, col_widths: list[float]) -> None:
     `tblLayout` fixed (`table.autofit = False`), the grid wins over any
     per-cell width, so every column rendered at that uniform default
     regardless of the source: a 17pt `No` column came out 46.3pt, up to 9x
-    off. `col_widths` must be the max non-None cell width per column index,
-    matching what `_emit_table` already derives per cell.
+    off. `col_widths` must be the MIN non-None cell width per column index --
+    a cell that spans several columns is wider than any one of them by
+    construction, so the minimum is what recovers a real column's true width
+    regardless of how many merges cross it; see `column_widths`.
     """
     from docx.shared import Pt
 
@@ -659,20 +790,11 @@ def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
     # below, BEFORE any cell is touched -- see `_set_grid_widths`'s
     # docstring for why the grid, not the per-cell width, is what Word
     # actually lays out to under a fixed layout.
-    col_widths = []
-    for c in range(n_cols):
-        widths = [cells[r][c]["bbox"][2] - cells[r][c]["bbox"][0]
-                  for r in range(n_rows)
-                  if c < len(cells[r]) and cells[r][c] is not None]
-        # min, not max: a cell that spans multiple columns (a merged
-        # header like "Jumlah SKS" over No+Mata Kuliah, or "Nilai" over
-        # Huruf+Angka) is wider than any single column by construction,
-        # so max would fold that span's width into this one column and
-        # inflate the whole table. Every real column has at least one
-        # unmerged cell whose width equals the column's true width, and
-        # a merged cell's width is always >= that, so min recovers the
-        # true column width regardless of how many merges touch it.
-        col_widths.append(min(widths) if widths else 0.0)
+    #
+    # Same derivation `cell_spans` uses -- shared rather than written twice,
+    # since a drift between them would put the grid and the spans on
+    # different column boundaries.
+    col_widths = column_widths(cells[:n_rows])
     _set_grid_widths(table, col_widths)
 
     rows_list = list(table.rows)
