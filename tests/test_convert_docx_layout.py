@@ -1753,6 +1753,42 @@ def test_every_cell_gets_an_explicit_vertical_alignment(table_pdf, tmp_path):
     assert len(re.findall(r"<w:vAlign ", xml)) == records
 
 
+def test_every_cell_gets_an_explicit_horizontal_alignment(table_pdf, tmp_path):
+    """`w:jc` is written for every cell holding a record, mirroring the
+    vertical count above -- python-docx does not omit the element for a
+    "left" verdict any more than it omits `w:vAlign` for "top" (confirmed
+    directly: `paragraph.alignment = WD_ALIGN_PARAGRAPH.LEFT` still
+    serializes `<w:jc w:val="left"/>`), so skipping the write when the
+    computed alignment is "left" would silently drop the explicit value
+    for however many cells read that way and let Word's own style default
+    stand instead -- a real regression with no other test noticing.
+
+    Counted inside `<w:tbl>` only, not the whole document: a heading
+    paragraph above the table (`table_pdf`'s "Regional Totals") gets its
+    own inferred alignment and its own `w:jc`, which is correct behaviour
+    but not a cell record, so counting the whole document overcounts by
+    one against `records` -- confirmed by measuring 17 document-wide
+    against 16 inside the table for this fixture's 16 cell records.
+    """
+    import re
+    import zipfile
+
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+    from dockit.ingest import ingest
+
+    ingest(table_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    table_id = pack.manifest()["tables"][0]["id"]
+    records = sum(1 for row in pack.table_cells(table_id)
+                  for c in row if c is not None)
+    out = run(pack, "docx-layout", tmp_path / "o.docx")
+    with zipfile.ZipFile(out) as zf:
+        xml = zf.read("word/document.xml").decode()
+    tbl = re.search(r"<w:tbl>.*?</w:tbl>", xml, re.DOTALL).group()
+    assert len(re.findall(r"<w:jc ", tbl)) == records
+
+
 def test_alignment_survives_a_merge(spanned_table_pdf, tmp_path):
     """A merged cell takes the alignment of the record that owns it. Its
     bbox is already the union of what it covers, so the margins compare
@@ -1774,3 +1810,42 @@ def test_alignment_survives_a_merge(spanned_table_pdf, tmp_path):
                if "<w:gridSpan " in tc]
     assert spanned
     assert all("<w:vAlign " in tc for tc in spanned)
+
+
+def test_alignment_targets_the_right_cell(centred_table_pdf, tmp_path):
+    """Position, not presence: a count or a bare substring proves an
+    alignment value exists somewhere in the document, never that it
+    landed on the cell whose record produced it. Writing both alignments
+    to the wrong `_Cell` -- for instance `rows_list[r].cells[(c + 1) %
+    n_cols]` instead of `rows_list[r].cells[c]` -- leaves every other test
+    in this file green, since every real cell still gets *an* alignment,
+    just from its neighbour's record; on the reference document that
+    mutation shifts every column's alignment one column sideways.
+
+    `centred_table_pdf` draws exactly one centred column (0) beside one
+    left column (1), so this walks `<w:tr>` then `<w:tc>` in document
+    order -- never a whole-document regex -- and pins each grid position
+    to the value its own column must carry, both rows.
+    """
+    import re
+    import zipfile
+
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+    from dockit.ingest import ingest
+
+    ingest(centred_table_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout",
+              tmp_path / "o.docx")
+    with zipfile.ZipFile(out) as zf:
+        xml = zf.read("word/document.xml").decode()
+    tbl = re.search(r"<w:tbl>.*?</w:tbl>", xml, re.DOTALL).group()
+    trs = re.findall(r"<w:tr>.*?</w:tr>", tbl, re.DOTALL)
+    assert len(trs) == 2
+    for tr in trs:
+        tcs = re.findall(r"<w:tc>.*?</w:tc>", tr, re.DOTALL)
+        assert len(tcs) == 2
+        centred_cell, left_cell = tcs
+        assert '<w:jc w:val="center"' in centred_cell
+        assert '<w:jc w:val="center"' not in left_cell
+        assert '<w:jc w:val="left"' in left_cell
