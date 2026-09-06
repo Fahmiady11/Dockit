@@ -37,6 +37,16 @@ margins come from the content's own bounding box — including any image on
 the page, not just text blocks — not zero, because flow needs somewhere to
 lay out inside.
 
+A table's merged cells are reproduced the same way: colspan and rowspan are
+derived from the source's own cell geometry, not from any merged-cell marker
+ingest would otherwise have to invent, and written as real Word merges
+(`w:gridSpan`, `w:vMerge`) — so a header spanning two columns stays one cell
+you can edit, not two cells that only look joined. When that geometry can't
+be trusted to describe a safe merge, the table is emitted completely
+unmerged instead, with a warning naming it, rather than guessed at — a table
+that has silently swallowed a cell is a wrong document that looks right,
+which is worse than one that is merely untidy.
+
 Choose `docx-exact` when absolute position matters more than editability —
 a form, a certificate, anything that must look identical to the source.
 Choose `docx-layout` when someone will open the file in Word and edit it —
