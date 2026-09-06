@@ -46,6 +46,6 @@ Tanggal Yudisium : 14 Mei 2024 => harusnya kalau mengikuti pdf tanda titik dua "
 6. judul skripsi kalau dicek dari hasil pdf2docx harusnya ada jarak antara label dan isinya, jadi seperti ada 2 kolom gitu, dan misal ada yang skripsinya panjang bukan ditaruh dibawahnya label, kalau dari inputnya gitu. (not yet suitable)
 7. predikat kalau dari inputnya harusnya antara "label", ":", dan "Sangat Memuaskan" harusnya ada jarak (not yet suitable)
 8. untuk ":" kalau dicek di filenya harusnya antara judul dan punya predikat sejajar secara vertical (not yet suitable)
-9. garis kop hilang, itu harusnya berada pada antara alamat dan tulisan TRANSKRIP AKADEMIK (not yet suitable)
+9. garis kop hilang, itu harusnya berada pada antara alamat dan tulisan TRANSKRIP AKADEMIK (done)
 10. ttd harusnya masih dihalaman 1 kalau dari pdf, mungkin bisa diatur margin dari wordnya (not yet suitable)
 	
