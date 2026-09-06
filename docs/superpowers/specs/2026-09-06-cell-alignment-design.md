@@ -73,9 +73,21 @@ spec supplies the missing box.
 ### Non-goals
 
 - **Column widths** (the user's 4a, 4b). The widths this converter emits
-  already sum to 555.6 pt against a true table width of 555.6 pt, so the
-  complaint's root cause is not yet established and does not belong in a
-  spec that is otherwise settled. Separate investigation.
+  already sum to **555.7 pt** — 11114 whole twips, which is what OOXML
+  stores — against a source table width of 555.59 pt measured from the
+  ruling positions. The 0.11 pt difference is twip quantisation, the same
+  effect that made an earlier branch's page-size assertion mathematically
+  unsatisfiable with `==`. So the widths are already as right as the
+  format permits, the complaint's root cause is not established, and it
+  does not belong in a spec that is otherwise settled. Separate
+  investigation.
+
+  **A measurement trap, recorded because it has now cost two round
+  trips.** Rounding each column to one decimal and then summing gives
+  555.6; summing the raw twips and converting once gives 555.7. Neither
+  is a defect and both are the same grid. Any acceptance figure for this
+  quantity must say which order it used, and the raw-twip sum is the one
+  to state, because it is what the file actually contains.
 - **Two-column key/value inference** (the user's 3, 6, 7, 8) — the
   biodata colons, `JUDUL SKRIPSI` and `PREDIKAT`. Separate spec.
 - **Splitting `JUDUL SKRIPSI` / `PREDIKAT` into their own tables** (5).
