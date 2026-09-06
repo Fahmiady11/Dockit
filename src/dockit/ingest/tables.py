@@ -517,6 +517,66 @@ def _font_of(words, chars=(), bbox=None) -> dict | None:
             "color": color}
 
 
+def _cell_lines(chars, bbox, font_size) -> list[list[float]]:
+    """The bounding box of each line of text inside `bbox`, in reading
+    order, or `[]` for a region with no glyphs.
+
+    Measured from CHARACTERS, never words. A word is the wrong unit
+    here for the same reason it was the wrong unit for a cell's font
+    (see `_font_of`): pdfplumber merges two adjacent cell texts into one
+    word wherever the source draws them with no gap, so a cell can hold
+    text and own no word at all. Characters are also what extract_table
+    assigns to cells, so text, font and extent all rest on one basis.
+
+    Whitespace is excluded. A trailing space inside a cell would push
+    the measured right edge outward and turn a centred cell into a
+    left-aligned one -- the quietest way for the alignment inference
+    downstream to be wrong.
+
+    Two characters share a line when their vertical centres differ by
+    less than HALF the font size: 4.5pt on the reference document's 9pt
+    table, against a real line pitch of 11pt or more. Membership is
+    tested against the group's FIRST member rather than its last, which
+    bounds drift across a long line -- the same rule `graphics.merge_collinear`
+    uses for its lanes. Without a measurable font size there is no
+    pitch to reason from, so the whole cell is one line.
+    """
+    inside = [c for c in _chars_in(chars, bbox)
+              if (c.get("text") or "").strip()]
+    if not inside:
+        return []
+    inside.sort(key=lambda c: ((c["top"] + c["bottom"]) / 2, c["x0"]))
+    band = (float(font_size) / 2.0) if font_size else None
+    groups = [[inside[0]]]
+    for char in inside[1:]:
+        centre = (char["top"] + char["bottom"]) / 2
+        first = (groups[-1][0]["top"] + groups[-1][0]["bottom"]) / 2
+        if band is not None and abs(centre - first) >= band:
+            groups.append([char])
+        else:
+            groups[-1].append(char)
+    return [[round(min(c["x0"] for c in g), 2),
+             round(min(c["top"] for c in g), 2),
+             round(max(c["x1"] for c in g), 2),
+             round(max(c["bottom"] for c in g), 2)]
+            for g in groups]
+
+
+def _cell_record(words, chars, bbox) -> dict:
+    """One cell's geometry, face and text extent.
+
+    The font is measured first because the line-grouping band is
+    derived from its size -- the two are not independent, and computing
+    them in one place keeps them from drifting onto different sizes.
+    """
+    font = _font_of(_words_in(words, bbox), chars, bbox)
+    return {
+        "bbox": [round(float(v), 2) for v in bbox],
+        "font": font,
+        "lines": _cell_lines(chars, bbox, (font or {}).get("size")),
+    }
+
+
 def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
     found: list[dict] = []
     warnings: list[str] = []
@@ -614,13 +674,13 @@ def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
                     # Fixing that is rendering work and belongs to
                     # sub-project 2; this branch only measures and stores.
                     # _font_of is reused unchanged; only the region it
-                    # measures gets smaller.
+                    # measures gets smaller. Each record also now carries
+                    # `lines`, the cell's own text extent, riding along
+                    # with the font it was measured beside.
                     entry["cell_records"] = [
-                        [None if cell is None else {
-                            "bbox": [round(float(v), 2) for v in cell],
-                            "font": _font_of(_words_in(page_words, cell),
-                                             page_chars, cell),
-                        } for cell in row]
+                        [None if cell is None
+                         else _cell_record(page_words, page_chars, cell)
+                         for cell in row]
                         for row in cell_bbox]
                 # The header row's own band. With per-cell geometry the
                 # first row's cells give it exactly; without (a stream

@@ -1142,7 +1142,9 @@ def to_docx_layout(pack, out) -> Path:
     from docx.enum.section import WD_SECTION
     from docx.shared import Pt
 
-    pack.require_version(2)
+    pack.require_version(
+        3, reason="the per-line, graphics, image placement and per-cell "
+                  "text extent data")
     manifest = pack.manifest()
     document = Document()
 

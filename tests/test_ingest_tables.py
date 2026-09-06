@@ -985,3 +985,104 @@ def test_a_cell_with_neither_words_nor_characters_still_reports_none():
 
     assert _font_of([], (), (19.0, 5.0, 27.0, 25.0)) is None
     assert _font_of([], (), None) is None
+
+
+def test_cell_lines_group_characters_into_lines_by_font_size():
+    """Two runs of glyphs a full line pitch apart are two lines; glyphs
+    on one baseline are one. The band is half the font size -- 4.5pt at
+    9pt -- against a real line pitch of 11pt or more, so the two cases
+    are never confused."""
+    from dockit.ingest.tables import _cell_lines
+
+    top_line = [_char(c, 20.0 + i, 21.0 + i) for i, c in enumerate("AB")]
+    lower = [dict(ch, top=25.0, bottom=34.0) for ch in top_line]
+    lines = _cell_lines(top_line + lower, (10.0, 5.0, 60.0, 40.0), 9.0)
+
+    assert len(lines) == 2
+    assert lines[0] == [20.0, 10.0, 22.0, 19.0]
+    assert lines[1] == [20.0, 25.0, 22.0, 34.0]
+
+
+def test_cell_lines_exclude_whitespace_characters():
+    """A trailing space would push the measured right edge outward and
+    turn a centred cell into a left-aligned one. This is the likeliest
+    way for cell alignment to fail quietly, so it is pinned here rather
+    than left to the reader of the implementation."""
+    from dockit.ingest.tables import _cell_lines
+
+    glyphs = [_char(c, 20.0 + i, 21.0 + i) for i, c in enumerate("AB")]
+    padded = glyphs + [_char(" ", 22.0, 30.0)]
+
+    assert (_cell_lines(padded, (10.0, 5.0, 60.0, 40.0), 9.0)
+            == _cell_lines(glyphs, (10.0, 5.0, 60.0, 40.0), 9.0))
+
+
+def test_cell_lines_without_a_font_size_return_one_union_line():
+    """An unmeasurable font size is not a reason to guess a line pitch.
+    One union box is the conservative answer, and it still supports the
+    horizontal question being asked of it."""
+    from dockit.ingest.tables import _cell_lines
+
+    glyphs = [_char("A", 20.0, 21.0)] + [
+        dict(_char("B", 20.0, 21.0), top=25.0, bottom=34.0)]
+
+    assert len(_cell_lines(glyphs, (10.0, 5.0, 60.0, 40.0), None)) == 1
+
+
+def test_cell_lines_of_an_empty_region_are_empty():
+    from dockit.ingest.tables import _cell_lines
+
+    assert _cell_lines([], (10.0, 5.0, 60.0, 40.0), 9.0) == []
+
+
+def test_each_table_cell_carries_its_own_text_extent(table_pdf, tmp_path):
+    """The record gains `lines` beside `bbox` and `font`. Every cell
+    holding text must report at least one line, and every line must sit
+    inside the cell that owns it -- an extent wider than its own cell
+    would make every margin comparison against it meaningless."""
+    from dockit.docpack import DocPack
+    from dockit.ingest import ingest
+
+    ingest(table_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    table_id = pack.manifest()["tables"][0]["id"]
+    cells = pack.table_cells(table_id)
+    rows = pack.table_rows(table_id)
+
+    present = [c for row in cells for c in row if c is not None]
+    assert present
+    assert all("lines" in c for c in present)
+
+    for r, row in enumerate(cells):
+        for c, rec in enumerate(row):
+            if rec is None:
+                continue
+            x0, top, x1, bottom = rec["bbox"]
+            for line in rec["lines"]:
+                assert x0 - 0.01 <= line[0] and line[2] <= x1 + 0.01
+                assert top - 0.01 <= line[1] and line[3] <= bottom + 0.01
+            if (rows[r][c] or "").strip():
+                assert rec["lines"], f"cell ({r},{c}) has text but no extent"
+
+
+def test_the_docpack_version_is_three(table_pdf, tmp_path):
+    from dockit.ingest import ingest
+
+    assert ingest(table_pdf, tmp_path / "dp")["version"] == 3
+
+
+def test_require_version_names_the_reason_it_was_given(table_pdf, tmp_path):
+    """`require_version`'s message enumerates what the caller needs. A
+    second caller wanting something else would otherwise inherit a
+    message naming data it does not read."""
+    import pytest
+
+    from dockit.docpack import DocPack
+    from dockit.errors import DockitError
+    from dockit.ingest import ingest
+
+    ingest(table_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    with pytest.raises(DockitError) as caught:
+        pack.require_version(99, reason="per-cell text extents")
+    assert "per-cell text extents" in str(caught.value)

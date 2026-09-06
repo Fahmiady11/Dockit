@@ -12,7 +12,7 @@ from pathlib import Path
 from .errors import DockitError
 from .tokens import est_tokens
 
-DOCPACK_VERSION = 2
+DOCPACK_VERSION = 3
 _SUBDIRS = ("pages", "tables", "images", "render", "slices")
 
 
@@ -232,7 +232,9 @@ class DocPack:
             return []
         return json.loads(path.read_text(encoding="utf-8"))
 
-    def require_version(self, minimum: int) -> None:
+    def require_version(self, minimum: int,
+                        reason: str = "the per-line, graphics and image "
+                                      "placement data") -> None:
         """Raise unless this docpack is at least `minimum`.
 
         The geometry sidecars cannot be reconstructed from a v1 docpack --
@@ -241,14 +243,18 @@ class DocPack:
         docpack is a repairable error naming the fix, which is the shape
         `docx_exact.to_docx_exact` already uses for missing page
         dimensions.
+
+        `reason` names what the caller needs, so a second caller wanting
+        something else does not inherit a message describing data it
+        never reads. The default preserves today's message verbatim for
+        every existing caller.
         """
         version = int(self.manifest().get("version") or 1)
         if version < minimum:
             raise DockitError(
                 "BAD_INPUT",
                 f"this docpack is version {version}; version {minimum} or "
-                f"later is needed for the per-line, graphics and image "
-                f"placement data this conversion reads",
+                f"later is needed for {reason} this conversion reads",
                 hint="re-ingest the source PDF with this version of dockit")
 
     def table_rows(self, table_id: str) -> list[list[str]]:
