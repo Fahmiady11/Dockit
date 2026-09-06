@@ -882,7 +882,16 @@ def _set_grid_widths(table, col_widths: list[float]) -> None:
         col.w = Pt(width)
 
 
+# python-docx's own enums rather than hand-built `w:jc` / `w:vAlign`:
+# this project has shipped OOXML children out of their schema-mandated
+# order twice, and both times the library would have got it right.
+_CELL_H_ALIGN = {"left": "LEFT", "center": "CENTER", "right": "RIGHT"}
+_CELL_V_ALIGN = {"top": "TOP", "center": "CENTER", "bottom": "BOTTOM"}
+
+
 def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
+    from docx.enum.table import WD_ALIGN_VERTICAL
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.shared import Pt
     from docx.table import _Cell
 
@@ -1028,23 +1037,14 @@ def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
             fmt = paragraph.paragraph_format
             fmt.space_before = Pt(0)
             fmt.space_after = Pt(0)
-            # One idea considered here: infer cell text alignment from
-            # where the text sits inside its own cell bbox, reusing
-            # infer_alignment's margin-comparison idea with the cell as the
-            # column. That idea needs a text bbox narrower than the cell to
-            # compare against the cell's own edges. `record["bbox"]` here
-            # IS the cell's lattice rectangle -- the same box the "column"
-            # would be -- not the text's extent within it; ingest never
-            # persists a per-cell text bbox (only per-cell FONT, via
-            # `_font_of`), and nothing else in the docpack recovers it at
-            # convert time (verified: table-region text has no `lines.json`
-            # entries -- table blocks are excluded from line grouping
-            # entirely). Comparing the cell bbox to itself is not an
-            # inference, it is a tautology that would always read "centred"
-            # or always "left" depending on which edge is picked first, so
-            # rather than guess, cell paragraphs keep Word's default (left)
-            # alignment. Left honestly unimplemented; do not relitigate
-            # without a docpack sidecar that records per-cell text extent.
+            lines = record.get("lines") or []
+            size = (record.get("font") or {}).get("size")
+            paragraph.alignment = getattr(
+                WD_ALIGN_PARAGRAPH,
+                _CELL_H_ALIGN[cell_alignment(lines, record["bbox"])])
+            cell.vertical_alignment = getattr(
+                WD_ALIGN_VERTICAL,
+                _CELL_V_ALIGN[cell_vertical(lines, record["bbox"], size)])
 
     # A vertically merged region's continuation cells need their own
     # `tcBorders` and their own width -- their position in `cells` is

@@ -485,6 +485,31 @@ def make_table_pdf(path) -> Path:
     return _finish(pdf, path)
 
 
+def make_centred_table_pdf(path) -> Path:
+    """A ruled table whose first column is drawn with `align="C"`, wide
+    enough that the text sits well clear of both edges, over a second
+    column left at fpdf2's own default (left) alignment.
+
+    Every other `table_pdf`-family fixture in this file calls `pdf.cell()`
+    with no `align` argument, so its text always lands flush against the
+    cell's left edge -- accurate to what was drawn, but it means none of
+    them can round-trip a genuinely centred cell through a real PDF: task
+    3's end-to-end alignment test needs one that does, so `cell_alignment`
+    has something true to say "center" about rather than "left" by
+    construction.
+    """
+    pdf = _new_pdf()
+    pdf.add_page()
+    pdf.set_font("helvetica", "B", 11)
+    pdf.cell(200, 20, "Centered", border=1, align="C")
+    pdf.cell(100, 20, "Left", border=1)
+    pdf.ln(20)
+    pdf.set_font("helvetica", "", 11)
+    pdf.cell(200, 20, "Val1", border=1, align="C")
+    pdf.cell(100, 20, "Val2", border=1)
+    return _finish(pdf, path)
+
+
 def make_small_table_pdf(path) -> Path:
     """A ruled table of exactly two rows: a BOLD 4-word header over a
     PLAIN 2-word data row.

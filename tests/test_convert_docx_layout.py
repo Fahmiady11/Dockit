@@ -1696,3 +1696,81 @@ def test_a_row_and_column_spanned_cell_still_bottoms_its_continuation(tmp_path):
     assert "<w:end " in tc
     assert "<w:bottom " in tc
     assert "<w:top " not in tc
+
+
+def test_a_centred_cell_emits_a_centred_paragraph(centred_table_pdf, tmp_path):
+    """End to end: ingest a real PDF, convert it, and read the emitted
+    XML. `w:jc` inside a table cell is the whole point of this feature,
+    and no unit test on the pure layer can show it arrived.
+
+    `table_pdf` (the brief's original fixture) cannot carry this test:
+    every `pdf.cell()` call across the `table_pdf` family is drawn with
+    no `align` argument, so fpdf2's own default (left) means NONE of them
+    ever produce a genuinely centred cell -- confirmed by inspection of
+    `cell_alignment`'s verdict on every one of `table_pdf`'s 16 records,
+    all "left". `centred_table_pdf` draws one column with `align="C"` so
+    there is a real centred cell to round-trip.
+    """
+    import zipfile
+
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+    from dockit.ingest import ingest
+
+    ingest(centred_table_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout",
+              tmp_path / "o.docx")
+    with zipfile.ZipFile(out) as zf:
+        xml = zf.read("word/document.xml").decode()
+    assert "<w:tbl>" in xml
+    # Specifically `w:jc`, not any `w:val="center"` in the document: a
+    # `w:vAlign w:val="center"` from the vertical call would also satisfy
+    # a bare substring check, making it blind to a horizontal-alignment
+    # regression -- confirmed by mutation (hardcoding the horizontal
+    # branch to "left" left the weaker assertion green).
+    assert '<w:jc w:val="center"' in xml
+
+
+def test_every_cell_gets_an_explicit_vertical_alignment(table_pdf, tmp_path):
+    """`w:vAlign` is written for every cell holding a record, so a cell's
+    vertical position is stated rather than inherited from whatever Word
+    defaults to."""
+    import re
+    import zipfile
+
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+    from dockit.ingest import ingest
+
+    ingest(table_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    table_id = pack.manifest()["tables"][0]["id"]
+    records = sum(1 for row in pack.table_cells(table_id)
+                  for c in row if c is not None)
+    out = run(pack, "docx-layout", tmp_path / "o.docx")
+    with zipfile.ZipFile(out) as zf:
+        xml = zf.read("word/document.xml").decode()
+    assert len(re.findall(r"<w:vAlign ", xml)) == records
+
+
+def test_alignment_survives_a_merge(spanned_table_pdf, tmp_path):
+    """A merged cell takes the alignment of the record that owns it. Its
+    bbox is already the union of what it covers, so the margins compare
+    against the right box -- this pins that no special case is needed,
+    and that merging does not strip the alignment written to the cell."""
+    import re
+    import zipfile
+
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+    from dockit.ingest import ingest
+
+    ingest(spanned_table_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout",
+              tmp_path / "o.docx")
+    with zipfile.ZipFile(out) as zf:
+        xml = zf.read("word/document.xml").decode()
+    spanned = [tc for tc in re.findall(r"<w:tc>.*?</w:tc>", xml, re.DOTALL)
+               if "<w:gridSpan " in tc]
+    assert spanned
+    assert all("<w:vAlign " in tc for tc in spanned)

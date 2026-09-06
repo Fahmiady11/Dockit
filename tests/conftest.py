@@ -34,6 +34,11 @@ def table_pdf(tmp_path):
 
 
 @pytest.fixture
+def centred_table_pdf(tmp_path):
+    return fixtures.make_centred_table_pdf(tmp_path / "centred_table.pdf")
+
+
+@pytest.fixture
 def small_table_pdf(tmp_path):
     return fixtures.make_small_table_pdf(tmp_path / "small_table.pdf")
 
