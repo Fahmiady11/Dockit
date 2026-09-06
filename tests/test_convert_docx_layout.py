@@ -969,7 +969,16 @@ def test_a_merged_cell_keeps_its_text_exactly_once(spanned_table_pdf, tmp_path):
     "Score" reports `['', 'Score', 'Score']` from `row.cells`. Counting
     `<w:t>` occurrences in the XML is what actually distinguishes "written
     once" from "written twice".
+
+    I3 (fix round 2, whole-branch review): `xml.count(">Score<") == 1`
+    alone passes even with merging disabled entirely -- it pins only "not
+    duplicated", not "landed on the merged result". Also isolate the `tc`
+    carrying `<w:gridSpan w:val="2"/>` and assert ITS text is "Score", so a
+    regression that wrote the text once into the wrong cell (rather than
+    the spanning one) would fail here too.
     """
+    import re
+
     from dockit.convert import run
     from dockit.docpack import DocPack
 
@@ -978,6 +987,9 @@ def test_a_merged_cell_keeps_its_text_exactly_once(spanned_table_pdf, tmp_path):
     with __import__("zipfile").ZipFile(out) as zf:
         xml = zf.read("word/document.xml").decode()
     assert xml.count(">Score<") == 1
+    tcs = re.findall(r"<w:tc>.*?</w:tc>", xml, re.DOTALL)
+    gridspan_tcs = [tc for tc in tcs if "<w:gridSpan " in tc]
+    assert gridspan_tcs and all(">Score<" in tc for tc in gridspan_tcs)
 
 
 def test_a_plain_table_gains_no_spans(table_pdf, tmp_path):
@@ -995,22 +1007,32 @@ def test_a_plain_table_gains_no_spans(table_pdf, tmp_path):
 
 
 def test_borders_survive_a_merge(spanned_table_pdf, tmp_path):
-    """Merging combines cells, so a border written before the merge would be
-    lost -- this pins the ordering.
+    """Merging combines cells; the merged cells must still carry their own
+    border and their own (correctly summed) width.
 
-    Scoped to the merged cells' OWN `<w:tc>` elements, not the whole
-    document: `xml.count("<w:tcBorders>") > 0` alone would pass on this
-    fixture even if the merged cells' borders specifically were dropped --
-    the fixture's plain, unmerged cells ("A", "B", "First", "1", ...)
-    already contribute `<w:tcBorders>` independent of merging. Verified
-    directly (a throwaway python-docx experiment, not taken on faith) that
-    writing a border to the cell `cell.merge()` is about to SWALLOW,
-    before merging, silently drops it -- the resulting merged `tc` then has
-    no `<w:tcBorders>` at all -- while writing it to the post-merge object
-    (this codebase's order) keeps it. Isolating each merged cell's own
-    `<w:tc>...</w:tc>` and asserting THAT element contains `<w:tcBorders>`
-    is what actually catches the regression the whole-document count could
-    not.
+    I2 (fix round 2, whole-branch review): the border half of this test does
+    NOT pin the merge/write ordering -- it only pins that borders exist on
+    the merged cells at all. Verified three ways that the border-only
+    assertion is inert to ordering: it passes on a flat, unmerged table too
+    (borders are unconditional); a bare python-docx repro that writes
+    borders to a cell before merging still keeps SOME `tcBorders` on the
+    survivor; and moving this codebase's merge loop to run AFTER the write
+    loop (a real experiment, then reverted) leaves this assertion green
+    while corrupting the `gridSpan` cell's own width.
+
+    The WIDTH assertion is what actually catches a swapped order:
+    `CT_Tc._swallow_next_tc` sums the swallowed cell's `tcW` into the
+    survivor's (`_add_width_of`), so merging AFTER cell widths have already
+    been written adds the swallowed cell's stale pre-merge default into the
+    total. Verified directly by making that exact swap in
+    `_emit_table` and reverting it: the "Score" `tc`'s `tcW` came back
+    `3733` (2400 + a stale 1333 picked up from the swallowed neighbour)
+    instead of the correct `2400` (the sum of the two 1200pt `gridCol`s it
+    spans) -- while `tcBorders` stayed present throughout, exactly
+    confirming the border assertion's blindness to this regression. This
+    test now pins BOTH: borders exist on the merged cells, and the
+    `gridSpan`'d cell's width equals the schema-correct sum of the
+    `gridCol`s it covers.
     """
     import re
 
@@ -1026,6 +1048,12 @@ def test_borders_survive_a_merge(spanned_table_pdf, tmp_path):
     gridspan_tcs = [tc for tc in tcs if "<w:gridSpan " in tc]
     assert vmerge_tcs and all("<w:tcBorders>" in tc for tc in vmerge_tcs)
     assert gridspan_tcs and all("<w:tcBorders>" in tc for tc in gridspan_tcs)
+    # The fixture's "Score" cell spans two 1200dxa gridCols (see
+    # test_grid_col_widths_sum_to_the_table_width_despite_a_merged_cell for
+    # the shared column-width derivation) -- 2400 is the ONLY correct sum;
+    # a swapped merge/write order inflates it with a swallowed cell's stale
+    # default width instead.
+    assert all('<w:tcW w:type="dxa" w:w="2400"/>' in tc for tc in gridspan_tcs)
 
 
 def test_a_span_violation_merges_nothing_at_the_emission_layer(
@@ -1069,3 +1097,88 @@ def test_a_span_violation_merges_nothing_at_the_emission_layer(
     assert "w:vMerge" not in xml
     messages = [str(w.message) for w in caught]
     assert any(table_id in m for m in messages)
+
+
+def test_two_spans_claiming_the_same_position_merge_nothing_and_warn(tmp_path):
+    """I1 (fix round 2, whole-branch review): `cell_spans`' own invariant is
+    `covered ∩ holds_cell == ∅` -- it does NOT forbid two DIFFERENT owners'
+    covered sets from overlapping EACH OTHER. On this hand-built 2x4 grid,
+    "TALL" (row 0, col 3) spans two ROWS and "WIDE" (row 1, col 2) spans two
+    COLUMNS, and both claim grid position (1, 3) -- yet `cell_spans` itself
+    reports NO warning at all, because neither span covers a position that
+    itself holds a record (both claims land on (1, 3), which is `None`).
+    Confirmed directly against the real, unmodified `cell_spans` below, not
+    assumed.
+
+    Left unguarded, `cell.merge()` resolves the second merge's target
+    through `_tc_above` and produces a non-rectangular, oversized region:
+    a real cell ("a2") gets swallowed, "a2" and "WIDE"'s text get
+    concatenated with no separator, and "TALL"'s own `tc` is detached from
+    the tree by the second merge before the write loop ever reaches it --
+    so "TALL" vanishes with no warning at all. `_emit_table`'s own merge
+    loop must catch this collision itself, since `cell_spans` structurally
+    cannot: it only ever sees one span at a time.
+
+    Calls `_emit_table` directly against a hand-built pack stub -- no PDF
+    fixture needed, and per the review, this shape (two spans separated by
+    less than `2 * SPAN_TOL`) could not be produced from a real PDF anyway.
+    """
+    import re
+    import zipfile
+
+    import pytest
+    from docx import Document
+
+    cells = [
+        [_cell(0, 0, 10, 5), _cell(10, 0, 20, 5),
+         _cell(20, 0, 30, 5), _cell(30, 0, 40, 10)],
+        [_cell(0, 5, 10, 10), _cell(10, 5, 20, 10),
+         _cell(20, 5, 40, 10), None],
+    ]
+    rows = [["a0", "a1", "a2", "TALL"], ["b0", "b1", "WIDE", ""]]
+
+    # Confirm the premise against the real, unmodified cell_spans: a
+    # genuine collision its own safety check does not catch.
+    spans, span_warnings = dl.cell_spans(cells)
+    assert spans[0][3] == (1, 2)   # TALL: rowspan 2
+    assert spans[1][2] == (2, 1)   # WIDE: colspan 2
+    assert span_warnings == []     # cell_spans itself sees no problem here
+
+    class _FakePack:
+        def table_cells(self, table_id):
+            return cells
+
+        def table_rows(self, table_id):
+            return rows
+
+    document = Document()
+    block = {"table_id": "t-collision", "role": "table"}
+    with pytest.warns(UserWarning, match="t-collision"):
+        dl._emit_table(document, _FakePack(), block, [])
+
+    out = tmp_path / "collision.docx"
+    document.save(str(out))
+    with zipfile.ZipFile(out) as zf:
+        xml = zf.read("word/document.xml").decode()
+    assert "<w:gridSpan " not in xml
+    assert "w:vMerge" not in xml
+    # Nothing lost, nothing concatenated: every one of the 7 real cells
+    # shows up exactly once, "TALL" included -- the unguarded merge loop
+    # silently vanished it entirely.
+    texts = ("a0", "a1", "a2", "TALL", "b0", "b1", "WIDE")
+    for text in texts:
+        assert xml.count(f">{text}<") == 1
+    # And the collision is reported at the right granularity: one <w:tc>
+    # per grid position, not fewer -- 4 cols x 2 rows -- with no cell
+    # holding more than one of the seven texts. This is the assertion that
+    # actually catches the corruption a per-substring count alone misses:
+    # in the unguarded reproduction, "a2", "TALL" and "WIDE" each still
+    # appear exactly once in the whole document, but all three as SEPARATE
+    # runs inside the SAME single `<w:tc>` (the oversized, non-rectangular
+    # merge) -- a per-substring count cannot see that, but this can.
+    tcs = re.findall(r"<w:tc>.*?</w:tc>", xml, re.DOTALL)
+    assert len(tcs) == 8
+    for tc in tcs:
+        present = [t for t in texts if f">{t}<" in tc]
+        assert len(present) <= 1, (
+            f"more than one cell's text landed in a single <w:tc>: {present}")

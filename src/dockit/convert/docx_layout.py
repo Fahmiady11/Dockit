@@ -799,22 +799,45 @@ def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
 
     spans, span_warnings = cell_spans(cells[:n_rows])
     for message in span_warnings:
-        warnings.warn(f"docx-layout: table {table_id!r}: {message}", stacklevel=2)
+        # M1 (fix round 2): `message` already carries `cell_spans`' own
+        # "docx-layout: " prefix -- interpolating it again produced a
+        # doubled "docx-layout: table 'x': docx-layout: ...". Strip the
+        # known prefix before attaching the table identity, so the table
+        # name is added exactly once and the composed message reads once,
+        # not twice.
+        detail = message.removeprefix("docx-layout: ")
+        warnings.warn(f"docx-layout: table {table_id!r}: {detail}",
+                      stacklevel=2)
 
-    # Merge BEFORE writing anything into a cell. `cell.merge()` combines two
-    # cells into one, so borders or text written first would be lost. The
-    # merged object is kept and used below rather than re-fetched, because a
-    # position a span covers holds `None` in `cells` and is never visited by
-    # the write loop's own `record is None` skip -- there is nothing to
-    # re-fetch it FOR. (Verified separately, for `rows_list` itself:
-    # python-docx's `_Row.cells` recomputes from the row's live `<w:tr>`
-    # element on every access rather than caching a list captured at
-    # `list(table.rows)` time, so `rows_list[r].cells[c]` keeps reading the
-    # current XML correctly after a merge -- confirmed by reading
-    # `_Row.cells`'s source and cross-checked against `docx_exact.py`, which
-    # already relies on the same fact across repeated merges in one table.)
-    rows_list = list(table.rows)
-    merged: dict[tuple[int, int], object] = {}
+    # I1 (fix round 2, whole-branch review): `cell_spans`' own invariant is
+    # `covered ∩ holds_cell == ∅` -- it does NOT forbid two DIFFERENT
+    # owners' covered sets from overlapping EACH OTHER. When two derived
+    # spans claim the same grid position, `cell.merge()` resolves the
+    # target through `_tc_above` and computes a larger, non-rectangular
+    # region than either span intended: a real cell gets swallowed, two
+    # cells' text gets concatenated with no separator, and a third cell's
+    # `tc` is detached from the tree by one merge before a LATER merge (or
+    # the write loop) ever touches it -- so its content silently vanishes.
+    # Demonstrated on a hand-built 2x4 grid where `cell_spans` itself
+    # reports no warning at all (see
+    # `test_two_spans_claiming_the_same_position_merge_nothing_and_warn`).
+    #
+    # Same all-or-nothing fallback spec S5 already mandates for an intruded
+    # span: on a collision, warn (naming the table) and merge NOTHING for
+    # this table -- not "skip the offending span". Precedent for the SHAPE
+    # of this check: `docx_exact.py:352-369`'s "grid cell claimed by more
+    # than one region" guard. That one raises `AssertionError` because a
+    # region-gathering collision there is an internal programming
+    # invariant with no user-facing repair. Here the trigger is DERIVED
+    # geometry off a real, if pathological, source table, and spec §5's
+    # own answer for exactly this shape of problem is "warn and don't
+    # merge" -- so this follows the warn-and-fall-back path, not the raise.
+    # Collect every genuine span (colspan/rowspan > 1) first, and detect
+    # whether two of them claim the same grid position, before merging
+    # anything.
+    real_spans: list[tuple[int, int, int, int]] = []  # (r, c, last_row, last_col)
+    claimed: set[tuple[int, int]] = set()
+    collision = False
     for r in range(n_rows):
         for c in range(n_cols):
             span = spans[r][c] if c < len(spans[r]) else None
@@ -823,15 +846,44 @@ def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
             colspan, rowspan = span
             last_row = min(r + rowspan - 1, n_rows - 1)
             last_col = min(c + colspan - 1, n_cols - 1)
-            merged[(r, c)] = (rows_list[r].cells[c]
-                              .merge(rows_list[last_row].cells[last_col]))
+            real_spans.append((r, c, last_row, last_col))
+            for rr in range(r, last_row + 1):
+                for cc in range(c, last_col + 1):
+                    if (rr, cc) in claimed:
+                        collision = True
+                    claimed.add((rr, cc))
+    if collision:
+        warnings.warn(
+            f"docx-layout: table {table_id!r}: two derived spans claim the "
+            f"same grid position; no cells merged", stacklevel=2)
+        real_spans = []
+
+    # Merge BEFORE writing anything into a cell. `cell.merge()` combines two
+    # cells into one, so borders or text written first would be lost.
+    #
+    # M2 (fix round 2): no `merged` dict here any more. `rows_list[r].cells[c]`
+    # alone already returns the merged `_Cell` for the owning position --
+    # `_Row.cells` recomputes from the row's live `<w:tr>` element on every
+    # access rather than caching a list captured at `list(table.rows)` time,
+    # so it reads the CURRENT XML, post-merge, correctly (confirmed by
+    # reading `_Row.cells`'s source and cross-checked against
+    # `docx_exact.py`, which relies on the same fact across repeated merges
+    # in one table). The dict's only observable effect was on the collision
+    # path above -- where it turned visible corruption (a swallowed cell's
+    # text landing, concatenated, on the wrong cell) into silent data loss
+    # (a detached `tc` receiving text nobody would ever see) -- and that
+    # path is now caught before any merge happens at all, so the dict has
+    # no job left to do.
+    rows_list = list(table.rows)
+    for r, c, last_row, last_col in real_spans:
+        rows_list[r].cells[c].merge(rows_list[last_row].cells[last_col])
 
     for r in range(n_rows):
         for c in range(n_cols):
             record = cells[r][c] if c < len(cells[r]) else None
             if record is None:
                 continue
-            cell = merged.get((r, c)) or rows_list[r].cells[c]
+            cell = rows_list[r].cells[c]
             # `cell.width` stays meaningful even on a merged cell: for a
             # column span, `record["bbox"]` is the merged cell's own full
             # (already-widened) bbox -- the correct `tcW` for a span is the
