@@ -177,6 +177,18 @@ def test_a_negative_margin_still_resolves_sensibly():
     assert dl.cell_alignment(lines, _cell_box()) == "left"
 
 
+def test_a_negative_right_margin_still_resolves_sensibly():
+    """The mirror of the left-overshoot case: a line whose extent
+    overshoots the cell's right edge gives a negative signed right
+    margin (-5.0) against a 50.0pt left margin. Signed comparison reads
+    this as "right" (-5.0 is the smaller value); an absolute-value
+    comparison would compare 5.0 against 50.0 and, here, coincidentally
+    land on the same answer -- so this is pinned in its own right rather
+    than relying on the left-overshoot test to stand in for it."""
+    lines = [[150.0, 205.0, 205.0, 215.0]]
+    assert dl.cell_alignment(lines, _cell_box()) == "right"
+
+
 def test_cell_align_tolerance_is_exactly_one_point():
     """Pins the actual value of `CELL_ALIGN_TOL` (1.0), not just "margins
     that already agree exactly are centred": a 0.9pt disagreement is
@@ -187,13 +199,40 @@ def test_cell_align_tolerance_is_exactly_one_point():
     assert dl.cell_alignment(outside, _cell_box()) == "left"
 
 
+def test_horizontal_tolerance_boundary_is_inclusive():
+    """A margin difference of EXACTLY `tol` (1.0pt) must still read
+    "center" -- the comparison is `<=`, not `<`. left=45.0, right=46.0,
+    difference exactly 1.0."""
+    lines = [[145.0, 205.0, 154.0, 215.0]]
+    assert dl.cell_alignment(lines, _cell_box()) == "center"
+
+
+def test_cell_alignment_reduces_over_every_line_not_just_the_first():
+    """A wrapped cell's widest-left and widest-right lines can be
+    different lines entirely, so both `min` (left) and `max` (right) must
+    scan every line -- not just `lines[0]`, and not with either reduction
+    swapped for its opposite.
+
+    Line 0 alone reads decisively left (margins 40 vs 50). Line 1 alone
+    is nearly full-width (margins 5 vs 5). The correct reduction --
+    `min` over every left edge, `max` over every right edge -- combines
+    them into margins of 5 and 5: centred. Reading only `lines[0]`, or
+    swapping either reduction for its opposite (individually or both at
+    once), all land on "left" or "right" instead, because each throws
+    away exactly the line that makes the true reduction centred.
+    """
+    lines = [[140.0, 202.0, 150.0, 209.0], [105.0, 211.0, 195.0, 218.0]]
+    assert dl.cell_alignment(lines, _cell_box()) == "center"
+
+
 def test_vertical_tolerance_scales_with_the_font():
-    """A cell's text extent runs from its tallest ascender to its
-    deepest descender, so two cells holding "A" and "g" report
-    different margins for text that sits identically. The reference
-    document's `Nilai` header reads 2.4pt above against 1.3pt below on
-    plainly centred text -- a fixed 1.0pt tolerance would call it
-    bottom-aligned, while a quarter of its 9pt font (2.25pt) does not.
+    """A lattice cell's box comes from ruling positions, which do not
+    centre the text exactly, and this one reference table holds two font
+    sizes -- a 9pt header over a 7pt body -- so a fixed number of points
+    would be a different fraction of the line in each band. The
+    reference document's `Nilai` header reads 2.4pt above against 1.3pt
+    below on plainly centred text -- a fixed 1.0pt tolerance would call
+    it bottom-aligned, while a quarter of its 9pt font (2.25pt) does not.
     """
     box = [100.0, 200.0, 200.0, 213.7]
     lines = [[140.0, 202.4, 160.0, 212.4]]
@@ -204,6 +243,34 @@ def test_vertical_tolerance_scales_with_the_font():
 def test_text_in_the_upper_half_of_a_tall_cell_is_top_aligned():
     lines = [[140.0, 202.0, 160.0, 209.0]]
     assert dl.cell_vertical(lines, [100.0, 200.0, 200.0, 240.0], 9.0) == "top"
+
+
+def test_vertical_tolerance_boundary_is_inclusive():
+    """A margin difference of EXACTLY `font_size * CELL_VALIGN_FRACTION`
+    must still read "center" -- the comparison is `<=`, not `<`. At
+    font_size=9.0 the tolerance is 2.25pt; above=5.0, below=2.75,
+    difference exactly 2.25."""
+    lines = [[140.0, 205.0, 160.0, 217.25]]
+    assert dl.cell_vertical(lines, _cell_box(), 9.0) == "center"
+
+
+def test_cell_vertical_reduces_over_every_line_not_just_the_first():
+    """`cell_vertical` had no multi-line fixture at all -- the wrapped
+    `Mata Kuliah` course-name cells in the reference document are
+    exactly this shape (6 of them), so a reduction that silently read
+    only the first line would still call them top-aligned for the wrong
+    reason.
+
+    Line 0 alone reads decisively top (margins 5 vs 11). Line 1 alone
+    would read close to bottom. The correct reduction -- `min` over
+    every top edge, `max` over every bottom edge -- combines them into
+    margins of 5 and 3: centred (tol 2.25 at font_size=9.0). Reading
+    only `lines[0]`, or swapping either reduction for its opposite
+    (individually or both at once), all land on "top" or "bottom"
+    instead.
+    """
+    lines = [[140.0, 205.0, 160.0, 209.0], [140.0, 206.0, 160.0, 217.0]]
+    assert dl.cell_vertical(lines, _cell_box(), 9.0) == "center"
 
 
 def test_vertical_alignment_defaults_to_top_when_unmeasurable():
@@ -234,6 +301,17 @@ def test_a_negative_vertical_margin_still_resolves_sensibly():
     abs(-5.0)=5.0 > 2.0 and wrongly call this "bottom"."""
     lines = [[140.0, 195.0, 160.0, 218.0]]
     assert dl.cell_vertical(lines, _cell_box(), 9.0) == "top"
+
+
+def test_a_negative_bottom_margin_still_resolves_sensibly():
+    """The mirror of the top-overshoot case: a line whose extent
+    overshoots the cell's bottom edge gives a negative signed "below"
+    margin (-5.0) against a 5.0pt "above" margin. Signed comparison
+    reads this as "bottom" (above=5.0 is not less than below=-5.0);
+    pinned in its own right rather than relying on the top-overshoot
+    test to stand in for the untaken branch of the same `if`."""
+    lines = [[140.0, 205.0, 160.0, 225.0]]
+    assert dl.cell_vertical(lines, _cell_box(), 9.0) == "bottom"
 
 
 def test_indent_is_measured_from_the_column():
