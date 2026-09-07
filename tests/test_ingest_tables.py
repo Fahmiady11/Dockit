@@ -1086,10 +1086,10 @@ def test_each_table_cell_carries_its_own_text_extent(table_pdf, tmp_path):
         "the left one instead")
 
 
-def test_the_docpack_version_is_three(table_pdf, tmp_path):
+def test_the_docpack_version_is_four(table_pdf, tmp_path):
     from dockit.ingest import ingest
 
-    assert ingest(table_pdf, tmp_path / "dp")["version"] == 3
+    assert ingest(table_pdf, tmp_path / "dp")["version"] == 4
 
 
 def test_require_version_names_the_reason_it_was_given(table_pdf, tmp_path):

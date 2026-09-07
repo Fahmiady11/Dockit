@@ -122,6 +122,21 @@ def _runs_of_line(line: list[dict], chars: list[dict]) -> list[dict]:
     the reason `_assign_colors` documents at length: asking
     `extract_words` for `non_stroking_color` re-splits words and would
     silently change block segmentation.
+
+    `words` carries each word's horizontal extent, `[x0, x1]`, in reading
+    order -- one pair per whitespace-separated token of `text`, which is
+    what lets the text be stored once rather than twice. The alignment is
+    exact rather than approximate: this function joins with a single
+    space and pdfplumber's `extract_words` never emits a word containing
+    one, so `text.split(" ")` recovers this list positionally. A consumer
+    that finds the two lengths disagreeing is reading a docpack written by
+    a different rule and should decline rather than guess.
+
+    Only x is stored. A word's vertical extent adds nothing a consumer can
+    use: pdfplumber derives `top`/`bottom` from font metrics, not glyph
+    ink, so every word on a line reports the same pair -- measured spread
+    within a line on the reference page is exactly 0.000, which is why the
+    predecessor branch's ascender/descender reasoning was refuted.
     """
     grouped: list[tuple[tuple[str, float], list[dict]]] = []
     for word in line:
@@ -139,6 +154,8 @@ def _runs_of_line(line: list[dict], chars: list[dict]) -> list[dict]:
                 round(max(w["x1"] for w in words), 2),
                 round(max(w["bottom"] for w in words), 2)]
         runs.append({"text": " ".join(w["text"] for w in words),
+                     "words": [[round(w["x0"], 2), round(w["x1"], 2)]
+                               for w in words],
                      "font": {"name": name, "size": size,
                               **fonts.describe(name),
                               "color": fonts.color_in(chars, bbox)}})

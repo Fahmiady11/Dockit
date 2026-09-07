@@ -1219,8 +1219,8 @@ def to_docx_layout(pack, out) -> Path:
     from docx.shared import Pt
 
     pack.require_version(
-        3, reason="the per-line, graphics, image placement and per-cell "
-                  "text extent data")
+        4, reason="the per-line, graphics, image placement, per-cell "
+                  "text extent and per-word position data")
     manifest = pack.manifest()
     document = Document()
 

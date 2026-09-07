@@ -12,7 +12,7 @@ from pathlib import Path
 from .errors import DockitError
 from .tokens import est_tokens
 
-DOCPACK_VERSION = 3
+DOCPACK_VERSION = 4
 _SUBDIRS = ("pages", "tables", "images", "render", "slices")
 
 
@@ -249,9 +249,11 @@ class DocPack:
 
         Passing this check is not a promise that the data is populated --
         only that the docpack is new enough to carry it. A v3 docpack's
-        per-cell `lines` can still be empty on an OCR'd page: OCR recovers
-        text, not geometry, so a scanned table's cells have no text extent
-        to report regardless of version.
+        per-cell `lines` can still be empty on an OCR'd page, and so can a
+        v4 docpack's per-run `words`: OCR recovers text, not geometry, so a
+        scanned page has no word positions to report regardless of version.
+        A consumer of `words` must therefore treat absence as "this feature
+        is unavailable here", not as "this page has no text".
 
         `reason` names what the caller needs, so a second caller wanting
         something else does not inherit a message describing data it
