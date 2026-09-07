@@ -65,9 +65,8 @@ In `tests/test_ingest_lines.py`:
 def test_each_run_carries_one_x_extent_per_word(text_pdf, tmp_path):
     """`words` is positionally parallel to `text.split(" ")`, which is what
     lets the x-extents be stored without repeating the text."""
-    pack = ingest(text_pdf, tmp_path / "dp")
-    lines = json.loads(
-        (pack.root / "pages" / "0001.lines.json").read_text())
+    ingest(text_pdf, tmp_path / "dp")
+    lines = _lines(tmp_path / "dp")
     assert lines, "fixture produced no line records"
     for line in lines:
         for run in line["runs"]:
@@ -80,9 +79,8 @@ def test_each_run_carries_one_x_extent_per_word(text_pdf, tmp_path):
 def test_word_x_extents_ascend_and_stay_inside_the_line(text_pdf, tmp_path):
     """Reading order, and inside the line's own bbox -- the two properties
     Task 2's positional lookup depends on."""
-    pack = ingest(text_pdf, tmp_path / "dp")
-    lines = json.loads(
-        (pack.root / "pages" / "0001.lines.json").read_text())
+    ingest(text_pdf, tmp_path / "dp")
+    lines = _lines(tmp_path / "dp")
     for line in lines:
         x0, _, x1, _ = line["bbox"]
         flat = [pair for run in line["runs"] for pair in run["words"]]
@@ -96,10 +94,15 @@ def test_word_x_extents_ascend_and_stay_inside_the_line(text_pdf, tmp_path):
 def test_a_run_split_by_face_keeps_its_own_words(inline_bold_pdf, tmp_path):
     """The `words` of a run cover that run's tokens only, not the line's.
     A run-level list that accidentally carried the whole line would still
-    satisfy the count test on a single-run line."""
-    pack = ingest(inline_bold_pdf, tmp_path / "dp")
-    lines = json.loads(
-        (pack.root / "pages" / "0001.lines.json").read_text())
+    satisfy the count test on a single-run line.
+
+    This is the live hazard, not a hypothetical: `_runs_of_line`'s
+    parameter is `line` (the line's whole word list) and its loop variable
+    is `words` (this run's slice of it). Writing `for w in line` instead of
+    `for w in words` type-checks, runs, and gives every run the whole
+    line's extents."""
+    ingest(inline_bold_pdf, tmp_path / "dp")
+    lines = _lines(tmp_path / "dp")
     multi = [l for l in lines if len(l["runs"]) > 1]
     assert multi, "inline_bold_pdf produced no multi-run line"
     for line in multi:
@@ -239,8 +242,8 @@ Expected: all pass. `tests/test_ingest_tables.py` is in this list deliberately �
 
 Apply each, run the targeted tests, record red or green, and restore the file before the next:
 
-- `"words": [[round(w["x0"], 2), round(w["x1"], 2)] for w in words]` → `[[round(w["x0"], 2), round(w["x1"], 2)] for w in words[:1]]`
-- the same, using the line's `words` variable from an outer scope instead of the run's group (simulate by replacing `for w in words` with the full line — if no such variable is in scope, say so; that itself is a useful finding)
+- `"words": [[round(w["x0"], 2), round(w["x1"], 2)] for w in words]` → `[... for w in words[:1]]`
+- `for w in words` → `for w in line` (every run gets the whole line's extents — the shadowing hazard `_runs_of_line`'s own parameter names create)
 - `round(w["x0"], 2), round(w["x1"], 2)` → `round(w["x1"], 2), round(w["x0"], 2)`
 - `DOCPACK_VERSION = 4` → `3`
 
@@ -766,7 +769,8 @@ Every one must go red. Any that stays green names a test that is not yet doing i
 - Modify: `tests/fixtures.py`, `tests/conftest.py` — one new fixture
 
 **Interfaces:**
-- Consumes: `KV_COLON_TOL`, `colon_columns`, `kv_column_of`, `split_at_colon`, `line_value_x` from Task 2. `_zero_cell_margins(table)`, `_set_grid_widths(table, col_widths)`, `_set_cell_borders(cell, sides)`, `_encloses(box_bbox, block_bbox)`, `infer_gaps(prev_block, block)` all already exist — reuse them, do not write new versions.
+- Consumes: `KV_COLON_TOL`, `colon_columns`, `kv_column_of`, `split_at_colon`, `line_colon_x`, `line_value_x` from Task 2. `_zero_cell_margins(table)`, `_set_grid_widths(table, col_widths)`, `_set_cell_borders(cell, sides)` and `_encloses(box_bbox, block_bbox)` all already exist — reuse them, do not write new versions. `_set_cell_borders` takes `{side: width_in_points}` and omits any side whose value is `None`; it converts to `w:sz` eighths itself and writes children in `CT_TcBorders` order. Do not pass eighths.
+- **Cell alignment does not reach these tables.** The spec says per-cell alignment inference "applies to these tables as it does to any other"; that sentence is wrong and is corrected in Task 4. `cell_alignment`/`cell_vertical` run inside `_emit_table` off `pack.table_cells(table_id)` records, and a key/value block has no table id and no cell records. So a key/value cell gets no explicit `w:jc` and no `w:vAlign` and inherits Word's default, left and top — which is right for all three regions, whose text is left-set in the source. Do not add alignment emission to make the spec sentence true.
 - Produces: nothing further; this is the last behavioural task.
 
 **A fixture is required.** No existing fixture draws a `label : value` layout, so
@@ -853,8 +857,18 @@ def test_the_label_colon_and_value_land_in_their_own_cells(key_value_pdf, tmp_pa
 
 
 def test_the_colon_column_has_one_x_across_every_row(key_value_pdf, tmp_path):
-    """Item 3's "the colons should be level". Read off the grid, since that
-    is what Word lays out to under a fixed layout."""
+    """Item 3's "the colons should be level".
+
+    Read off the grid, because under `tblLayout` fixed the grid is what
+    Word lays out to. One `tblGrid` per table means one colon x for every
+    row *by construction* -- so the thing that can actually break this is a
+    per-cell `tcW` disagreeing with the grid and overriding it. That is
+    what gets asserted. `_emit_kv_table` writes no `tcW` at all, so the
+    expected state is absence; asserting `tcPr.tcW.w == grid[0]` would
+    raise `AttributeError` on a correct implementation.
+    """
+    from docx.oxml.ns import qn
+
     from dockit.convert import run
     from dockit.docpack import DocPack
 
@@ -863,13 +877,19 @@ def test_the_colon_column_has_one_x_across_every_row(key_value_pdf, tmp_path):
     doc = Document(str(out))
     table = doc.tables[0]
     grid = [int(c.w) for c in table._tbl.tblGrid.gridCol_lst]
-    assert len(grid) == 3
-    # Every row shares one grid, so the colon's left edge is grid[0] for
-    # all of them by construction -- assert the grid exists and that no row
-    # overrides it with its own cell widths.
-    for row in table.rows:
-        widths = [row.cells[i]._tc.tcPr.tcW for i in range(3)]
-        assert widths[0].w == grid[0]
+    assert len(grid) == 3, f"expected a 3-column grid, got {grid}"
+    assert grid[0] > 0, "the label column has no width"
+    for row_index, row in enumerate(table.rows):
+        for col_index in range(3):
+            tc_pr = row.cells[col_index]._tc.tcPr
+            if tc_pr is None:
+                continue
+            tc_w = tc_pr.find(qn("w:tcW"))
+            if tc_w is None:
+                continue
+            assert int(tc_w.get(qn("w:w"))) == grid[col_index], (
+                f"row {row_index} col {col_index} overrides the grid: "
+                f"{tc_w.get(qn('w:w'))} against {grid[col_index]}")
 
 
 def test_two_blocks_sharing_a_colon_column_emit_the_same_colon_x(key_value_pdf,
@@ -1052,8 +1072,15 @@ def _kv_rows(lines: list[dict]) -> list[tuple[dict, list[dict]]]:
 
 
 def _emit_kv_table(document, block: dict, lines: list[dict], colon_x: float,
-                   box: dict | None, prev_block: dict | None) -> None:
+                   box: dict | None) -> None:
     """One key/value block -> one three-column table.
+
+    No `prev_block` parameter, deliberately. `_emit_paragraph` takes one to
+    feed `infer_gaps` into `space_before`, but a table has no
+    `paragraph_format` to put that on, and `_emit_table` takes none either
+    for the same reason. The gap above a key/value table is therefore
+    Word's own table spacing, which is what the existing table path
+    already accepts.
 
     Three columns, not two with the colon glued to the label: the user
     asked for space between label, colon and value, and for the colons of
@@ -1165,8 +1192,7 @@ Then in the block loop, before the `_emit_paragraph` call:
                 _emit_kv_table(document, block,
                                lines_by_block.get(block["id"], []),
                                kv_by_block[block["id"]]["x"],
-                               kv_box_by_block.get(block["id"]),
-                               prev_block)
+                               kv_box_by_block.get(block["id"]))
                 prev_block = block
                 continue
 ```
