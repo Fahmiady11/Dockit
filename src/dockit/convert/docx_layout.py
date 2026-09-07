@@ -179,6 +179,233 @@ def cell_vertical(lines: list[list[float]], bbox: list[float],
     return "top" if above < below else "bottom"
 
 
+# Points of slack when asking whether two lines' colons share a column.
+#
+# Two bounds, not one, and they are not remotely the same size:
+#
+# - The FALSE-SPLIT bound (the tight side) is 2.18pt, the gap between
+#   `JUDUL SKRIPSI`'s colon at 112.74 and `PREDIKAT`'s at 114.92. The
+#   tolerance must be AT LEAST this or `colon_columns`' own "a cluster of
+#   one is dropped" rule drops BOTH boxed regions -- not degrades, vanishes
+#   from the feature entirely, since neither colon is ever a two-member
+#   cluster on its own below that gap. This is the whole of the user's "the
+#   colons should line up" complaint (feedback item 8): fall under 2.18 and
+#   two of the three regions this feature exists for disappear silently.
+# - The FALSE-MERGE bound (the comfortable side) is 92.88pt, the distance
+#   from that same pair's cluster to the next colon column, biodata's at
+#   205.62 -- measured from the skripsi/predikat cluster's FIRST member
+#   (112.74), because `colon_columns` tests new membership against a
+#   cluster's first member, not its most recent or its nearest (see its own
+#   docstring). The genuine nearest-neighbour gap to PREDIKAT's 114.92 is
+#   only 90.70pt, but that number is not what this code merges at: under
+#   first-member clustering the tolerance has to reach 92.88, not 90.70,
+#   before biodata's column would merge in.
+#
+# So the operative window is [2.18, 92.88), and the chosen 3.0 sits only
+# 0.82pt above its LOWER bound -- 1.38x, not the ~31x headroom "3.0 against
+# 92.88" suggests taken alone. The margin against a false merge is
+# generous; the margin against a false split is not, and a future document
+# whose boxed pair's colons sit much more than ~0.82pt further apart than
+# this one's would lose both regions rather than merely misalign them.
+#
+# Biodata's own seven colons are identical to the stored precision, so
+# this tolerance is inert there and only ever decides the skripsi/predikat
+# pair.
+KV_COLON_TOL = 3.0
+
+
+def _tokens_with_x(line: dict):
+    """Yield ``(token, x0, x1, font)`` for every word of `line`, in reading
+    order, skipping any run whose `text` and `words` disagree.
+
+    A run's `words` is parallel to `text.split(" ")` by construction (see
+    `_runs_of_line`), so a token's index in that split IS its index in
+    `words`. When the two lengths differ, the docpack was written by a
+    different rule and the only safe answer is to skip that run: a
+    misaligned index reports one token's position for another, which is
+    worse than reporting nothing.
+    """
+    for run in line.get("runs") or []:
+        tokens = (run.get("text") or "").split(" ")
+        positions = run.get("words") or []
+        if len(tokens) != len(positions):
+            continue
+        font = run.get("font")
+        for token, pair in zip(tokens, positions):
+            yield token, float(pair[0]), float(pair[1]), font
+
+
+def line_colon_x(line: dict) -> float | None:
+    """The x0 of the first ``":"`` token of `line`, or None.
+
+    None for four distinct reasons, all deliberate: the line has no colon;
+    the colon is the line's FIRST token, so there is no label and no
+    key/value row to build; every run's text and positions disagree; or
+    every token before the colon is an empty string (e.g. leading blanks
+    from a run whose text starts with a space), which leaves `labelled`
+    False exactly as if the colon really were first.
+
+    Only the first colon counts. A value that itself contains one -- a
+    time, a ratio -- must not move the column, and this is the one place
+    the design tests text rather than geometry, so it is kept as narrow as
+    possible.
+    """
+    labelled = False
+    for token, x0, _x1, _font in _tokens_with_x(line):
+        if token == ":":
+            return x0 if labelled else None
+        if token:
+            labelled = True
+    return None
+
+
+def line_value_x(line: dict) -> float | None:
+    """The x0 of the first token after `line`'s first ``":"``, or None when
+    the colon is last (a label with no value on its own line)."""
+    seen_colon = False
+    for token, x0, _x1, _font in _tokens_with_x(line):
+        if seen_colon and token:
+            return x0
+        if token == ":":
+            seen_colon = True
+    return None
+
+
+def split_at_colon(line: dict):
+    """`line`'s runs split into ``(label_runs, value_runs, colon_font)``.
+
+    Each side is a list of ``{"text", "font"}`` in the shape
+    `_emit_paragraph` already consumes, so a caller applies fonts through
+    the same `_apply_font` path rather than a second one.
+
+    The colon itself appears in neither side: it is emitted as the middle
+    column's own text, and carrying it in a side too would print it twice.
+    `colon_font` is the font of the run the colon came from, which is what
+    makes the emitted colon match the label it belongs to -- bold for
+    `PREDIKAT`, plain for biodata.
+
+    A split can fall INSIDE a run, and usually does: biodata's whole line
+    and `PREDIKAT`'s are one run each, because their label and value share
+    a font. Both sides then inherit that run's font object.
+    """
+    label: list[dict] = []
+    value: list[dict] = []
+    colon_font = None
+    side = label
+    for run in line.get("runs") or []:
+        tokens = (run.get("text") or "").split(" ")
+        positions = run.get("words") or []
+        font = run.get("font")
+        if len(tokens) != len(positions):
+            side.append({"text": run.get("text") or "", "font": font})
+            continue
+        taken: list[str] = []
+        for token in tokens:
+            if token == ":" and colon_font is None and (label or taken):
+                if taken:
+                    side.append({"text": " ".join(taken), "font": font})
+                    taken = []
+                colon_font = font
+                side = value
+                continue
+            taken.append(token)
+        if taken:
+            side.append({"text": " ".join(taken), "font": font})
+    return label, value, colon_font
+
+
+def _median(values: list[float]) -> float:
+    ordered = sorted(values)
+    middle = len(ordered) // 2
+    if len(ordered) % 2:
+        return ordered[middle]
+    return round((ordered[middle - 1] + ordered[middle]) / 2.0, 2)
+
+
+def colon_columns(lines_by_block: dict[str, list[dict]],
+                  tol: float = KV_COLON_TOL) -> list[dict]:
+    """Every colon column on a page: ``{"x", "xs", "blocks", "count"}``.
+
+    `x` is the cluster's MEDIAN colon x, which is what gets emitted. The
+    median rather than an endpoint because it minimises the largest
+    displacement from the source: for the skripsi/predikat pair it moves
+    each by 1.09pt, where picking either end would leave one exactly right
+    and the other out by the full 2.18. For biodata's seven identical
+    colons it displaces nothing.
+
+    Membership is tested against the cluster's FIRST member, never the
+    previous one. Chaining off the previous member lets a run of small
+    steps drift a cluster arbitrarily wide -- four colons 2.5pt apart would
+    become one 7.5pt cluster under a 3.0pt tolerance. Same discipline
+    `_cell_lines` uses for its line bands, and for the same reason.
+
+    A cluster of one is dropped. A single `label : value` line does not
+    establish that a layout is columnar, and converting it alone would turn
+    an ordinary sentence containing a colon into a table.
+    """
+    found: list[tuple[float, str]] = []
+    for block_id, lines in lines_by_block.items():
+        for line in lines:
+            x = line_colon_x(line)
+            if x is not None:
+                found.append((x, block_id))
+    found.sort()
+
+    clusters: list[list[tuple[float, str]]] = []
+    for entry in found:
+        if clusters and entry[0] - clusters[-1][0][0] <= tol:
+            clusters[-1].append(entry)
+        else:
+            clusters.append([entry])
+
+    return [{"x": _median([e[0] for e in cluster]),
+             "xs": [e[0] for e in cluster],
+             "blocks": sorted({e[1] for e in cluster}),
+             "count": len(cluster)}
+            for cluster in clusters if len(cluster) >= 2]
+
+
+def kv_column_of(lines: list[dict], columns: list[dict],
+                 tol: float = KV_COLON_TOL) -> dict | None:
+    """The colon column a block belongs to, or None.
+
+    Every one of the block's lines must be either a key line whose colon
+    falls in the same column, or a continuation: no colon, starting at or
+    right of that column's value x. A block that mixes the two kinds gets
+    None. Partial conversion -- some rows in a table, the rest flowed --
+    would read worse than leaving the whole block as it is today, and it
+    is the shape a spurious colon somewhere in a prose paragraph would
+    produce.
+    """
+    if not lines or not columns:
+        return None
+
+    chosen = None
+    value_x = None
+    for line in lines:
+        x = line_colon_x(line)
+        if x is None:
+            continue
+        match = min(columns, key=lambda c: abs(c["x"] - x))
+        if abs(match["x"] - x) > tol:
+            return None
+        if chosen is not None and match is not chosen:
+            return None
+        chosen = match
+        candidate = line_value_x(line)
+        if candidate is not None:
+            value_x = candidate if value_x is None else min(value_x, candidate)
+    if chosen is None:
+        return None
+
+    for line in lines:
+        if line_colon_x(line) is not None:
+            continue
+        if value_x is None or line["bbox"][0] + tol < value_x:
+            return None
+    return chosen
+
+
 # Word takes line spacing as a multiple. Extracted geometry produces both
 # overlapping lines (a tightly-set table) and lines a page apart (a block
 # whose grouping went wrong), and neither is a spacing instruction -- the
@@ -882,6 +1109,59 @@ def _set_grid_widths(table, col_widths: list[float]) -> None:
         col.w = Pt(width)
 
 
+def _set_table_indent(table, indent_pt: float) -> None:
+    """Write `<w:tblInd>` so the table starts `indent_pt` from the section's
+    left margin, not flush with it.
+
+    Without this a table renders at `section.left_margin` regardless of
+    what its own grid was measured from -- final review finding M1. A
+    key/value table's grid is measured from `left` (the source box's x0,
+    or the block's own x0 when there is no box), and that `left` need not
+    equal the page's left margin: the margin is a PAGE-wide minimum over
+    every block and image on it, while `left` is specific to one block. On
+    the reference document the two happen to differ by only 0.02pt for the
+    boxed regions (coincidence, not construction), but the unboxed biodata
+    table is measured from 53.86 while the page margin sits at 31.20 --
+    without `tblInd` biodata renders 22.66pt left of the source, a
+    regression against the paragraph it replaced (which carried its own
+    `w:ind`). Two blocks that share a colon column but not a left edge
+    (the branch's own fixture's "Semester" row against biodata) would
+    likewise emit colons far apart despite agreeing on the grid.
+
+    `indent_pt` is `left - section.left_margin` in points, clamped at
+    zero: a negative value is not what "this table's own left edge sits
+    inside the page margin" means, and Word does not treat a negative
+    `tblInd` consistently, so zero (flush with the margin, the previous
+    behaviour) is the honest fallback rather than a negative number that
+    might pull the table further left than the margin itself.
+
+    `CT_TblPrBase`'s schema sequence puts `tblInd` immediately after
+    `tblCellSpacing` and before `tblBorders`, `shd`, `tblLayout`,
+    `tblCellMar`, `tblLook`, `tblCaption`, `tblDescription` and
+    `tblPrChange` -- see `docx/oxml/table.py`'s `CT_TblPr._tag_seq`. By the
+    time this runs, `document.add_table()` has already added `tblW` and
+    `tblLook`, `table.autofit = False` has added `tblLayout`, and (for a
+    key/value table) `_zero_cell_margins` has added `tblCellMar` -- so a
+    plain `append` would land `tblInd` last and ship an out-of-order
+    child, exactly the class of defect this project has shipped twice
+    before. `insert_element_before` (the same pattern `_zero_cell_margins`
+    itself uses) is given the full list of possible successors in schema
+    order, so it inserts immediately ahead of whichever of them actually
+    exists.
+    """
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    from docx.shared import Pt
+
+    tbl_pr = table._tbl.tblPr
+    ind = OxmlElement("w:tblInd")
+    ind.set(qn("w:type"), "dxa")
+    ind.set(qn("w:w"), str(Pt(max(0.0, indent_pt)).twips))
+    tbl_pr.insert_element_before(
+        ind, "w:tblBorders", "w:shd", "w:tblLayout", "w:tblCellMar",
+        "w:tblLook", "w:tblCaption", "w:tblDescription", "w:tblPrChange")
+
+
 # python-docx's own enums rather than hand-built `w:jc` / `w:vAlign`:
 # this project has shipped OOXML children out of their schema-mandated
 # order twice, and both times the library would have got it right.
@@ -1110,6 +1390,139 @@ def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
             _set_cell_borders(cont_cell, cont_sides)
 
 
+def _kv_rows(lines: list[dict]) -> list[tuple[dict, list[dict]]]:
+    """`lines` grouped into ``(key_line, [continuation lines])`` rows.
+
+    A continuation carries no colon and belongs to the key line above it,
+    so a wrapped value ends up in one cell with its own first line rather
+    than in a row of its own. Any continuation before the first key line
+    is dropped: `kv_column_of` has already refused any block where that
+    could happen, so reaching it means the two disagree, and emitting the
+    orphan as a headless row would be worse than omitting it.
+    """
+    rows: list[tuple[dict, list[dict]]] = []
+    for line in lines:
+        if line_colon_x(line) is not None:
+            rows.append((line, []))
+        elif rows:
+            rows[-1][1].append(line)
+    return rows
+
+
+def _emit_kv_table(document, block: dict, lines: list[dict], colon_x: float,
+                   box: dict | None, left_margin_pt: float) -> None:
+    """One key/value block -> one three-column table.
+
+    No `prev_block` parameter, deliberately. `_emit_paragraph` takes one to
+    feed `infer_gaps` into `space_before`, but a table has no
+    `paragraph_format` to put that on, and `_emit_table` takes none either
+    for the same reason. The gap above a key/value table is therefore
+    Word's own table spacing, which is what the existing table path
+    already accepts.
+
+    Three columns, not two with the colon glued to the label: the user
+    asked for space between label, colon and value, and for the colons of
+    two separate blocks to line up. Giving the colon its own column makes
+    both fall out of the grid instead of being computed.
+
+    The table's left edge is the source BOX's x0 when there is one, not the
+    label text's x0. `_zero_cell_margins` zeroes `tblCellMar` on every
+    table this converter emits, so a table started at the text edge would
+    put the labels flush against a border the source draws 2.84pt to their
+    left. The inset rides on the label paragraph's indent instead, which
+    also keeps it out of the narrow colon column's width.
+
+    `left_margin_pt` (`section.left_margin` in points, at the call site
+    where `to_docx_layout` already has it) feeds `_set_table_indent` --
+    see that function for why this table would otherwise render flush with
+    the page margin regardless of what `left` actually is (final review
+    finding M1). This is what makes two blocks that share a colon column
+    but not a left edge (a box's x0 differing from a box-less block's own
+    text x0) emit that shared colon at the same ABSOLUTE x, not merely the
+    same offset from two different starting points.
+
+    Known limitations, recorded rather than fixed here (final review
+    finding L2):
+
+    - Box selection below is first-enclosing-wins (`break` on the first
+      stroked box found), with no tightest-fit tie-break and no size
+      sanity check. An outer box of a nested pair, or a page-sized frame
+      that happens to enclose this block, would be claimed and would set
+      the table's border width instead of a tighter, more specific box.
+    - When a claimed box encloses this key/value block AND other content
+      (the `to_docx_layout` caller's `kv_box_indices` guard), that box is
+      removed from `classify_decorations`'s input entirely. The result is
+      a border around only this table, with the other enclosed content
+      left outside it and no warning that a box was drawn only partially.
+      That silent partial coverage is the trade for avoiding the false
+      "matched no block" warning plan §7 forbids a second instance of; a
+      full fix (recognising the enclosed shape and warning about the part
+      left uncovered) is future work, not a fix-round change.
+    """
+    from docx.shared import Pt
+
+    from .docx import _apply_font
+
+    rows = _kv_rows(lines)
+    if not rows:
+        return
+
+    left = box["bbox"][0] if box else min(l["bbox"][0] for l in lines)
+    right = box["bbox"][2] if box else max(l["bbox"][2] for l in lines)
+    value_x = min((x for x in (line_value_x(k) for k, _ in rows)
+                   if x is not None), default=colon_x)
+
+    table = document.add_table(rows=len(rows), cols=3)
+    table.autofit = False
+    _zero_cell_margins(table)
+    _set_grid_widths(table, [max(0.0, colon_x - left),
+                             max(0.0, value_x - colon_x),
+                             max(0.0, right - value_x)])
+    _set_table_indent(table, left - left_margin_pt)
+
+    # `document.add_table()` writes its own default per-cell `<w:tcW>` on
+    # every cell (python-docx's own even split of a default table width),
+    # which `_set_grid_widths` never touches -- it only rewrites
+    # `tblGrid`. Under `table.autofit = False` the grid wins regardless,
+    # but a stale per-cell width left standing is not the honest "the grid
+    # alone owns these columns" state this table is meant to have, and it
+    # is exactly what a disagreeing `tcW` would be mistaken for. Removed
+    # outright rather than corrected to a new value: no per-cell `tcW` is
+    # the state every other line in this function assumes.
+    for row in table.rows:
+        for cell in row.cells:
+            cell._tc.get_or_add_tcPr()._remove_tcW()
+
+    if box:
+        width = float(box.get("width") or 0.0)
+        sides = {side: width for side in ("top", "bottom", "start", "end")}
+        for row in table.rows:
+            for cell in row.cells:
+                _set_cell_borders(cell, sides)
+
+    for index, (key_line, continuations) in enumerate(rows):
+        label_runs, value_runs, colon_font = split_at_colon(key_line)
+        cells = table.rows[index].cells
+
+        label_para = cells[0].paragraphs[0]
+        inset = key_line["bbox"][0] - left
+        if inset > 0:
+            label_para.paragraph_format.left_indent = Pt(inset)
+        for spec in label_runs:
+            _apply_font(label_para.add_run(spec["text"]), spec.get("font"))
+
+        _apply_font(cells[1].paragraphs[0].add_run(":"), colon_font)
+
+        value_para = cells[2].paragraphs[0]
+        for spec in value_runs:
+            _apply_font(value_para.add_run(spec["text"]), spec.get("font"))
+        for line in continuations:
+            value_para.add_run().add_break()
+            for spec in line.get("runs") or []:
+                _apply_font(value_para.add_run(spec.get("text") or ""),
+                            spec.get("font"))
+
+
 def _apply_decorations(paragraph, deco: dict) -> None:
     """Draw a heading's underline or a box around one paragraph.
 
@@ -1219,8 +1632,8 @@ def to_docx_layout(pack, out) -> Path:
     from docx.shared import Pt
 
     pack.require_version(
-        3, reason="the per-line, graphics, image placement and per-cell "
-                  "text extent data")
+        4, reason="the per-line, graphics, image placement, per-cell "
+                  "text extent and per-word position data")
     manifest = pack.manifest()
     document = Document()
 
@@ -1294,8 +1707,32 @@ def to_docx_layout(pack, out) -> Path:
                             if i not in consumed_rules]
         consumed_boxes = table_consumed_box_indices(table_cell_bboxes,
                                                      graphics["boxes"])
+
+        # Key/value blocks and the boxes they will draw themselves. Computed
+        # BEFORE `classify_decorations` so a box that becomes a table border
+        # never reaches the paragraph-decoration path: otherwise the block
+        # gets both a table border and a `w:pBdr`, and the receipt warns
+        # that a box it did draw "matched no block".
+        columns = colon_columns(lines_by_block)
+        kv_by_block: dict[str, dict] = {}
+        kv_box_by_block: dict[str, dict] = {}
+        kv_box_indices: set[int] = set()
+        for kblock in blocks:
+            if kblock.get("role") == "table":
+                continue
+            match = kv_column_of(lines_by_block.get(kblock["id"], []), columns)
+            if match is None:
+                continue
+            kv_by_block[kblock["id"]] = match
+            for index, candidate in enumerate(graphics["boxes"]):
+                if (candidate.get("stroke")
+                        and _encloses(candidate["bbox"], kblock["bbox"])):
+                    kv_box_by_block[kblock["id"]] = candidate
+                    kv_box_indices.add(index)
+                    break
         unconsumed_boxes = [b for i, b in enumerate(graphics["boxes"])
-                           if i not in consumed_boxes]
+                           if i not in consumed_boxes
+                           and i not in kv_box_indices]
 
         decorations, deco_warnings = classify_decorations(
             blocks, unconsumed_rules, unconsumed_boxes, column)
@@ -1345,6 +1782,14 @@ def to_docx_layout(pack, out) -> Path:
                 img_index += 1
             if block["role"] == "table":
                 _emit_table(document, pack, block, border_rules)
+                prev_block = block
+                continue
+            if block["id"] in kv_by_block:
+                _emit_kv_table(document, block,
+                               lines_by_block.get(block["id"], []),
+                               kv_by_block[block["id"]]["x"],
+                               kv_box_by_block.get(block["id"]),
+                               section.left_margin.pt)
                 prev_block = block
                 continue
             paragraph = _emit_paragraph(document, block,

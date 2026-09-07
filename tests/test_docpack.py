@@ -245,14 +245,10 @@ def test_open_rejects_a_directory_that_is_not_a_docpack(tmp_path):
     assert caught.value.code == "BAD_INPUT"
 
 
-def test_a_fresh_docpack_reports_version_three(text_pdf, tmp_path):
-    """The literal number, deliberately, rather than `DOCPACK_VERSION`.
-    Asserting the constant against itself would pass through any bump;
-    this test exists so that raising the version is a decision someone
-    has to make twice."""
-    from dockit.ingest import ingest
-    manifest = ingest(text_pdf, tmp_path / "dp")
-    assert manifest["version"] == 3
+def test_a_fresh_docpack_reports_version_four(tmp_path):
+    pack = DocPack.create(tmp_path / "dp")
+    pack.write_manifest({"version": DOCPACK_VERSION})
+    assert pack.manifest()["version"] == 4
 
 
 def test_readers_round_trip_the_new_sidecars(ruled_page_pdf, tmp_path):

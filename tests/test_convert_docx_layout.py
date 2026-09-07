@@ -692,8 +692,10 @@ def test_vertical_rules_do_not_count_as_leftover():
 
 
 import json
+import zipfile
 
 from docx import Document
+from docx.oxml.ns import qn
 
 from dockit.errors import DockitError
 from dockit.ingest import ingest
@@ -736,6 +738,32 @@ def test_a_v2_docpack_is_also_refused_pending_per_cell_text_extents(text_pdf, tm
     manifest_path = tmp_path / "dp" / "manifest.json"
     manifest = json.loads(manifest_path.read_text())
     manifest["version"] = 2
+    manifest_path.write_text(json.dumps(manifest))
+
+    with pytest.raises(DockitError) as caught:
+        run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    assert caught.value.code == "BAD_INPUT"
+    assert "re-ingest" in caught.value.hint
+
+
+def test_a_v3_docpack_is_also_refused_pending_per_word_positions(text_pdf, tmp_path):
+    """A v3 docpack has every geometry sidecar `require_version(3)` guarded,
+    including per-cell `lines`, but not per-word `words` -- so it must be
+    refused too, exactly like v1 and v2. Rejecting rather than degrading is
+    a deliberate user choice: a v3 pack cannot express a colon column, so a
+    converter that tolerated it would silently emit the very output this
+    feature exists to replace. Nothing short of a v3 manifest exercises it --
+    v1 fails against a minimum of 1, 2, 3 and 4 alike, so a regression back
+    to `require_version(3)` would still refuse v1 and pass every other test.
+    """
+    import pytest
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(text_pdf, tmp_path / "dp")
+    manifest_path = tmp_path / "dp" / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["version"] = 3
     manifest_path.write_text(json.dumps(manifest))
 
     with pytest.raises(DockitError) as caught:
@@ -1941,3 +1969,808 @@ def test_vertical_alignment_targets_the_right_cell(
     assert '<w:vAlign w:val="center"' not in top_cell
     assert '<w:vAlign w:val="center"' in centred_cell
     assert '<w:vAlign w:val="top"' not in centred_cell
+
+
+def _line(*runs):
+    """A line record from (text, [[x0, x1], ...]) pairs."""
+    return {"block": "b1",
+            "bbox": [runs[0][1][0][0], 100.0, runs[-1][1][-1][1], 112.0],
+            "runs": [{"text": t, "words": w, "font": {"name": "X", "size": 10}}
+                     for t, w in runs]}
+
+
+def test_the_colon_x_comes_from_the_word_at_the_colons_index():
+    from dockit.convert.docx_layout import line_colon_x
+
+    line = _line(("PREDIKAT : SANGAT MEMUASKAN",
+                  [[34.02, 86.21], [114.92, 117.52],
+                   [128.98, 170.0], [172.5, 220.0]]))
+    assert line_colon_x(line) == 114.92
+
+
+def test_a_colon_inside_the_value_does_not_move_the_column():
+    """Only the FIRST colon counts. A value containing one -- a time, a
+    ratio -- must not be mistaken for the column."""
+    from dockit.convert.docx_layout import line_colon_x
+
+    line = _line(("Waktu : pukul 09:30 WIB",
+                  [[34.0, 70.0], [80.0, 82.6], [90.0, 120.0],
+                   [125.0, 160.0], [165.0, 190.0]]))
+    assert line_colon_x(line) == 80.0
+
+
+def test_a_line_whose_first_token_is_the_colon_has_no_label():
+    """No label means no key/value row, so no column membership."""
+    from dockit.convert.docx_layout import line_colon_x
+
+    line = _line((": orphaned", [[34.0, 36.6], [40.0, 90.0]]))
+    assert line_colon_x(line) is None
+
+
+def test_a_colon_embedded_in_a_token_is_not_the_column():
+    """`09:30` CONTAINS a colon character but is not itself a `":"` token,
+    so it must not be mistaken for the label/value separator. Only an
+    exact `":"` token marks a column; a substring match would treat this
+    label-with-no-real-colon line as if it had one."""
+    from dockit.convert.docx_layout import line_colon_x
+
+    line = _line(("Waktu 09:30 WIB",
+                  [[34.0, 60.0], [65.0, 90.0], [95.0, 120.0]]))
+    assert line_colon_x(line) is None
+
+
+def test_a_line_with_no_colon_reports_none():
+    from dockit.convert.docx_layout import line_colon_x
+
+    assert line_colon_x(_line(("plain text", [[34.0, 60.0], [62.0, 90.0]]))) is None
+
+
+def test_a_run_whose_text_and_words_disagree_is_declined_not_guessed():
+    """A misaligned index would report another token's x, which is worse
+    than reporting nothing. Reachable from a hand-built or older docpack."""
+    from dockit.convert.docx_layout import line_colon_x
+
+    line = _line(("A : B", [[34.0, 40.0], [50.0, 52.6]]))  # 3 tokens, 2 extents
+    assert line_colon_x(line) is None
+
+
+def test_the_colon_is_found_across_a_face_change():
+    """`JUDUL SKRIPSI :` is bold and its title is not, so the colon sits in
+    run 0 and the value in run 1. The scan must cross runs."""
+    from dockit.convert.docx_layout import line_colon_x, line_value_x
+
+    line = _line(("JUDUL SKRIPSI :",
+                  [[34.02, 71.0], [73.5, 107.65], [112.74, 115.34]]),
+                 ("TOKSISITAS AKUT", [[126.80, 200.0], [202.5, 240.0]]))
+    assert line_colon_x(line) == 112.74
+    assert line_value_x(line) == 126.80
+
+
+def test_the_value_x_is_the_token_after_the_colon():
+    from dockit.convert.docx_layout import line_value_x
+
+    line = _line(("NIM : 202531116",
+                  [[53.86, 77.36], [205.62, 208.25], [212.60, 260.0]]))
+    assert line_value_x(line) == 212.60
+
+
+def test_a_colon_with_nothing_after_it_has_no_value_x():
+    from dockit.convert.docx_layout import line_value_x
+
+    assert line_value_x(_line(("Label :", [[34.0, 60.0], [65.0, 67.6]]))) is None
+
+
+def test_seven_identical_colons_form_one_column_at_their_own_x():
+    """The reference transcript's biodata: colon x identical on all seven
+    rows, so the median displaces nothing."""
+    from dockit.convert.docx_layout import colon_columns
+
+    lines = [_line((f"Label{i} : Value{i}",
+                    [[53.86, 100.0], [205.62, 208.25], [212.60, 300.0]]))
+             for i in range(7)]
+    columns = colon_columns({"b1": lines})
+    assert len(columns) == 1
+    assert columns[0]["x"] == 205.62
+    assert columns[0]["count"] == 7
+
+
+def test_two_colons_two_points_apart_form_one_column_at_the_median():
+    """JUDUL SKRIPSI at 112.74 and PREDIKAT at 114.92 -- 2.18pt apart, the
+    whole of feedback item 8. The median displaces each by 1.09 rather than
+    one of them by the full 2.18."""
+    from dockit.convert.docx_layout import colon_columns
+
+    skripsi = _line(("JUDUL SKRIPSI : X",
+                     [[34.02, 71.0], [73.5, 107.65], [112.74, 115.34],
+                      [126.80, 200.0]]))
+    predikat = _line(("PREDIKAT : Y",
+                      [[34.02, 86.21], [114.92, 117.52], [128.98, 200.0]]))
+    columns = colon_columns({"b8": [skripsi], "b9": [predikat]})
+    assert len(columns) == 1
+    assert columns[0]["x"] == 113.83
+    assert sorted(columns[0]["blocks"]) == ["b8", "b9"]
+
+
+def test_two_distant_colons_stay_two_columns():
+    """Biodata's 205.62 and the skripsi pair's ~113 are 92.88pt apart."""
+    from dockit.convert.docx_layout import colon_columns
+
+    near = [_line(("A : 1", [[34.0, 50.0], [112.74, 115.34], [126.8, 200.0]])),
+            _line(("B : 2", [[34.0, 50.0], [114.92, 117.52], [128.9, 200.0]]))]
+    far = [_line(("C : 3", [[53.9, 100.0], [205.62, 208.25], [212.6, 300.0]])),
+           _line(("D : 4", [[53.9, 100.0], [205.62, 208.25], [212.6, 300.0]]))]
+    columns = colon_columns({"b1": near, "b2": far})
+    assert len(columns) == 2
+    assert sorted(round(c["x"], 2) for c in columns) == [113.83, 205.62]
+
+
+def test_a_single_colon_line_is_not_a_column():
+    """One `label : value` line does not establish a columnar layout, and
+    converting it alone would turn an ordinary sentence into a table."""
+    from dockit.convert.docx_layout import colon_columns
+
+    assert colon_columns({"b1": [_line(("A : 1",
+        [[34.0, 50.0], [60.0, 62.6], [70.0, 120.0]]))]}) == []
+
+
+def test_cluster_membership_is_tested_against_the_clusters_first_member():
+    """Four colons stepping 2.5pt apart span 7.5pt in total. Tested against
+    the PREVIOUS member each, they would chain into one 7.5pt-wide cluster,
+    which a 3.0pt tolerance must not permit. Asserted on the members'
+    spread, which is the property the tolerance is supposed to bound --
+    not on the cluster count, which a wrong implementation can also get
+    right by accident."""
+    from dockit.convert.docx_layout import KV_COLON_TOL, colon_columns
+
+    lines = [_line((f"L{i} : V{i}",
+                    [[34.0, 50.0], [100.0 + 2.5 * i, 102.6 + 2.5 * i],
+                     [200.0, 260.0]]))
+             for i in range(4)]
+    columns = colon_columns({"b1": lines})
+    assert columns, "four colon lines produced no column at all"
+    for cluster in columns:
+        spread = max(cluster["xs"]) - min(cluster["xs"])
+        assert spread <= KV_COLON_TOL, (
+            f"cluster at {cluster['x']} spans {spread}pt, over the "
+            f"{KV_COLON_TOL}pt tolerance: membership chained off the "
+            f"previous member instead of the first")
+
+
+def test_a_block_joins_a_column_only_when_every_line_agrees():
+    """A block mixing columnar and non-columnar lines is left alone --
+    partial conversion is worse than none."""
+    from dockit.convert.docx_layout import colon_columns, kv_column_of
+
+    good = _line(("A : 1", [[34.0, 50.0], [112.74, 115.34], [126.8, 200.0]]))
+    other = _line(("B : 2", [[34.0, 50.0], [114.92, 117.52], [128.9, 200.0]]))
+    columns = colon_columns({"b1": [good], "b2": [other]})
+
+    prose = _line(("just a sentence", [[34.0, 60.0], [62.0, 90.0], [92.0, 140.0]]))
+    assert kv_column_of([good, prose], columns) is None
+    assert kv_column_of([good], columns) is not None
+
+
+def test_a_block_whose_lines_match_two_different_columns_is_rejected():
+    """Two lines each land in a genuine column, but not the SAME one -- the
+    block cannot be assigned to any single column, and picking either would
+    be as arbitrary as picking neither."""
+    from dockit.convert.docx_layout import colon_columns, kv_column_of
+
+    near = [_line(("A : 1", [[34.0, 50.0], [112.74, 115.34], [126.8, 200.0]])),
+            _line(("B : 2", [[34.0, 50.0], [114.92, 117.52], [128.9, 200.0]]))]
+    far = [_line(("C : 3", [[53.9, 100.0], [205.62, 208.25], [212.6, 300.0]])),
+           _line(("D : 4", [[53.9, 100.0], [205.62, 208.25], [212.6, 300.0]]))]
+    columns = colon_columns({"b1": near, "b2": far})
+    assert len(columns) == 2
+
+    assert kv_column_of([near[0], far[0]], columns) is None
+
+
+def test_a_continuation_line_does_not_disqualify_a_block():
+    """The wrapped thesis title has no colon and starts at the value x --
+    that is a continuation, not a violation."""
+    from dockit.convert.docx_layout import colon_columns, kv_column_of
+
+    key = _line(("JUDUL SKRIPSI : TOKSISITAS",
+                 [[34.02, 71.0], [73.5, 107.65], [112.74, 115.34],
+                  [126.80, 200.0]]))
+    other = _line(("PREDIKAT : Y",
+                   [[34.02, 86.21], [114.92, 117.52], [128.98, 200.0]]))
+    columns = colon_columns({"b8": [key], "b9": [other]})
+    wrap = _line(("PEPAYA JEPANG", [[126.80, 180.0], [182.5, 240.0]]))
+    assert kv_column_of([key, wrap], columns) is not None
+
+
+def test_a_line_left_of_the_value_column_is_not_a_continuation():
+    """A no-colon line starting at the LABEL margin is a different
+    paragraph that happens to follow, not a wrapped value."""
+    from dockit.convert.docx_layout import colon_columns, kv_column_of
+
+    key = _line(("A : 1", [[34.02, 60.0], [112.74, 115.34], [126.80, 200.0]]))
+    other = _line(("B : 2", [[34.02, 60.0], [114.92, 117.52], [128.98, 200.0]]))
+    columns = colon_columns({"b1": [key], "b2": [other]})
+    at_label_margin = _line(("more prose", [[34.02, 80.0], [82.0, 140.0]]))
+    assert kv_column_of([key, at_label_margin], columns) is None
+
+
+def test_the_runs_split_at_the_colon_keeping_each_sides_fonts():
+    from dockit.convert.docx_layout import split_at_colon
+
+    line = _line(("JUDUL SKRIPSI :",
+                  [[34.02, 71.0], [73.5, 107.65], [112.74, 115.34]]),
+                 ("TOKSISITAS AKUT", [[126.80, 200.0], [202.5, 240.0]]))
+    label, value, colon_font = split_at_colon(line)
+    assert "".join(r["text"] for r in label).strip() == "JUDUL SKRIPSI"
+    assert "".join(r["text"] for r in value).strip() == "TOKSISITAS AKUT"
+    assert colon_font is line["runs"][0]["font"]
+
+
+def test_the_colon_is_dropped_from_both_sides_of_the_split():
+    """It is emitted as the middle column's own text, so carrying it in
+    either side would print it twice."""
+    from dockit.convert.docx_layout import split_at_colon
+
+    line = _line(("PREDIKAT : SANGAT",
+                  [[34.02, 86.21], [114.92, 117.52], [128.98, 190.0]]))
+    label, value, _ = split_at_colon(line)
+    assert label and value, "a stub returning empty sides passes the colon checks vacuously"
+    assert "".join(r["text"] for r in label).strip() == "PREDIKAT"
+    assert "".join(r["text"] for r in value).strip() == "SANGAT"
+    assert ":" not in "".join(r["text"] for r in label)
+    assert ":" not in "".join(r["text"] for r in value)
+
+
+def test_a_split_inside_one_run_keeps_that_runs_font_on_both_sides():
+    """Biodata and PREDIKAT put label, colon and value in ONE run, so both
+    sides must inherit that run's font rather than losing it."""
+    from dockit.convert.docx_layout import split_at_colon
+
+    line = _line(("Fakultas : Sains dan Teknologi",
+                  [[53.86, 92.50], [205.62, 208.25], [212.60, 250.0],
+                   [252.0, 275.0], [277.0, 340.0]]))
+    label, value, colon_font = split_at_colon(line)
+    font = line["runs"][0]["font"]
+    assert all(r["font"] is font for r in label)
+    assert all(r["font"] is font for r in value)
+    assert colon_font is font
+
+
+# --- Task 3: key/value blocks emitted as three-column tables -------------
+#
+# `key_value_pdf` (tests/fixtures.py) draws a 7-row biodata block whose
+# colons all sit at one x, plus two single-row blocks (JUDUL SKRIPSI,
+# PREDIKAT) whose colons sit 2.2pt apart in the source but form ONE shared
+# column, one of them boxed far wider than its text and the other boxed
+# only as wide as its content -- both boxes sharing the same left edge, as
+# the reference document's own two boxes do. Probed via ingest before any
+# assertion was written (see the task report for the printed colon x
+# values, block bboxes and box bboxes this produced): block p0001_b02
+# (biodata) forms its own colon_columns cluster at x=202.83, count=7;
+# p0001_b03 (JUDUL SKRIPSI) and p0001_b04 (PREDIKAT) share one cluster at
+# x=173.93 (median of 172.83 and 175.03), count=2 -- exactly the "shared
+# column" shape item 8 needs. Document order puts biodata's table first,
+# then JUDUL SKRIPSI's (boxed wide), then PREDIKAT's (boxed to content).
+#
+# Fix round 1 added a fourth block (p0001_b05, "Semester" -- reuses
+# biodata's own colon cluster so colon_columns' "cluster of one is
+# dropped" rule cannot drop it) plus a fifth, unrelated stray paragraph
+# (p0001_b06, no colon at all) directly below it, both enclosed by a THIRD
+# stroked box. That box therefore encloses two blocks, which is what
+# actually exercises `to_docx_layout`'s `kv_box_indices` exclusion guard
+# (see test_a_key_value_table_emits_no_new_unmatched_box_warning) -- the
+# original two boxes each enclosed exactly one block, so the guard's
+# removal was unobservable on this fixture until this addition. The
+# "Semester" block becomes doc.tables[3]; the stray paragraph stays a
+# plain paragraph (kv_column_of correctly refuses it, no colon at all).
+
+def test_a_key_value_block_becomes_a_three_column_table(key_value_pdf, tmp_path):
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(key_value_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    doc = Document(str(out))
+    assert doc.tables, "no table emitted"
+    biodata = doc.tables[0]
+    assert len(biodata.columns) == 3
+    assert len(biodata.rows) == 7, "the fixture's biodata block has 7 rows"
+
+
+def test_the_label_colon_and_value_land_in_their_own_cells(key_value_pdf, tmp_path):
+    """Walked by grid position, not searched for. A whole-document search
+    for ':' would be satisfied by the label cell carrying `NIM :`, which is
+    exactly the bug this test exists to catch."""
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(key_value_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    doc = Document(str(out))
+    row = doc.tables[0].rows[2]  # NIM is biodata's third row in this fixture
+    assert row.cells[0].text.strip() == "NIM"
+    assert row.cells[1].text.strip() == ":"
+    assert row.cells[2].text.strip() == "202531116"
+    assert ":" not in row.cells[0].text
+    assert ":" not in row.cells[2].text
+
+
+def test_the_colon_column_has_one_x_across_every_row(key_value_pdf, tmp_path):
+    """Item 3's "the colons should be level".
+
+    Read off the grid, because under `tblLayout` fixed the grid is what
+    Word lays out to. One `tblGrid` per table means one colon x for every
+    row *by construction* -- so the thing that can actually break this is a
+    per-cell `tcW` disagreeing with the grid and overriding it. That is
+    what gets asserted. `_emit_kv_table` writes no `tcW` at all, so the
+    expected state is absence; asserting `tcPr.tcW.w == grid[0]` would
+    raise `AttributeError` on a correct implementation.
+    """
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(key_value_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    doc = Document(str(out))
+    table = doc.tables[0]
+    grid = [int(c.w) for c in table._tbl.tblGrid.gridCol_lst]
+    assert len(grid) == 3, f"expected a 3-column grid, got {grid}"
+    assert grid[0] > 0, "the label column has no width"
+    for row_index, row in enumerate(table.rows):
+        for col_index in range(3):
+            tc_pr = row.cells[col_index]._tc.tcPr
+            if tc_pr is None:
+                continue
+            tc_w = tc_pr.find(qn("w:tcW"))
+            if tc_w is None:
+                continue
+            assert int(tc_w.get(qn("w:w"))) == grid[col_index], (
+                f"row {row_index} col {col_index} overrides the grid: "
+                f"{tc_w.get(qn('w:w'))} against {grid[col_index]}")
+
+
+def test_the_unboxed_biodata_table_takes_its_own_measured_column_widths(
+        key_value_pdf, tmp_path):
+    """Fix round 1, Finding 4: only the two BOXED tables' widths were ever
+    pinned to a number (`test_the_two_boxed_tables_take_their_boxes_widths`)
+    -- biodata's own grid, the box-less `left`/`right` computation in
+    `_emit_kv_table`, had no numeric check at all, only its shape (3x7) and
+    cell text. Biodata is item 3 of the user's own feedback -- the colon
+    column they actually asked for -- so it gets one here too.
+
+    Expected widths are derived from the docpack's OWN measured geometry
+    (colon_columns/kv_column_of/line_value_x on the ingested lines), not
+    from literals chosen by hand: a hand-picked expectation would drift
+    from whatever the fixture actually produces and pin nothing real, the
+    same trap `centred_table_pdf` fell into for vertical alignment.
+    """
+    from dockit.convert import run
+    from dockit.convert.docx_layout import colon_columns, kv_column_of, line_value_x
+    from dockit.docpack import DocPack
+
+    ingest(key_value_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    blocks = pack.page_blocks(1)
+    lines_by_block: dict[str, list[dict]] = {}
+    for line in pack.page_lines(1):
+        lines_by_block.setdefault(line["block"], []).append(line)
+    columns = colon_columns(lines_by_block)
+
+    # The first block (in document order) that resolves to a colon column
+    # is biodata -- the same block `to_docx_layout` emits first, i.e.
+    # `doc.tables[0]`. Found by the module's own recognition logic rather
+    # than assumed by block id, so a fixture reshuffle cannot silently
+    # point this test at the wrong block.
+    biodata_block = biodata_lines = match = None
+    for block in blocks:
+        if block.get("role") == "table":
+            continue
+        lines = lines_by_block.get(block["id"], [])
+        candidate = kv_column_of(lines, columns)
+        if candidate is not None:
+            biodata_block, biodata_lines, match = block, lines, candidate
+            break
+    assert biodata_block is not None, "no key/value block recognised at all"
+
+    colon_x = match["x"]
+    left = min(l["bbox"][0] for l in biodata_lines)
+    right = max(l["bbox"][2] for l in biodata_lines)
+    value_x = min(x for x in (line_value_x(l) for l in biodata_lines)
+                  if x is not None)
+    expected = [colon_x - left, value_x - colon_x, right - value_x]
+
+    out = run(pack, "docx-layout", tmp_path / "o.docx")
+    doc = Document(str(out))
+    table = doc.tables[0]
+    assert len(table.rows) == 7, "expected biodata's own 7-row table first"
+    actual = [int(c.w) / 12700.0 for c in table._tbl.tblGrid.gridCol_lst]
+    for index, (got, want) in enumerate(zip(actual, expected)):
+        assert abs(got - want) <= 0.1, (
+            f"column {index}: {got}pt against measured {want}pt "
+            f"(all columns: {actual} vs {expected})")
+
+
+def test_two_blocks_sharing_a_colon_column_emit_the_same_colon_x(key_value_pdf,
+                                                                 tmp_path):
+    """Item 8. The two lower blocks' colons differ in the source and must
+    agree in the output."""
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(key_value_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    doc = Document(str(out))
+    assert len(doc.tables) >= 3
+    label_widths = [int(t._tbl.tblGrid.gridCol_lst[0].w)
+                    for t in doc.tables[1:3]]
+    assert label_widths[0] == label_widths[1], (
+        f"colon columns disagree: {label_widths}")
+
+
+def test_a_wrapped_value_stays_in_its_value_cell(key_value_pdf, tmp_path):
+    """Item 6: a long value belongs beside its label, not below it. One
+    cell holding both lines is what puts the continuation at the value
+    column's left edge instead of the label margin."""
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(key_value_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    doc = Document(str(out))
+    wrapped = [t for t in doc.tables
+               if any("\n" in r.cells[2].text or len(r.cells[2].text) > 40
+                      for r in t.rows)]
+    assert wrapped, "no table carries a wrapped value"
+    for table in wrapped:
+        for row in table.rows:
+            assert ":" not in row.cells[2].text
+
+
+def test_a_boxed_key_value_block_gets_a_table_border_not_a_paragraph_border(
+        key_value_pdf, tmp_path):
+    """Item 5. A paragraph border spans the text column and can be neither
+    the source box's width nor a content width; a table border is exactly
+    as wide as its grid."""
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(key_value_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    xml = zipfile.ZipFile(str(out)).read("word/document.xml").decode()
+    assert "<w:pBdr>" not in xml, "a paragraph border survived"
+    doc = Document(str(out))
+    boxed = doc.tables[1]
+    for row in boxed.rows:
+        for index in range(3):
+            tc_pr = row.cells[index]._tc.tcPr
+            assert tc_pr is not None
+            assert tc_pr.find(qn("w:tcBorders")) is not None
+
+
+def test_the_two_boxed_tables_take_their_boxes_widths(key_value_pdf, tmp_path):
+    """Item 5's actual content: one full-width, one content-width.
+
+    python-docx's `gridCol.w` is not raw twips despite `ST_TwipsMeasure`
+    parsing the XML attribute -- `CT_TblGridCol.w` returns a `Twips`
+    instance, and `Twips` is a `Length` subclass whose `int()` is always
+    EMU (see docx/shared.py: `Length.__new__` stores the EMU count, and
+    `Twips.__new__` converts its twips argument to EMU before calling it).
+    So `int(gridCol.w)` is EMU, 635 per twip / 12700 per point, not twips.
+    Dividing that sum by 20 (the twips-per-point ratio) would be off by a
+    factor of 635 -- confirmed by running it: the reference box's 555.59pt
+    comes back as roughly 352780pt instead. Points are recovered by
+    dividing the EMU sum by 12700 instead.
+    """
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(key_value_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    boxes = pack.page_graphics(1)["boxes"]
+    out = run(pack, "docx-layout", tmp_path / "o.docx")
+    doc = Document(str(out))
+    assert len(doc.tables) >= 3, (
+        "fewer than 3 tables -- the zip below would pass vacuously")
+    for table, box in zip(doc.tables[1:3],
+                          sorted(boxes, key=lambda b: b["bbox"][1])):
+        emu = sum(int(c.w) for c in table._tbl.tblGrid.gridCol_lst)
+        expected = box["bbox"][2] - box["bbox"][0]
+        assert abs(emu / 12700.0 - expected) <= 0.1, (
+            f"{emu} EMU = {emu / 12700.0}pt against box width {expected}")
+
+
+def test_a_key_value_table_emits_no_new_unmatched_box_warning(key_value_pdf,
+                                                              tmp_path):
+    """A box drawn as a table border must be marked consumed, or the
+    receipt warns that a box it DID draw "matched no block". The converter
+    already emits one false warning of this family for the letterhead
+    rule's second stroke; this must not add a second.
+
+    Fix round 1, Findings 1 and 2: on the original 2-box fixture this test
+    passed with the feature unimplemented, correctly implemented, AND with
+    the `kv_box_indices` exclusion guard mutated away -- every box enclosed
+    exactly one block, so `classify_decorations` never took its `box_group`
+    branch and no warning of this family could ever fire regardless of the
+    guard. `key_value_pdf`'s third box now encloses TWO blocks (a key/value
+    line reusing biodata's own colon column, so `colon_columns`' "cluster
+    of one is dropped" rule cannot drop it, plus an unrelated stray
+    paragraph). `classify_decorations`'s base warning message embeds the
+    literal substring "matched no block" unconditionally, even when
+    `leftover_boxes == 0` and only `box_group_count` is nonzero -- so
+    removing the guard now measurably reintroduces exactly the false
+    warning this test exists to catch; confirmed red under that mutation
+    before this fix was written.
+    """
+    import warnings as warnings_mod
+
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(key_value_pdf, tmp_path / "dp")
+    with warnings_mod.catch_warnings(record=True) as caught:
+        warnings_mod.simplefilter("always")
+        run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    unmatched = [str(w.message) for w in caught
+                 if "matched no block" in str(w.message)]
+    assert not unmatched, unmatched
+
+
+def test_a_block_with_no_colon_column_is_still_a_paragraph(text_pdf, tmp_path):
+    """The feature must be inert on a document that has no key/value
+    layout. `text_pdf` has none, so its output must be unchanged."""
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(text_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    doc = Document(str(out))
+    assert not doc.tables
+    assert "Quarterly Operations Review" in "\n".join(
+        p.text for p in doc.paragraphs)
+
+
+def test_a_page_with_no_word_geometry_recognises_nothing(key_value_pdf, tmp_path):
+    """Spec §9's OCR risk, made reachable without an OCR engine: strip
+    `words` from the lines sidecar and the feature must go quiet rather
+    than crash or guess. This is the state every scanned page is in, so
+    the behaviour needs pinning even though no scan fixture exercises it.
+    """
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(key_value_pdf, tmp_path / "dp")
+    path = tmp_path / "dp" / "pages" / "0001.lines.json"
+    lines = json.loads(path.read_text())
+    for line in lines:
+        for run_spec in line["runs"]:
+            run_spec.pop("words", None)
+    path.write_text(json.dumps(lines))
+
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    doc = Document(str(out))
+    assert not doc.tables, "recognised a key/value block with no word geometry"
+    assert "ADELIA WULANDARI" in "\n".join(p.text for p in doc.paragraphs), (
+        "content was dropped rather than falling back to a paragraph")
+
+
+# --- Task 4: acceptance on the real reference document --------------------
+#
+# `file_input/tes.pdf` is the actual document the whole feature was designed
+# against (spec 2026-09-07-key-value-blocks-design.md §§2-6), now committed
+# to the repo. Measured independently of the plan/spec's own figures on this
+# branch at commit d330d95: 4 tables, in document order biodata (7x3), the
+# unrelated MK table (34x12, untouched by this feature), JUDUL SKRIPSI
+# (1x3), PREDIKAT (1x3) -- exactly the three new tables success criteria 1
+# and 2 call for, plus the one table that predates this feature. This test
+# does not assert exact grid twips: those depend on ingest's own float
+# measurements of the source PDF and would make this test a second copy of
+# the acceptance script (see the task-4 report for that measurement, and for
+# why the spec's own 555.59pt/208.99pt figures differ from the emitted
+# 555.55pt/209.00pt by a twip or two of rounding, not a defect). What is
+# pinned here is the shape a recognition regression would silently change:
+# the table count, each table's row/column count, and -- item 8's own
+# criterion -- that the two boxed tables' first columns (which run from the
+# table's own left edge up to the shared colon x) report the same width as
+# each other.
+def test_the_reference_document_recognises_all_three_key_value_regions(tmp_path):
+    from pathlib import Path
+
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    reference_pdf = (Path(__file__).resolve().parent.parent
+                     / "file_input" / "tes.pdf")
+    ingest(reference_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    doc = Document(str(out))
+
+    shapes = [(len(t.rows), len(t.columns)) for t in doc.tables]
+    assert shapes == [(7, 3), (34, 12), (1, 3), (1, 3)], (
+        f"unexpected table shapes: {shapes}")
+
+    judul_skripsi, predikat = doc.tables[2], doc.tables[3]
+    judul_first_col = judul_skripsi._tbl.tblGrid.gridCol_lst[0].w
+    predikat_first_col = predikat._tbl.tblGrid.gridCol_lst[0].w
+    assert judul_first_col == predikat_first_col, (
+        "JUDUL SKRIPSI and PREDIKAT do not share a colon-column x: "
+        f"{judul_first_col} != {predikat_first_col}")
+
+
+# --- Final review fix round: M1, L3, L4 -----------------------------------
+#
+# `key_value_pdf`'s heading now sits at x=15, left of every stroked box on
+# the page (all at x=30) -- otherwise a boxed table's `w:tblInd` (computed
+# as `left - section.left_margin`, clamped at zero) would be clamped for
+# any box whose x0 sits left of the page's text-derived margin, masking
+# the M1 fix for exactly the pair the test below needs to compare cleanly.
+# PREDIKAT's label and colon are now bold (value stays regular), which is
+# what makes L4's test possible: every other key/value line in this
+# fixture is regular weight.
+
+def test_two_blocks_sharing_a_colon_column_land_at_the_same_absolute_x(
+        key_value_pdf, tmp_path):
+    """Final review finding M1.
+
+    Biodata (no box, so `left` is its own text x0) and the fixture's
+    "Semester" row (boxed, so `left` is the box's x0) share ONE
+    `colon_columns` cluster in the source -- both colons sit at 202.83 --
+    but the two blocks have DIFFERENT `left` values. Before `w:tblInd` was
+    emitted, every table rendered flush with `section.left_margin`
+    regardless of `left`, so these two colons landed 22.85pt apart despite
+    the recognition layer correctly putting both blocks in one column.
+
+    A width-only assertion cannot see this: `_set_grid_widths` measures
+    each column relative to its OWN table's `left`, so two tables can
+    report identical-looking relative widths while their absolute
+    positions on the page disagree completely. What has to be checked is
+    the colon's ABSOLUTE x -- `tblInd + first column width` -- which is
+    exactly the distinction fourteen existing width-only assertions on
+    this branch could not make.
+    """
+    from docx.oxml.ns import qn
+
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(key_value_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    doc = Document(str(out))
+    left_margin_pt = doc.sections[0].left_margin.pt
+
+    biodata, semester = doc.tables[0], doc.tables[3]
+    assert biodata.rows[0].cells[0].text.strip() == "Diberikan Kepada"
+    assert semester.rows[0].cells[0].text.strip() == "Semester"
+
+    def absolute_colon_x(table) -> float:
+        tbl_ind = table._tbl.tblPr.find(qn("w:tblInd"))
+        indent_tw = int(tbl_ind.get(qn("w:w"))) if tbl_ind is not None else 0
+        first_col_tw = int(table._tbl.tblGrid.gridCol_lst[0].get(qn("w:w")))
+        return left_margin_pt + (indent_tw + first_col_tw) / 20.0
+
+    biodata_x = absolute_colon_x(biodata)
+    semester_x = absolute_colon_x(semester)
+    assert abs(biodata_x - semester_x) <= 0.1, (
+        f"colons at {biodata_x}pt and {semester_x}pt disagree despite "
+        "sharing one source colon column")
+
+
+def test_a_left_edge_inside_the_page_margin_clamps_the_indent_to_zero():
+    """`max(0.0, indent_pt)` in `_set_table_indent`, which the scoped
+    re-review of finding M1 found untested -- removing the clamp left the
+    whole 213-test targeted suite green.
+
+    This is not a defensive branch: it is reached on the reference
+    document itself, and understanding why matters. `to_docx_layout`
+    derives the section margin from blocks and IMAGES only -- boxes are
+    not in that union -- so a stroked box drawn a fraction left of every
+    block on the page yields `left < section.left_margin` and a negative
+    difference. On `file_input/tes.pdf` the two boxed regions sit at
+    x0 31.18 against a 31.20pt margin, so their indent computes to
+    -0.02pt and clamps. Their emitted `tblInd` of 0 is this clamp firing,
+    NOT the two values coinciding.
+
+    Asserted as a direct unit call rather than through a fixture: a PDF
+    whose box sits left of every block AND whose colons still cluster is
+    a lot of machinery to arrange for one `max()`, and the arrangement
+    would be the thing under test rather than the clamp.
+    """
+    from docx import Document as _Document
+    from docx.oxml.ns import qn
+
+    from dockit.convert.docx_layout import _set_table_indent
+
+    for indent_pt in (-0.02, -22.66, -0.0001):
+        table = _Document().add_table(rows=1, cols=1)
+        _set_table_indent(table, indent_pt)
+        tbl_ind = table._tbl.tblPr.find(qn("w:tblInd"))
+        assert tbl_ind is not None, (
+            f"no w:tblInd emitted for {indent_pt}pt")
+        assert int(tbl_ind.get(qn("w:w"))) == 0, (
+            f"{indent_pt}pt emitted {tbl_ind.get(qn('w:w'))} twips; a "
+            "negative tblInd is not what a left edge inside the margin "
+            "means, and Word does not treat one consistently")
+
+    # And the clamp must not swallow a real positive indent.
+    table = _Document().add_table(rows=1, cols=1)
+    _set_table_indent(table, 22.65)
+    tbl_ind = table._tbl.tblPr.find(qn("w:tblInd"))
+    assert int(tbl_ind.get(qn("w:w"))) == 453, (
+        f"22.65pt should emit 453 twips, got {tbl_ind.get(qn('w:w'))}")
+
+
+def test_the_boxed_labels_own_left_indent_is_emitted(key_value_pdf, tmp_path):
+    """Final review finding L3. Mutation `if inset > 0:` -> `if False:`
+    left 155 tests green: nothing pinned the label cell's own `w:ind`, the
+    inset `_emit_kv_table`'s own docstring argues for at length -- without
+    it a boxed block's label text would sit flush against the border the
+    source draws to its left. Expected inset is measured from the
+    docpack's own geometry (the label block's x0 minus its enclosing box's
+    x0), not a literal, for the same reason Finding 4's biodata-width test
+    used measured geometry.
+    """
+    from dockit.convert import run
+    from dockit.convert.docx_layout import _encloses
+    from dockit.docpack import DocPack
+
+    ingest(key_value_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    blocks = pack.page_blocks(1)
+    lines_by_block: dict[str, list[dict]] = {}
+    for line in pack.page_lines(1):
+        lines_by_block.setdefault(line["block"], []).append(line)
+    graphics = pack.page_graphics(1)
+
+    target_block = None
+    for candidate in blocks:
+        lines = lines_by_block.get(candidate["id"], [])
+        if any("JUDUL SKRIPSI" in (run_spec.get("text") or "")
+               for line in lines for run_spec in line.get("runs") or []):
+            target_block = candidate
+            break
+    assert target_block is not None, "JUDUL SKRIPSI block not found in docpack"
+    box = next(b for b in graphics["boxes"]
+              if b.get("stroke") and _encloses(b["bbox"], target_block["bbox"]))
+    expected_inset = target_block["bbox"][0] - box["bbox"][0]
+    assert expected_inset > 0, "fixture no longer exercises a positive inset"
+
+    out = run(pack, "docx-layout", tmp_path / "o.docx")
+    doc = Document(str(out))
+    judul_skripsi = doc.tables[1]
+    assert judul_skripsi.rows[0].cells[0].text.strip() == "JUDUL SKRIPSI"
+    left_indent = judul_skripsi.rows[0].cells[0].paragraphs[0].paragraph_format.left_indent
+    actual_inset = left_indent.pt if left_indent is not None else 0.0
+    assert abs(actual_inset - expected_inset) <= 0.1, (
+        f"label indent {actual_inset}pt against measured {expected_inset}pt")
+
+
+def test_the_emitted_colons_bold_state_matches_their_source_label(
+        key_value_pdf, tmp_path):
+    """Final review finding L4. Mutation
+    (`_apply_font(cells[1].paragraphs[0].add_run(":"), colon_font)` ->
+    `..., None`) left 155 tests green because every key/value line in this
+    fixture was regular weight -- `split_at_colon`'s `colon_font` was
+    unit-tested, but nothing pinned that `_emit_kv_table` actually passes
+    it through to the emitted colon run. PREDIKAT's label and colon are
+    now bold in the fixture specifically to make this observable, both
+    ways: PREDIKAT's colon must carry bold, and biodata's -- regular
+    weight throughout -- must not.
+    """
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(key_value_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    doc = Document(str(out))
+
+    predikat = doc.tables[2]
+    assert predikat.rows[0].cells[0].text.strip() == "PREDIKAT"
+    bold_colon_run = predikat.rows[0].cells[1].paragraphs[0].runs[0]
+    assert bold_colon_run.text == ":"
+    assert bold_colon_run.font.bold is True, (
+        "PREDIKAT's colon should carry the label's bold weight")
+
+    biodata = doc.tables[0]
+    assert biodata.rows[0].cells[0].text.strip() == "Diberikan Kepada"
+    plain_colon_run = biodata.rows[0].cells[1].paragraphs[0].runs[0]
+    assert plain_colon_run.text == ":"
+    assert not plain_colon_run.font.bold, (
+        "biodata's colon should stay regular weight, not inherit PREDIKAT's bold")

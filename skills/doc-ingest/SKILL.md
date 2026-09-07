@@ -89,24 +89,38 @@ each member as its own separate table with its own `id` and its own
 `p0001_t02`-relative column indices there, not at the merged table's
 offsets.
 
-## Layout sidecars (docpack v3)
+## Layout sidecars (docpack v4)
 
-`manifest.json` now carries `"version": 3`. Since v2, a docpack writes three
+`manifest.json` now carries `"version": 4`. Since v2, a docpack writes three
 more per-page sidecars beside `pages/NNNN.md` and `pages/NNNN.blocks.json`,
 recording layout geometry that ingest previously measured and threw away.
 They exist so a document can later be rebuilt as native Word output without
 reopening the source PDF — nothing after ingest ever does. Like
 `tables/<id>.bbox.json`, they scale with a page's own content rather than
 with page count, which is why they are files and not manifest fields. v3
-adds one more piece of the same kind: each table's per-cell record (see
+added one more piece of the same kind: each table's per-cell record (see
 above) gained `lines`, the cell's own text extent, so a converter can place
 a cell's text where the source places it instead of always at its top left.
+v4 adds a second: each line's own runs (see the table below) gained `words`.
 
 | File | Holds |
 | --- | --- |
-| `pages/NNNN.lines.json` | one record per text LINE: `{"block": "<block id>", "bbox": [...], "runs": [{"text": ..., "font": {...}}]}`. `blocks.json` keeps one bbox and one font per whole block, so alignment, line spacing, and a line that mixes faces (`JUDUL :` bold, then a regular value) can only be read here. Empty on an OCRed page — scan geometry is too imprecise to infer layout from. |
+| `pages/NNNN.lines.json` | one record per text LINE: `{"block": "<block id>", "bbox": [...], "runs": [{"text": ..., "font": {...}, "words": [[x0, x1], ...]}]}`. `blocks.json` keeps one bbox and one font per whole block, so alignment, line spacing, and a line that mixes faces (`JUDUL :` bold, then a regular value) can only be read here. Empty on an OCRed page — scan geometry is too imprecise to infer layout from. |
 | `pages/NNNN.graphics.json` | `{"rules": [...], "boxes": [...]}` — the page's vector strokes, merged back from the thousands of two-point segments a lattice is really drawn as into the rules a reader sees. A rule is `{"bbox", "width", "dir"}`, `dir` being `"h"` or `"v"`; a box adds `stroke` and `fill`. |
 | `pages/NNNN.images.json` | `{"name", "bbox", "src"}` per image — where each file in `images/` actually sits on the page. `src` is `"content"` or `"annot"` (an image reachable only through an annotation's appearance stream, e.g. a seal). `bbox` is `null` when the position could not be established; it is never guessed. |
+
+A run's `words` is a list of `[x0, x1]` pairs, one per whitespace-separated
+token of that run's own `text`, in reading order — x only; a word's vertical
+extent is font-metric-derived and identical for every word on a line, so it
+carries nothing a consumer can use. The list is positionally aligned to
+`text.split(" ")`, which is what lets the text be stored once rather than
+twice: word 0's extent belongs to `text.split(" ")[0]`, and so on. Ingest
+does not interpret them — it does not look for a colon, does not decide
+anything is a label or a value, and does not know a run of words forms a
+column with another line's. It only records where each word sits; a
+converter is what may later look for meaning in the positions. Empty on an
+OCRed page, for the same reason the whole `lines.json` sidecar is: OCR
+recovers text, not geometry.
 
 All of these, and the table sidecar, use this codebase's top-down point
 convention — `[x0, top, x1, bottom]`, the same as every other bbox in a
@@ -115,9 +129,10 @@ docpack.
 Nothing you would normally run reads them: they are for a converter, not for
 an agent, and they cost far more to read than the page's own text. A docpack
 ingested by an older dockit reports `"version": 1` — no line, graphics or
-image sidecars, and bare bboxes with no fonts in `tables/<id>.bbox.json` — or
-`"version": 2`, which has all of that but no `lines` on a cell record. A
-command that needs a later version says so and asks for a re-ingest rather
+image sidecars, and bare bboxes with no fonts in `tables/<id>.bbox.json` —
+`"version": 2`, which has all of that but no `lines` on a cell record — or
+`"version": 3`, which has `lines` on a cell record but no `words` on a run.
+A command that needs a later version says so and asks for a re-ingest rather
 than guessing or rendering silently un-aligned.
 
 ## Getting content, cheaply

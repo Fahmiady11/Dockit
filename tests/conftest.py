@@ -241,3 +241,8 @@ def masthead_image_pdf(tmp_path):
 def crossed_image_names_pdf(tmp_path):
     return fixtures.make_crossed_image_names_pdf(
         tmp_path / "crossed_image_names.pdf")
+
+
+@pytest.fixture
+def key_value_pdf(tmp_path):
+    return fixtures.make_key_value_pdf(tmp_path / "key_value.pdf")
