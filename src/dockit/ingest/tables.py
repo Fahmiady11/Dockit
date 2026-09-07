@@ -721,10 +721,10 @@ def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
                          for cell in row]
                         for row in cell_bbox]
                 # The header row's own band. With per-cell geometry the
-                # first row's cells give it exactly; without (a stream
-                # table), fall back to the top 1/nrows of the table box,
-                # which is the best available estimate and is only ever
-                # used for a table whose structure is already distrusted.
+                # first row's cells give it exactly; when pdfplumber gives
+                # no row geometry, fall back to the top 1/nrows of the table
+                # box. This is the best available estimate and is only used
+                # for a table whose structure is already distrusted.
                 # Computed BEFORE the body font because the body band is
                 # defined by subtracting it.
                 header_bbox = None

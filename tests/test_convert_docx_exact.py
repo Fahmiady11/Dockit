@@ -300,11 +300,10 @@ def test_docx_exact_plain_text_page_has_no_tables_involved(text_pdf, tmp_path):
 
 
 def test_docx_exact_stream_table_falls_back_to_nested_table(tmp_path):
-    """A table with no per-cell geometry at all (stream-strategy: no
-    sidecar written and no manifest field either) must fall back to one
-    region for the whole table, rendered as a plain nested Word table,
-    without crashing -- and its content must still be present, even though
-    it isn't per-cell positioned."""
+    """A legacy/manual stream table with no optional per-cell geometry must
+    fall back to one region for the whole table, rendered as a plain nested
+    Word table, without crashing -- and its content must still be present,
+    even though it isn't per-cell positioned."""
     pack = DocPack.create(tmp_path / "dp")
     blocks = [
         {"id": "p0001_b01", "page": 1, "bbox": [10.0, 10.0, 100.0, 30.0],
@@ -323,8 +322,8 @@ def test_docx_exact_stream_table_falls_back_to_nested_table(tmp_path):
         tables=[{"id": "p0001_t01", "page": 1, "row_count": 2, "cols": 2,
                  "header": ["A", "B"], "strategy": "stream", "confidence": 0.6,
                  "continues": None, "suspect": None}]))
-    # Deliberately no write_table_cell_bbox call: a stream table has no
-    # sidecar, which is what puts this table on the fallback path.
+    # Deliberately no sidecar write: this models an old-v4 or hand-built
+    # docpack and puts the table on the compatibility fallback path.
 
     out = convert.run(pack, "docx-exact", tmp_path / "o.docx")
     document = Document(str(out))

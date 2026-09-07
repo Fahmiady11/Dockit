@@ -1905,6 +1905,7 @@ def _set_word_columns(section, widths, gutter: float) -> None:
     for width in widths:
         column = OxmlElement("w:col")
         column.set(qn("w:w"), str(round(float(width) * 20)))
+        column.set(qn("w:space"), str(round(gutter * 20)))
         cols.append(column)
 
 

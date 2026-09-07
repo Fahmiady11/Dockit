@@ -31,10 +31,12 @@ def test_word_columns_have_explicit_widths_and_reset_without_stale_children():
     assert cols.get(qn("w:num")) == "2"
     assert cols.get(qn("w:equalWidth")) == "0"
     assert cols.get(qn("w:space")) == "360"
-    assert [int(col.get(qn("w:w"))) for col in cols.findall(qn("w:col"))] == [
+    child_columns = cols.findall(qn("w:col"))
+    assert [int(col.get(qn("w:w"))) for col in child_columns] == [
         4200,
         4400,
     ]
+    assert [int(col.get(qn("w:space"))) for col in child_columns] == [360, 360]
 
     dl._set_word_columns(section, (448.0,), 0.0)
     assert cols.get(qn("w:num")) == "1"
