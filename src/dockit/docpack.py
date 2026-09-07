@@ -278,12 +278,11 @@ class DocPack:
     def table_cells(self, table_id: str) -> list | None:
         """One table's per-cell records, or None when it has none.
 
-        None -- not an error -- is the normal answer for most tables: only
-        lattice-strategy tables ever get per-cell geometry captured (see
-        ingest/tables.py), so a stream table simply has no sidecar. Returns
-        the record shape (v2 or later) only; a v1 docpack's bare bboxes are
-        not upgraded here because their fonts were never measured, and
-        inventing a face is worse than reporting its absence.
+        None -- not an error -- is the normal answer when optional table
+        geometry was not captured. Returns the record shape (v2 or later)
+        only; a v1 docpack's bare bboxes are not upgraded here because their
+        fonts were never measured, and inventing a face is worse than
+        reporting its absence.
         """
         path = self.root / "tables" / f"{table_id}.bbox.json"
         if not path.is_file():

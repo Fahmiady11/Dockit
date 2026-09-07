@@ -43,6 +43,15 @@ def test_borderless_table_is_found_by_stream(borderless_table_pdf, tmp_path):
     assert entry["header"] == fixtures.GROUND_TRUTH["borderless_table"]["header"]
     assert entry["strategy"] == "stream"
     assert entry["confidence"] == 0.6
+    assert len(entry["bbox"]) == 4
+    assert entry["bbox"][0] < entry["bbox"][2]
+    assert entry["bbox"][1] < entry["bbox"][3]
+
+    cells = DocPack.open(tmp_path / "dp").table_cells(entry["id"])
+    assert cells is not None
+    assert len(cells) >= 2
+    assert all(len(row) >= 2 for row in cells)
+    assert all(cell is None or "bbox" in cell for row in cells for cell in row)
     # Stream-strategy tables are never used for word exclusion (too
     # unreliable -- see ingest/__init__.py), so this table's content is
     # NOT excluded from the page's prose blocks; that known gap is

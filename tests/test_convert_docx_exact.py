@@ -138,12 +138,23 @@ def test_cell_bbox_is_never_a_manifest_field(table_pdf, tmp_path):
     assert sidecar.is_file()
 
 
-def test_stream_table_writes_no_cell_bbox_sidecar(borderless_table_pdf, tmp_path):
+def test_stream_table_sidecar_does_not_change_exact_conversion(
+    borderless_table_pdf, tmp_path
+):
     manifest = ingest(borderless_table_pdf, tmp_path / "dp")
     entry = manifest["tables"][0]
     assert entry["strategy"] == "stream"
-    assert not (tmp_path / "dp" / "tables" / f"{entry['id']}.bbox.json").exists()
-    assert DocPack.open(tmp_path / "dp").table_cell_bbox(entry["id"]) is None
+    assert (tmp_path / "dp" / "tables" / f"{entry['id']}.bbox.json").is_file()
+
+    pack = DocPack.open(tmp_path / "dp")
+    out = convert.run(pack, "docx-exact", tmp_path / "o.docx")
+    document = Document(str(out))
+    assert len(document.tables) == 1
+    assert not [nested for row in document.tables[0].rows
+                for cell in row.cells for nested in cell.tables]
+    truth = fixtures.GROUND_TRUTH["borderless_table"]
+    for text in truth["header"] + [cell for row in truth["rows"] for cell in row]:
+        assert _cell_ranges_by_text(document, text)
 
 
 def test_table_with_blank_middle_row_keeps_cell_bbox_aligned(

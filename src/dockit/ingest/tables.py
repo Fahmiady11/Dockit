@@ -641,7 +641,7 @@ def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
             rows = [row for row, keep in zip(cleaned, keep_mask) if keep]
             cell_bbox = None
             table_rows = getattr(table, "rows", None)
-            if strategy == "lattice" and table_rows is not None:
+            if table_rows is not None:
                 # table.rows[i].cells[j] is a (x0, top, x1, bottom) 4-tuple or
                 # None, in the same row/column order as table.extract() --
                 # this is the alignment hazard: the blank-row filter above
@@ -650,17 +650,13 @@ def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
                 # applied here too, or text and bbox silently misalign (text
                 # for row N ends up paired with the bbox of a different
                 # physical row).
-                # Only captured for lattice: stream-strategy tables are
-                # already project-wide distrusted structurally (see module
-                # docstring), so their cell bboxes are never populated.
                 # `getattr(..., None)` also tolerates test doubles (e.g.
                 # _FakeTable in test_ingest_tables.py) that stand in for
                 # pdfplumber's real Table but don't model `.rows` -- those
-                # simply get no cell_bbox, same as a stream table.
-                # `cell_bbox` rides on this in-memory entry only (like
-                # `rows` and `bbox`, which are also not manifest fields):
-                # ingest writes it to a tables/<id>.bbox.json sidecar, never
-                # into the manifest -- see DocPack.write_table_cell_bbox.
+                # simply get no cell_bbox.
+                # `cell_bbox` rides on this in-memory entry until ingest
+                # writes it to a tables/<id>.bbox.json sidecar, never into
+                # the manifest -- see DocPack.write_table_cell_bbox.
                 bbox_rows = [[list(cell) if cell is not None else None
                              for cell in row.cells] for row in table_rows]
                 cell_bbox = [br for br, keep in zip(bbox_rows, keep_mask) if keep]
