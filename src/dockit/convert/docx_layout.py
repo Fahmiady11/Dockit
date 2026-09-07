@@ -1818,11 +1818,28 @@ def _emit_image(document, pack, record: dict) -> None:
     path = pack.root / "images" / Path(record["name"]).name
     if not path.is_file():
         return
-    x0, top, x1, bottom = record["bbox"]
     paragraph = document.add_paragraph()
     paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    paragraph.add_run().add_picture(str(path), width=Pt(x1 - x0),
-                                    height=Pt(bottom - top))
+    run = paragraph.add_run()
+
+    bbox = record.get("bbox")
+    if bbox is None:
+        # Ingest could not establish this image's position -- a
+        # documented answer, not a failure (`ingest/images.py`). With no
+        # bbox there is no drawn size either, so it falls back to the
+        # file's own intrinsic dimensions: the wrong size honestly
+        # derived beats a size invented from a page it may not fill.
+        # Warned rather than silently approximated, and emitted rather
+        # than dropped -- the receipt says what was uncertain.
+        run.add_picture(str(path))
+        warnings.warn(
+            f"docx-layout: image {record.get('name')!r} has no position in "
+            f"the docpack; placed at the end of its page at the file's own "
+            f"size", stacklevel=2)
+        return
+
+    x0, top, x1, bottom = bbox
+    run.add_picture(str(path), width=Pt(x1 - x0), height=Pt(bottom - top))
 
 
 def to_docx_layout(pack, out) -> Path:
@@ -1887,8 +1904,19 @@ def to_docx_layout(pack, out) -> Path:
         # margin came out 99.85 and the masthead paragraph then added its
         # own ~52pt height on top of that, pushing the whole page down by
         # the logo's full extent.
-        content = ([b["bbox"] for b in blocks] + [r["bbox"] for r in page_images]
-                  or [[0.0, 0.0, width, height]])
+        # An image whose position ingest could not establish carries
+        # `bbox: None` -- see `ingest/images.py`, where that is a
+        # deliberate, documented answer rather than a failure. It cannot
+        # contribute to a margin, and subscripting it here raised
+        # `TypeError: 'NoneType' object is not subscriptable` on the
+        # second page of a real user document, taking the whole
+        # conversion down. Filtered, not defaulted: an unplaceable image
+        # tells us nothing about where the margins are, so it must not
+        # pull them anywhere.
+        placed_images = [r for r in page_images if r.get("bbox") is not None]
+        content = ([b["bbox"] for b in blocks]
+                   + [r["bbox"] for r in placed_images]
+                   or [[0.0, 0.0, width, height]])
         section.left_margin = Pt(max(0.0, min(b[0] for b in content)))
         section.right_margin = Pt(max(0.0, width - max(b[2] for b in content)))
         section.top_margin = Pt(max(0.0, min(b[1] for b in content)))
@@ -1973,13 +2001,25 @@ def to_docx_layout(pack, out) -> Path:
         # Spec §11: images are placed inline in reading order; a
         # standalone image above the first heading is the sole exception,
         # becoming its own centred paragraph ahead of everything else.
-        # Every record in `page_images` lands in exactly one of these two
-        # lists -- never both, never neither -- so every image ends up
+        # Every record in `page_images` lands in exactly one of these
+        # THREE lists -- never two, never none -- so every image ends up
         # somewhere in the document once.
+        #
+        # `unplaced` is the third: an image whose position ingest could
+        # not establish carries `bbox: None`, which is a documented
+        # answer rather than a failure (see `ingest/images.py`). It cannot
+        # be sorted into reading order because it has no position to sort
+        # by, so it goes last, after everything whose position IS known.
+        # Emitted rather than dropped -- losing content silently is worse
+        # than placing it at the end and saying so, which is the same
+        # trade `_emit_table` makes for a table with no cell geometry.
         masthead_images = []
         inline_images = []
+        unplaced_images = []
         for record in page_images:
-            if record["bbox"][3] <= first_top:
+            if record.get("bbox") is None:
+                unplaced_images.append(record)
+            elif record["bbox"][3] <= first_top:
                 masthead_images.append(record)
             else:
                 inline_images.append(record)
@@ -2034,6 +2074,9 @@ def to_docx_layout(pack, out) -> Path:
         while img_index < len(inline_images):
             _emit_image(document, pack, inline_images[img_index])
             img_index += 1
+        # Then the ones with no position at all, after everything placed.
+        for record in unplaced_images:
+            _emit_image(document, pack, record)
 
     out = Path(out)
     document.save(str(out))
