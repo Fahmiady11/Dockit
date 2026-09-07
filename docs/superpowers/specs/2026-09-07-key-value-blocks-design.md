@@ -188,13 +188,35 @@ conversion would be worse than none.
 
 ### `KV_COLON_TOL = 3.0` pt
 
-It must swallow the measured 2.18 pt between `JUDUL SKRIPSI` and `PREDIKAT`,
-which is the whole of item 8. It must not reach anything else: the nearest other
-colon column on the page is biodata's at 205.62, **92.88 pt** away -- roughly
-31x the tolerance, comfortable headroom without being an implausibly large
-margin. Biodata's seven
-colons are exactly equal, so the tolerance is inert there and only ever decides
-the skripsi/predikat pair.
+The constant is bounded from **both** sides, and the two bounds are nothing like
+equally comfortable. Stating only the generous one, as an earlier draft of this
+section did, misrepresents how much room the constant actually has.
+
+**Floor — the false-split bound: 2.18 pt.** The tolerance must swallow the
+measured 2.18 pt between `JUDUL SKRIPSI`'s colon and `PREDIKAT`'s, because
+merging those two into one column is the whole of item 8. At 3.0 pt the margin
+above that floor is **0.82 pt**, and crossing it does not degrade gracefully:
+each block's colon then forms a cluster of one, `colon_columns` drops clusters
+of one by design, and **both boxed regions stop being recognised entirely** --
+reverting to flowed paragraphs with paragraph borders, which is the behaviour
+this whole spec exists to replace. The failure is silent; nothing warns.
+
+**Ceiling — the false-merge bound: 92.88 pt.** The next colon column on the page
+is biodata's at 205.62, and 205.62 - 112.74 = 92.88, roughly 31x the tolerance.
+Note this figure is **anchor-relative**, measured from the cluster's first
+member, which is the quantity that governs membership: `colon_columns` tests
+every candidate against the cluster's first member rather than its previous one,
+precisely so a run of small steps cannot drift a cluster wide. The
+nearest-*neighbour* distance is smaller -- 205.62 - 114.92 = 90.70 -- and is the
+right figure for a different question (how close two adjacent colons are), but
+it is not the one this constant is checked against.
+
+So the honest summary is 0.82 pt of headroom below and ~90 pt above. The
+constant sits close to its floor and nowhere near its ceiling, and any future
+change to it should be reasoned about from the floor.
+
+Biodata's seven colons are exactly equal, so the tolerance is inert there and
+only ever decides the skripsi/predikat pair.
 
 ### The emitted colon x is the cluster **median**
 
@@ -344,12 +366,23 @@ has a one-token label; nothing requires a label to have more than one token, but
 a line whose first token *is* the colon has no label at all. Such a line should
 not join a column. A test must cover it.
 
-**The 2.18 pt offset is a sample of one document.** The tolerance is justified
-against 2.18 with a 92.88 pt margin to the nearest competitor, so it is
-comfortable here, but no second document has been measured. If a later document
-puts two genuinely different colon columns within 3 pt of each other, this
-merges them. Recorded rather than mitigated: mitigating it now would be
-speculative.
+**The 2.18 pt offset is a sample of one document, and it is the tight bound.**
+The tolerance has 0.82 pt of headroom below it and ~90 pt above (§5), so the
+risk is lopsided. Two ways it can go wrong on an unseen document, in order of
+likelihood:
+
+- A document whose two key/value regions are offset by **more** than 3 pt gets
+  neither recognised — each colon becomes a cluster of one, and clusters of one
+  are dropped. Both regions silently revert to flowed paragraphs. This is the
+  near miss, 0.82 pt away.
+- A document with two genuinely different colon columns **within** 3 pt of each
+  other merges them, emitting one shared colon x where the source draws two.
+  This needs a coincidence ~90 pt away from anything measured here.
+
+Recorded rather than mitigated: no second document has been measured, and
+choosing a different constant from a sample of one would be substituting one
+arbitrary number for another. What a second document should trigger is a
+re-measurement of the floor, not a nudge to the tolerance.
 
 **Word geometry is absent on OCR'd pages.** `words` will be empty there, so no
 key/value block is ever recognised on a scan, and such a page emits exactly what

@@ -2653,6 +2653,50 @@ def test_two_blocks_sharing_a_colon_column_land_at_the_same_absolute_x(
         "sharing one source colon column")
 
 
+def test_a_left_edge_inside_the_page_margin_clamps_the_indent_to_zero():
+    """`max(0.0, indent_pt)` in `_set_table_indent`, which the scoped
+    re-review of finding M1 found untested -- removing the clamp left the
+    whole 213-test targeted suite green.
+
+    This is not a defensive branch: it is reached on the reference
+    document itself, and understanding why matters. `to_docx_layout`
+    derives the section margin from blocks and IMAGES only -- boxes are
+    not in that union -- so a stroked box drawn a fraction left of every
+    block on the page yields `left < section.left_margin` and a negative
+    difference. On `file_input/tes.pdf` the two boxed regions sit at
+    x0 31.18 against a 31.20pt margin, so their indent computes to
+    -0.02pt and clamps. Their emitted `tblInd` of 0 is this clamp firing,
+    NOT the two values coinciding.
+
+    Asserted as a direct unit call rather than through a fixture: a PDF
+    whose box sits left of every block AND whose colons still cluster is
+    a lot of machinery to arrange for one `max()`, and the arrangement
+    would be the thing under test rather than the clamp.
+    """
+    from docx import Document as _Document
+    from docx.oxml.ns import qn
+
+    from dockit.convert.docx_layout import _set_table_indent
+
+    for indent_pt in (-0.02, -22.66, -0.0001):
+        table = _Document().add_table(rows=1, cols=1)
+        _set_table_indent(table, indent_pt)
+        tbl_ind = table._tbl.tblPr.find(qn("w:tblInd"))
+        assert tbl_ind is not None, (
+            f"no w:tblInd emitted for {indent_pt}pt")
+        assert int(tbl_ind.get(qn("w:w"))) == 0, (
+            f"{indent_pt}pt emitted {tbl_ind.get(qn('w:w'))} twips; a "
+            "negative tblInd is not what a left edge inside the margin "
+            "means, and Word does not treat one consistently")
+
+    # And the clamp must not swallow a real positive indent.
+    table = _Document().add_table(rows=1, cols=1)
+    _set_table_indent(table, 22.65)
+    tbl_ind = table._tbl.tblPr.find(qn("w:tblInd"))
+    assert int(tbl_ind.get(qn("w:w"))) == 453, (
+        f"22.65pt should emit 453 twips, got {tbl_ind.get(qn('w:w'))}")
+
+
 def test_the_boxed_labels_own_left_indent_is_emitted(key_value_pdf, tmp_path):
     """Final review finding L3. Mutation `if inset > 0:` -> `if False:`
     left 155 tests green: nothing pinned the label cell's own `w:ind`, the
