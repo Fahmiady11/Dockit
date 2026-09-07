@@ -827,6 +827,87 @@ def test_margins_are_not_zero(text_pdf, tmp_path):
     assert section.top_margin > 0
 
 
+def _body_element_order(docx_path):
+    """The body's top-level element names, in document order."""
+    from docx.oxml.ns import qn
+
+    doc = Document(str(docx_path))
+    body = doc.element.body
+    return [child.tag.split('}')[-1] for child in body
+            if child.tag != qn("w:sectPr")]
+
+
+def test_no_two_tables_are_ever_adjacent(key_value_pdf, tmp_path):
+    """In OOXML two `<w:tbl>` elements with no `<w:p>` between them are
+    ONE table: Word fuses them on load and reconciles their separate
+    `tblGrid`s into a single column structure.
+
+    This is the defect that made every column-width measurement on this
+    branch misleading. The emitted grids were verified against the
+    source's own ruling positions to 0.00pt and were right -- and Word
+    merged four tables anyway, so the rendered widths were not the ones
+    the file described. Asserted on the body's element ORDER, which is
+    the only place the adjacency is visible; no per-table property can
+    show it.
+    """
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(key_value_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    order = _body_element_order(out)
+    assert order.count("tbl") >= 2, (
+        f"fixture emitted {order.count('tbl')} table(s); this test needs "
+        "at least two to say anything")
+    for index, (first, second) in enumerate(zip(order, order[1:])):
+        assert not (first == "tbl" and second == "tbl"), (
+            f"tables at body positions {index} and {index + 1} are "
+            f"adjacent -- Word will merge them into one. Order: {order}")
+
+
+def test_the_table_separator_carries_the_sources_own_gap():
+    """The separator's height is the measured gap between the two blocks,
+    not a constant. On the reference document those gaps are real --
+    10.2pt between biodata and the transcript table, 11.3pt before each
+    boxed block -- and were being dropped, because a table cannot carry
+    `space_before` the way an ordinary paragraph does.
+    """
+    from docx import Document as _Document
+    from docx.shared import Pt
+
+    from dockit.convert.docx_layout import _emit_table_separator
+
+    document = _Document()
+    paragraph = _emit_table_separator(document, 10.2)
+    fmt = paragraph.paragraph_format
+    # Compared in POINTS with a twip's tolerance, not as EMU integers.
+    # `w:line` stores whole twips, so 10.2pt round-trips to 204 twips and
+    # back to 129540 EMU, while `Pt(10.2)` floors to 129539 -- a 1-EMU
+    # difference that says nothing about the behaviour under test. This is
+    # the same units trap that cost a round earlier on this branch, where
+    # a grid width was read as EMU and divided by 20 as though it were
+    # twips.
+    assert abs(fmt.line_spacing.pt - 10.2) <= 0.05, (
+        f"separator height is {fmt.line_spacing.pt}pt, not the 10.2pt gap")
+    assert fmt.space_before == Pt(0), "separator adds space before"
+    assert fmt.space_after == Pt(0), "separator adds space after"
+
+
+def test_a_zero_gap_still_produces_a_visible_separator():
+    """Two tables the source draws flush against each other still need a
+    paragraph between them, or Word merges them. A zero-height paragraph
+    is not something Word reliably keeps, so the height floors at 1pt --
+    the separation is a correctness requirement, the gap is only its
+    size."""
+    from docx import Document as _Document
+    from docx.shared import Pt
+
+    from dockit.convert.docx_layout import _emit_table_separator
+
+    paragraph = _emit_table_separator(_Document(), 0.0)
+    assert abs(paragraph.paragraph_format.line_spacing.pt - 1.0) <= 0.05
+
+
 def test_the_bottom_margin_is_capped_not_measured():
     """Feedback item 10. `BOTTOM_MARGIN_FLOOR` is a CEILING, applied with
     `min`, so a page with plenty of blank paper at its foot gets slack

@@ -1215,6 +1215,50 @@ _CELL_H_ALIGN = {"left": "LEFT", "center": "CENTER", "right": "RIGHT"}
 _CELL_V_ALIGN = {"top": "TOP", "center": "CENTER", "bottom": "BOTTOM"}
 
 
+def _emit_table_separator(document, gap_pt: float) -> None:
+    """An empty paragraph between two tables, `gap_pt` tall.
+
+    Not a workaround for a Word quirk -- a correctness requirement of the
+    format. In OOXML, two `<w:tbl>` elements with no `<w:p>` between them
+    are ONE table: Word fuses them on load and reconciles their separate
+    `tblGrid`s into a single column structure. This converter emits up to
+    four tables in a row on the reference document -- a 3-column biodata
+    block, the 12-column transcript table, then two more 3-column blocks
+    -- and every one of their grids was measured exactly right and then
+    thrown away by that fusion. It is why the emitted XML could be
+    verified column by column against the source's own ruling positions,
+    to 0.00pt, while the rendered result still did not match: the file was
+    correct, and Word merged it.
+
+    The height is not arbitrary either. These regions are genuinely
+    separated in the source -- 10.2pt between biodata and the transcript
+    table, 11.3pt before each of the two boxed blocks -- and that
+    separation was being dropped, because a table cannot carry
+    `space_before` the way `_emit_paragraph` gives every ordinary
+    paragraph. So the separator restores a real gap rather than inserting
+    a synthetic one, and `infer_gaps` measures it the same way it does for
+    paragraphs.
+
+    Sized through the paragraph's own line height, with `space_before`
+    and `space_after` zeroed. An empty paragraph is not free: it inherits
+    Word's document default of 10pt after and 1.15x line spacing, which
+    would add roughly 22pt of its own on top of the gap it is meant to
+    express -- the same default that made the key/value rows too tall.
+    """
+    from docx.shared import Pt
+
+    paragraph = document.add_paragraph()
+    fmt = paragraph.paragraph_format
+    fmt.space_before = Pt(0)
+    fmt.space_after = Pt(0)
+    # `exactly` rather than a multiple: there is no text to scale from,
+    # and a zero gap must still leave a paragraph Word can see.
+    fmt.line_spacing = Pt(max(1.0, gap_pt))
+    run = paragraph.add_run()
+    run.font.size = Pt(1)
+    return paragraph
+
+
 def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
     from docx.enum.table import WD_ALIGN_VERTICAL
     from docx.enum.text import WD_ALIGN_PARAGRAPH
@@ -1855,6 +1899,10 @@ def to_docx_layout(pack, out) -> Path:
 
         prev_block = None
         img_index = 0
+        # Whether the last thing written to the body was a `<w:tbl>`. Two
+        # of those in a row with no paragraph between them are ONE table
+        # as far as Word is concerned -- see `_emit_table_separator`.
+        prev_emitted_table = False
         for block in blocks:
             # Flush any inline image that sits above this block before
             # emitting it, so images interleave with blocks in reading
@@ -1863,9 +1911,18 @@ def to_docx_layout(pack, out) -> Path:
                    and inline_images[img_index]["bbox"][1] < block["bbox"][1]):
                 _emit_image(document, pack, inline_images[img_index])
                 img_index += 1
+                # An image is emitted as its own paragraph, which already
+                # separates the tables either side of it.
+                prev_emitted_table = False
+            emits_table = (block["role"] == "table"
+                           or block["id"] in kv_by_block)
+            if emits_table and prev_emitted_table:
+                _emit_table_separator(document,
+                                      infer_gaps(prev_block, block))
             if block["role"] == "table":
                 _emit_table(document, pack, block, border_rules)
                 prev_block = block
+                prev_emitted_table = True
                 continue
             if block["id"] in kv_by_block:
                 _emit_kv_table(document, block,
@@ -1874,7 +1931,9 @@ def to_docx_layout(pack, out) -> Path:
                                kv_box_by_block.get(block["id"]),
                                section.left_margin.pt)
                 prev_block = block
+                prev_emitted_table = True
                 continue
+            prev_emitted_table = False
             paragraph = _emit_paragraph(document, block,
                                         lines_by_block.get(block["id"], []),
                                         column, prev_block)
