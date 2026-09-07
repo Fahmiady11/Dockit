@@ -1747,4 +1747,37 @@ def make_key_value_pdf(path) -> Path:
     pdf.set_line_width(0.6)
     pdf.rect(30, predikat_y - 8, 270, 20)
 
+    # A third box, purely to exercise the "box encloses more than one
+    # block" defence in `to_docx_layout`'s kv wiring. A key/value line
+    # REUSES biodata's own colon column (same input x as biodata's rows)
+    # rather than sitting alone, because `colon_columns`' "cluster of one
+    # is dropped" rule would otherwise drop it and it would never be
+    # recognised as key/value at all. That line, and an unrelated stray
+    # paragraph below it with no colon, both sit inside one stroked
+    # rectangle. If the kv wiring fails to exclude this box from
+    # `classify_decorations`'s input once it is claimed as the key/value
+    # line's own table border, `classify_decorations` sees a box enclosing
+    # TWO blocks, takes its `box_group` branch, and reports a box that WAS
+    # drawn as "matched no block" -- the exact false-warning family plan
+    # §7 forbids a second instance of (see
+    # test_a_key_value_table_emits_no_new_unmatched_box_warning and the
+    # mutation-4 check in the task report).
+    extra_y = 430
+    pdf.set_xy(50, extra_y)
+    pdf.cell(0, 12, "Semester")
+    pdf.set_xy(200, extra_y)
+    pdf.cell(0, 12, ":")
+    pdf.set_xy(210, extra_y)
+    pdf.cell(0, 12, "Genap 2024")
+
+    # The unrelated stray paragraph -- no colon -- separated from the row
+    # above by a large enough gap to land in its own block, but close
+    # enough for one rectangle to enclose both.
+    stray_y = extra_y + 60
+    pdf.set_xy(50, stray_y)
+    pdf.cell(0, 12, "Catatan tambahan tidak terkait.")
+
+    pdf.set_line_width(0.6)
+    pdf.rect(30, extra_y - 12, 530, 120)
+
     return _finish(pdf, path)

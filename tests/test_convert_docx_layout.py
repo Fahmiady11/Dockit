@@ -2250,6 +2250,18 @@ def test_a_split_inside_one_run_keeps_that_runs_font_on_both_sides():
 # x=173.93 (median of 172.83 and 175.03), count=2 -- exactly the "shared
 # column" shape item 8 needs. Document order puts biodata's table first,
 # then JUDUL SKRIPSI's (boxed wide), then PREDIKAT's (boxed to content).
+#
+# Fix round 1 added a fourth block (p0001_b05, "Semester" -- reuses
+# biodata's own colon cluster so colon_columns' "cluster of one is
+# dropped" rule cannot drop it) plus a fifth, unrelated stray paragraph
+# (p0001_b06, no colon at all) directly below it, both enclosed by a THIRD
+# stroked box. That box therefore encloses two blocks, which is what
+# actually exercises `to_docx_layout`'s `kv_box_indices` exclusion guard
+# (see test_a_key_value_table_emits_no_new_unmatched_box_warning) -- the
+# original two boxes each enclosed exactly one block, so the guard's
+# removal was unobservable on this fixture until this addition. The
+# "Semester" block becomes doc.tables[3]; the stray paragraph stays a
+# plain paragraph (kv_column_of correctly refuses it, no colon at all).
 
 def test_a_key_value_block_becomes_a_three_column_table(key_value_pdf, tmp_path):
     from dockit.convert import run
@@ -2314,6 +2326,67 @@ def test_the_colon_column_has_one_x_across_every_row(key_value_pdf, tmp_path):
             assert int(tc_w.get(qn("w:w"))) == grid[col_index], (
                 f"row {row_index} col {col_index} overrides the grid: "
                 f"{tc_w.get(qn('w:w'))} against {grid[col_index]}")
+
+
+def test_the_unboxed_biodata_table_takes_its_own_measured_column_widths(
+        key_value_pdf, tmp_path):
+    """Fix round 1, Finding 4: only the two BOXED tables' widths were ever
+    pinned to a number (`test_the_two_boxed_tables_take_their_boxes_widths`)
+    -- biodata's own grid, the box-less `left`/`right` computation in
+    `_emit_kv_table`, had no numeric check at all, only its shape (3x7) and
+    cell text. Biodata is item 3 of the user's own feedback -- the colon
+    column they actually asked for -- so it gets one here too.
+
+    Expected widths are derived from the docpack's OWN measured geometry
+    (colon_columns/kv_column_of/line_value_x on the ingested lines), not
+    from literals chosen by hand: a hand-picked expectation would drift
+    from whatever the fixture actually produces and pin nothing real, the
+    same trap `centred_table_pdf` fell into for vertical alignment.
+    """
+    from dockit.convert import run
+    from dockit.convert.docx_layout import colon_columns, kv_column_of, line_value_x
+    from dockit.docpack import DocPack
+
+    ingest(key_value_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    blocks = pack.page_blocks(1)
+    lines_by_block: dict[str, list[dict]] = {}
+    for line in pack.page_lines(1):
+        lines_by_block.setdefault(line["block"], []).append(line)
+    columns = colon_columns(lines_by_block)
+
+    # The first block (in document order) that resolves to a colon column
+    # is biodata -- the same block `to_docx_layout` emits first, i.e.
+    # `doc.tables[0]`. Found by the module's own recognition logic rather
+    # than assumed by block id, so a fixture reshuffle cannot silently
+    # point this test at the wrong block.
+    biodata_block = biodata_lines = match = None
+    for block in blocks:
+        if block.get("role") == "table":
+            continue
+        lines = lines_by_block.get(block["id"], [])
+        candidate = kv_column_of(lines, columns)
+        if candidate is not None:
+            biodata_block, biodata_lines, match = block, lines, candidate
+            break
+    assert biodata_block is not None, "no key/value block recognised at all"
+
+    colon_x = match["x"]
+    left = min(l["bbox"][0] for l in biodata_lines)
+    right = max(l["bbox"][2] for l in biodata_lines)
+    value_x = min(x for x in (line_value_x(l) for l in biodata_lines)
+                  if x is not None)
+    expected = [colon_x - left, value_x - colon_x, right - value_x]
+
+    out = run(pack, "docx-layout", tmp_path / "o.docx")
+    doc = Document(str(out))
+    table = doc.tables[0]
+    assert len(table.rows) == 7, "expected biodata's own 7-row table first"
+    actual = [int(c.w) / 12700.0 for c in table._tbl.tblGrid.gridCol_lst]
+    for index, (got, want) in enumerate(zip(actual, expected)):
+        assert abs(got - want) <= 0.1, (
+            f"column {index}: {got}pt against measured {want}pt "
+            f"(all columns: {actual} vs {expected})")
 
 
 def test_two_blocks_sharing_a_colon_column_emit_the_same_colon_x(key_value_pdf,
@@ -2410,7 +2483,23 @@ def test_a_key_value_table_emits_no_new_unmatched_box_warning(key_value_pdf,
     """A box drawn as a table border must be marked consumed, or the
     receipt warns that a box it DID draw "matched no block". The converter
     already emits one false warning of this family for the letterhead
-    rule's second stroke; this must not add a second."""
+    rule's second stroke; this must not add a second.
+
+    Fix round 1, Findings 1 and 2: on the original 2-box fixture this test
+    passed with the feature unimplemented, correctly implemented, AND with
+    the `kv_box_indices` exclusion guard mutated away -- every box enclosed
+    exactly one block, so `classify_decorations` never took its `box_group`
+    branch and no warning of this family could ever fire regardless of the
+    guard. `key_value_pdf`'s third box now encloses TWO blocks (a key/value
+    line reusing biodata's own colon column, so `colon_columns`' "cluster
+    of one is dropped" rule cannot drop it, plus an unrelated stray
+    paragraph). `classify_decorations`'s base warning message embeds the
+    literal substring "matched no block" unconditionally, even when
+    `leftover_boxes == 0` and only `box_group_count` is nonzero -- so
+    removing the guard now measurably reintroduces exactly the false
+    warning this test exists to catch; confirmed red under that mutation
+    before this fix was written.
+    """
     import warnings as warnings_mod
 
     from dockit.convert import run
