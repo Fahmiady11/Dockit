@@ -2550,3 +2550,46 @@ def test_a_page_with_no_word_geometry_recognises_nothing(key_value_pdf, tmp_path
     assert not doc.tables, "recognised a key/value block with no word geometry"
     assert "ADELIA WULANDARI" in "\n".join(p.text for p in doc.paragraphs), (
         "content was dropped rather than falling back to a paragraph")
+
+
+# --- Task 4: acceptance on the real reference document --------------------
+#
+# `file_input/tes.pdf` is the actual document the whole feature was designed
+# against (spec 2026-09-07-key-value-blocks-design.md §§2-6), now committed
+# to the repo. Measured independently of the plan/spec's own figures on this
+# branch at commit d330d95: 4 tables, in document order biodata (7x3), the
+# unrelated MK table (34x12, untouched by this feature), JUDUL SKRIPSI
+# (1x3), PREDIKAT (1x3) -- exactly the three new tables success criteria 1
+# and 2 call for, plus the one table that predates this feature. This test
+# does not assert exact grid twips: those depend on ingest's own float
+# measurements of the source PDF and would make this test a second copy of
+# the acceptance script (see the task-4 report for that measurement, and for
+# why the spec's own 555.59pt/208.99pt figures differ from the emitted
+# 555.55pt/209.00pt by a twip or two of rounding, not a defect). What is
+# pinned here is the shape a recognition regression would silently change:
+# the table count, each table's row/column count, and -- item 8's own
+# criterion -- that the two boxed tables' first columns (which run from the
+# table's own left edge up to the shared colon x) report the same width as
+# each other.
+def test_the_reference_document_recognises_all_three_key_value_regions(tmp_path):
+    from pathlib import Path
+
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    reference_pdf = (Path(__file__).resolve().parent.parent
+                     / "file_input" / "tes.pdf")
+    ingest(reference_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    doc = Document(str(out))
+
+    shapes = [(len(t.rows), len(t.columns)) for t in doc.tables]
+    assert shapes == [(7, 3), (34, 12), (1, 3), (1, 3)], (
+        f"unexpected table shapes: {shapes}")
+
+    judul_skripsi, predikat = doc.tables[2], doc.tables[3]
+    judul_first_col = judul_skripsi._tbl.tblGrid.gridCol_lst[0].w
+    predikat_first_col = predikat._tbl.tblGrid.gridCol_lst[0].w
+    assert judul_first_col == predikat_first_col, (
+        "JUDUL SKRIPSI and PREDIKAT do not share a colon-column x: "
+        f"{judul_first_col} != {predikat_first_col}")

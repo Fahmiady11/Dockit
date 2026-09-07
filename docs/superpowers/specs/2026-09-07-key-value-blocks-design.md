@@ -223,6 +223,20 @@ and the block's own x0 otherwise — not from where the label text starts:
 | JUDUL SKRIPSI | 31.18 | 31.18 → 113.83 | 113.83 → 126.80 | 126.80 → 586.77 | 555.59 |
 | PREDIKAT | 31.18 | 31.18 → 113.83 | 113.83 → 128.98 | 128.98 → 240.17 | 208.99 |
 
+Measured on the actual emission, these widths come out 302.50, 555.55 and
+209.00 — 0.04, 0.04 and −0.01 pt off the table above. Not a regression: a
+`w:gridCol`'s `w:w` is an integer number of twips (1 twip = 0.05 pt), the
+smallest unit a `tblGrid` column can express, and `_set_grid_widths` converts
+each column's float point width to a twip independently (`col.w = Pt(width)`,
+rounded on the way to XML). Three columns each independently rounded to the
+nearest twip can drift up to ±0.5 twip (±0.025 pt) apiece from the continuous
+value this table lists to two decimal places — which is itself a pdfplumber
+measurement already rounded for display — so a table total differing from the
+sum of its own listed boundaries by a twip or two is the arithmetic of
+rounding three numbers separately, not a defect. Two implementers on the
+predecessor branch each reported this exact class of 0.1 pt discrepancy as a
+regression; it was not one either time.
+
 The two boxed tables therefore begin at 31.18 while their label text begins at
 34.02. That 2.84 pt inset is carried by the label paragraph's left indent, via
 the `infer_indent` path the converter already uses, **not** by cell margins —
@@ -255,10 +269,22 @@ Item 6 then needs no rule of its own. The title sits in one cell and Word wraps
 it inside that cell, so continuation lines begin at the value column's left
 edge — 126.80, which is where the source puts them.
 
-Cell text keeps the alignment, font and colour it has today. Per-cell alignment
-inference from the predecessor branch applies to these tables as it does to any
-other, so the cells are left-aligned because their text is left-set in the
-source, not because of a special case.
+Cell text keeps its font and colour. Alignment does not go through the
+predecessor branch's per-cell inference at all: `cell_alignment` and
+`cell_vertical` run inside `_emit_table`, driven by `pack.table_cells(table_id)`
+— per-cell geometry records that exist only for a detected table. A key/value
+block has no `table_id` and no cell records, so `_emit_kv_table` never calls
+either function and writes no `w:jc` and no `w:vAlign` on any of its three
+cells. They inherit Word's own default — left, top — the same values the
+predecessor branch's inference would have written for these three regions,
+since all three are left-set in the source, but reached by omission, not by
+computation.
+
+The real limitation this papers over: a right-aligned value inside a
+key/value block would render left, wrongly, because nothing measures it. Not
+reachable on `file_input/tes.pdf` — biodata, `JUDUL SKRIPSI`, and `PREDIKAT`
+are all left-set — so it is recorded here rather than fixed; engineering for
+a case this document cannot exercise would be speculative.
 
 ## 7. Borders (item 5)
 
@@ -335,7 +361,34 @@ On `file_input/tes.pdf`, after ingest and `--to docx-layout`:
   compared as **raw twips summed once**, not as per-column values rounded and
   then added. The predecessor branch had two implementers independently report a
   0.1 pt discrepancy that was purely this order-of-operations artifact.
-- `<w:pBdr>` count in the document drops to **0**.
+- **Twips and EMU are both "correct" here, for different things — name which
+  one an acceptance figure read.** The `w:w` attribute in the XML genuinely
+  is twips (`ST_TwipsMeasure`'s wire format). But python-docx's own `.w`
+  property on a `CT_TblGridCol` returns a `Length`, and every `Length`
+  subclass — `Emu`, `Pt`, `Twips` included — is an `int` counted in **EMU**;
+  `Twips` is a *constructor* that converts twips to EMU on the way in, not a
+  unit `Length` is stored in. So `int(gridCol.w)` is EMU (12700 per point),
+  not twips, and dividing it by 20 misreads it by a factor of 635. Read the
+  XML attribute directly (`gridCol.get(qn("w:w"))`) for twips (`/ 20` for
+  points); read python-docx's `.w` for EMU (`/ 12700` for points). The
+  plan's acceptance instructions and one of its own tests made exactly this
+  mistake — computing `int(c.w)`, naming the result `twips`, and dividing it
+  by 20, which reads a table's own width as 635× too large. This is the same
+  family of error as the twips-summed-once note above, and both belong to
+  the same run of independent false regression reports on the predecessor
+  branch: implementers who trusted the plan's own unit label over the
+  numbers they measured.
+- `<w:pBdr>` count in the document drops **3 → 1**, not to 0. The survivor is
+  the letterhead's own double rule on the `Jl. Pemuda…` address line —
+  `<w:bottom w:val="double" .../>` — which is the fix for the user's feedback
+  item 9, shipped two branches ago and confirmed by them as working; it is
+  not one of the three regions this spec touches and must not be removed by
+  an implementation of it. A measured count of **0** does not mean this spec
+  is more thoroughly done than expected — it means the letterhead rule has
+  been destroyed, and that is a regression to fix, not a result to report.
+  (Success criterion 5, in §1, is the one worded correctly: "No `<w:pBdr>`
+  remains on any paragraph of **these three regions**" — scoped, not a
+  document-wide count. This bullet is the one that must agree with it.)
 - Every `pPr`, `tcPr` and `tblPr` checked against its `CT_*` schema sequence:
   0 ordering violations. This project has shipped out-of-order OOXML children
   twice.

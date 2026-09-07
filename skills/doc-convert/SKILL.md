@@ -58,6 +58,34 @@ with no record at all (a `vMerge` continuation, or a position the source
 never covered) is left to Word's own default, since there is nothing
 there to state an alignment for.
 
+A block whose text lines share a colon column becomes a three-column table
+instead of a flowed paragraph — `label | : | value`, one row per line — so a
+biodata-style block with several `Label : Value` lines comes out as a real,
+editable table with its colons in their own column rather than as text with
+a colon buried in the middle of each line. Two blocks whose colons agree to
+within a small tolerance are read as sharing one column and are given the
+same colon x in both of their tables, even where the source itself drew them
+a point or two apart. A value that wraps stays inside its own cell — Word
+wraps it there, it does not spill into a second row — and a source box drawn
+tightly around such a block becomes that table's own border at the box's own
+measured width, not a paragraph border (which cannot express a width wider
+than the text column it surrounds). Cell text keeps its own font and colour;
+unlike an ordinary detected table's cells (above), a key/value cell's
+alignment is not inferred — there is no per-cell geometry record to infer it
+from — so it sits at Word's own left/top default with no `w:jc` or
+`w:vAlign` written for it. On the one reference document this behaves, this
+is correct: every key/value block on it is left-set. A right-aligned value
+would still come out left.
+
+Not every `label : value` shape converts this way. A single such line on its
+own is left as flowed text — one line cannot establish that a layout is
+columnar, so a lone `NIM : 202531116` with nothing else nearby stays a
+paragraph. A block that mixes columnar and non-columnar lines is left alone
+entirely rather than partly converted — partial conversion would be worse
+than none. And a page with no word-position geometry recognises no key/value
+blocks at all, which today means every scanned page: OCR recovers text, not
+position, so there is nothing to measure a colon column from.
+
 Choose `docx-exact` when absolute position matters more than editability —
 a form, a certificate, anything that must look identical to the source.
 Choose `docx-layout` when someone will open the file in Word and edit it —
@@ -67,11 +95,13 @@ break (`<w:br/>`), not joined into rewrappable prose — a multi-line
 paragraph will not reflow if you edit one of its lines, only the
 line-by-line structure is kept faithfully.
 
-`docx-layout` needs a **docpack v3**: a v1 or v2 docpack raises a repairable
-`BAD_INPUT` naming re-ingestion. v1 lacks the per-line, graphics, and image
-placement data entirely; v2 has all of that but not the per-cell text
-extent that lets a cell's own alignment be read. Neither gap can be closed
-after the fact — ingest is the only stage that ever opens the source PDF.
+`docx-layout` needs a **docpack v4**: a v1, v2, or v3 docpack raises a
+repairable `BAD_INPUT` naming re-ingestion. v1 lacks the per-line, graphics,
+and image placement data entirely; v2 has all of that but not the per-cell
+text extent that lets a cell's own alignment be read; v3 has that but not
+the per-word `x` extents that let a colon column be recognised (the
+key/value tables described above). Neither gap can be closed after the
+fact — ingest is the only stage that ever opens the source PDF.
 
 `docx-layout` is **digital-only**. A scanned page has no per-line records —
 OCR recovers text, not geometry — so its blocks fall back to a single run
