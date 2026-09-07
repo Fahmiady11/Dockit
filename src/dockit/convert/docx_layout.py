@@ -41,6 +41,24 @@ from ..errors import DockitError
 # within 2pt, while a left-aligned block's disagree by hundreds.
 ALIGN_TOL = 6.0
 
+# The bottom margin this target will ask for, at most. See the margin
+# block in `to_docx_layout` for why this one is a ceiling rather than a
+# measurement: a content-derived bottom margin leaves a text area exactly
+# as tall as the source's content and so has no room for Word's own
+# rendering to differ by a fraction, which spills the last block onto a
+# second page.
+#
+# 20pt is a printable margin -- comfortably inside the ~12pt unprintable
+# border of a typical desktop printer -- and small enough to reclaim most
+# of a page foot's blank space as slack. On the reference document it
+# turns 0.02pt of slack into 114pt.
+#
+# Applied through `min()`, never `max()`: a source whose content genuinely
+# runs closer than this to the page bottom keeps its own smaller gap.
+# Forcing 20pt there would shrink the text area below what the content
+# needs and spill the very block this constant exists to keep.
+BOTTOM_MARGIN_FLOOR = 20.0
+
 # A cell's box is tight around its content, so its margins are small and
 # a fixed tolerance is right. Measured on the reference document: centred
 # cells agree to within 0.1pt while the one left-aligned column shows
@@ -57,6 +75,34 @@ CELL_ALIGN_TOL = 1.0
 # cell (2.4pt above against 1.3pt below, on plainly centred text) in both
 # bands.
 CELL_VALIGN_FRACTION = 0.25
+
+
+def bottom_margin(page_height: float, content_bottom: float) -> float:
+    """The bottom margin to ask Word for, in points.
+
+    The one margin this target does not measure. Left, right and top are
+    derived from the content and Word honours them exactly, because they
+    position content. The bottom competes with flow for space, and
+    deriving it produces a text area exactly as tall as the source's own
+    content extent -- 786.00pt against 785.98pt on the reference
+    document, 0.02pt of slack. Under flow that is not a tight fit but no
+    fit at all: Word's rendered height for a paragraph or a table row is
+    never precisely its source extent, so accumulated fractions push the
+    last block to a second page. That was the reference document's
+    signature block (feedback item 10), with 134pt of blank paper below
+    it that the derived margin walled off.
+
+    `BOTTOM_MARGIN_FLOOR` is therefore a CEILING on what gets asked for,
+    applied with `min` and never `max`. A page whose content genuinely
+    runs closer than that to the sheet edge keeps its own smaller gap:
+    asking for 20pt there would shrink the text area below what the
+    content needs and spill the very block this exists to keep.
+
+    Content that already fitted does not move. Position comes from the
+    top margin and the flow above, so a smaller bottom margin relocates
+    nothing -- it only stops being a wall.
+    """
+    return min(BOTTOM_MARGIN_FLOOR, max(0.0, page_height - content_bottom))
 
 
 def text_column(blocks: list[dict]) -> list[float] | None:
@@ -1712,7 +1758,10 @@ def to_docx_layout(pack, out) -> Path:
         section.left_margin = Pt(max(0.0, min(b[0] for b in content)))
         section.right_margin = Pt(max(0.0, width - max(b[2] for b in content)))
         section.top_margin = Pt(max(0.0, min(b[1] for b in content)))
-        section.bottom_margin = Pt(max(0.0, height - max(b[3] for b in content)))
+        # The BOTTOM margin is the one this target does not measure --
+        # see `bottom_margin` for why the asymmetry is deliberate.
+        section.bottom_margin = Pt(bottom_margin(
+            height, max(b[3] for b in content)))
 
         # `classify_decorations` must see only the rules and boxes NO TABLE
         # consumed -- see `table_consumed_rule_indices` and
