@@ -5,6 +5,7 @@ from dockit.convert.layout_ir import (
     LayoutItem,
     LayoutSection,
     PageLayout,
+    accept_stream_table,
     build_page_layout,
     validate_line_ownership,
 )
@@ -132,3 +133,153 @@ def test_validate_line_ownership_rejects_a_missing_line():
 def test_validate_line_ownership_rejects_a_duplicate_line():
     with pytest.raises(AssertionError, match="duplicate"):
         validate_line_ownership(_layout_with_line_indexes(0, 0), line_count=1)
+
+
+def _cell(bbox):
+    return {"bbox": list(bbox), "font": {"name": "Times", "size": 10.0}}
+
+
+def _stream_table(**overrides):
+    record = {
+        "id": "p0001_t01",
+        "strategy": "stream",
+        "bbox": [20, 40, 180, 80],
+        "rows": [["A", "B"], ["1", "2"]],
+        "cells": [
+            [_cell((20, 40, 100, 60)), _cell((100, 40, 180, 60))],
+            [_cell((20, 60, 100, 80)), _cell((100, 60, 180, 80))],
+        ],
+    }
+    record.update(overrides)
+    return record
+
+
+def _table_lines(block_id="b1"):
+    return [
+        _line(block_id, (25, 44, 175, 54), "A B"),
+        _line(block_id, (25, 64, 175, 74), "1 2"),
+    ]
+
+
+def test_valid_stream_table_consumes_matching_lines_once():
+    indexes, reason = accept_stream_table(_stream_table(), _table_lines())
+
+    assert indexes == (0, 1)
+    assert reason is None
+
+
+def test_repeated_tokens_are_compared_as_a_multiset():
+    table = _stream_table(rows=[["A", "A"], ["B", "C"]])
+    lines = [
+        _line("b1", (25, 44, 175, 54), "A B"),
+        _line("b1", (25, 64, 175, 74), "C"),
+    ]
+
+    indexes, reason = accept_stream_table(table, lines)
+
+    assert indexes is None
+    assert reason == "table/page token coverage below threshold"
+
+
+def test_stream_table_rejects_missing_bbox():
+    table = _stream_table()
+    del table["bbox"]
+
+    indexes, reason = accept_stream_table(table, _table_lines())
+
+    assert indexes is None
+    assert reason == "missing or invalid table bbox"
+
+
+def test_stream_table_rejects_one_row_or_one_column():
+    one_row = _stream_table(
+        rows=[["A", "B"]], cells=[[_cell((20, 40, 100, 80)), _cell((100, 40, 180, 80))]]
+    )
+    one_column = _stream_table(
+        rows=[["A"], ["1"]],
+        cells=[[_cell((20, 40, 180, 60))], [_cell((20, 60, 180, 80))]],
+    )
+
+    assert accept_stream_table(one_row, _table_lines())[0] is None
+    assert accept_stream_table(one_column, _table_lines())[0] is None
+
+
+def test_stream_table_rejects_dimension_mismatch():
+    table = _stream_table(cells=[[_cell((20, 40, 100, 60))]])
+
+    indexes, reason = accept_stream_table(table, _table_lines())
+
+    assert indexes is None
+    assert reason == "table row/cell dimensions disagree"
+
+
+def test_stream_table_rejects_cells_outside_bbox():
+    table = _stream_table()
+    table["cells"][1][1] = _cell((100, 60, 190, 80))
+
+    indexes, reason = accept_stream_table(table, _table_lines())
+
+    assert indexes is None
+    assert reason == "cell lies outside table bbox"
+
+
+def test_stream_table_rejects_text_below_threshold():
+    lines = [
+        _line("b1", (25, 44, 175, 54), "unrelated words"),
+        _line("b1", (25, 64, 175, 74), "remain prose"),
+    ]
+
+    indexes, reason = accept_stream_table(_stream_table(), lines)
+
+    assert indexes is None
+    assert reason == "table/page token coverage below threshold"
+
+
+def test_rejected_stream_table_leaves_all_lines_in_paragraphs():
+    lines = _table_lines()
+    layout, warnings = build_page_layout(
+        page=1,
+        width=200,
+        height=120,
+        blocks=[_block("b1", (20, 40, 180, 80))],
+        lines=lines,
+        stream_tables=[_stream_table(rows=[["wrong", "text"], ["x", "y"]])],
+    )
+
+    assert [item.kind for item in _items(layout)] == ["paragraph"]
+    assert _items(layout)[0].line_indices == (0, 1)
+    assert warnings == (
+        "docx-layout: page 1 stream table p0001_t01 rejected: "
+        "table/page token coverage below threshold",
+    )
+
+
+def test_mixed_block_splits_before_and_after_accepted_table():
+    before = _line("b1", (20, 20, 180, 30), "before")
+    inside = _table_lines()
+    after = _line("b1", (20, 90, 180, 100), "after")
+    lines = [before, *inside, after]
+
+    layout, warnings = build_page_layout(
+        page=1,
+        width=200,
+        height=120,
+        blocks=[_block("b1", (20, 20, 180, 100))],
+        lines=lines,
+        stream_tables=[_stream_table()],
+    )
+
+    assert warnings == ()
+    items = _items(layout)
+    assert [item.kind for item in items] == ["paragraph", "table", "paragraph"]
+    assert [item.line_indices for item in items] == [(0,), (1, 2), (3,)]
+    assert items[0].bbox == (20.0, 20.0, 180.0, 30.0)
+    assert items[2].bbox == (20.0, 90.0, 180.0, 100.0)
+    assert items[0].payload["lines"][0]["runs"] == before["runs"]
+    assert items[2].payload["lines"][0]["runs"] == after["runs"]
+    assert items[1].payload["block"] == {
+        "id": "stream-p0001_t01",
+        "role": "table",
+        "table_id": "p0001_t01",
+        "bbox": [20, 40, 180, 80],
+    }
