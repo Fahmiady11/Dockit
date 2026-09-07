@@ -693,6 +693,7 @@ def test_vertical_rules_do_not_count_as_leftover():
 
 import json
 import zipfile
+from pathlib import Path
 
 from docx import Document
 from docx.oxml.ns import qn
@@ -835,6 +836,108 @@ def _body_element_order(docx_path):
     body = doc.element.body
     return [child.tag.split('}')[-1] for child in body
             if child.tag != qn("w:sectPr")]
+
+
+def test_the_grid_rounds_boundaries_so_error_cannot_accumulate():
+    """Rounding each width to its own twip accumulates: six columns of
+    26.93pt each round up to 26.95 and the table comes out 0.12pt too
+    wide. Rounding the cumulative BOUNDARIES instead keeps every column
+    within a twip and makes the total exact.
+
+    Asserted on the total against the measured total, which is the
+    property that matters -- a grid wider than the column it sits in
+    cannot be honoured, so Word compresses, and it does not compress
+    evenly.
+    """
+    from docx import Document as _Document
+
+    from dockit.convert.docx_layout import _set_grid_widths
+
+    widths = [26.93] * 6
+    table = _Document().add_table(rows=1, cols=6)
+    table.autofit = False
+    _set_grid_widths(table, widths)
+
+    emitted = [int(c.w.twips) for c in table._tbl.tblGrid.gridCol_lst]
+    assert sum(emitted) == round(sum(widths) * 20), (
+        f"{sum(emitted)} twips emitted for a measured "
+        f"{round(sum(widths) * 20)} -- rounding accumulated")
+    for index, (got, want) in enumerate(zip(emitted, widths)):
+        assert abs(got / 20.0 - want) <= 0.05, (
+            f"column {index} is {got / 20.0}pt against a measured {want}")
+
+
+def test_the_table_declares_the_width_its_grid_adds_up_to():
+    """`document.add_table()` leaves `<w:tblW w:type="auto" w:w="0"/>` --
+    "work the width out yourself" -- which contradicts an exact grid and
+    lets Word recompute every column from content."""
+    from docx import Document as _Document
+    from docx.oxml.ns import qn
+
+    from dockit.convert.docx_layout import _set_grid_widths
+
+    table = _Document().add_table(rows=1, cols=3)
+    table.autofit = False
+    _set_grid_widths(table, [17.0, 155.9, 19.85])
+
+    tbl_w = table._tbl.tblPr.find(qn("w:tblW"))
+    assert tbl_w is not None, "no w:tblW at all"
+    assert tbl_w.get(qn("w:type")) == "dxa", (
+        f'w:tblW type is {tbl_w.get(qn("w:type"))!r}, not "dxa" -- an '
+        '"auto" width lets Word re-decide the columns')
+    grid_total = sum(int(c.w.twips) for c in table._tbl.tblGrid.gridCol_lst)
+    assert int(tbl_w.get(qn("w:w"))) == grid_total, (
+        f'declared {tbl_w.get(qn("w:w"))} twips against a grid of '
+        f'{grid_total}')
+
+
+def test_the_reference_tables_fit_inside_the_text_column(tmp_path):
+    """A grid wider than the text column cannot be honoured: Word
+    compresses it, unevenly. On the reference transcript the accumulated
+    rounding made the transcript table 0.10pt too wide, and Word took the
+    whole 0.10pt out of the LEFT half -- the user saw the left side go
+    narrow while the right stayed correct.
+    """
+    from docx.oxml.ns import qn
+
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(Path("file_input/tes.pdf"), tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    doc = Document(str(out))
+    section = doc.sections[0]
+    column_twips = round((section.page_width.pt - section.left_margin.pt
+                          - section.right_margin.pt) * 20)
+
+    for index, table in enumerate(doc.tables):
+        grid = [int(c.w.twips) for c in table._tbl.tblGrid.gridCol_lst]
+        tbl_ind = table._tbl.tblPr.find(qn("w:tblInd"))
+        indent = int(tbl_ind.get(qn("w:w"))) if tbl_ind is not None else 0
+        assert sum(grid) + indent <= column_twips, (
+            f"table {index}: {sum(grid)} twips of grid + {indent} indent "
+            f"exceeds the {column_twips} twip text column by "
+            f"{(sum(grid) + indent - column_twips) / 20.0:.2f}pt")
+
+
+def test_the_two_halves_of_the_transcript_table_are_equal(tmp_path):
+    """The source draws two side-by-side halves of 277.80pt each. They
+    must emit identical, which is what the user asked for after seeing
+    the left half squeezed."""
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(Path("file_input/tes.pdf"), tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    doc = Document(str(out))
+    wide = [t for t in doc.tables if len(t.columns) == 12]
+    assert wide, "the 12-column transcript table was not emitted"
+    grid = [int(c.w.twips) for c in wide[0]._tbl.tblGrid.gridCol_lst]
+    left, right = grid[:6], grid[6:]
+    assert sum(left) == sum(right), (
+        f"halves differ: {sum(left)} vs {sum(right)} twips")
+    assert left == right, (
+        f"halves differ column by column:\n  left  {left}\n  right {right}")
 
 
 def test_no_two_tables_are_ever_adjacent(key_value_pdf, tmp_path):

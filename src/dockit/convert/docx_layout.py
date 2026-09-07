@@ -1148,11 +1148,95 @@ def _set_grid_widths(table, col_widths: list[float]) -> None:
     construction, so the minimum is what recovers a real column's true width
     regardless of how many merges cross it; see `column_widths`.
     """
+    from docx.oxml.ns import qn
     from docx.shared import Pt
 
+    # Rounded as BOUNDARIES, not as widths. Rounding each width to its own
+    # nearest twip lets the error accumulate: on the reference transcript
+    # every one of `Huruf`, `Angka` and `Nilai x SKS` rounds up by 0.02pt,
+    # so each half came out 277.85pt against a measured 277.80 and the
+    # table totalled 555.70 against a 555.60pt text column. Being 0.10pt
+    # too wide is not harmless -- Word cannot honour a grid wider than the
+    # column it sits in, so it compresses, and it does not compress evenly:
+    # the whole 0.10pt came out of the left half, which the user saw as the
+    # left side going narrow while the right stayed correct.
+    #
+    # Accumulating the float positions first and rounding each boundary
+    # once keeps every column within a twip of the source AND makes the
+    # total exact, because the last boundary IS the measured total rather
+    # than a sum of twelve independent roundings. It also makes the two
+    # halves of a side-by-side table come out identical -- 5556 twips each
+    # -- which is what the source draws and what the user asked for.
+    #
+    # Same class of error as the 555.6-vs-555.7 discrepancy recorded in
+    # the cell-alignment spec: rounding order, not measurement.
+    boundaries = [0.0]
+    for width in col_widths:
+        boundaries.append(boundaries[-1] + width)
+    twips = [int(round(b * 20)) for b in boundaries]
+    exact = [twips[i + 1] - twips[i] for i in range(len(col_widths))]
+
     grid_cols = table._tbl.tblGrid.gridCol_lst
-    for col, width in zip(grid_cols, col_widths):
-        col.w = Pt(width)
+    for col, width_twips in zip(grid_cols, exact):
+        col.w = Pt(width_twips / 20.0)
+
+    # And declare the table's OWN width to match the grid we just wrote.
+    # `document.add_table()` leaves `<w:tblW w:type="auto" w:w="0"/>` --
+    # "work the width out yourself" -- which contradicts an exact grid and
+    # invites Word to recompute every column from content. The two hints
+    # disagreeing is the defect; a table that knows its columns knows its
+    # total.
+    #
+    # `dxa` (twentieths of a point) with the summed grid, so the declared
+    # width is the grid's own sum rather than an independent measurement
+    # that could drift from it.
+    tbl_w = table._tbl.tblPr.find(qn("w:tblW"))
+    if tbl_w is not None:
+        tbl_w.set(qn("w:type"), "dxa")
+        tbl_w.set(qn("w:w"), str(sum(int(col.w.twips) for col in grid_cols)))
+    return exact
+
+
+def align_cell_widths_to_grid(table, grid_twips: list[int]) -> None:
+    """Give every `<w:tc>` a `tcW` equal to the grid columns it spans.
+
+    Word does not take `tblGrid` as the last word. It reconciles the
+    column boundaries every ROW declares, so one row disagreeing drags the
+    whole table -- and on the reference transcript one did. The right half
+    of its last row has no cells at all in the source (the left column
+    carries one more course than the right), so the write loop's
+    `if record is None: continue` never touched them and python-docx's own
+    default `tcW` was left standing: the even split, 11112/12 = 926 twips
+    each. Six cells declaring six equal columns, against a grid of
+    340/3118/397/539/538/624, is what made the right half's columns come
+    out unequal to the left's no matter how exact the grid was.
+
+    Every `tcW` written from the bbox also carried the per-cell rounding
+    the grid no longer does, so body rows totalled 11114 against the
+    grid's 11112 -- a smaller disagreement in the same direction.
+
+    Both are fixed by deriving every width from the grid itself rather
+    than from a measurement taken again, and by sweeping ALL cells rather
+    than the ones a record happens to exist for. Applied last, so nothing
+    written earlier survives to contradict it.
+
+    Walks `tr.tc_lst` directly rather than `_Row.cells`: the latter fans a
+    spanned cell out once per grid position it covers, which would assign
+    the same `tc` a width several times and count `gridSpan` wrongly.
+    """
+    from docx.oxml.ns import qn
+    from docx.shared import Pt
+
+    for row in table._tbl.tr_lst:
+        index = 0
+        for tc in row.tc_lst:
+            tc_pr = tc.get_or_add_tcPr()
+            span_el = tc_pr.find(qn("w:gridSpan"))
+            span = int(span_el.get(qn("w:val"))) if span_el is not None else 1
+            covered = grid_twips[index:index + span]
+            if covered:
+                tc.width = Pt(sum(covered) / 20.0)
+            index += span
 
 
 def _set_table_indent(table, indent_pt: float) -> None:
@@ -1293,7 +1377,7 @@ def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
     # since a drift between them would put the grid and the spans on
     # different column boundaries.
     col_widths = column_widths(cells[:n_rows])
-    _set_grid_widths(table, col_widths)
+    grid_twips = _set_grid_widths(table, col_widths)
 
     spans, span_warnings = cell_spans(cells[:n_rows])
     for message in span_warnings:
@@ -1478,6 +1562,12 @@ def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
             if cont_row == last_row:
                 cont_sides["bottom"] = sides["bottom"]
             _set_cell_borders(cont_cell, cont_sides)
+
+    # Last write in this function, deliberately: every `tcW` above was
+    # measured independently and some rows disagreed with the grid, which
+    # Word resolves by reconciling boundaries across rows rather than by
+    # trusting `tblGrid`. See `align_cell_widths_to_grid`.
+    align_cell_widths_to_grid(table, grid_twips)
 
 
 def _kv_rows(lines: list[dict]) -> list[tuple[dict, list[dict]]]:
