@@ -2653,6 +2653,102 @@ def test_two_blocks_sharing_a_colon_column_land_at_the_same_absolute_x(
         "sharing one source colon column")
 
 
+def test_every_key_value_cell_pins_its_own_spacing(key_value_pdf, tmp_path):
+    """A cell paragraph that emits no `pPr` inherits Word's document
+    default, `<w:spacing w:after="200" w:line="276" w:lineRule="auto"/>`
+    -- 10pt after every paragraph and 1.15x line spacing. That rendered
+    the reference document's biodata rows at roughly 23.8pt against a
+    source pitch of 14.15pt, which the user reported as the rows being
+    too far apart.
+
+    Asserted on EVERY cell of every row, including the colon column, and
+    on the presence of all three properties. A row is only as tight as
+    its loosest cell: leaving `space_after` on the colon or value cell
+    alone would hold the whole row open no matter what the label cell
+    says, so an assertion that sampled one column per row would pass
+    against a half-fixed emitter.
+    """
+    from docx.oxml.ns import qn
+
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(key_value_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    doc = Document(str(out))
+
+    kv_tables = [t for t in doc.tables if len(t.columns) == 3]
+    assert kv_tables, "no key/value table emitted"
+    for table_index, table in enumerate(kv_tables):
+        for row_index, row in enumerate(table.rows):
+            for col_index in range(3):
+                where = f"table {table_index} row {row_index} col {col_index}"
+                para = row.cells[col_index].paragraphs[0]
+                p_pr = para._p.pPr
+                assert p_pr is not None, f"{where}: no pPr at all"
+                spacing = p_pr.find(qn("w:spacing"))
+                assert spacing is not None, f"{where}: no w:spacing"
+                assert spacing.get(qn("w:after")) == "0", (
+                    f"{where}: space_after is "
+                    f"{spacing.get(qn('w:after'))}, not 0 -- Word's 200 "
+                    "twip default adds 10pt to the row")
+                assert spacing.get(qn("w:before")) == "0", (
+                    f"{where}: space_before is "
+                    f"{spacing.get(qn('w:before'))}, not 0")
+                assert spacing.get(qn("w:line")) is not None, (
+                    f"{where}: no w:line, so Word's 1.15x default stands")
+
+
+def test_the_biodata_rows_take_the_sources_own_line_pitch(key_value_pdf,
+                                                          tmp_path):
+    """The spacing pinned above must be the SOURCE's pitch, not merely
+    some value. Computed from the docpack's own line tops and font size
+    rather than a literal, so the test measures the same thing the
+    emitter does and cannot drift from the fixture.
+
+    `w:line` under `lineRule="auto"` is in 240ths of a line, so a
+    multiple of M is round(M * 240).
+    """
+    import statistics
+
+    from docx.oxml.ns import qn
+
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    pack_dir = tmp_path / "dp"
+    ingest(key_value_pdf, pack_dir)
+    pack = DocPack.open(pack_dir)
+
+    blocks = {b["id"]: b for b in pack.page_blocks(1)}
+    by_block: dict[str, list[dict]] = {}
+    for line in pack.page_lines(1):
+        by_block.setdefault(line["block"], []).append(line)
+
+    biodata_id, biodata_lines = max(by_block.items(), key=lambda kv: len(kv[1]))
+    assert len(biodata_lines) >= 3, (
+        f"expected the biodata block to be the many-lined one, got "
+        f"{len(biodata_lines)} lines")
+    tops = sorted(line["bbox"][1] for line in biodata_lines)
+    pitch = statistics.median(
+        [tops[i] - tops[i - 1] for i in range(1, len(tops))])
+    size = float((blocks[biodata_id].get("font") or {})["size"])
+    expected = round(round(pitch / size, 3) * 240)
+
+    out = run(pack, "docx-layout", tmp_path / "o.docx")
+    doc = Document(str(out))
+    biodata = next(t for t in doc.tables
+                   if len(t.columns) == 3 and len(t.rows) == len(biodata_lines))
+    for row_index, row in enumerate(biodata.rows):
+        for col_index in range(3):
+            spacing = row.cells[col_index].paragraphs[0]._p.pPr.find(
+                qn("w:spacing"))
+            assert int(spacing.get(qn("w:line"))) == expected, (
+                f"row {row_index} col {col_index}: w:line is "
+                f"{spacing.get(qn('w:line'))}, expected {expected} "
+                f"(source pitch {pitch}pt over font {size}pt)")
+
+
 def test_a_left_edge_inside_the_page_margin_clamps_the_indent_to_zero():
     """`max(0.0, indent_pt)` in `_set_table_indent`, which the scoped
     re-review of finding M1 found untested -- removing the clamp left the

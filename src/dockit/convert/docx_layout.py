@@ -1500,20 +1500,54 @@ def _emit_kv_table(document, block: dict, lines: list[dict], colon_x: float,
             for cell in row.cells:
                 _set_cell_borders(cell, sides)
 
+    # Word's own document default is `<w:spacing w:after="200"
+    # w:line="276" w:lineRule="auto"/>` -- 10pt after EVERY paragraph and
+    # 1.15x line spacing -- and a cell paragraph that emits no `pPr`
+    # inherits both. That is what these cells did until now, and on the
+    # reference document it rendered biodata's rows at roughly 23.8pt
+    # against a source pitch of 14.15pt: about 68% too tall, which is
+    # what the user reported as the rows being too far apart.
+    #
+    # `_emit_paragraph` has always zeroed `space_after` and set
+    # `line_spacing` from the block's own measured pitch, so ordinary
+    # paragraphs were never affected -- which is precisely why only the
+    # key/value tables looked loose while the rest of the page was right.
+    # Reusing `infer_spacing` rather than inventing a constant keeps the
+    # two paths answering from the same measurement: biodata's seven line
+    # tops are 14.15pt apart on a 12.0pt font, giving 1.179, so a row
+    # lands at 14.15pt -- the source's own pitch.
+    #
+    # Applied to every cell of every row, not just multi-line ones. A
+    # biodata cell holds ONE line, so its line-spacing multiple is what
+    # sets the row's height; leaving it at Word's 1.15 default would keep
+    # each row 0.4pt tall in the wrong direction even with the 10pt gone.
+    line_spacing = infer_spacing([line["bbox"] for line in lines],
+                                 (block.get("font") or {}).get("size"))
+
+    def _set_spacing(paragraph) -> None:
+        fmt = paragraph.paragraph_format
+        fmt.line_spacing = line_spacing
+        fmt.space_before = Pt(0)
+        fmt.space_after = Pt(0)
+
     for index, (key_line, continuations) in enumerate(rows):
         label_runs, value_runs, colon_font = split_at_colon(key_line)
         cells = table.rows[index].cells
 
         label_para = cells[0].paragraphs[0]
+        _set_spacing(label_para)
         inset = key_line["bbox"][0] - left
         if inset > 0:
             label_para.paragraph_format.left_indent = Pt(inset)
         for spec in label_runs:
             _apply_font(label_para.add_run(spec["text"]), spec.get("font"))
 
-        _apply_font(cells[1].paragraphs[0].add_run(":"), colon_font)
+        colon_para = cells[1].paragraphs[0]
+        _set_spacing(colon_para)
+        _apply_font(colon_para.add_run(":"), colon_font)
 
         value_para = cells[2].paragraphs[0]
+        _set_spacing(value_para)
         for spec in value_runs:
             _apply_font(value_para.add_run(spec["text"]), spec.get("font"))
         for line in continuations:
