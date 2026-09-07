@@ -9,6 +9,10 @@ from typing import Any, Literal, Sequence
 BBox = tuple[float, float, float, float]
 STREAM_TOKEN_COVERAGE = 0.90
 GEOMETRY_TOLERANCE_PT = 1.0
+COLUMN_GUTTER_MIN_PT = 12.0
+COLUMN_WIDTH_RATIO_MAX = 2.0
+MIN_TWO_COLUMN_HEIGHT_PT = 24.0
+COLUMN_BOUNDARY_TOLERANCE_PT = 6.0
 
 
 @dataclass(frozen=True)
@@ -181,6 +185,164 @@ def _union_bbox(lines: Sequence[dict[str, Any]]) -> BBox:
     )
 
 
+def _items_bbox(items: Sequence[LayoutItem]) -> BBox:
+    return (
+        min(item.bbox[0] for item in items),
+        min(item.bbox[1] for item in items),
+        max(item.bbox[2] for item in items),
+        max(item.bbox[3] for item in items),
+    )
+
+
+def _group_rows(items: Sequence[LayoutItem]) -> list[tuple[LayoutItem, ...]]:
+    rows: list[list[LayoutItem]] = []
+    row_tops: list[float] = []
+    row_bottoms: list[float] = []
+    for item in sorted(items, key=_item_sort_key):
+        if rows and item.bbox[1] < row_bottoms[-1] and item.bbox[3] > row_tops[-1]:
+            rows[-1].append(item)
+            row_tops[-1] = min(row_tops[-1], item.bbox[1])
+            row_bottoms[-1] = max(row_bottoms[-1], item.bbox[3])
+        else:
+            rows.append([item])
+            row_tops.append(item.bbox[1])
+            row_bottoms.append(item.bbox[3])
+    return [tuple(sorted(row, key=lambda item: item.bbox[0])) for row in rows]
+
+
+def _classify_row(
+    row: Sequence[LayoutItem],
+) -> tuple[tuple[LayoutItem, ...], ...]:
+    groups: list[list[LayoutItem]] = []
+    group_right = 0.0
+    for item in sorted(row, key=lambda candidate: candidate.bbox[0]):
+        if groups and item.bbox[0] - group_right >= COLUMN_GUTTER_MIN_PT:
+            groups.append([item])
+            group_right = item.bbox[2]
+        elif groups:
+            groups[-1].append(item)
+            group_right = max(group_right, item.bbox[2])
+        else:
+            groups.append([item])
+            group_right = item.bbox[2]
+
+    if len(groups) != 2:
+        return (tuple(sorted(row, key=_item_sort_key)),)
+    left_box = _items_bbox(groups[0])
+    right_box = _items_bbox(groups[1])
+    widths = (left_box[2] - left_box[0], right_box[2] - right_box[0])
+    ratio = max(widths) / min(widths)
+    if ratio > COLUMN_WIDTH_RATIO_MAX:
+        return (tuple(sorted(row, key=_item_sort_key)),)
+    return tuple(tuple(group) for group in groups)
+
+
+def _compatible_columns(
+    existing: Sequence[BBox], candidate: Sequence[BBox]
+) -> bool:
+    return all(
+        abs(old_edge - new_edge) <= COLUMN_BOUNDARY_TOLERANCE_PT
+        for old_box, new_box in zip(existing, candidate)
+        for old_edge, new_edge in zip(
+            (old_box[0], old_box[2]), (new_box[0], new_box[2])
+        )
+    )
+
+
+def _inside_column(item: LayoutItem, column: BBox) -> bool:
+    return (
+        item.bbox[0] >= column[0] - COLUMN_BOUNDARY_TOLERANCE_PT
+        and item.bbox[2] <= column[2] + COLUMN_BOUNDARY_TOLERANCE_PT
+    )
+
+
+def _new_section_builder(columns: Sequence[Sequence[LayoutItem]]) -> dict[str, Any]:
+    materialized = [list(column) for column in columns]
+    return {
+        "columns": materialized,
+        "column_boxes": [_items_bbox(column) for column in materialized],
+    }
+
+
+def _append_two_column_row(
+    builder: dict[str, Any], columns: Sequence[Sequence[LayoutItem]]
+) -> None:
+    for index, column in enumerate(columns):
+        builder["columns"][index].extend(column)
+        builder["column_boxes"][index] = _items_bbox(builder["columns"][index])
+
+
+def _builder_section(builder: dict[str, Any]) -> LayoutSection:
+    columns: list[list[LayoutItem]] = builder["columns"]
+    all_items = [item for column in columns for item in column]
+    section_bbox = _items_bbox(all_items)
+    if len(columns) == 2 and section_bbox[3] - section_bbox[1] >= MIN_TWO_COLUMN_HEIGHT_PT:
+        column_boxes = [_items_bbox(column) for column in columns]
+        gutter = max(0.0, column_boxes[1][0] - column_boxes[0][2])
+        return LayoutSection(
+            bbox=section_bbox,
+            columns=tuple(
+                LayoutColumn(
+                    bbox=column_box,
+                    items=tuple(sorted(column, key=_item_sort_key)),
+                )
+                for column_box, column in zip(column_boxes, columns)
+            ),
+            gutter=gutter,
+        )
+    ordered = tuple(sorted(all_items, key=_item_sort_key))
+    return LayoutSection(
+        bbox=section_bbox,
+        columns=(LayoutColumn(bbox=section_bbox, items=ordered),),
+    )
+
+
+def _detect_sections(
+    items: Sequence[LayoutItem], page_bbox: BBox
+) -> tuple[LayoutSection, ...]:
+    if not items:
+        return (LayoutSection(page_bbox, (LayoutColumn(page_bbox, ()),)),)
+
+    builders: list[dict[str, Any]] = []
+    for row in _group_rows(items):
+        row_columns = _classify_row(row)
+        if not builders:
+            builders.append(_new_section_builder(row_columns))
+            continue
+
+        active = builders[-1]
+        active_columns: list[list[LayoutItem]] = active["columns"]
+        if len(active_columns) == 2 and len(row_columns) == 2:
+            row_boxes = [_items_bbox(column) for column in row_columns]
+            if _compatible_columns(active["column_boxes"], row_boxes):
+                _append_two_column_row(active, row_columns)
+            else:
+                builders.append(_new_section_builder(row_columns))
+            continue
+
+        if len(active_columns) == 2 and len(row_columns) == 1:
+            target = None
+            for index, column_box in enumerate(active["column_boxes"]):
+                if all(_inside_column(item, column_box) for item in row_columns[0]):
+                    target = index
+                    break
+            if target is not None:
+                active_columns[target].extend(row_columns[0])
+                active["column_boxes"][target] = _items_bbox(active_columns[target])
+            else:
+                builders.append(_new_section_builder(row_columns))
+            continue
+
+        if len(active_columns) == 1 and len(row_columns) == 1:
+            active_columns[0].extend(row_columns[0])
+            active["column_boxes"][0] = _items_bbox(active_columns[0])
+            continue
+
+        builders.append(_new_section_builder(row_columns))
+
+    return tuple(_builder_section(builder) for builder in builders)
+
+
 def validate_line_ownership(layout: PageLayout, line_count: int) -> None:
     """Assert that each source line is owned exactly once."""
     owned = Counter(
@@ -298,13 +460,16 @@ def build_page_layout(
 
     items.sort(key=_item_sort_key)
     page_bbox = (0.0, 0.0, float(width), float(height))
-    column = LayoutColumn(bbox=page_bbox, items=tuple(items))
-    section = LayoutSection(bbox=page_bbox, columns=(column,))
+    sections = (
+        _detect_sections(items, page_bbox)
+        if infer_layout
+        else (LayoutSection(page_bbox, (LayoutColumn(page_bbox, tuple(items)),)),)
+    )
     layout = PageLayout(
         page=page,
         width=float(width),
         height=float(height),
-        sections=(section,),
+        sections=sections,
         fallback_reason=None if infer_layout else "layout inference disabled",
     )
     validate_line_ownership(layout, len(lines))

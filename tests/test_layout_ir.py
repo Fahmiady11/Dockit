@@ -283,3 +283,132 @@ def test_mixed_block_splits_before_and_after_accepted_table():
         "table_id": "p0001_t01",
         "bbox": [20, 40, 180, 80],
     }
+
+
+def _layout_for_boxes(*boxes, width=200, height=140):
+    blocks = []
+    lines = []
+    for index, bbox in enumerate(boxes):
+        block_id = f"b{index}"
+        blocks.append(_block(block_id, bbox))
+        lines.append(_line(block_id, bbox, block_id))
+    return build_page_layout(
+        page=1, width=width, height=height, blocks=blocks, lines=lines
+    )[0]
+
+
+def test_full_width_then_two_columns_then_full_width_makes_three_sections():
+    layout = _layout_for_boxes(
+        (10, 0, 190, 15),
+        (10, 30, 85, 45),
+        (115, 30, 190, 45),
+        (10, 50, 85, 65),
+        (115, 50, 190, 65),
+        (10, 80, 190, 95),
+    )
+
+    assert [len(section.columns) for section in layout.sections] == [1, 2, 1]
+    assert [item.payload["source_block_id"] for item in layout.sections[1].columns[0].items] == [
+        "b1",
+        "b3",
+    ]
+    assert [item.payload["source_block_id"] for item in layout.sections[1].columns[1].items] == [
+        "b2",
+        "b4",
+    ]
+    assert layout.sections[1].gutter == 30.0
+
+
+def test_compatible_two_column_rows_merge():
+    layout = _layout_for_boxes(
+        (10, 0, 85, 15),
+        (115, 0, 190, 15),
+        (12, 20, 84, 35),
+        (116, 20, 188, 35),
+    )
+
+    assert len(layout.sections) == 1
+    assert len(layout.sections[0].columns) == 2
+    assert [len(column.items) for column in layout.sections[0].columns] == [2, 2]
+
+
+def test_a_row_inside_one_existing_column_keeps_the_two_column_section():
+    layout = _layout_for_boxes(
+        (10, 0, 85, 15),
+        (115, 0, 190, 15),
+        (12, 20, 80, 32),
+    )
+
+    assert len(layout.sections) == 1
+    assert len(layout.sections[0].columns) == 2
+    assert [len(column.items) for column in layout.sections[0].columns] == [2, 1]
+
+
+def test_incompatible_column_boundaries_split_sections():
+    layout = _layout_for_boxes(
+        (10, 0, 80, 24),
+        (120, 0, 190, 24),
+        (25, 30, 85, 54),
+        (105, 30, 180, 54),
+    )
+
+    assert [len(section.columns) for section in layout.sections] == [2, 2]
+
+
+def test_a_gutter_spanning_row_closes_two_columns():
+    layout = _layout_for_boxes(
+        (10, 0, 85, 24),
+        (115, 0, 190, 24),
+        (10, 30, 190, 45),
+    )
+
+    assert [len(section.columns) for section in layout.sections] == [2, 1]
+
+
+def test_three_apparent_columns_fall_back_to_one():
+    layout = _layout_for_boxes(
+        (0, 0, 50, 30),
+        (75, 0, 125, 30),
+        (150, 0, 200, 30),
+    )
+
+    assert len(layout.sections) == 1
+    assert len(layout.sections[0].columns) == 1
+    assert len(layout.sections[0].columns[0].items) == 3
+
+
+def test_short_two_column_band_folds_to_one():
+    layout = _layout_for_boxes((10, 0, 85, 20), (115, 0, 190, 20))
+
+    assert len(layout.sections) == 1
+    assert len(layout.sections[0].columns) == 1
+
+
+@pytest.mark.parametrize(
+    ("right_x0", "expected_columns"),
+    [(97.0, 2), (96.99, 1)],
+)
+def test_gutter_threshold_is_inclusive(right_x0, expected_columns):
+    layout = _layout_for_boxes((10, 0, 85, 30), (right_x0, 0, 190, 30))
+
+    assert len(layout.sections[0].columns) == expected_columns
+
+
+@pytest.mark.parametrize(
+    ("right_x1", "expected_columns"),
+    [(142.0, 2), (142.01, 1)],
+)
+def test_width_ratio_threshold_is_inclusive(right_x1, expected_columns):
+    layout = _layout_for_boxes((10, 0, 50, 30), (62, 0, right_x1, 30))
+
+    assert len(layout.sections[0].columns) == expected_columns
+
+
+@pytest.mark.parametrize(
+    ("bottom", "expected_columns"),
+    [(24.0, 2), (23.99, 1)],
+)
+def test_minimum_section_height_is_inclusive(bottom, expected_columns):
+    layout = _layout_for_boxes((10, 0, 85, bottom), (115, 0, 190, bottom))
+
+    assert len(layout.sections[0].columns) == expected_columns
