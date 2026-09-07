@@ -117,9 +117,12 @@ def accept_stream_table(
 
     x_bands: list[float] = []
     y_bands: list[float] = []
-    for row in cells:
-        for cell in row:
+    for row_index, row in enumerate(cells):
+        for column_index, cell in enumerate(row):
             if cell is None:
+                value = rows[row_index][column_index]
+                if value is not None and str(value).strip():
+                    return None, "non-empty cell is missing geometry"
                 continue
             if not isinstance(cell, dict):
                 return None, "missing or invalid cell bbox"
@@ -162,6 +165,8 @@ def accept_stream_table(
     page_coverage = sum(matched.values()) / sum(page_tokens.values())
     if min(table_coverage, page_coverage) < STREAM_TOKEN_COVERAGE:
         return None, "table/page token coverage below threshold"
+    if table_tokens != page_tokens:
+        return None, "table/page token mismatch would lose text"
     return tuple(selected), None
 
 

@@ -1591,7 +1591,7 @@ def _kv_rows(lines: list[dict]) -> list[tuple[dict, list[dict]]]:
 
 
 def _emit_kv_table(document, block: dict, lines: list[dict], colon_x: float,
-                   box: dict | None, left_margin_pt: float) -> None:
+                   box: dict | None, column_origin_pt: float) -> None:
     """One key/value block -> one three-column table.
 
     No `prev_block` parameter, deliberately. `_emit_paragraph` takes one to
@@ -1613,14 +1613,9 @@ def _emit_kv_table(document, block: dict, lines: list[dict], colon_x: float,
     left. The inset rides on the label paragraph's indent instead, which
     also keeps it out of the narrow colon column's width.
 
-    `left_margin_pt` (`section.left_margin` in points, at the call site
-    where `to_docx_layout` already has it) feeds `_set_table_indent` --
-    see that function for why this table would otherwise render flush with
-    the page margin regardless of what `left` actually is (final review
-    finding M1). This is what makes two blocks that share a colon column
-    but not a left edge (a box's x0 differing from a box-less block's own
-    text x0) emit that shared colon at the same ABSOLUTE x, not merely the
-    same offset from two different starting points.
+    `column_origin_pt` is the current native Word column's absolute x0.
+    Measuring the table indent from the page margin would apply the right
+    column's page-relative offset twice.
 
     Known limitations, recorded rather than fixed here (final review
     finding L2):
@@ -1659,7 +1654,7 @@ def _emit_kv_table(document, block: dict, lines: list[dict], colon_x: float,
     _set_grid_widths(table, [max(0.0, colon_x - left),
                              max(0.0, value_x - colon_x),
                              max(0.0, right - value_x)])
-    _set_table_indent(table, left - left_margin_pt)
+    _set_table_indent(table, left - column_origin_pt)
 
     # `document.add_table()` writes its own default per-cell `<w:tcW>` on
     # every cell (python-docx's own even split of a default table width),
@@ -1946,15 +1941,20 @@ def _render_ir_column(
     kv_by_block: dict[str, dict],
     kv_box_by_block: dict[str, dict],
     decorations: dict[str, dict],
-    page_left_margin: float,
+    render_bounds: tuple[float, float],
+    flow_top: float,
 ) -> None:
     """Render one IR column through the existing native Word emitters."""
-    prev_block = None
+    prev_block = {"bbox": [render_bounds[0], flow_top, render_bounds[1], flow_top]}
     prev_emitted_table = False
-    column_bounds = [column.bbox[0], column.bbox[2]]
+    column_bounds = list(render_bounds)
     for item in column.items:
         if item.kind == "image":
+            gap = infer_gaps(prev_block, {"bbox": list(item.bbox)})
+            if gap > 0:
+                _emit_table_separator(document, gap)
             _emit_image(document, pack, item.payload["image"])
+            prev_block = {"bbox": list(item.bbox)}
             prev_emitted_table = False
             continue
 
@@ -1963,8 +1963,10 @@ def _render_ir_column(
         is_split = block.get("id") != source_id
         emits_kv = not is_split and source_id in kv_by_block
         emits_table = item.kind == "table" or emits_kv
-        if emits_table and prev_emitted_table:
-            _emit_table_separator(document, infer_gaps(prev_block, block))
+        if emits_table:
+            gap = infer_gaps(prev_block, block)
+            if prev_emitted_table or gap > 0:
+                _emit_table_separator(document, gap)
 
         if item.kind == "table":
             _emit_table(document, pack, block, border_rules)
@@ -1980,7 +1982,7 @@ def _render_ir_column(
                 lines,
                 kv_by_block[source_id]["x"],
                 kv_box_by_block.get(source_id),
-                page_left_margin,
+                render_bounds[0],
             )
             prev_block = block
             prev_emitted_table = True
@@ -2170,12 +2172,25 @@ def to_docx_layout(pack, out) -> Path:
                     for layout_column in layout_section.columns
                 )
                 _set_word_columns(word_section, widths, layout_section.gutter)
+                render_bounds = []
+                origin = left_margin
+                for column_width in widths:
+                    render_bounds.append((origin, origin + column_width))
+                    origin += column_width + layout_section.gutter
             else:
+                available_right = width - right_margin
                 _set_word_columns(
                     word_section,
-                    (max(1.0, width - left_margin - right_margin),),
+                    (max(1.0, available_right - left_margin),),
                     0.0,
                 )
+                render_bounds = [(left_margin, available_right)]
+
+            flow_top = (
+                top_margin
+                if section_index == 0
+                else layout.sections[section_index - 1].bbox[3]
+            )
 
             for column_index, layout_column in enumerate(layout_section.columns):
                 if column_index:
@@ -2188,7 +2203,8 @@ def to_docx_layout(pack, out) -> Path:
                     kv_by_block,
                     kv_box_by_block,
                     decorations,
-                    left_margin,
+                    render_bounds[column_index],
+                    flow_top,
                 )
 
         for record in page_images:

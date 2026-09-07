@@ -3481,3 +3481,62 @@ def test_mixed_document_enhances_digital_page_only_and_starts_new_page(tmp_path)
     assert document.sections[1].start_type == WD_SECTION.NEW_PAGE
     assert document.sections[0]._sectPr.xpath("./w:cols")[0].get(qn("w:num")) == "2"
     assert document.sections[1]._sectPr.xpath("./w:cols")[0].get(qn("w:num")) == "1"
+
+
+def test_single_column_alignment_uses_word_text_area_not_content_extent(tmp_path):
+    heading = _fidelity_block("heading", (10, 0, 60, 15), "heading")
+    left = _fidelity_block("left", (10, 30, 85, 60), "left body")
+    right = _fidelity_block("right", (115, 30, 190, 60), "right body")
+    blocks = [heading, left, right]
+    lines = [_fidelity_line(block["id"], block["bbox"], block["text"])
+             for block in blocks]
+    pack = _manual_fidelity_pack(
+        tmp_path, [{"n": 1, "blocks": blocks, "lines": lines}])
+
+    document = Document(str(dl.to_docx_layout(pack, tmp_path / "alignment.docx")))
+    paragraph = next(p for p in document.paragraphs if p.text == "heading")
+
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    assert paragraph.alignment == WD_ALIGN_PARAGRAPH.LEFT
+
+
+def test_right_column_key_value_table_is_indented_from_column_origin(tmp_path):
+    left = _fidelity_block("left", (10, 30, 85, 60), "left body")
+    right = _fidelity_block(
+        "right", (115, 30, 190, 60), "Name : Alice\nRole : Engineer")
+    lines = [
+        _fidelity_line("left", (10, 30, 85, 60), "left body"),
+        _fidelity_line("right", (115, 30, 190, 42), "Name : Alice"),
+        _fidelity_line("right", (115, 46, 190, 58), "Role : Engineer"),
+    ]
+    pack = _manual_fidelity_pack(
+        tmp_path, [{"n": 1, "blocks": [left, right], "lines": lines}])
+
+    document = Document(str(dl.to_docx_layout(pack, tmp_path / "kv-column.docx")))
+
+    from docx.oxml.ns import qn
+    assert len(document.tables) == 1
+    indent = document.tables[0]._tbl.tblPr.find(qn("w:tblInd"))
+    assert indent is not None
+    assert int(indent.get(qn("w:w"))) == 0
+
+
+def test_first_paragraphs_preserve_section_and_column_vertical_offsets(tmp_path):
+    heading = _fidelity_block("heading", (10, 0, 190, 15), "heading")
+    left = _fidelity_block("left", (10, 100, 85, 130), "left body")
+    right = _fidelity_block("right", (115, 110, 190, 140), "right body")
+    blocks = [heading, left, right]
+    lines = [_fidelity_line(block["id"], block["bbox"], block["text"])
+             for block in blocks]
+    pack = _manual_fidelity_pack(
+        tmp_path,
+        [{"n": 1, "height": 180, "blocks": blocks, "lines": lines}],
+    )
+
+    document = Document(str(dl.to_docx_layout(pack, tmp_path / "vertical.docx")))
+    paragraphs = {p.text: p for p in document.paragraphs if p.text}
+
+    assert paragraphs["left body"].paragraph_format.space_before.pt == pytest.approx(
+        85.0, abs=0.05)
+    assert paragraphs["right body"].paragraph_format.space_before.pt == pytest.approx(
+        95.0, abs=0.05)

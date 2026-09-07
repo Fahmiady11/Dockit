@@ -181,6 +181,27 @@ def test_repeated_tokens_are_compared_as_a_multiset():
     assert reason == "table/page token coverage below threshold"
 
 
+def test_stream_table_rejects_near_match_that_would_drop_a_source_token():
+    rows = [["a", "b", "c", "d", "e"], ["f", "g", "h", "i", "j"]]
+    cells = [
+        [
+            _cell((column * 20, row * 10, (column + 1) * 20, (row + 1) * 10))
+            for column in range(5)
+        ]
+        for row in range(2)
+    ]
+    table = _stream_table(bbox=[0, 0, 100, 20], rows=rows, cells=cells)
+    lines = [
+        _line("b1", (1, 1, 99, 9), "a b c d e OMITTED"),
+        _line("b1", (1, 11, 99, 19), "f g h i j"),
+    ]
+
+    indexes, reason = accept_stream_table(table, lines)
+
+    assert indexes is None
+    assert reason == "table/page token mismatch would lose text"
+
+
 def test_stream_table_rejects_missing_bbox():
     table = _stream_table()
     del table["bbox"]
@@ -211,6 +232,16 @@ def test_stream_table_rejects_dimension_mismatch():
 
     assert indexes is None
     assert reason == "table row/cell dimensions disagree"
+
+
+def test_stream_table_rejects_nonempty_cell_without_geometry():
+    table = _stream_table()
+    table["cells"][0][1] = None
+
+    indexes, reason = accept_stream_table(table, _table_lines())
+
+    assert indexes is None
+    assert reason == "non-empty cell is missing geometry"
 
 
 def test_stream_table_rejects_cells_outside_bbox():
