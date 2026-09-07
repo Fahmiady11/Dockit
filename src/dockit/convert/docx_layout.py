@@ -179,6 +179,209 @@ def cell_vertical(lines: list[list[float]], bbox: list[float],
     return "top" if above < below else "bottom"
 
 
+# Points of slack when asking whether two lines' colons share a column.
+# Sized from the reference transcript: it must swallow the 2.18pt between
+# `JUDUL SKRIPSI`'s colon at 112.74 and `PREDIKAT`'s at 114.92, which is
+# the whole of the user's "the colons should line up" complaint. It must
+# not reach anything else, and it does not come close to: the next colon
+# column on that page is the biodata block's at 205.62, 92.88pt away. The
+# constant therefore sits two orders of magnitude inside its own margin.
+#
+# Biodata's own seven colons are identical to the stored precision, so
+# this tolerance is inert there and only ever decides the skripsi/predikat
+# pair.
+KV_COLON_TOL = 3.0
+
+
+def _tokens_with_x(line: dict):
+    """Yield ``(token, x0, x1, font)`` for every word of `line`, in reading
+    order, skipping any run whose `text` and `words` disagree.
+
+    A run's `words` is parallel to `text.split(" ")` by construction (see
+    `_runs_of_line`), so a token's index in that split IS its index in
+    `words`. When the two lengths differ, the docpack was written by a
+    different rule and the only safe answer is to skip that run: a
+    misaligned index reports one token's position for another, which is
+    worse than reporting nothing.
+    """
+    for run in line.get("runs") or []:
+        tokens = (run.get("text") or "").split(" ")
+        positions = run.get("words") or []
+        if len(tokens) != len(positions):
+            continue
+        font = run.get("font")
+        for token, pair in zip(tokens, positions):
+            yield token, float(pair[0]), float(pair[1]), font
+
+
+def line_colon_x(line: dict) -> float | None:
+    """The x0 of the first ``":"`` token of `line`, or None.
+
+    None for three distinct reasons, all deliberate: the line has no colon;
+    the colon is the line's FIRST token, so there is no label and no
+    key/value row to build; or every run's text and positions disagree.
+
+    Only the first colon counts. A value that itself contains one -- a
+    time, a ratio -- must not move the column, and this is the one place
+    the design tests text rather than geometry, so it is kept as narrow as
+    possible.
+    """
+    labelled = False
+    for token, x0, _x1, _font in _tokens_with_x(line):
+        if token == ":":
+            return x0 if labelled else None
+        if token:
+            labelled = True
+    return None
+
+
+def line_value_x(line: dict) -> float | None:
+    """The x0 of the first token after `line`'s first ``":"``, or None when
+    the colon is last (a label with no value on its own line)."""
+    seen_colon = False
+    for token, x0, _x1, _font in _tokens_with_x(line):
+        if seen_colon and token:
+            return x0
+        if token == ":":
+            seen_colon = True
+    return None
+
+
+def split_at_colon(line: dict):
+    """`line`'s runs split into ``(label_runs, value_runs, colon_font)``.
+
+    Each side is a list of ``{"text", "font"}`` in the shape
+    `_emit_paragraph` already consumes, so a caller applies fonts through
+    the same `_apply_font` path rather than a second one.
+
+    The colon itself appears in neither side: it is emitted as the middle
+    column's own text, and carrying it in a side too would print it twice.
+    `colon_font` is the font of the run the colon came from, which is what
+    makes the emitted colon match the label it belongs to -- bold for
+    `PREDIKAT`, plain for biodata.
+
+    A split can fall INSIDE a run, and usually does: biodata's whole line
+    and `PREDIKAT`'s are one run each, because their label and value share
+    a font. Both sides then inherit that run's font object.
+    """
+    label: list[dict] = []
+    value: list[dict] = []
+    colon_font = None
+    side = label
+    for run in line.get("runs") or []:
+        tokens = (run.get("text") or "").split(" ")
+        positions = run.get("words") or []
+        font = run.get("font")
+        if len(tokens) != len(positions):
+            side.append({"text": run.get("text") or "", "font": font})
+            continue
+        taken: list[str] = []
+        for token in tokens:
+            if token == ":" and colon_font is None and (label or taken):
+                if taken:
+                    side.append({"text": " ".join(taken), "font": font})
+                    taken = []
+                colon_font = font
+                side = value
+                continue
+            taken.append(token)
+        if taken:
+            side.append({"text": " ".join(taken), "font": font})
+    return label, value, colon_font
+
+
+def _median(values: list[float]) -> float:
+    ordered = sorted(values)
+    middle = len(ordered) // 2
+    if len(ordered) % 2:
+        return ordered[middle]
+    return round((ordered[middle - 1] + ordered[middle]) / 2.0, 2)
+
+
+def colon_columns(lines_by_block: dict[str, list[dict]],
+                  tol: float = KV_COLON_TOL) -> list[dict]:
+    """Every colon column on a page: ``{"x", "xs", "blocks", "count"}``.
+
+    `x` is the cluster's MEDIAN colon x, which is what gets emitted. The
+    median rather than an endpoint because it minimises the largest
+    displacement from the source: for the skripsi/predikat pair it moves
+    each by 1.09pt, where picking either end would leave one exactly right
+    and the other out by the full 2.18. For biodata's seven identical
+    colons it displaces nothing.
+
+    Membership is tested against the cluster's FIRST member, never the
+    previous one. Chaining off the previous member lets a run of small
+    steps drift a cluster arbitrarily wide -- four colons 2.5pt apart would
+    become one 7.5pt cluster under a 3.0pt tolerance. Same discipline
+    `_cell_lines` uses for its line bands, and for the same reason.
+
+    A cluster of one is dropped. A single `label : value` line does not
+    establish that a layout is columnar, and converting it alone would turn
+    an ordinary sentence containing a colon into a table.
+    """
+    found: list[tuple[float, str]] = []
+    for block_id, lines in lines_by_block.items():
+        for line in lines:
+            x = line_colon_x(line)
+            if x is not None:
+                found.append((x, block_id))
+    found.sort()
+
+    clusters: list[list[tuple[float, str]]] = []
+    for entry in found:
+        if clusters and entry[0] - clusters[-1][0][0] <= tol:
+            clusters[-1].append(entry)
+        else:
+            clusters.append([entry])
+
+    return [{"x": _median([e[0] for e in cluster]),
+             "xs": [e[0] for e in cluster],
+             "blocks": sorted({e[1] for e in cluster}),
+             "count": len(cluster)}
+            for cluster in clusters if len(cluster) >= 2]
+
+
+def kv_column_of(lines: list[dict], columns: list[dict],
+                 tol: float = KV_COLON_TOL) -> dict | None:
+    """The colon column a block belongs to, or None.
+
+    Every one of the block's lines must be either a key line whose colon
+    falls in the same column, or a continuation: no colon, starting at or
+    right of that column's value x. A block that mixes the two kinds gets
+    None. Partial conversion -- some rows in a table, the rest flowed --
+    would read worse than leaving the whole block as it is today, and it
+    is the shape a spurious colon somewhere in a prose paragraph would
+    produce.
+    """
+    if not lines or not columns:
+        return None
+
+    chosen = None
+    value_x = None
+    for line in lines:
+        x = line_colon_x(line)
+        if x is None:
+            continue
+        match = min(columns, key=lambda c: abs(c["x"] - x))
+        if abs(match["x"] - x) > tol:
+            return None
+        if chosen is not None and match is not chosen:
+            return None
+        chosen = match
+        candidate = line_value_x(line)
+        if candidate is not None:
+            value_x = candidate if value_x is None else min(value_x, candidate)
+    if chosen is None:
+        return None
+
+    for line in lines:
+        if line_colon_x(line) is not None:
+            continue
+        if value_x is None or line["bbox"][0] + tol < value_x:
+            return None
+    return chosen
+
+
 # Word takes line spacing as a multiple. Extracted geometry produces both
 # overlapping lines (a tightly-set table) and lines a page apart (a block
 # whose grouping went wrong), and neither is a spacing instruction -- the

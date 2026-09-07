@@ -1967,3 +1967,264 @@ def test_vertical_alignment_targets_the_right_cell(
     assert '<w:vAlign w:val="center"' not in top_cell
     assert '<w:vAlign w:val="center"' in centred_cell
     assert '<w:vAlign w:val="top"' not in centred_cell
+
+
+def _line(*runs):
+    """A line record from (text, [[x0, x1], ...]) pairs."""
+    return {"block": "b1",
+            "bbox": [runs[0][1][0][0], 100.0, runs[-1][1][-1][1], 112.0],
+            "runs": [{"text": t, "words": w, "font": {"name": "X", "size": 10}}
+                     for t, w in runs]}
+
+
+def test_the_colon_x_comes_from_the_word_at_the_colons_index():
+    from dockit.convert.docx_layout import line_colon_x
+
+    line = _line(("PREDIKAT : SANGAT MEMUASKAN",
+                  [[34.02, 86.21], [114.92, 117.52],
+                   [128.98, 170.0], [172.5, 220.0]]))
+    assert line_colon_x(line) == 114.92
+
+
+def test_a_colon_inside_the_value_does_not_move_the_column():
+    """Only the FIRST colon counts. A value containing one -- a time, a
+    ratio -- must not be mistaken for the column."""
+    from dockit.convert.docx_layout import line_colon_x
+
+    line = _line(("Waktu : pukul 09:30 WIB",
+                  [[34.0, 70.0], [80.0, 82.6], [90.0, 120.0],
+                   [125.0, 160.0], [165.0, 190.0]]))
+    assert line_colon_x(line) == 80.0
+
+
+def test_a_line_whose_first_token_is_the_colon_has_no_label():
+    """No label means no key/value row, so no column membership."""
+    from dockit.convert.docx_layout import line_colon_x
+
+    line = _line((": orphaned", [[34.0, 36.6], [40.0, 90.0]]))
+    assert line_colon_x(line) is None
+
+
+def test_a_colon_embedded_in_a_token_is_not_the_column():
+    """`09:30` CONTAINS a colon character but is not itself a `":"` token,
+    so it must not be mistaken for the label/value separator. Only an
+    exact `":"` token marks a column; a substring match would treat this
+    label-with-no-real-colon line as if it had one."""
+    from dockit.convert.docx_layout import line_colon_x
+
+    line = _line(("Waktu 09:30 WIB",
+                  [[34.0, 60.0], [65.0, 90.0], [95.0, 120.0]]))
+    assert line_colon_x(line) is None
+
+
+def test_a_line_with_no_colon_reports_none():
+    from dockit.convert.docx_layout import line_colon_x
+
+    assert line_colon_x(_line(("plain text", [[34.0, 60.0], [62.0, 90.0]]))) is None
+
+
+def test_a_run_whose_text_and_words_disagree_is_declined_not_guessed():
+    """A misaligned index would report another token's x, which is worse
+    than reporting nothing. Reachable from a hand-built or older docpack."""
+    from dockit.convert.docx_layout import line_colon_x
+
+    line = _line(("A : B", [[34.0, 40.0], [50.0, 52.6]]))  # 3 tokens, 2 extents
+    assert line_colon_x(line) is None
+
+
+def test_the_colon_is_found_across_a_face_change():
+    """`JUDUL SKRIPSI :` is bold and its title is not, so the colon sits in
+    run 0 and the value in run 1. The scan must cross runs."""
+    from dockit.convert.docx_layout import line_colon_x, line_value_x
+
+    line = _line(("JUDUL SKRIPSI :",
+                  [[34.02, 71.0], [73.5, 107.65], [112.74, 115.34]]),
+                 ("TOKSISITAS AKUT", [[126.80, 200.0], [202.5, 240.0]]))
+    assert line_colon_x(line) == 112.74
+    assert line_value_x(line) == 126.80
+
+
+def test_the_value_x_is_the_token_after_the_colon():
+    from dockit.convert.docx_layout import line_value_x
+
+    line = _line(("NIM : 202531116",
+                  [[53.86, 77.36], [205.62, 208.25], [212.60, 260.0]]))
+    assert line_value_x(line) == 212.60
+
+
+def test_a_colon_with_nothing_after_it_has_no_value_x():
+    from dockit.convert.docx_layout import line_value_x
+
+    assert line_value_x(_line(("Label :", [[34.0, 60.0], [65.0, 67.6]]))) is None
+
+
+def test_seven_identical_colons_form_one_column_at_their_own_x():
+    """The reference transcript's biodata: colon x identical on all seven
+    rows, so the median displaces nothing."""
+    from dockit.convert.docx_layout import colon_columns
+
+    lines = [_line((f"Label{i} : Value{i}",
+                    [[53.86, 100.0], [205.62, 208.25], [212.60, 300.0]]))
+             for i in range(7)]
+    columns = colon_columns({"b1": lines})
+    assert len(columns) == 1
+    assert columns[0]["x"] == 205.62
+    assert columns[0]["count"] == 7
+
+
+def test_two_colons_two_points_apart_form_one_column_at_the_median():
+    """JUDUL SKRIPSI at 112.74 and PREDIKAT at 114.92 -- 2.18pt apart, the
+    whole of feedback item 8. The median displaces each by 1.09 rather than
+    one of them by the full 2.18."""
+    from dockit.convert.docx_layout import colon_columns
+
+    skripsi = _line(("JUDUL SKRIPSI : X",
+                     [[34.02, 71.0], [73.5, 107.65], [112.74, 115.34],
+                      [126.80, 200.0]]))
+    predikat = _line(("PREDIKAT : Y",
+                      [[34.02, 86.21], [114.92, 117.52], [128.98, 200.0]]))
+    columns = colon_columns({"b8": [skripsi], "b9": [predikat]})
+    assert len(columns) == 1
+    assert columns[0]["x"] == 113.83
+    assert sorted(columns[0]["blocks"]) == ["b8", "b9"]
+
+
+def test_two_distant_colons_stay_two_columns():
+    """Biodata's 205.62 and the skripsi pair's ~113 are 92.88pt apart."""
+    from dockit.convert.docx_layout import colon_columns
+
+    near = [_line(("A : 1", [[34.0, 50.0], [112.74, 115.34], [126.8, 200.0]])),
+            _line(("B : 2", [[34.0, 50.0], [114.92, 117.52], [128.9, 200.0]]))]
+    far = [_line(("C : 3", [[53.9, 100.0], [205.62, 208.25], [212.6, 300.0]])),
+           _line(("D : 4", [[53.9, 100.0], [205.62, 208.25], [212.6, 300.0]]))]
+    columns = colon_columns({"b1": near, "b2": far})
+    assert len(columns) == 2
+    assert sorted(round(c["x"], 2) for c in columns) == [113.83, 205.62]
+
+
+def test_a_single_colon_line_is_not_a_column():
+    """One `label : value` line does not establish a columnar layout, and
+    converting it alone would turn an ordinary sentence into a table."""
+    from dockit.convert.docx_layout import colon_columns
+
+    assert colon_columns({"b1": [_line(("A : 1",
+        [[34.0, 50.0], [60.0, 62.6], [70.0, 120.0]]))]}) == []
+
+
+def test_cluster_membership_is_tested_against_the_clusters_first_member():
+    """Four colons stepping 2.5pt apart span 7.5pt in total. Tested against
+    the PREVIOUS member each, they would chain into one 7.5pt-wide cluster,
+    which a 3.0pt tolerance must not permit. Asserted on the members'
+    spread, which is the property the tolerance is supposed to bound --
+    not on the cluster count, which a wrong implementation can also get
+    right by accident."""
+    from dockit.convert.docx_layout import KV_COLON_TOL, colon_columns
+
+    lines = [_line((f"L{i} : V{i}",
+                    [[34.0, 50.0], [100.0 + 2.5 * i, 102.6 + 2.5 * i],
+                     [200.0, 260.0]]))
+             for i in range(4)]
+    columns = colon_columns({"b1": lines})
+    assert columns, "four colon lines produced no column at all"
+    for cluster in columns:
+        spread = max(cluster["xs"]) - min(cluster["xs"])
+        assert spread <= KV_COLON_TOL, (
+            f"cluster at {cluster['x']} spans {spread}pt, over the "
+            f"{KV_COLON_TOL}pt tolerance: membership chained off the "
+            f"previous member instead of the first")
+
+
+def test_a_block_joins_a_column_only_when_every_line_agrees():
+    """A block mixing columnar and non-columnar lines is left alone --
+    partial conversion is worse than none."""
+    from dockit.convert.docx_layout import colon_columns, kv_column_of
+
+    good = _line(("A : 1", [[34.0, 50.0], [112.74, 115.34], [126.8, 200.0]]))
+    other = _line(("B : 2", [[34.0, 50.0], [114.92, 117.52], [128.9, 200.0]]))
+    columns = colon_columns({"b1": [good], "b2": [other]})
+
+    prose = _line(("just a sentence", [[34.0, 60.0], [62.0, 90.0], [92.0, 140.0]]))
+    assert kv_column_of([good, prose], columns) is None
+    assert kv_column_of([good], columns) is not None
+
+
+def test_a_block_whose_lines_match_two_different_columns_is_rejected():
+    """Two lines each land in a genuine column, but not the SAME one -- the
+    block cannot be assigned to any single column, and picking either would
+    be as arbitrary as picking neither."""
+    from dockit.convert.docx_layout import colon_columns, kv_column_of
+
+    near = [_line(("A : 1", [[34.0, 50.0], [112.74, 115.34], [126.8, 200.0]])),
+            _line(("B : 2", [[34.0, 50.0], [114.92, 117.52], [128.9, 200.0]]))]
+    far = [_line(("C : 3", [[53.9, 100.0], [205.62, 208.25], [212.6, 300.0]])),
+           _line(("D : 4", [[53.9, 100.0], [205.62, 208.25], [212.6, 300.0]]))]
+    columns = colon_columns({"b1": near, "b2": far})
+    assert len(columns) == 2
+
+    assert kv_column_of([near[0], far[0]], columns) is None
+
+
+def test_a_continuation_line_does_not_disqualify_a_block():
+    """The wrapped thesis title has no colon and starts at the value x --
+    that is a continuation, not a violation."""
+    from dockit.convert.docx_layout import colon_columns, kv_column_of
+
+    key = _line(("JUDUL SKRIPSI : TOKSISITAS",
+                 [[34.02, 71.0], [73.5, 107.65], [112.74, 115.34],
+                  [126.80, 200.0]]))
+    other = _line(("PREDIKAT : Y",
+                   [[34.02, 86.21], [114.92, 117.52], [128.98, 200.0]]))
+    columns = colon_columns({"b8": [key], "b9": [other]})
+    wrap = _line(("PEPAYA JEPANG", [[126.80, 180.0], [182.5, 240.0]]))
+    assert kv_column_of([key, wrap], columns) is not None
+
+
+def test_a_line_left_of_the_value_column_is_not_a_continuation():
+    """A no-colon line starting at the LABEL margin is a different
+    paragraph that happens to follow, not a wrapped value."""
+    from dockit.convert.docx_layout import colon_columns, kv_column_of
+
+    key = _line(("A : 1", [[34.02, 60.0], [112.74, 115.34], [126.80, 200.0]]))
+    other = _line(("B : 2", [[34.02, 60.0], [114.92, 117.52], [128.98, 200.0]]))
+    columns = colon_columns({"b1": [key], "b2": [other]})
+    at_label_margin = _line(("more prose", [[34.02, 80.0], [82.0, 140.0]]))
+    assert kv_column_of([key, at_label_margin], columns) is None
+
+
+def test_the_runs_split_at_the_colon_keeping_each_sides_fonts():
+    from dockit.convert.docx_layout import split_at_colon
+
+    line = _line(("JUDUL SKRIPSI :",
+                  [[34.02, 71.0], [73.5, 107.65], [112.74, 115.34]]),
+                 ("TOKSISITAS AKUT", [[126.80, 200.0], [202.5, 240.0]]))
+    label, value, colon_font = split_at_colon(line)
+    assert "".join(r["text"] for r in label).strip() == "JUDUL SKRIPSI"
+    assert "".join(r["text"] for r in value).strip() == "TOKSISITAS AKUT"
+    assert colon_font is line["runs"][0]["font"]
+
+
+def test_the_colon_is_dropped_from_both_sides_of_the_split():
+    """It is emitted as the middle column's own text, so carrying it in
+    either side would print it twice."""
+    from dockit.convert.docx_layout import split_at_colon
+
+    line = _line(("PREDIKAT : SANGAT",
+                  [[34.02, 86.21], [114.92, 117.52], [128.98, 190.0]]))
+    label, value, _ = split_at_colon(line)
+    assert ":" not in "".join(r["text"] for r in label)
+    assert ":" not in "".join(r["text"] for r in value)
+
+
+def test_a_split_inside_one_run_keeps_that_runs_font_on_both_sides():
+    """Biodata and PREDIKAT put label, colon and value in ONE run, so both
+    sides must inherit that run's font rather than losing it."""
+    from dockit.convert.docx_layout import split_at_colon
+
+    line = _line(("Fakultas : Sains dan Teknologi",
+                  [[53.86, 92.50], [205.62, 208.25], [212.60, 250.0],
+                   [252.0, 275.0], [277.0, 340.0]]))
+    label, value, colon_font = split_at_colon(line)
+    font = line["runs"][0]["font"]
+    assert all(r["font"] is font for r in label)
+    assert all(r["font"] is font for r in value)
+    assert colon_font is font
