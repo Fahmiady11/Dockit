@@ -838,6 +838,95 @@ def _body_element_order(docx_path):
             if child.tag != qn("w:sectPr")]
 
 
+def _null_image_bboxes(pack_dir, page=1):
+    """Set every image record's bbox to None on one page, as ingest does
+    when it cannot establish a position."""
+    path = Path(pack_dir) / "pages" / f"{page:04d}.images.json"
+    records = json.loads(path.read_text())
+    assert records, f"page {page} has no image records to blank"
+    for record in records:
+        record["bbox"] = None
+    path.write_text(json.dumps(records))
+    return len(records)
+
+
+def test_an_image_with_no_position_does_not_crash_the_conversion(image_pdf,
+                                                                 tmp_path):
+    """`ingest/images.py` records `bbox: None` when it cannot establish an
+    image's position -- a documented answer, not a failure. The converter
+    subscripted it blindly while deriving margins, so a real user document
+    whose second page held such an image died with
+    `TypeError: 'NoneType' object is not subscriptable` and produced no
+    file at all.
+    """
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(image_pdf, tmp_path / "dp")
+    _null_image_bboxes(tmp_path / "dp")
+
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    assert out.is_file(), "no document was produced"
+
+
+def test_an_unplaced_image_is_still_emitted(image_pdf, tmp_path):
+    """Emitted, not dropped. Losing content silently is worse than placing
+    it at the end and saying so -- the same trade `_emit_table` makes for
+    a table with no cell geometry."""
+    import warnings as warnings_mod
+
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(image_pdf, tmp_path / "dp")
+    count = _null_image_bboxes(tmp_path / "dp")
+
+    with warnings_mod.catch_warnings(record=True) as caught:
+        warnings_mod.simplefilter("always")
+        out = run(DocPack.open(tmp_path / "dp"), "docx-layout",
+                  tmp_path / "o.docx")
+
+    xml = zipfile.ZipFile(str(out)).read("word/document.xml").decode()
+    assert xml.count("<w:drawing>") == count, (
+        f"{xml.count('<w:drawing>')} image(s) emitted for {count} record(s)")
+    assert any("has no position" in str(w.message) for w in caught), (
+        "the receipt said nothing about an image placed without a position")
+
+
+def test_an_unplaced_image_does_not_move_the_margins(annot_image_pdf, tmp_path):
+    """An image with no position tells us nothing about where the margins
+    are, so it must not pull them anywhere.
+
+    Asserted against the margins the BLOCKS alone imply, computed from the
+    docpack, rather than by diffing two conversions. A diff only means
+    something if the fixture's image happens to be the outermost thing on
+    the page -- my first attempt at this test used one where it was not,
+    and its own guard caught it asserting nothing. This form holds for any
+    fixture.
+    """
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    pack_dir = tmp_path / "dp"
+    ingest(annot_image_pdf, pack_dir)
+    pack = DocPack.open(pack_dir)
+    blocks = pack.page_blocks(1)
+    assert blocks, "fixture produced no blocks"
+    expected_left = min(b["bbox"][0] for b in blocks)
+    expected_top = min(b["bbox"][1] for b in blocks)
+
+    _null_image_bboxes(pack_dir)
+    out = run(DocPack.open(pack_dir), "docx-layout", tmp_path / "o.docx")
+    section = Document(str(out)).sections[0]
+
+    assert abs(section.left_margin.pt - expected_left) <= 0.05, (
+        f"left margin {section.left_margin.pt}pt against the blocks' own "
+        f"{expected_left}pt -- the unplaced image pulled it")
+    assert abs(section.top_margin.pt - expected_top) <= 0.05, (
+        f"top margin {section.top_margin.pt}pt against the blocks' own "
+        f"{expected_top}pt -- the unplaced image pulled it")
+
+
 def test_the_grid_rounds_boundaries_so_error_cannot_accumulate():
     """Rounding each width to its own twip accumulates: six columns of
     26.93pt each round up to 26.95 and the table comes out 0.12pt too
