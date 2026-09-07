@@ -1,6 +1,56 @@
 from dockit.convert import docx_layout as dl
 
 
+def test_apply_page_geometry_repeats_size_and_margins():
+    import pytest
+    from docx import Document
+
+    section = Document().sections[0]
+    dl._apply_page_geometry(section, 612.0, 792.0, (54.0, 55.0, 36.0, 20.0))
+
+    assert section.page_width.pt == pytest.approx(612.0, abs=0.05)
+    assert section.page_height.pt == pytest.approx(792.0, abs=0.05)
+    assert section.left_margin.pt == pytest.approx(54.0, abs=0.05)
+    assert section.right_margin.pt == pytest.approx(55.0, abs=0.05)
+    assert section.top_margin.pt == pytest.approx(36.0, abs=0.05)
+    assert section.bottom_margin.pt == pytest.approx(20.0, abs=0.05)
+
+
+def test_word_columns_have_explicit_widths_and_reset_without_stale_children():
+    from docx import Document
+    from docx.oxml.ns import qn
+
+    section = Document().sections[0]
+    dl._set_word_columns(section, (210.0, 220.0), 18.0)
+
+    cols = section._sectPr.xpath("./w:cols")[0]
+    assert cols.get(qn("w:num")) == "2"
+    assert cols.get(qn("w:equalWidth")) == "0"
+    assert cols.get(qn("w:space")) == "360"
+    assert [int(col.get(qn("w:w"))) for col in cols.findall(qn("w:col"))] == [
+        4200,
+        4400,
+    ]
+
+    dl._set_word_columns(section, (448.0,), 0.0)
+    assert cols.get(qn("w:num")) == "1"
+    assert cols.get(qn("w:equalWidth")) == "1"
+    assert cols.get(qn("w:space")) is None
+    assert cols.findall(qn("w:col")) == []
+
+
+def test_native_column_break_is_owned_by_the_returned_paragraph():
+    from docx import Document
+    from docx.oxml.ns import qn
+
+    document = Document()
+    paragraph = dl._add_column_break(document)
+
+    breaks = paragraph._p.xpath(".//w:br")
+    assert len(breaks) == 1
+    assert breaks[0].get(qn("w:type")) == "column"
+
+
 def _blocks(*specs):
     return [{"role": role, "bbox": bbox} for role, bbox in specs]
 

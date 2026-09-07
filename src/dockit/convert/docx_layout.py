@@ -1842,6 +1842,80 @@ def _emit_image(document, pack, record: dict) -> None:
     run.add_picture(str(path), width=Pt(x1 - x0), height=Pt(bottom - top))
 
 
+def _apply_page_geometry(
+    section,
+    page_width: float,
+    page_height: float,
+    margins: tuple[float, float, float, float],
+) -> None:
+    """Repeat page dimensions and margins on a Word section."""
+    from docx.shared import Pt
+
+    left, right, top, bottom = margins
+    section.page_width = Pt(page_width)
+    section.page_height = Pt(page_height)
+    section.left_margin = Pt(left)
+    section.right_margin = Pt(right)
+    section.top_margin = Pt(top)
+    section.bottom_margin = Pt(bottom)
+
+
+def _set_word_columns(section, widths, gutter: float) -> None:
+    """Configure one or two native Word columns on ``section``."""
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    if len(widths) not in (1, 2):
+        raise ValueError("docx-layout supports one or two Word columns")
+
+    sect_pr = section._sectPr
+    matches = sect_pr.xpath("./w:cols")
+    if matches:
+        cols = matches[0]
+    else:
+        cols = OxmlElement("w:cols")
+        sect_pr.insert_element_before(
+            cols,
+            "w:formProt",
+            "w:vAlign",
+            "w:noEndnote",
+            "w:titlePg",
+            "w:textDirection",
+            "w:bidi",
+            "w:rtlGutter",
+            "w:docGrid",
+            "w:printerSettings",
+            "w:sectPrChange",
+        )
+
+    for child in list(cols):
+        if child.tag == qn("w:col"):
+            cols.remove(child)
+    for name in ("w:num", "w:equalWidth", "w:space"):
+        cols.attrib.pop(qn(name), None)
+
+    cols.set(qn("w:num"), str(len(widths)))
+    if len(widths) == 1:
+        cols.set(qn("w:equalWidth"), "1")
+        return
+
+    cols.set(qn("w:equalWidth"), "0")
+    cols.set(qn("w:space"), str(round(gutter * 20)))
+    for width in widths:
+        column = OxmlElement("w:col")
+        column.set(qn("w:w"), str(round(float(width) * 20)))
+        cols.append(column)
+
+
+def _add_column_break(document):
+    """Add and return a paragraph containing a native Word column break."""
+    from docx.enum.text import WD_BREAK
+
+    paragraph = document.add_paragraph()
+    paragraph.add_run().add_break(WD_BREAK.COLUMN)
+    return paragraph
+
+
 def to_docx_layout(pack, out) -> Path:
     """docpack -> ``.docx`` at `out`, using native Word flow.
 
