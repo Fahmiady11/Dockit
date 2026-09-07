@@ -827,6 +827,74 @@ def test_margins_are_not_zero(text_pdf, tmp_path):
     assert section.top_margin > 0
 
 
+def test_the_bottom_margin_is_capped_not_measured():
+    """Feedback item 10. `BOTTOM_MARGIN_FLOOR` is a CEILING, applied with
+    `min`, so a page with plenty of blank paper at its foot gets slack
+    rather than a wall."""
+    from dockit.convert.docx_layout import BOTTOM_MARGIN_FLOOR, bottom_margin
+
+    # The reference document's own geometry: 943.95pt page, content
+    # ending at 809.82, so 134.13pt of genuinely blank paper.
+    assert bottom_margin(943.95, 809.82) == BOTTOM_MARGIN_FLOOR
+
+
+def test_content_running_near_the_sheet_edge_keeps_its_own_smaller_gap():
+    """`min`, never `max`. A source whose content really does run close
+    to the page bottom must keep its own gap: forcing the floor there
+    would shrink the text area below what the content needs and spill the
+    very block the cap exists to keep on the page."""
+    from dockit.convert.docx_layout import BOTTOM_MARGIN_FLOOR, bottom_margin
+
+    assert bottom_margin(842.0, 835.0) == 7.0
+    assert bottom_margin(842.0, 842.0) == 0.0
+    # And content overrunning the sheet cannot ask for a negative margin.
+    assert bottom_margin(842.0, 900.0) == 0.0
+    # The boundary itself resolves to the floor, not past it.
+    assert bottom_margin(842.0, 842.0 - BOTTOM_MARGIN_FLOOR) == BOTTOM_MARGIN_FLOOR
+
+
+def test_the_text_area_is_taller_than_the_source_content(text_pdf, tmp_path):
+    """The property item 10 actually needs, asserted end to end rather
+    than through the constant.
+
+    Before this, the text area's height EQUALLED the source's content
+    extent by construction -- both margins derived from the same bboxes --
+    leaving nothing for Word's own rendering to differ by. The signature
+    block on the reference document went to page 2 on 0.02pt of slack.
+
+    Asserted as a strict inequality with real headroom, not `>=`: equality
+    is precisely the broken state, and a test that accepted it would pass
+    against the code this replaces.
+    """
+    import json
+
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    pack_dir = tmp_path / "dp"
+    ingest(text_pdf, pack_dir)
+    pack = DocPack.open(pack_dir)
+
+    blocks = pack.page_blocks(1)
+    images = pack.page_images(1)
+    boxes = [b["bbox"] for b in blocks] + [r["bbox"] for r in images]
+    content_top = min(b[1] for b in boxes)
+    content_bottom = max(b[3] for b in boxes)
+    content_height = content_bottom - content_top
+
+    out = run(pack, "docx-layout", tmp_path / "o.docx")
+    section = Document(str(out)).sections[0]
+    available = (section.page_height.pt
+                 - section.top_margin.pt - section.bottom_margin.pt)
+
+    assert available > content_height, (
+        f"text area {available:.2f}pt is not taller than the source's "
+        f"{content_height:.2f}pt of content -- no room for Word's own "
+        "rendering to differ, which is what spilled the signature block")
+    assert section.bottom_margin.pt > 0, (
+        "text must not run to the sheet edge")
+
+
 def test_a_mixed_face_line_keeps_both_faces(inline_bold_pdf, tmp_path):
     """The reason lines.json exists, asserted end to end."""
     from dockit.convert import run
