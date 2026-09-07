@@ -9,6 +9,8 @@ from .roles import (HEADING_MAX_LINES, HEADING_SIZE_RATIO,
 
 LINE_TOLERANCE = 3.0      # points of vertical wobble still counted one line
 GUTTER_MIN_WIDTH = 18.0   # points of empty vertical band that marks a column
+MIXED_GUTTER_MIN_LINES = 2  # one wide word gap is not a column section
+MIXED_GUTTER_CENTER_RANGE = (1.0 / 3.0, 2.0 / 3.0)
 STYLE_SIZE_TOLERANCE = 0.5  # points of font-size change that starts a block
 
 # BLOCK_GAP_FACTOR (retired): the original rule compared a line's gap from
@@ -65,8 +67,91 @@ MIN_GAPS_FOR_SPREAD = 4
 GAP_FALLBACK_HEIGHT_FACTOR = 1.3
 
 
+def _is_key_value_gap(left: dict, right: dict) -> bool:
+    return (
+        str(left.get("text", "")).rstrip().endswith(":")
+        or str(right.get("text", "")).lstrip().startswith(":")
+    )
+
+
+def _mixed_column_groups(words, page_width: float) -> list[list[dict]] | None:
+    """Return spanning/left/right word groups for a mixed-column page."""
+    visual_lines = _lines(words)
+    candidates: list[tuple[float, float]] = []
+    for line in visual_lines:
+        for left, right in zip(line, line[1:]):
+            if _is_key_value_gap(left, right):
+                continue
+            start, end = float(left["x1"]), float(right["x0"])
+            midpoint = (start + end) / 2.0
+            if (
+                end - start >= GUTTER_MIN_WIDTH
+                and page_width * MIXED_GUTTER_CENTER_RANGE[0]
+                <= midpoint
+                <= page_width * MIXED_GUTTER_CENTER_RANGE[1]
+            ):
+                candidates.append((start, end))
+
+    support = [0] * (int(page_width) + 1)
+    for start, end in candidates:
+        for x in range(max(0, int(start) + 1), min(len(support), int(end) + 1)):
+            support[x] += 1
+
+    bands: list[tuple[int, int]] = []
+    band_start = None
+    for x, count in enumerate(support):
+        if count >= MIXED_GUTTER_MIN_LINES and band_start is None:
+            band_start = x
+        elif count < MIXED_GUTTER_MIN_LINES and band_start is not None:
+            bands.append((band_start, x))
+            band_start = None
+    if band_start is not None:
+        bands.append((band_start, len(support)))
+    bands = [band for band in bands if band[1] - band[0] >= GUTTER_MIN_WIDTH]
+    if not bands:
+        return None
+
+    gutter = max(
+        bands,
+        key=lambda band: (
+            max(support[band[0]:band[1]]),
+            band[1] - band[0],
+        ),
+    )
+    split_at = sum(gutter) / 2.0
+    spanning: list[dict] = []
+    left_column: list[dict] = []
+    right_column: list[dict] = []
+    for line in visual_lines:
+        left = [word for word in line if word["x0"] < split_at]
+        right = [word for word in line if word["x0"] >= split_at]
+        gap = (
+            min(word["x0"] for word in right)
+            - max(word["x1"] for word in left)
+            if left and right
+            else 0.0
+        )
+        if (
+            left
+            and right
+            and gap >= GUTTER_MIN_WIDTH
+            and not _is_key_value_gap(left[-1], right[0])
+        ):
+            left_column.extend(left)
+            right_column.extend(right)
+        elif left and not right and max(word["x1"] for word in left) <= gutter[0]:
+            left_column.extend(left)
+        elif right and not left and min(word["x0"] for word in right) >= gutter[1]:
+            right_column.extend(right)
+        else:
+            spanning.extend(line)
+    if not spanning or not left_column or not right_column:
+        return None
+    return [spanning, left_column, right_column]
+
+
 def _columns(words, page_width: float) -> list[list[dict]]:
-    """Split words into columns when a clear vertical gutter exists."""
+    """Split words into global columns or mixed spanning/column groups."""
     if not words:
         return []
     occupied = [False] * (int(page_width) + 1)
@@ -83,7 +168,7 @@ def _columns(words, page_width: float) -> list[list[dict]]:
             run_start = None
     inner = [g for g in gutters if g[0] > page_width * 0.2 and g[1] < page_width * 0.8]
     if not inner:
-        return [words]
+        return _mixed_column_groups(words, page_width) or [words]
     split_at = max(inner, key=lambda g: g[1] - g[0])[0]
     left = [w for w in words if w["x0"] < split_at]
     right = [w for w in words if w["x0"] >= split_at]
@@ -234,6 +319,35 @@ def _starts_new_block(line, previous, gap_limit: float) -> bool:
     return abs(size_now - size_prev) > STYLE_SIZE_TOLERANCE
 
 
+def _mixed_reading_order(
+        built_by_group: list[list[tuple[dict, list[list[dict]]]]]
+) -> list[tuple[dict, list[list[dict]]]]:
+    """Order each mixed vertical region spanning, left, then right."""
+    spanning, left, right = built_by_group
+    ordered: list[tuple[dict, list[list[dict]]]] = []
+    left_index = right_index = 0
+
+    for spanning_entry in spanning:
+        boundary = spanning_entry[0]["bbox"][1]
+        while (
+            left_index < len(left)
+            and left[left_index][0]["bbox"][1] < boundary
+        ):
+            ordered.append(left[left_index])
+            left_index += 1
+        while (
+            right_index < len(right)
+            and right[right_index][0]["bbox"][1] < boundary
+        ):
+            ordered.append(right[right_index])
+            right_index += 1
+        ordered.append(spanning_entry)
+
+    ordered.extend(left[left_index:])
+    ordered.extend(right[right_index:])
+    return ordered
+
+
 def extract_blocks(page, page_no: int,
                     table_bboxes: list[dict] | None = None) -> list[dict]:
     """Blocks only. Kept as the stable entry point: every existing caller
@@ -278,8 +392,10 @@ def extract_blocks_with_lines(
     # Each entry pairs a block with the line group it was built from, so
     # line records can be emitted after ids are assigned below -- a block's
     # id is not known until then.
-    built: list[tuple[dict, list[list[dict]]]] = []
-    for column in _columns(words, float(page.width)):
+    built_by_group: list[list[tuple[dict, list[list[dict]]]]] = []
+    columns = _columns(words, float(page.width))
+    for column in columns:
+        built: list[tuple[dict, list[list[dict]]]] = []
         lines = _lines(column)
         gaps = [lines[i][0]["top"] - lines[i - 1][0]["bottom"]
                 for i in range(1, len(lines))]
@@ -293,6 +409,12 @@ def extract_blocks_with_lines(
             group.append(line)
         if group:
             built.append((_make_block(group, page_no, body_size), group))
+        built_by_group.append(built)
+
+    if len(columns) == 3:
+        built = _mixed_reading_order(built_by_group)
+    else:
+        built = [entry for group in built_by_group for entry in group]
 
     blocks = [block for block, _ in built]
     groups = {id(block): group for block, group in built}

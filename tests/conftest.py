@@ -246,3 +246,15 @@ def crossed_image_names_pdf(tmp_path):
 @pytest.fixture
 def key_value_pdf(tmp_path):
     return fixtures.make_key_value_pdf(tmp_path / "key_value.pdf")
+
+
+@pytest.fixture
+def mixed_columns_pdf(tmp_path):
+    return fixtures.make_mixed_columns_pdf(tmp_path / "mixed_columns.pdf")
+
+
+@pytest.fixture
+def centered_key_value_pdf(tmp_path):
+    return fixtures.make_centered_key_value_pdf(
+        tmp_path / "centered_key_value.pdf"
+    )

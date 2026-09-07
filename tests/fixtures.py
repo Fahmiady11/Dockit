@@ -1798,3 +1798,74 @@ def make_key_value_pdf(path) -> Path:
     pdf.rect(30, extra_y - 12, 530, 120)
 
     return _finish(pdf, path)
+
+
+def make_mixed_columns_pdf(path) -> Path:
+    """Full-width heading, two-column body, then full-width ending."""
+    pdf = _new_pdf()
+    pdf.add_page()
+    pdf.set_font("helvetica", "B", 16)
+    pdf.set_xy(40, 35)
+    pdf.cell(515, 20, "MIXED COLUMN LAYOUT ACCEPTANCE", align="C")
+
+    left_lines = [
+        "Left column paragraph 1.",
+        "Left column paragraph 2.",
+        "Left column paragraph 3.",
+        "Left column paragraph 4.",
+    ]
+    right_lines = [
+        "Right column paragraph 1.",
+        "Right column paragraph 2.",
+        "Right column paragraph 3.",
+    ]
+    pdf.set_font("helvetica", "", 10)
+    for index, text in enumerate(left_lines):
+        pdf.set_xy(40, 100 + index * 40)
+        pdf.cell(190, 12, text)
+    for index, text in enumerate(right_lines):
+        pdf.set_xy(365, 100 + index * 40)
+        pdf.cell(190, 12, text)
+
+    pdf.set_font("helvetica", "B", 11)
+    pdf.set_xy(40, 270)
+    pdf.cell(515, 16, "FULL WIDTH ENDING RETURNS AFTER THE TWO COLUMN BODY")
+    return _finish(pdf, path)
+
+
+def make_centered_key_value_pdf(path) -> Path:
+    """Key/value rows plus real columns under one spanning heading."""
+    pdf = _new_pdf()
+    pdf.add_page()
+    pdf.set_font("helvetica", "B", 16)
+    pdf.set_xy(40, 35)
+    pdf.cell(
+        515,
+        20,
+        "CENTERED KEY VALUE DETAILS FOR CONSERVATIVE COLUMN DETECTION",
+        align="C",
+    )
+
+    pdf.set_font("helvetica", "", 10)
+    for y, label, value in (
+        (100, "Name", "Alice"),
+        (115, "Role", "Engineer"),
+    ):
+        pdf.set_xy(100, y)
+        pdf.cell(60, 12, label)
+        pdf.set_xy(180, y)
+        pdf.cell(10, 12, ":")
+        pdf.set_xy(350, y)
+        pdf.cell(100, 12, value)
+
+    for index in range(2):
+        y = 160 + index * 15
+        pdf.set_xy(40, y)
+        pdf.cell(190, 12, f"Left column evidence {index + 1}.")
+        pdf.set_xy(365, y)
+        pdf.cell(190, 12, f"Right column evidence {index + 1}.")
+
+    pdf.set_font("helvetica", "B", 11)
+    pdf.set_xy(40, 230)
+    pdf.cell(515, 16, "FULL WIDTH ENDING AFTER KEY VALUE AND COLUMNS")
+    return _finish(pdf, path)

@@ -56,6 +56,43 @@ def test_two_column_pages_keep_reading_order(twocol_pdf, tmp_path):
         "Right column sentence number 1")
 
 
+def test_mixed_column_page_preserves_spanning_and_column_blocks(
+        mixed_columns_pdf, tmp_path):
+    ingest(mixed_columns_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    blocks = pack.page_blocks(1)
+
+    assert [block["text"] for block in blocks] == [
+        "MIXED COLUMN LAYOUT ACCEPTANCE",
+        "Left column paragraph 1.",
+        "Left column paragraph 2.",
+        "Left column paragraph 3.",
+        "Left column paragraph 4.",
+        "Right column paragraph 1.",
+        "Right column paragraph 2.",
+        "Right column paragraph 3.",
+        "FULL WIDTH ENDING RETURNS AFTER THE TWO COLUMN BODY",
+    ]
+    assert all(
+        not ("Left column" in block["text"] and "Right column" in block["text"])
+        for block in blocks
+    )
+
+
+def test_key_value_rows_stay_intact_when_real_columns_establish_gutter(
+        centered_key_value_pdf, tmp_path):
+    ingest(centered_key_value_pdf, tmp_path / "dp")
+    blocks = DocPack.open(tmp_path / "dp").page_blocks(1)
+
+    assert [block["text"] for block in blocks] == [
+        "CENTERED KEY VALUE DETAILS FOR CONSERVATIVE COLUMN DETECTION",
+        "Name : Alice\nRole : Engineer",
+        "Left column evidence 1.\nLeft column evidence 2.",
+        "Right column evidence 1.\nRight column evidence 2.",
+        "FULL WIDTH ENDING AFTER KEY VALUE AND COLUMNS",
+    ]
+
+
 def test_page_range_limits_the_work(text_pdf, tmp_path):
     manifest = ingest(text_pdf, tmp_path / "dp", pages="1")
     assert manifest["pages"] == 1

@@ -3540,3 +3540,27 @@ def test_first_paragraphs_preserve_section_and_column_vertical_offsets(tmp_path)
         85.0, abs=0.05)
     assert paragraphs["right body"].paragraph_format.space_before.pt == pytest.approx(
         95.0, abs=0.05)
+
+
+def test_raw_mixed_columns_pdf_becomes_three_native_word_sections(
+        mixed_columns_pdf, tmp_path):
+    from docx.oxml.ns import qn
+
+    from dockit.docpack import DocPack
+    from dockit.ingest import ingest
+
+    ingest(mixed_columns_pdf, tmp_path / "dp")
+    document = Document(str(dl.to_docx_layout(
+        DocPack.open(tmp_path / "dp"), tmp_path / "mixed-columns.docx")))
+
+    assert [
+        section._sectPr.xpath("./w:cols")[0].get(qn("w:num"))
+        for section in document.sections
+    ] == ["1", "2", "1"]
+    assert len([
+        br for br in document.element.body.xpath(".//w:br")
+        if br.get(qn("w:type")) == "column"
+    ]) == 1
+    text = "\n".join(paragraph.text for paragraph in document.paragraphs)
+    assert "MIXED COLUMN LAYOUT ACCEPTANCE" in text
+    assert "FULL WIDTH ENDING RETURNS AFTER THE TWO COLUMN BODY" in text

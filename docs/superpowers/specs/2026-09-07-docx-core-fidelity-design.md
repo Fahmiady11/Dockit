@@ -1,6 +1,6 @@
 # Design: DOCX core fidelity
 
-Status: proposed
+Status: implemented
 Date: 2026-09-07
 Branch: `feature/docx-core-fidelity`
 
@@ -54,7 +54,7 @@ No new runtime dependency is introduced.
 Use an additive hybrid architecture:
 
 1. Ingest persists the minimum additional source geometry needed for a stream
-   table: its table bbox and per-cell records.
+   table and conservatively separates mixed full-width/two-column word groups.
 2. Conversion constructs a transient, pure `LayoutIR` from docpack sidecars.
 3. `docx-layout` renders the IR as native Word sections, columns, paragraphs,
    tables, and inline images.
@@ -126,6 +126,18 @@ content.
 Section detection works on the page's ordered layout items after accepted
 stream-table lines have been removed from paragraph ownership.
 
+Before those items are built, ingest handles the representation gap created by
+its page-wide gutter detector. When no global gutter survives a spanning
+heading or ending, repeated visual-line gaps in the central third of the page
+may establish one mixed-layout gutter. At least two lines must support a common
+gutter band. Colon-delimited key/value gaps neither support a gutter nor split
+against one established by other lines. Lines separated by the band become
+left/right word groups, including one-sided lines that remain wholly outside
+the gutter; lines that cross it remain in a spanning group. Blocks between
+successive spanning boundaries are persisted column-major, left then right.
+If this evidence is incomplete, ingest retains its original single-column
+behavior.
+
 1. Group overlapping items into horizontal rows, top to bottom.
 2. Within each row, group items separated by a clear vertical gutter.
 3. Classify the row as one or two columns. More than two groups becomes one
@@ -173,6 +185,8 @@ At conversion time, a stream table is accepted only if all these checks pass:
 - normalized tokens from page lines whose centers lie inside the bbox cover
   the table's normalized CSV tokens, and the table tokens cover those page
   tokens, at the configured high threshold;
+- after that classification threshold passes, the two normalized token
+  multisets are identical before prose ownership can be transferred;
 - consuming those lines leaves every page line with exactly one owner.
 
 Token comparison uses normalized token multisets, not sets, so repeated values
@@ -285,6 +299,11 @@ Extend `tests/test_ingest_tables.py`:
 - unavailable stream geometry remains a valid `None` sidecar case;
 - stream tables still do not exclude prose during ingest.
 
+Extend `tests/test_ingest_digital.py` with a generated full-width/two-column/
+full-width page and assert that its spanning and unequal-length column blocks
+stay separate and column-major. Add a mixed key/value/real-column page to prove
+aligned fields neither establish nor get divided by a genuine gutter.
+
 Extend `tests/test_convert_docx_layout.py`:
 
 - generated OOXML contains continuous one/two/one-column sections;
@@ -340,12 +359,14 @@ Expected production changes:
   rendering;
 - `src/dockit/ingest/tables.py` - optional stream cell geometry;
 - `src/dockit/ingest/__init__.py` - additive table bbox manifest field;
+- `src/dockit/ingest/textlayer.py` - conservative mixed-page word grouping;
 - `src/dockit/docpack.py` - strategy-neutral cell-sidecar contract.
 
 Expected test changes:
 
 - `tests/test_layout_ir.py`;
 - `tests/test_ingest_tables.py`;
+- `tests/test_ingest_digital.py`;
 - `tests/test_convert_docx_layout.py`;
 - generated fixture helpers in `tests/fixtures.py` when integration tests need
   them.
