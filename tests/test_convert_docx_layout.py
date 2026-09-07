@@ -692,8 +692,10 @@ def test_vertical_rules_do_not_count_as_leftover():
 
 
 import json
+import zipfile
 
 from docx import Document
+from docx.oxml.ns import qn
 
 from dockit.errors import DockitError
 from dockit.ingest import ingest
@@ -2231,3 +2233,231 @@ def test_a_split_inside_one_run_keeps_that_runs_font_on_both_sides():
     assert all(r["font"] is font for r in label)
     assert all(r["font"] is font for r in value)
     assert colon_font is font
+
+
+# --- Task 3: key/value blocks emitted as three-column tables -------------
+#
+# `key_value_pdf` (tests/fixtures.py) draws a 7-row biodata block whose
+# colons all sit at one x, plus two single-row blocks (JUDUL SKRIPSI,
+# PREDIKAT) whose colons sit 2.2pt apart in the source but form ONE shared
+# column, one of them boxed far wider than its text and the other boxed
+# only as wide as its content -- both boxes sharing the same left edge, as
+# the reference document's own two boxes do. Probed via ingest before any
+# assertion was written (see the task report for the printed colon x
+# values, block bboxes and box bboxes this produced): block p0001_b02
+# (biodata) forms its own colon_columns cluster at x=202.83, count=7;
+# p0001_b03 (JUDUL SKRIPSI) and p0001_b04 (PREDIKAT) share one cluster at
+# x=173.93 (median of 172.83 and 175.03), count=2 -- exactly the "shared
+# column" shape item 8 needs. Document order puts biodata's table first,
+# then JUDUL SKRIPSI's (boxed wide), then PREDIKAT's (boxed to content).
+
+def test_a_key_value_block_becomes_a_three_column_table(key_value_pdf, tmp_path):
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(key_value_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    doc = Document(str(out))
+    assert doc.tables, "no table emitted"
+    biodata = doc.tables[0]
+    assert len(biodata.columns) == 3
+    assert len(biodata.rows) == 7, "the fixture's biodata block has 7 rows"
+
+
+def test_the_label_colon_and_value_land_in_their_own_cells(key_value_pdf, tmp_path):
+    """Walked by grid position, not searched for. A whole-document search
+    for ':' would be satisfied by the label cell carrying `NIM :`, which is
+    exactly the bug this test exists to catch."""
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(key_value_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    doc = Document(str(out))
+    row = doc.tables[0].rows[2]  # NIM is biodata's third row in this fixture
+    assert row.cells[0].text.strip() == "NIM"
+    assert row.cells[1].text.strip() == ":"
+    assert row.cells[2].text.strip() == "202531116"
+    assert ":" not in row.cells[0].text
+    assert ":" not in row.cells[2].text
+
+
+def test_the_colon_column_has_one_x_across_every_row(key_value_pdf, tmp_path):
+    """Item 3's "the colons should be level".
+
+    Read off the grid, because under `tblLayout` fixed the grid is what
+    Word lays out to. One `tblGrid` per table means one colon x for every
+    row *by construction* -- so the thing that can actually break this is a
+    per-cell `tcW` disagreeing with the grid and overriding it. That is
+    what gets asserted. `_emit_kv_table` writes no `tcW` at all, so the
+    expected state is absence; asserting `tcPr.tcW.w == grid[0]` would
+    raise `AttributeError` on a correct implementation.
+    """
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(key_value_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    doc = Document(str(out))
+    table = doc.tables[0]
+    grid = [int(c.w) for c in table._tbl.tblGrid.gridCol_lst]
+    assert len(grid) == 3, f"expected a 3-column grid, got {grid}"
+    assert grid[0] > 0, "the label column has no width"
+    for row_index, row in enumerate(table.rows):
+        for col_index in range(3):
+            tc_pr = row.cells[col_index]._tc.tcPr
+            if tc_pr is None:
+                continue
+            tc_w = tc_pr.find(qn("w:tcW"))
+            if tc_w is None:
+                continue
+            assert int(tc_w.get(qn("w:w"))) == grid[col_index], (
+                f"row {row_index} col {col_index} overrides the grid: "
+                f"{tc_w.get(qn('w:w'))} against {grid[col_index]}")
+
+
+def test_two_blocks_sharing_a_colon_column_emit_the_same_colon_x(key_value_pdf,
+                                                                 tmp_path):
+    """Item 8. The two lower blocks' colons differ in the source and must
+    agree in the output."""
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(key_value_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    doc = Document(str(out))
+    assert len(doc.tables) >= 3
+    label_widths = [int(t._tbl.tblGrid.gridCol_lst[0].w)
+                    for t in doc.tables[1:3]]
+    assert label_widths[0] == label_widths[1], (
+        f"colon columns disagree: {label_widths}")
+
+
+def test_a_wrapped_value_stays_in_its_value_cell(key_value_pdf, tmp_path):
+    """Item 6: a long value belongs beside its label, not below it. One
+    cell holding both lines is what puts the continuation at the value
+    column's left edge instead of the label margin."""
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(key_value_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    doc = Document(str(out))
+    wrapped = [t for t in doc.tables
+               if any("\n" in r.cells[2].text or len(r.cells[2].text) > 40
+                      for r in t.rows)]
+    assert wrapped, "no table carries a wrapped value"
+    for table in wrapped:
+        for row in table.rows:
+            assert ":" not in row.cells[2].text
+
+
+def test_a_boxed_key_value_block_gets_a_table_border_not_a_paragraph_border(
+        key_value_pdf, tmp_path):
+    """Item 5. A paragraph border spans the text column and can be neither
+    the source box's width nor a content width; a table border is exactly
+    as wide as its grid."""
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(key_value_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    xml = zipfile.ZipFile(str(out)).read("word/document.xml").decode()
+    assert "<w:pBdr>" not in xml, "a paragraph border survived"
+    doc = Document(str(out))
+    boxed = doc.tables[1]
+    for row in boxed.rows:
+        for index in range(3):
+            tc_pr = row.cells[index]._tc.tcPr
+            assert tc_pr is not None
+            assert tc_pr.find(qn("w:tcBorders")) is not None
+
+
+def test_the_two_boxed_tables_take_their_boxes_widths(key_value_pdf, tmp_path):
+    """Item 5's actual content: one full-width, one content-width.
+
+    python-docx's `gridCol.w` is not raw twips despite `ST_TwipsMeasure`
+    parsing the XML attribute -- `CT_TblGridCol.w` returns a `Twips`
+    instance, and `Twips` is a `Length` subclass whose `int()` is always
+    EMU (see docx/shared.py: `Length.__new__` stores the EMU count, and
+    `Twips.__new__` converts its twips argument to EMU before calling it).
+    So `int(gridCol.w)` is EMU, 635 per twip / 12700 per point, not twips.
+    Dividing that sum by 20 (the twips-per-point ratio) would be off by a
+    factor of 635 -- confirmed by running it: the reference box's 555.59pt
+    comes back as roughly 352780pt instead. Points are recovered by
+    dividing the EMU sum by 12700 instead.
+    """
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(key_value_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    boxes = pack.page_graphics(1)["boxes"]
+    out = run(pack, "docx-layout", tmp_path / "o.docx")
+    doc = Document(str(out))
+    assert len(doc.tables) >= 3, (
+        "fewer than 3 tables -- the zip below would pass vacuously")
+    for table, box in zip(doc.tables[1:3],
+                          sorted(boxes, key=lambda b: b["bbox"][1])):
+        emu = sum(int(c.w) for c in table._tbl.tblGrid.gridCol_lst)
+        expected = box["bbox"][2] - box["bbox"][0]
+        assert abs(emu / 12700.0 - expected) <= 0.1, (
+            f"{emu} EMU = {emu / 12700.0}pt against box width {expected}")
+
+
+def test_a_key_value_table_emits_no_new_unmatched_box_warning(key_value_pdf,
+                                                              tmp_path):
+    """A box drawn as a table border must be marked consumed, or the
+    receipt warns that a box it DID draw "matched no block". The converter
+    already emits one false warning of this family for the letterhead
+    rule's second stroke; this must not add a second."""
+    import warnings as warnings_mod
+
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(key_value_pdf, tmp_path / "dp")
+    with warnings_mod.catch_warnings(record=True) as caught:
+        warnings_mod.simplefilter("always")
+        run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    unmatched = [str(w.message) for w in caught
+                 if "matched no block" in str(w.message)]
+    assert not unmatched, unmatched
+
+
+def test_a_block_with_no_colon_column_is_still_a_paragraph(text_pdf, tmp_path):
+    """The feature must be inert on a document that has no key/value
+    layout. `text_pdf` has none, so its output must be unchanged."""
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(text_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    doc = Document(str(out))
+    assert not doc.tables
+    assert "Quarterly Operations Review" in "\n".join(
+        p.text for p in doc.paragraphs)
+
+
+def test_a_page_with_no_word_geometry_recognises_nothing(key_value_pdf, tmp_path):
+    """Spec §9's OCR risk, made reachable without an OCR engine: strip
+    `words` from the lines sidecar and the feature must go quiet rather
+    than crash or guess. This is the state every scanned page is in, so
+    the behaviour needs pinning even though no scan fixture exercises it.
+    """
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(key_value_pdf, tmp_path / "dp")
+    path = tmp_path / "dp" / "pages" / "0001.lines.json"
+    lines = json.loads(path.read_text())
+    for line in lines:
+        for run_spec in line["runs"]:
+            run_spec.pop("words", None)
+    path.write_text(json.dumps(lines))
+
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    doc = Document(str(out))
+    assert not doc.tables, "recognised a key/value block with no word geometry"
+    assert "ADELIA WULANDARI" in "\n".join(p.text for p in doc.paragraphs), (
+        "content was dropped rather than falling back to a paragraph")

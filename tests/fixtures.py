@@ -1656,3 +1656,95 @@ def make_masthead_image_pdf(path) -> Path:
     pdf.cell(0, 18, "Second body paragraph for the record.",
              new_x="LMARGIN", new_y="NEXT")
     return _finish(pdf, path)
+
+
+def make_key_value_pdf(path) -> Path:
+    """Two `label : value` regions whose colons are drawn a hair apart, plus
+    a boxed one, plus a wrapped value.
+
+    The reference transcript's shape, reduced: a multi-row block whose
+    colons are exactly aligned (its biodata), and two single-row blocks
+    whose colons differ by a couple of points (its JUDUL SKRIPSI and
+    PREDIKAT), one of them inside a stroked rectangle wider than its text
+    and one inside a rectangle only as wide as its content. Both boxes
+    share the SAME left edge (x=30), as the reference document's own two
+    boxes do (both at bbox[0] = 31.18) -- that shared left edge is what
+    lets the two tables' label columns come out the same width in item 8's
+    test; two boxes with different left edges would make that column width
+    differ for a reason having nothing to do with a shared colon column.
+
+    Text is placed with explicit `set_xy` rather than `cell`, because the
+    whole point is to control where the colon lands: fpdf2's `cell` would
+    put it wherever the label's width happens to end, which is the one
+    thing this fixture must not do.
+    """
+    pdf = _new_pdf()
+    pdf.add_page()
+    # A wide heading, purely so its text occupies the x-band between the
+    # label column and the colon column: with nothing else on this
+    # otherwise-sparse page, that band would read as an empty >=18pt
+    # gutter sitting inside the page's middle 60% and `_columns` would
+    # split the whole page into two independent reading-order columns,
+    # tearing every label away from its own colon and value before either
+    # ever reaches one `line` record. The reference transcript never hits
+    # this because its letterhead and its grade table already fill that
+    # band; this fixture must supply an equivalent on purpose.
+    pdf.set_font("helvetica", "B", 14)
+    pdf.set_xy(30, 40)
+    pdf.cell(0, 20, "TRANSKRIP AKADEMIK UNIVERSITAS CONTOH SEMBILANBELAS")
+    pdf.set_font("helvetica", "", 10)
+    # Seven rows, mirroring the reference transcript's own biodata block --
+    # not just for realism: with only three rows the self-calibrated block
+    # gap threshold (`_gap_threshold`) sees roughly as many "small" intra-row
+    # gaps as "large" inter-block gaps, so its median lands between the two
+    # and the derived threshold ends up bigger than every real section
+    # break, merging biodata, JUDUL SKRIPSI and PREDIKAT into ONE block.
+    # Seven small gaps outweigh the (three) large ones enough that the
+    # median stays low and the real breaks clear the threshold -- confirmed
+    # by probing (see the task report).
+    for index, (label, value) in enumerate([
+            ("Diberikan Kepada", "ADELIA WULANDARI"),
+            ("Tempat/Tanggal Lahir", "Sabilambo, 20 September 2002"),
+            ("NIM", "202531116"),
+            ("Program Pendidikan", "Strata Satu (S1)"),
+            ("Program Studi", "Farmasi"),
+            ("Fakultas", "Sains dan Teknologi"),
+            ("Tanggal Yudisium", "14 Mei 2024")]):
+        y = 100 + index * 16
+        pdf.set_xy(50, y)
+        pdf.cell(0, 12, label)
+        pdf.set_xy(200, y)
+        pdf.cell(0, 12, ":")
+        pdf.set_xy(210, y)
+        pdf.cell(0, 12, value)
+
+    # JUDUL SKRIPSI: a wrapped value (a key line plus one continuation with
+    # no colon of its own), boxed in a rectangle far wider than its text.
+    # 60pt below biodata's last row -- comfortably past the ~14pt
+    # self-calibrated threshold above, so this starts a new block.
+    judul_y = 268
+    pdf.set_xy(50, judul_y)
+    pdf.cell(0, 12, "JUDUL SKRIPSI")
+    pdf.set_xy(170, judul_y)
+    pdf.cell(0, 12, ":")
+    pdf.set_xy(180, judul_y)
+    pdf.cell(0, 12, "TOKSISITAS AKUT DAN KAPASITAS")
+    pdf.set_xy(180, judul_y + 16)
+    pdf.cell(0, 12, "ANTIOKSIDAN DEKOKTA KOMBINASI DAUN")
+    pdf.set_line_width(0.6)
+    pdf.rect(30, judul_y - 8, 530, 40)
+
+    # PREDIKAT: a single-row block whose colon sits a couple of points from
+    # JUDUL SKRIPSI's (they must still share one colon column), boxed only
+    # as wide as its own content. 50pt below JUDUL SKRIPSI's continuation.
+    predikat_y = 346
+    pdf.set_xy(50, predikat_y)
+    pdf.cell(0, 12, "PREDIKAT")
+    pdf.set_xy(172.2, predikat_y)
+    pdf.cell(0, 12, ":")
+    pdf.set_xy(182.2, predikat_y)
+    pdf.cell(0, 12, "SANGAT MEMUASKAN")
+    pdf.set_line_width(0.6)
+    pdf.rect(30, predikat_y - 8, 270, 20)
+
+    return _finish(pdf, path)

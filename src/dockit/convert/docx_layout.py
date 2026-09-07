@@ -1317,6 +1317,111 @@ def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
             _set_cell_borders(cont_cell, cont_sides)
 
 
+def _kv_rows(lines: list[dict]) -> list[tuple[dict, list[dict]]]:
+    """`lines` grouped into ``(key_line, [continuation lines])`` rows.
+
+    A continuation carries no colon and belongs to the key line above it,
+    so a wrapped value ends up in one cell with its own first line rather
+    than in a row of its own. Any continuation before the first key line
+    is dropped: `kv_column_of` has already refused any block where that
+    could happen, so reaching it means the two disagree, and emitting the
+    orphan as a headless row would be worse than omitting it.
+    """
+    rows: list[tuple[dict, list[dict]]] = []
+    for line in lines:
+        if line_colon_x(line) is not None:
+            rows.append((line, []))
+        elif rows:
+            rows[-1][1].append(line)
+    return rows
+
+
+def _emit_kv_table(document, block: dict, lines: list[dict], colon_x: float,
+                   box: dict | None) -> None:
+    """One key/value block -> one three-column table.
+
+    No `prev_block` parameter, deliberately. `_emit_paragraph` takes one to
+    feed `infer_gaps` into `space_before`, but a table has no
+    `paragraph_format` to put that on, and `_emit_table` takes none either
+    for the same reason. The gap above a key/value table is therefore
+    Word's own table spacing, which is what the existing table path
+    already accepts.
+
+    Three columns, not two with the colon glued to the label: the user
+    asked for space between label, colon and value, and for the colons of
+    two separate blocks to line up. Giving the colon its own column makes
+    both fall out of the grid instead of being computed.
+
+    The table's left edge is the source BOX's x0 when there is one, not the
+    label text's x0. `_zero_cell_margins` zeroes `tblCellMar` on every
+    table this converter emits, so a table started at the text edge would
+    put the labels flush against a border the source draws 2.84pt to their
+    left. The inset rides on the label paragraph's indent instead, which
+    also keeps it out of the narrow colon column's width.
+    """
+    from docx.shared import Pt
+
+    from .docx import _apply_font
+
+    rows = _kv_rows(lines)
+    if not rows:
+        return
+
+    left = box["bbox"][0] if box else min(l["bbox"][0] for l in lines)
+    right = box["bbox"][2] if box else max(l["bbox"][2] for l in lines)
+    value_x = min((x for x in (line_value_x(k) for k, _ in rows)
+                   if x is not None), default=colon_x)
+
+    table = document.add_table(rows=len(rows), cols=3)
+    table.autofit = False
+    _zero_cell_margins(table)
+    _set_grid_widths(table, [max(0.0, colon_x - left),
+                             max(0.0, value_x - colon_x),
+                             max(0.0, right - value_x)])
+
+    # `document.add_table()` writes its own default per-cell `<w:tcW>` on
+    # every cell (python-docx's own even split of a default table width),
+    # which `_set_grid_widths` never touches -- it only rewrites
+    # `tblGrid`. Under `table.autofit = False` the grid wins regardless,
+    # but a stale per-cell width left standing is not the honest "the grid
+    # alone owns these columns" state this table is meant to have, and it
+    # is exactly what a disagreeing `tcW` would be mistaken for. Removed
+    # outright rather than corrected to a new value: no per-cell `tcW` is
+    # the state every other line in this function assumes.
+    for row in table.rows:
+        for cell in row.cells:
+            cell._tc.get_or_add_tcPr()._remove_tcW()
+
+    if box:
+        width = float(box.get("width") or 0.0)
+        sides = {side: width for side in ("top", "bottom", "start", "end")}
+        for row in table.rows:
+            for cell in row.cells:
+                _set_cell_borders(cell, sides)
+
+    for index, (key_line, continuations) in enumerate(rows):
+        label_runs, value_runs, colon_font = split_at_colon(key_line)
+        cells = table.rows[index].cells
+
+        label_para = cells[0].paragraphs[0]
+        inset = key_line["bbox"][0] - left
+        if inset > 0:
+            label_para.paragraph_format.left_indent = Pt(inset)
+        for spec in label_runs:
+            _apply_font(label_para.add_run(spec["text"]), spec.get("font"))
+
+        _apply_font(cells[1].paragraphs[0].add_run(":"), colon_font)
+
+        value_para = cells[2].paragraphs[0]
+        for spec in value_runs:
+            _apply_font(value_para.add_run(spec["text"]), spec.get("font"))
+        for line in continuations:
+            value_para.add_run().add_break()
+            for spec in line.get("runs") or []:
+                _apply_font(value_para.add_run(spec.get("text") or ""),
+                            spec.get("font"))
+
+
 def _apply_decorations(paragraph, deco: dict) -> None:
     """Draw a heading's underline or a box around one paragraph.
 
@@ -1501,8 +1606,32 @@ def to_docx_layout(pack, out) -> Path:
                             if i not in consumed_rules]
         consumed_boxes = table_consumed_box_indices(table_cell_bboxes,
                                                      graphics["boxes"])
+
+        # Key/value blocks and the boxes they will draw themselves. Computed
+        # BEFORE `classify_decorations` so a box that becomes a table border
+        # never reaches the paragraph-decoration path: otherwise the block
+        # gets both a table border and a `w:pBdr`, and the receipt warns
+        # that a box it did draw "matched no block".
+        columns = colon_columns(lines_by_block)
+        kv_by_block: dict[str, dict] = {}
+        kv_box_by_block: dict[str, dict] = {}
+        kv_box_indices: set[int] = set()
+        for kblock in blocks:
+            if kblock.get("role") == "table":
+                continue
+            match = kv_column_of(lines_by_block.get(kblock["id"], []), columns)
+            if match is None:
+                continue
+            kv_by_block[kblock["id"]] = match
+            for index, candidate in enumerate(graphics["boxes"]):
+                if (candidate.get("stroke")
+                        and _encloses(candidate["bbox"], kblock["bbox"])):
+                    kv_box_by_block[kblock["id"]] = candidate
+                    kv_box_indices.add(index)
+                    break
         unconsumed_boxes = [b for i, b in enumerate(graphics["boxes"])
-                           if i not in consumed_boxes]
+                           if i not in consumed_boxes
+                           and i not in kv_box_indices]
 
         decorations, deco_warnings = classify_decorations(
             blocks, unconsumed_rules, unconsumed_boxes, column)
@@ -1552,6 +1681,13 @@ def to_docx_layout(pack, out) -> Path:
                 img_index += 1
             if block["role"] == "table":
                 _emit_table(document, pack, block, border_rules)
+                prev_block = block
+                continue
+            if block["id"] in kv_by_block:
+                _emit_kv_table(document, block,
+                               lines_by_block.get(block["id"], []),
+                               kv_by_block[block["id"]]["x"],
+                               kv_box_by_block.get(block["id"]))
                 prev_block = block
                 continue
             paragraph = _emit_paragraph(document, block,
