@@ -180,13 +180,33 @@ def cell_vertical(lines: list[list[float]], bbox: list[float],
 
 
 # Points of slack when asking whether two lines' colons share a column.
-# Sized from the reference transcript: it must swallow the 2.18pt between
-# `JUDUL SKRIPSI`'s colon at 112.74 and `PREDIKAT`'s at 114.92, which is
-# the whole of the user's "the colons should line up" complaint. It must
-# not reach anything else, and it does not come close to: the next colon
-# column on that page is the biodata block's at 205.62, 92.88pt away --
-# roughly 31x the tolerance, comfortable headroom without being an
-# implausibly large margin.
+#
+# Two bounds, not one, and they are not remotely the same size:
+#
+# - The FALSE-SPLIT bound (the tight side) is 2.18pt, the gap between
+#   `JUDUL SKRIPSI`'s colon at 112.74 and `PREDIKAT`'s at 114.92. The
+#   tolerance must be AT LEAST this or `colon_columns`' own "a cluster of
+#   one is dropped" rule drops BOTH boxed regions -- not degrades, vanishes
+#   from the feature entirely, since neither colon is ever a two-member
+#   cluster on its own below that gap. This is the whole of the user's "the
+#   colons should line up" complaint (feedback item 8): fall under 2.18 and
+#   two of the three regions this feature exists for disappear silently.
+# - The FALSE-MERGE bound (the comfortable side) is 92.88pt, the distance
+#   from that same pair's cluster to the next colon column, biodata's at
+#   205.62 -- measured from the skripsi/predikat cluster's FIRST member
+#   (112.74), because `colon_columns` tests new membership against a
+#   cluster's first member, not its most recent or its nearest (see its own
+#   docstring). The genuine nearest-neighbour gap to PREDIKAT's 114.92 is
+#   only 90.70pt, but that number is not what this code merges at: under
+#   first-member clustering the tolerance has to reach 92.88, not 90.70,
+#   before biodata's column would merge in.
+#
+# So the operative window is [2.18, 92.88), and the chosen 3.0 sits only
+# 0.82pt above its LOWER bound -- 1.38x, not the ~31x headroom "3.0 against
+# 92.88" suggests taken alone. The margin against a false merge is
+# generous; the margin against a false split is not, and a future document
+# whose boxed pair's colons sit much more than ~0.82pt further apart than
+# this one's would lose both regions rather than merely misalign them.
 #
 # Biodata's own seven colons are identical to the stored precision, so
 # this tolerance is inert there and only ever decides the skripsi/predikat
@@ -1089,6 +1109,59 @@ def _set_grid_widths(table, col_widths: list[float]) -> None:
         col.w = Pt(width)
 
 
+def _set_table_indent(table, indent_pt: float) -> None:
+    """Write `<w:tblInd>` so the table starts `indent_pt` from the section's
+    left margin, not flush with it.
+
+    Without this a table renders at `section.left_margin` regardless of
+    what its own grid was measured from -- final review finding M1. A
+    key/value table's grid is measured from `left` (the source box's x0,
+    or the block's own x0 when there is no box), and that `left` need not
+    equal the page's left margin: the margin is a PAGE-wide minimum over
+    every block and image on it, while `left` is specific to one block. On
+    the reference document the two happen to differ by only 0.02pt for the
+    boxed regions (coincidence, not construction), but the unboxed biodata
+    table is measured from 53.86 while the page margin sits at 31.20 --
+    without `tblInd` biodata renders 22.66pt left of the source, a
+    regression against the paragraph it replaced (which carried its own
+    `w:ind`). Two blocks that share a colon column but not a left edge
+    (the branch's own fixture's "Semester" row against biodata) would
+    likewise emit colons far apart despite agreeing on the grid.
+
+    `indent_pt` is `left - section.left_margin` in points, clamped at
+    zero: a negative value is not what "this table's own left edge sits
+    inside the page margin" means, and Word does not treat a negative
+    `tblInd` consistently, so zero (flush with the margin, the previous
+    behaviour) is the honest fallback rather than a negative number that
+    might pull the table further left than the margin itself.
+
+    `CT_TblPrBase`'s schema sequence puts `tblInd` immediately after
+    `tblCellSpacing` and before `tblBorders`, `shd`, `tblLayout`,
+    `tblCellMar`, `tblLook`, `tblCaption`, `tblDescription` and
+    `tblPrChange` -- see `docx/oxml/table.py`'s `CT_TblPr._tag_seq`. By the
+    time this runs, `document.add_table()` has already added `tblW` and
+    `tblLook`, `table.autofit = False` has added `tblLayout`, and (for a
+    key/value table) `_zero_cell_margins` has added `tblCellMar` -- so a
+    plain `append` would land `tblInd` last and ship an out-of-order
+    child, exactly the class of defect this project has shipped twice
+    before. `insert_element_before` (the same pattern `_zero_cell_margins`
+    itself uses) is given the full list of possible successors in schema
+    order, so it inserts immediately ahead of whichever of them actually
+    exists.
+    """
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    from docx.shared import Pt
+
+    tbl_pr = table._tbl.tblPr
+    ind = OxmlElement("w:tblInd")
+    ind.set(qn("w:type"), "dxa")
+    ind.set(qn("w:w"), str(Pt(max(0.0, indent_pt)).twips))
+    tbl_pr.insert_element_before(
+        ind, "w:tblBorders", "w:shd", "w:tblLayout", "w:tblCellMar",
+        "w:tblLook", "w:tblCaption", "w:tblDescription", "w:tblPrChange")
+
+
 # python-docx's own enums rather than hand-built `w:jc` / `w:vAlign`:
 # this project has shipped OOXML children out of their schema-mandated
 # order twice, and both times the library would have got it right.
@@ -1337,7 +1410,7 @@ def _kv_rows(lines: list[dict]) -> list[tuple[dict, list[dict]]]:
 
 
 def _emit_kv_table(document, block: dict, lines: list[dict], colon_x: float,
-                   box: dict | None) -> None:
+                   box: dict | None, left_margin_pt: float) -> None:
     """One key/value block -> one three-column table.
 
     No `prev_block` parameter, deliberately. `_emit_paragraph` takes one to
@@ -1358,6 +1431,33 @@ def _emit_kv_table(document, block: dict, lines: list[dict], colon_x: float,
     put the labels flush against a border the source draws 2.84pt to their
     left. The inset rides on the label paragraph's indent instead, which
     also keeps it out of the narrow colon column's width.
+
+    `left_margin_pt` (`section.left_margin` in points, at the call site
+    where `to_docx_layout` already has it) feeds `_set_table_indent` --
+    see that function for why this table would otherwise render flush with
+    the page margin regardless of what `left` actually is (final review
+    finding M1). This is what makes two blocks that share a colon column
+    but not a left edge (a box's x0 differing from a box-less block's own
+    text x0) emit that shared colon at the same ABSOLUTE x, not merely the
+    same offset from two different starting points.
+
+    Known limitations, recorded rather than fixed here (final review
+    finding L2):
+
+    - Box selection below is first-enclosing-wins (`break` on the first
+      stroked box found), with no tightest-fit tie-break and no size
+      sanity check. An outer box of a nested pair, or a page-sized frame
+      that happens to enclose this block, would be claimed and would set
+      the table's border width instead of a tighter, more specific box.
+    - When a claimed box encloses this key/value block AND other content
+      (the `to_docx_layout` caller's `kv_box_indices` guard), that box is
+      removed from `classify_decorations`'s input entirely. The result is
+      a border around only this table, with the other enclosed content
+      left outside it and no warning that a box was drawn only partially.
+      That silent partial coverage is the trade for avoiding the false
+      "matched no block" warning plan §7 forbids a second instance of; a
+      full fix (recognising the enclosed shape and warning about the part
+      left uncovered) is future work, not a fix-round change.
     """
     from docx.shared import Pt
 
@@ -1378,6 +1478,7 @@ def _emit_kv_table(document, block: dict, lines: list[dict], colon_x: float,
     _set_grid_widths(table, [max(0.0, colon_x - left),
                              max(0.0, value_x - colon_x),
                              max(0.0, right - value_x)])
+    _set_table_indent(table, left - left_margin_pt)
 
     # `document.add_table()` writes its own default per-cell `<w:tcW>` on
     # every cell (python-docx's own even split of a default table width),
@@ -1687,7 +1788,8 @@ def to_docx_layout(pack, out) -> Path:
                 _emit_kv_table(document, block,
                                lines_by_block.get(block["id"], []),
                                kv_by_block[block["id"]]["x"],
-                               kv_box_by_block.get(block["id"]))
+                               kv_box_by_block.get(block["id"]),
+                               section.left_margin.pt)
                 prev_block = block
                 continue
             paragraph = _emit_paragraph(document, block,

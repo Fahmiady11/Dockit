@@ -2593,3 +2593,140 @@ def test_the_reference_document_recognises_all_three_key_value_regions(tmp_path)
     assert judul_first_col == predikat_first_col, (
         "JUDUL SKRIPSI and PREDIKAT do not share a colon-column x: "
         f"{judul_first_col} != {predikat_first_col}")
+
+
+# --- Final review fix round: M1, L3, L4 -----------------------------------
+#
+# `key_value_pdf`'s heading now sits at x=15, left of every stroked box on
+# the page (all at x=30) -- otherwise a boxed table's `w:tblInd` (computed
+# as `left - section.left_margin`, clamped at zero) would be clamped for
+# any box whose x0 sits left of the page's text-derived margin, masking
+# the M1 fix for exactly the pair the test below needs to compare cleanly.
+# PREDIKAT's label and colon are now bold (value stays regular), which is
+# what makes L4's test possible: every other key/value line in this
+# fixture is regular weight.
+
+def test_two_blocks_sharing_a_colon_column_land_at_the_same_absolute_x(
+        key_value_pdf, tmp_path):
+    """Final review finding M1.
+
+    Biodata (no box, so `left` is its own text x0) and the fixture's
+    "Semester" row (boxed, so `left` is the box's x0) share ONE
+    `colon_columns` cluster in the source -- both colons sit at 202.83 --
+    but the two blocks have DIFFERENT `left` values. Before `w:tblInd` was
+    emitted, every table rendered flush with `section.left_margin`
+    regardless of `left`, so these two colons landed 22.85pt apart despite
+    the recognition layer correctly putting both blocks in one column.
+
+    A width-only assertion cannot see this: `_set_grid_widths` measures
+    each column relative to its OWN table's `left`, so two tables can
+    report identical-looking relative widths while their absolute
+    positions on the page disagree completely. What has to be checked is
+    the colon's ABSOLUTE x -- `tblInd + first column width` -- which is
+    exactly the distinction fourteen existing width-only assertions on
+    this branch could not make.
+    """
+    from docx.oxml.ns import qn
+
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(key_value_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    doc = Document(str(out))
+    left_margin_pt = doc.sections[0].left_margin.pt
+
+    biodata, semester = doc.tables[0], doc.tables[3]
+    assert biodata.rows[0].cells[0].text.strip() == "Diberikan Kepada"
+    assert semester.rows[0].cells[0].text.strip() == "Semester"
+
+    def absolute_colon_x(table) -> float:
+        tbl_ind = table._tbl.tblPr.find(qn("w:tblInd"))
+        indent_tw = int(tbl_ind.get(qn("w:w"))) if tbl_ind is not None else 0
+        first_col_tw = int(table._tbl.tblGrid.gridCol_lst[0].get(qn("w:w")))
+        return left_margin_pt + (indent_tw + first_col_tw) / 20.0
+
+    biodata_x = absolute_colon_x(biodata)
+    semester_x = absolute_colon_x(semester)
+    assert abs(biodata_x - semester_x) <= 0.1, (
+        f"colons at {biodata_x}pt and {semester_x}pt disagree despite "
+        "sharing one source colon column")
+
+
+def test_the_boxed_labels_own_left_indent_is_emitted(key_value_pdf, tmp_path):
+    """Final review finding L3. Mutation `if inset > 0:` -> `if False:`
+    left 155 tests green: nothing pinned the label cell's own `w:ind`, the
+    inset `_emit_kv_table`'s own docstring argues for at length -- without
+    it a boxed block's label text would sit flush against the border the
+    source draws to its left. Expected inset is measured from the
+    docpack's own geometry (the label block's x0 minus its enclosing box's
+    x0), not a literal, for the same reason Finding 4's biodata-width test
+    used measured geometry.
+    """
+    from dockit.convert import run
+    from dockit.convert.docx_layout import _encloses
+    from dockit.docpack import DocPack
+
+    ingest(key_value_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    blocks = pack.page_blocks(1)
+    lines_by_block: dict[str, list[dict]] = {}
+    for line in pack.page_lines(1):
+        lines_by_block.setdefault(line["block"], []).append(line)
+    graphics = pack.page_graphics(1)
+
+    target_block = None
+    for candidate in blocks:
+        lines = lines_by_block.get(candidate["id"], [])
+        if any("JUDUL SKRIPSI" in (run_spec.get("text") or "")
+               for line in lines for run_spec in line.get("runs") or []):
+            target_block = candidate
+            break
+    assert target_block is not None, "JUDUL SKRIPSI block not found in docpack"
+    box = next(b for b in graphics["boxes"]
+              if b.get("stroke") and _encloses(b["bbox"], target_block["bbox"]))
+    expected_inset = target_block["bbox"][0] - box["bbox"][0]
+    assert expected_inset > 0, "fixture no longer exercises a positive inset"
+
+    out = run(pack, "docx-layout", tmp_path / "o.docx")
+    doc = Document(str(out))
+    judul_skripsi = doc.tables[1]
+    assert judul_skripsi.rows[0].cells[0].text.strip() == "JUDUL SKRIPSI"
+    left_indent = judul_skripsi.rows[0].cells[0].paragraphs[0].paragraph_format.left_indent
+    actual_inset = left_indent.pt if left_indent is not None else 0.0
+    assert abs(actual_inset - expected_inset) <= 0.1, (
+        f"label indent {actual_inset}pt against measured {expected_inset}pt")
+
+
+def test_the_emitted_colons_bold_state_matches_their_source_label(
+        key_value_pdf, tmp_path):
+    """Final review finding L4. Mutation
+    (`_apply_font(cells[1].paragraphs[0].add_run(":"), colon_font)` ->
+    `..., None`) left 155 tests green because every key/value line in this
+    fixture was regular weight -- `split_at_colon`'s `colon_font` was
+    unit-tested, but nothing pinned that `_emit_kv_table` actually passes
+    it through to the emitted colon run. PREDIKAT's label and colon are
+    now bold in the fixture specifically to make this observable, both
+    ways: PREDIKAT's colon must carry bold, and biodata's -- regular
+    weight throughout -- must not.
+    """
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(key_value_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    doc = Document(str(out))
+
+    predikat = doc.tables[2]
+    assert predikat.rows[0].cells[0].text.strip() == "PREDIKAT"
+    bold_colon_run = predikat.rows[0].cells[1].paragraphs[0].runs[0]
+    assert bold_colon_run.text == ":"
+    assert bold_colon_run.font.bold is True, (
+        "PREDIKAT's colon should carry the label's bold weight")
+
+    biodata = doc.tables[0]
+    assert biodata.rows[0].cells[0].text.strip() == "Diberikan Kepada"
+    plain_colon_run = biodata.rows[0].cells[1].paragraphs[0].runs[0]
+    assert plain_colon_run.text == ":"
+    assert not plain_colon_run.font.bold, (
+        "biodata's colon should stay regular weight, not inherit PREDIKAT's bold")

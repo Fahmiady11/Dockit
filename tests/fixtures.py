@@ -1689,8 +1689,16 @@ def make_key_value_pdf(path) -> Path:
     # ever reaches one `line` record. The reference transcript never hits
     # this because its letterhead and its grade table already fill that
     # band; this fixture must supply an equivalent on purpose.
+    # The heading also sits further left (x=15) than any of this page's
+    # stroked boxes (all at x=30), mirroring the reference document's own
+    # letterhead, which starts further left than either of ITS boxes. This
+    # is what makes `section.left_margin` (the page's own leftmost content)
+    # sit at or left of every box's x0, so a boxed table's `w:tblInd` is
+    # never clamped to zero by a box that happens to start left of the
+    # page's other content -- see the M1 fix-round test below, which needs
+    # that to hold for both of the blocks it compares.
     pdf.set_font("helvetica", "B", 14)
-    pdf.set_xy(30, 40)
+    pdf.set_xy(15, 40)
     pdf.cell(0, 20, "TRANSKRIP AKADEMIK UNIVERSITAS CONTOH SEMBILANBELAS")
     pdf.set_font("helvetica", "", 10)
     # Seven rows, mirroring the reference transcript's own biodata block --
@@ -1737,11 +1745,20 @@ def make_key_value_pdf(path) -> Path:
     # PREDIKAT: a single-row block whose colon sits a couple of points from
     # JUDUL SKRIPSI's (they must still share one colon column), boxed only
     # as wide as its own content. 50pt below JUDUL SKRIPSI's continuation.
+    #
+    # Label and colon are BOLD here, value regular -- the reference
+    # document's own shape (bold label+colon, plain value, on both boxed
+    # regions) and, until the fix-round L4 test, unreachable by this
+    # fixture at all: every other key/value line in it is regular weight,
+    # so `_apply_font(cells[1]..., colon_font)` -> `None` passed 155 tests
+    # green with nothing to catch it.
     predikat_y = 346
+    pdf.set_font("helvetica", "B", 10)
     pdf.set_xy(50, predikat_y)
     pdf.cell(0, 12, "PREDIKAT")
     pdf.set_xy(172.2, predikat_y)
     pdf.cell(0, 12, ":")
+    pdf.set_font("helvetica", "", 10)
     pdf.set_xy(182.2, predikat_y)
     pdf.cell(0, 12, "SANGAT MEMUASKAN")
     pdf.set_line_width(0.6)

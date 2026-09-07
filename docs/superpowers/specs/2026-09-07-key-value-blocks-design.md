@@ -219,12 +219,18 @@ and the block's own x0 otherwise — not from where the label text starts:
 
 | | table left | label column | colon column | value column | width |
 |---|---|---|---|---|---|
-| biodata | 53.86 | 53.86 → 205.62 | 205.62 → 212.60 | 212.60 → 356.40 | 302.54 |
+| biodata | 53.86 | 53.86 → 205.62 | 205.62 → 212.60 | 212.60 → 356.35 | 302.49 |
 | JUDUL SKRIPSI | 31.18 | 31.18 → 113.83 | 113.83 → 126.80 | 126.80 → 586.77 | 555.59 |
 | PREDIKAT | 31.18 | 31.18 → 113.83 | 113.83 → 128.98 | 128.98 → 240.17 | 208.99 |
 
+(Correction: this row's right edge and width previously read 356.40 / 302.54
+— an over-round. The block's own measured right edge is 356.348, which rounds
+to 356.35 at two decimal places, giving a width of 356.348 − 53.86 = 302.488
+≈ 302.49, not 302.54. Caught by the final review's independent pdfplumber
+re-measurement.)
+
 Measured on the actual emission, these widths come out 302.50, 555.55 and
-209.00 — 0.04, 0.04 and −0.01 pt off the table above. Not a regression: a
+209.00 — +0.01, −0.04 and +0.01 pt off the table above. Not a regression: a
 `w:gridCol`'s `w:w` is an integer number of twips (1 twip = 0.05 pt), the
 smallest unit a `tblGrid` column can express, and `_set_grid_widths` converts
 each column's float point width to a twip independently (`col.w = Pt(width)`,
@@ -244,8 +250,9 @@ the `infer_indent` path the converter already uses, **not** by cell margins —
 would also widen the colon column. Biodata needs no inset: its block x0 and its
 label x0 are the same 53.86.
 
-Biodata has no box, so its right edge has no source authority; 356.40 is its
-block's own right edge, which is the extent of its longest value. The colon
+Biodata has no box, so its right edge has no source authority; 356.35 is its
+block's own right edge (measured 356.348), which is the extent of its longest
+value. The colon
 column's x is what items 3 and 8 are about, and that is measured; the table's
 outer width here is a presentation choice and is recorded as such.
 
