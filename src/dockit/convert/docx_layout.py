@@ -34,6 +34,7 @@ from pathlib import Path
 
 from .. import backends
 from ..errors import DockitError
+from .layout_ir import build_page_layout
 
 # Points of slack when deciding whether two edges "agree". Sized for the
 # sub-point wobble in extracted line bboxes, not for design tolerance: a
@@ -1916,6 +1917,82 @@ def _add_column_break(document):
     return paragraph
 
 
+def _stream_table_inputs(pack, page_number: int, table_index: list[dict]) -> list[dict]:
+    """Load page-local stream candidates that have optional v4 geometry."""
+    candidates = []
+    for entry in table_index:
+        if entry.get("strategy") != "stream" or entry.get("page") != page_number:
+            continue
+        table_id = entry.get("id")
+        if not table_id or entry.get("bbox") is None:
+            continue
+        cells = pack.table_cells(table_id)
+        if cells is None:
+            continue
+        try:
+            rows = pack.table_rows(table_id)
+        except DockitError:
+            rows = []
+        candidates.append({**entry, "rows": rows, "cells": cells})
+    return candidates
+
+
+def _render_ir_column(
+    document,
+    pack,
+    column,
+    border_rules: list[dict],
+    kv_by_block: dict[str, dict],
+    kv_box_by_block: dict[str, dict],
+    decorations: dict[str, dict],
+    page_left_margin: float,
+) -> None:
+    """Render one IR column through the existing native Word emitters."""
+    prev_block = None
+    prev_emitted_table = False
+    column_bounds = [column.bbox[0], column.bbox[2]]
+    for item in column.items:
+        if item.kind == "image":
+            _emit_image(document, pack, item.payload["image"])
+            prev_emitted_table = False
+            continue
+
+        block = item.payload["block"]
+        source_id = item.payload.get("source_block_id", block.get("id"))
+        is_split = block.get("id") != source_id
+        emits_kv = not is_split and source_id in kv_by_block
+        emits_table = item.kind == "table" or emits_kv
+        if emits_table and prev_emitted_table:
+            _emit_table_separator(document, infer_gaps(prev_block, block))
+
+        if item.kind == "table":
+            _emit_table(document, pack, block, border_rules)
+            prev_block = block
+            prev_emitted_table = True
+            continue
+
+        lines = list(item.payload.get("lines", ()))
+        if emits_kv:
+            _emit_kv_table(
+                document,
+                block,
+                lines,
+                kv_by_block[source_id]["x"],
+                kv_box_by_block.get(source_id),
+                page_left_margin,
+            )
+            prev_block = block
+            prev_emitted_table = True
+            continue
+
+        paragraph = _emit_paragraph(
+            document, block, lines, column_bounds, prev_block
+        )
+        _apply_decorations(paragraph, decorations.get(source_id, {}))
+        prev_block = block
+        prev_emitted_table = False
+
+
 def to_docx_layout(pack, out) -> Path:
     """docpack -> ``.docx`` at `out`, using native Word flow.
 
@@ -1934,7 +2011,6 @@ def to_docx_layout(pack, out) -> Path:
     backends.require("docx")
     from docx import Document
     from docx.enum.section import WD_SECTION
-    from docx.shared import Pt
 
     pack.require_version(
         4, reason="the per-line, graphics, image placement, per-cell "
@@ -1950,15 +2026,14 @@ def to_docx_layout(pack, out) -> Path:
                 "docpack is missing page dimensions needed for docx-layout",
                 hint="re-ingest the source PDF")
 
-        section = (document.sections[0] if index == 0
-                   else document.add_section(WD_SECTION.NEW_PAGE))
-        section.page_width = Pt(width)
-        section.page_height = Pt(height)
+        page_section = (document.sections[0] if index == 0
+                        else document.add_section(WD_SECTION.NEW_PAGE))
 
         page_no = page["n"]
         blocks = pack.page_blocks(page_no)
+        page_lines = pack.page_lines(page_no)
         lines_by_block: dict[str, list[dict]] = {}
-        for line in pack.page_lines(page_no):
+        for line in page_lines:
             lines_by_block.setdefault(line["block"], []).append(line)
 
         graphics = pack.page_graphics(page_no)
@@ -1991,13 +2066,13 @@ def to_docx_layout(pack, out) -> Path:
         content = ([b["bbox"] for b in blocks]
                    + [r["bbox"] for r in placed_images]
                    or [[0.0, 0.0, width, height]])
-        section.left_margin = Pt(max(0.0, min(b[0] for b in content)))
-        section.right_margin = Pt(max(0.0, width - max(b[2] for b in content)))
-        section.top_margin = Pt(max(0.0, min(b[1] for b in content)))
+        left_margin = max(0.0, min(b[0] for b in content))
+        right_margin = max(0.0, width - max(b[2] for b in content))
+        top_margin = max(0.0, min(b[1] for b in content))
         # The BOTTOM margin is the one this target does not measure --
         # see `bottom_margin` for why the asymmetry is deliberate.
-        section.bottom_margin = Pt(bottom_margin(
-            height, max(b[3] for b in content)))
+        page_bottom_margin = bottom_margin(height, max(b[3] for b in content))
+        margins = (left_margin, right_margin, top_margin, page_bottom_margin)
 
         # `classify_decorations` must see only the rules and boxes NO TABLE
         # consumed -- see `table_consumed_rule_indices` and
@@ -2058,99 +2133,66 @@ def to_docx_layout(pack, out) -> Path:
         for message in deco_warnings:
             warnings.warn(message, stacklevel=2)
 
-        # The masthead gate is "above the first HEADING" (the case
-        # _emit_image's docstring describes). Without a heading, fall back
-        # to the page's first block of ANY role: a heading-less page is
-        # the ordinary shape of page 2+ of a multi-page section, and
-        # falling back to the page height there would pull every image on
-        # it to the very top regardless of where it actually sits. Only a
-        # genuinely empty page (no blocks at all) falls back to the page
-        # height, where an image is unambiguously the only thing on it.
-        headings = [b for b in blocks if b.get("role") == "heading"]
-        if headings:
-            first_top = min(b["bbox"][1] for b in headings)
-        else:
-            first_top = min((b["bbox"][1] for b in blocks), default=height)
+        is_ocr_page = page.get("ocr_conf") is not None
+        if is_ocr_page:
+            warnings.warn(
+                f"docx-layout: page {page_no} uses single-column OCR fallback; "
+                "layout and stream-table inference skipped",
+                stacklevel=2,
+            )
+        stream_tables = (
+            [] if is_ocr_page
+            else _stream_table_inputs(pack, page_no, manifest.get("tables", []))
+        )
+        layout, layout_warnings = build_page_layout(
+            page=page_no,
+            width=width,
+            height=height,
+            blocks=blocks,
+            lines=page_lines,
+            images=placed_images,
+            stream_tables=stream_tables,
+            infer_layout=not is_ocr_page,
+        )
+        for message in layout_warnings:
+            warnings.warn(message, stacklevel=2)
 
-        # Spec §11: images are placed inline in reading order; a
-        # standalone image above the first heading is the sole exception,
-        # becoming its own centred paragraph ahead of everything else.
-        # Every record in `page_images` lands in exactly one of these
-        # THREE lists -- never two, never none -- so every image ends up
-        # somewhere in the document once.
-        #
-        # `unplaced` is the third: an image whose position ingest could
-        # not establish carries `bbox: None`, which is a documented
-        # answer rather than a failure (see `ingest/images.py`). It cannot
-        # be sorted into reading order because it has no position to sort
-        # by, so it goes last, after everything whose position IS known.
-        # Emitted rather than dropped -- losing content silently is worse
-        # than placing it at the end and saying so, which is the same
-        # trade `_emit_table` makes for a table with no cell geometry.
-        masthead_images = []
-        inline_images = []
-        unplaced_images = []
+        for section_index, layout_section in enumerate(layout.sections):
+            word_section = (
+                page_section if section_index == 0
+                else document.add_section(WD_SECTION.CONTINUOUS)
+            )
+            _apply_page_geometry(word_section, width, height, margins)
+            if len(layout_section.columns) == 2:
+                widths = tuple(
+                    layout_column.bbox[2] - layout_column.bbox[0]
+                    for layout_column in layout_section.columns
+                )
+                _set_word_columns(word_section, widths, layout_section.gutter)
+            else:
+                _set_word_columns(
+                    word_section,
+                    (max(1.0, width - left_margin - right_margin),),
+                    0.0,
+                )
+
+            for column_index, layout_column in enumerate(layout_section.columns):
+                if column_index:
+                    _add_column_break(document)
+                _render_ir_column(
+                    document,
+                    pack,
+                    layout_column,
+                    border_rules,
+                    kv_by_block,
+                    kv_box_by_block,
+                    decorations,
+                    left_margin,
+                )
+
         for record in page_images:
             if record.get("bbox") is None:
-                unplaced_images.append(record)
-            elif record["bbox"][3] <= first_top:
-                masthead_images.append(record)
-            else:
-                inline_images.append(record)
-        for record in masthead_images:
-            _emit_image(document, pack, record)
-        inline_images.sort(key=lambda r: r["bbox"][1])
-
-        prev_block = None
-        img_index = 0
-        # Whether the last thing written to the body was a `<w:tbl>`. Two
-        # of those in a row with no paragraph between them are ONE table
-        # as far as Word is concerned -- see `_emit_table_separator`.
-        prev_emitted_table = False
-        for block in blocks:
-            # Flush any inline image that sits above this block before
-            # emitting it, so images interleave with blocks in reading
-            # order instead of all trailing the text.
-            while (img_index < len(inline_images)
-                   and inline_images[img_index]["bbox"][1] < block["bbox"][1]):
-                _emit_image(document, pack, inline_images[img_index])
-                img_index += 1
-                # An image is emitted as its own paragraph, which already
-                # separates the tables either side of it.
-                prev_emitted_table = False
-            emits_table = (block["role"] == "table"
-                           or block["id"] in kv_by_block)
-            if emits_table and prev_emitted_table:
-                _emit_table_separator(document,
-                                      infer_gaps(prev_block, block))
-            if block["role"] == "table":
-                _emit_table(document, pack, block, border_rules)
-                prev_block = block
-                prev_emitted_table = True
-                continue
-            if block["id"] in kv_by_block:
-                _emit_kv_table(document, block,
-                               lines_by_block.get(block["id"], []),
-                               kv_by_block[block["id"]]["x"],
-                               kv_box_by_block.get(block["id"]),
-                               section.left_margin.pt)
-                prev_block = block
-                prev_emitted_table = True
-                continue
-            prev_emitted_table = False
-            paragraph = _emit_paragraph(document, block,
-                                        lines_by_block.get(block["id"], []),
-                                        column, prev_block)
-            _apply_decorations(paragraph, decorations.get(block["id"], {}))
-            prev_block = block
-        # Any inline image below every block on the page still has to land
-        # somewhere -- at the end of it, in reading order.
-        while img_index < len(inline_images):
-            _emit_image(document, pack, inline_images[img_index])
-            img_index += 1
-        # Then the ones with no position at all, after everything placed.
-        for record in unplaced_images:
-            _emit_image(document, pack, record)
+                _emit_image(document, pack, record)
 
     out = Path(out)
     document.save(str(out))

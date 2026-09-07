@@ -1,3 +1,7 @@
+import warnings
+
+import pytest
+
 from dockit.convert import docx_layout as dl
 
 
@@ -3261,3 +3265,217 @@ def test_the_emitted_colons_bold_state_matches_their_source_label(
     assert plain_colon_run.text == ":"
     assert not plain_colon_run.font.bold, (
         "biodata's colon should stay regular weight, not inherit PREDIKAT's bold")
+
+
+def _fidelity_line(block_id, bbox, text):
+    words = text.split()
+    step = (bbox[2] - bbox[0]) / max(1, len(words))
+    return {
+        "block": block_id,
+        "bbox": list(bbox),
+        "runs": [{
+            "text": text,
+            "words": [[bbox[0] + i * step, bbox[0] + (i + 1) * step]
+                      for i in range(len(words))],
+            "font": {"name": "Times New Roman", "size": 10.0},
+        }],
+    }
+
+
+def _fidelity_block(block_id, bbox, text, role="body", **extra):
+    return {"id": block_id, "bbox": list(bbox), "text": text, "role": role,
+            "font": {"name": "Times New Roman", "size": 10.0}, **extra}
+
+
+def _manual_fidelity_pack(tmp_path, pages, tables=()):
+    from dockit.docpack import DOCPACK_VERSION, DocPack
+
+    pack = DocPack.create(tmp_path / "manual-dp")
+    page_index = []
+    for page in pages:
+        number = page["n"]
+        blocks = page.get("blocks", [])
+        pack.write_page(number, "\n".join(b.get("text", "") for b in blocks), blocks)
+        pack.write_page_lines(number, page.get("lines", []))
+        page_index.append({"n": number,
+                           "width": page.get("width", 200.0),
+                           "height": page.get("height", 140.0),
+                           "ocr_conf": page.get("ocr_conf"),
+                           "est_tokens": 0})
+    table_index = []
+    for table in tables:
+        pack.write_table(table["id"], table["rows"])
+        if table.get("cells") is not None:
+            pack.write_table_cells(table["id"], table["cells"])
+        table_index.append({k: v for k, v in table.items()
+                            if k not in {"rows", "cells"}})
+    pack.write_manifest({"version": DOCPACK_VERSION, "source": "manual.pdf",
+                         "sha256": "manual", "pages": len(pages), "kind": "pdf",
+                         "ocr": any(p.get("ocr_conf") is not None for p in pages),
+                         "toc": [], "pages_index": page_index,
+                         "tables": table_index, "warnings": []})
+    return pack
+
+
+def _two_column_page(number=1, *, ocr_conf=None):
+    boxes = [(10, 0, 85, 30), (115, 0, 190, 30)]
+    blocks = [_fidelity_block(f"p{number}b{i}", box,
+                              f"page {number} column {i}")
+              for i, box in enumerate(boxes)]
+    lines = [_fidelity_line(block["id"], block["bbox"], block["text"])
+             for block in blocks]
+    return {"n": number, "blocks": blocks, "lines": lines,
+            "ocr_conf": ocr_conf}
+
+
+def _stream_table_spec(*, rows=None, bbox=True, cells=True):
+    table = {"id": "p0001_t01", "page": 1, "strategy": "stream",
+             "confidence": 0.6,
+             "rows": rows or [["A", "B"], ["1", "2"]],
+             "cells": ([[_cell(20, 40, 100, 60), _cell(100, 40, 180, 60)],
+                        [_cell(20, 60, 100, 80), _cell(100, 60, 180, 80)]]
+                       if cells else None)}
+    if bbox:
+        table["bbox"] = [20, 40, 180, 80]
+    return table
+
+
+def test_one_two_one_layout_uses_continuous_sections_and_native_columns(tmp_path):
+    from docx.enum.section import WD_SECTION
+    from docx.oxml.ns import qn
+
+    boxes = [(10, 0, 190, 15), (10, 30, 85, 45), (115, 30, 190, 45),
+             (10, 50, 85, 65), (115, 50, 190, 65), (10, 80, 190, 95)]
+    blocks = [_fidelity_block(f"b{i}", box, f"text {i}")
+              for i, box in enumerate(boxes)]
+    lines = [_fidelity_line(block["id"], block["bbox"], block["text"])
+             for block in blocks]
+    pack = _manual_fidelity_pack(tmp_path, [{"n": 1, "blocks": blocks,
+                                             "lines": lines}])
+
+    document = Document(str(dl.to_docx_layout(pack, tmp_path / "one-two-one.docx")))
+
+    assert len(document.sections) == 3
+    assert [section.start_type for section in document.sections[1:]] == [
+        WD_SECTION.CONTINUOUS, WD_SECTION.CONTINUOUS]
+    assert [section._sectPr.xpath("./w:cols")[0].get(qn("w:num"))
+            for section in document.sections] == ["1", "2", "1"]
+    breaks = document.element.body.xpath(".//w:br")
+    assert [br.get(qn("w:type")) for br in breaks].count("column") == 1
+
+
+def test_each_internal_section_repeats_page_size_and_margins(tmp_path):
+    page = _two_column_page()
+    footer = _fidelity_block("footer", (10, 50, 190, 70), "footer")
+    page["blocks"].append(footer)
+    page["lines"].append(_fidelity_line("footer", footer["bbox"], "footer"))
+    pack = _manual_fidelity_pack(tmp_path, [page])
+
+    document = Document(str(dl.to_docx_layout(pack, tmp_path / "geometry.docx")))
+
+    assert len(document.sections) == 2
+    for section in document.sections:
+        assert section.page_width.pt == pytest.approx(200.0, abs=0.05)
+        assert section.page_height.pt == pytest.approx(140.0, abs=0.05)
+        assert section.left_margin.pt == pytest.approx(10.0, abs=0.05)
+        assert section.right_margin.pt == pytest.approx(10.0, abs=0.05)
+
+
+def test_accepted_stream_table_is_real_word_table_and_text_occurs_once(tmp_path):
+    lines = [_fidelity_line("b1", (25, 44, 175, 54), "A B"),
+             _fidelity_line("b1", (25, 64, 175, 74), "1 2")]
+    block = _fidelity_block("b1", (20, 40, 180, 80), "A B\n1 2")
+    pack = _manual_fidelity_pack(tmp_path,
+                                 [{"n": 1, "blocks": [block], "lines": lines}],
+                                 [_stream_table_spec()])
+
+    document = Document(str(dl.to_docx_layout(pack, tmp_path / "stream.docx")))
+
+    assert len(document.tables) == 1
+    assert [[cell.text for cell in row.cells]
+            for row in document.tables[0].rows] == [["A", "B"], ["1", "2"]]
+    body_text = "\n".join(paragraph.text for paragraph in document.paragraphs)
+    assert all(value not in body_text for value in ("A", "B", "1", "2"))
+
+
+def test_rejected_stream_table_stays_in_paragraphs_and_warns(tmp_path):
+    lines = [_fidelity_line("b1", (25, 44, 175, 54), "A B"),
+             _fidelity_line("b1", (25, 64, 175, 74), "1 2")]
+    block = _fidelity_block("b1", (20, 40, 180, 80), "A B\n1 2")
+    pack = _manual_fidelity_pack(
+        tmp_path, [{"n": 1, "blocks": [block], "lines": lines}],
+        [_stream_table_spec(rows=[["wrong", "text"], ["x", "y"]])])
+
+    with pytest.warns(UserWarning, match="p0001_t01 rejected"):
+        out = dl.to_docx_layout(pack, tmp_path / "rejected.docx")
+    document = Document(str(out))
+
+    assert document.tables == []
+    assert "A B\n1 2" in "\n".join(p.text for p in document.paragraphs)
+
+
+def test_old_v4_stream_table_without_optional_geometry_stays_prose(tmp_path):
+    lines = [_fidelity_line("b1", (20, 40, 180, 55), "legacy stream text")]
+    block = _fidelity_block("b1", (20, 40, 180, 55), "legacy stream text")
+    pack = _manual_fidelity_pack(
+        tmp_path, [{"n": 1, "blocks": [block], "lines": lines}],
+        [_stream_table_spec(bbox=False, cells=False)])
+
+    document = Document(str(dl.to_docx_layout(pack, tmp_path / "old-v4.docx")))
+
+    assert document.tables == []
+    assert "legacy stream text" in "\n".join(p.text for p in document.paragraphs)
+
+
+def test_ocr_page_uses_single_column_retains_text_and_warns(tmp_path):
+    from docx.oxml.ns import qn
+
+    blocks = [_fidelity_block("ocr1", (10, 0, 85, 30), "left OCR text"),
+              _fidelity_block("ocr2", (115, 0, 190, 30), "right OCR text")]
+    pack = _manual_fidelity_pack(
+        tmp_path, [{"n": 1, "blocks": blocks, "lines": [], "ocr_conf": 0.82}])
+
+    with pytest.warns(UserWarning, match="page 1.*single-column OCR fallback"):
+        out = dl.to_docx_layout(pack, tmp_path / "ocr.docx")
+    document = Document(str(out))
+
+    cols = document.sections[0]._sectPr.xpath("./w:cols")[0]
+    assert cols.get(qn("w:num")) == "1"
+    text = "\n".join(paragraph.text for paragraph in document.paragraphs)
+    assert "left OCR text" in text and "right OCR text" in text
+
+
+def test_lattice_only_page_is_not_mislabeled_as_ocr(tmp_path):
+    block = _fidelity_block("tblock", (20, 40, 180, 80), "", role="table",
+                            table_id="p0001_t01")
+    table = _stream_table_spec()
+    table["strategy"] = "lattice"
+    pack = _manual_fidelity_pack(
+        tmp_path, [{"n": 1, "blocks": [block], "lines": [], "ocr_conf": None}],
+        [table])
+
+    with warnings.catch_warnings(record=True) as caught:
+        document = Document(str(dl.to_docx_layout(pack, tmp_path / "lattice.docx")))
+
+    assert len(document.tables) == 1
+    assert not any("OCR fallback" in str(item.message) for item in caught)
+
+
+def test_mixed_document_enhances_digital_page_only_and_starts_new_page(tmp_path):
+    from docx.enum.section import WD_SECTION
+    from docx.oxml.ns import qn
+
+    digital = _two_column_page(1)
+    ocr_blocks = [_fidelity_block("ocr-left", (10, 0, 85, 30), "ocr left"),
+                  _fidelity_block("ocr-right", (115, 0, 190, 30), "ocr right")]
+    ocr = {"n": 2, "blocks": ocr_blocks, "lines": [], "ocr_conf": 0.75}
+    pack = _manual_fidelity_pack(tmp_path, [digital, ocr])
+
+    with pytest.warns(UserWarning, match="page 2.*single-column OCR fallback"):
+        out = dl.to_docx_layout(pack, tmp_path / "mixed.docx")
+    document = Document(str(out))
+
+    assert len(document.sections) == 2
+    assert document.sections[1].start_type == WD_SECTION.NEW_PAGE
+    assert document.sections[0]._sectPr.xpath("./w:cols")[0].get(qn("w:num")) == "2"
+    assert document.sections[1]._sectPr.xpath("./w:cols")[0].get(qn("w:num")) == "1"
