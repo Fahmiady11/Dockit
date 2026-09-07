@@ -190,8 +190,9 @@ conversion would be worse than none.
 
 It must swallow the measured 2.18 pt between `JUDUL SKRIPSI` and `PREDIKAT`,
 which is the whole of item 8. It must not reach anything else: the nearest other
-colon column on the page is biodata's at 205.62, **92.88 pt** away, so the
-constant sits two orders of magnitude inside its own margin. Biodata's seven
+colon column on the page is biodata's at 205.62, **92.88 pt** away -- roughly
+31x the tolerance, comfortable headroom without being an implausibly large
+margin. Biodata's seven
 colons are exactly equal, so the tolerance is inert there and only ever decides
 the skripsi/predikat pair.
 

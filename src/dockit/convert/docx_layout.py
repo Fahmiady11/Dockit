@@ -184,8 +184,9 @@ def cell_vertical(lines: list[list[float]], bbox: list[float],
 # `JUDUL SKRIPSI`'s colon at 112.74 and `PREDIKAT`'s at 114.92, which is
 # the whole of the user's "the colons should line up" complaint. It must
 # not reach anything else, and it does not come close to: the next colon
-# column on that page is the biodata block's at 205.62, 92.88pt away. The
-# constant therefore sits two orders of magnitude inside its own margin.
+# column on that page is the biodata block's at 205.62, 92.88pt away --
+# roughly 31x the tolerance, comfortable headroom without being an
+# implausibly large margin.
 #
 # Biodata's own seven colons are identical to the stored precision, so
 # this tolerance is inert there and only ever decides the skripsi/predikat
@@ -217,9 +218,12 @@ def _tokens_with_x(line: dict):
 def line_colon_x(line: dict) -> float | None:
     """The x0 of the first ``":"`` token of `line`, or None.
 
-    None for three distinct reasons, all deliberate: the line has no colon;
+    None for four distinct reasons, all deliberate: the line has no colon;
     the colon is the line's FIRST token, so there is no label and no
-    key/value row to build; or every run's text and positions disagree.
+    key/value row to build; every run's text and positions disagree; or
+    every token before the colon is an empty string (e.g. leading blanks
+    from a run whose text starts with a space), which leaves `labelled`
+    False exactly as if the colon really were first.
 
     Only the first colon counts. A value that itself contains one -- a
     time, a ratio -- must not move the column, and this is the one place

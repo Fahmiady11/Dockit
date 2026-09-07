@@ -2211,6 +2211,9 @@ def test_the_colon_is_dropped_from_both_sides_of_the_split():
     line = _line(("PREDIKAT : SANGAT",
                   [[34.02, 86.21], [114.92, 117.52], [128.98, 190.0]]))
     label, value, _ = split_at_colon(line)
+    assert label and value, "a stub returning empty sides passes the colon checks vacuously"
+    assert "".join(r["text"] for r in label).strip() == "PREDIKAT"
+    assert "".join(r["text"] for r in value).strip() == "SANGAT"
     assert ":" not in "".join(r["text"] for r in label)
     assert ":" not in "".join(r["text"] for r in value)
 

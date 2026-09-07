@@ -532,8 +532,9 @@ In `src/dockit/convert/docx_layout.py`, after `cell_vertical`:
 # `JUDUL SKRIPSI`'s colon at 112.74 and `PREDIKAT`'s at 114.92, which is
 # the whole of the user's "the colons should line up" complaint. It must
 # not reach anything else, and it does not come close to: the next colon
-# column on that page is the biodata block's at 205.62, 92.88pt away. The
-# constant therefore sits two orders of magnitude inside its own margin.
+# column on that page is the biodata block's at 205.62, 92.88pt away --
+# roughly 31x the tolerance, comfortable headroom without being an
+# implausibly large margin.
 #
 # Biodata's own seven colons are identical to the stored precision, so
 # this tolerance is inert there and only ever decides the skripsi/predikat
