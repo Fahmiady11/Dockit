@@ -25,10 +25,11 @@ runnable .php behind.
 """
 
 from ..errors import DockitError
-from . import geometry, ops
+from . import geometry, ops, rows
+from ..convert.docx_layout import infer_alignment, text_column
 from .fonts import map_font
 
-MODES = ("flow", "absolute")
+MODES = ("flow", "absolute", "template")
 DEFAULT_SIZE = ops.DEFAULT_SIZE
 
 
@@ -60,8 +61,11 @@ def build_ir(pack, *, pages=None, mode: str = "flow") -> dict:
                 pack, page["n"], tables_by_page.get(page["n"], []))
         warnings.extend(page_warnings)
 
-        out_pages.append({"n": page["n"], "width": width, "height": height,
-                          "orient": orient, "ops": page_ops})
+        entry = {"n": page["n"], "width": width, "height": height,
+                 "orient": orient, "ops": page_ops}
+        if mode == "template":
+            entry["rows"] = _template_rows(pack, page["n"], page_ops)
+        out_pages.append(entry)
 
     return {"unit": "pt", "mode": mode, "pages": out_pages,
             "source": manifest["source"], "warnings": _dedupe(warnings)}
@@ -128,6 +132,52 @@ def _flow_ops(pack, n, entries) -> tuple[list[dict], list[str]]:
         built.append({"op": "table", "x": None, "y": None, "rows": rows,
                       "widths": [round(width, 2)] * len(rows[0])})
     return built, warnings
+
+
+def _template_rows(pack, n, page_ops) -> list[dict]:
+    """The page's runs as aligned visual rows.
+
+    Alignment is inferred per BLOCK, because a block is the unit that has
+    enough lines for the inference to mean anything, and then applied to the
+    rows those lines fall in. `infer_alignment` and `text_column` are
+    imported from the docx converter unchanged -- one alignment rule for the
+    whole project, and the Word path must stay untouched.
+    """
+    runs = [op for op in page_ops if op["op"] == "run"]
+    if not runs:
+        return []
+
+    blocks = pack.page_blocks(n)
+    column = text_column(blocks)
+    page_center = None
+    for entry in pack.manifest()["pages_index"]:
+        if entry["n"] == n and entry.get("width"):
+            page_center = float(entry["width"]) / 2
+            break
+
+    lines_by_block: dict[str, list[list[float]]] = {}
+    for line in pack.page_lines(n):
+        lines_by_block.setdefault(line.get("block"), []).append(line["bbox"])
+    align_by_block = {
+        block_id: infer_alignment(bboxes, column, page_center=page_center)
+        for block_id, bboxes in lines_by_block.items()}
+
+    # A run carries no block id, so it is matched to one by vertical
+    # containment -- the same line geometry produced both.
+    def block_align_for(run):
+        for block in blocks:
+            x0, top, x1, bottom = block["bbox"]
+            if top - 1.0 <= run["y"] <= bottom + 1.0:
+                return align_by_block.get(block["id"], "left")
+        return "left"
+
+    tol = rows.tolerance(runs)
+    built = rows.group(runs, tol=tol)
+    for row in built:
+        block_align = block_align_for(row["cells"][0])
+        row["align"] = rows.resolve_align(row, block_align, column, tol)
+        row["anchor"] = row["gap_before"] > rows.ANCHOR_GAP
+    return built
 
 
 def _dedupe(warnings: list[str]) -> list[str]:

@@ -1,0 +1,163 @@
+from dockit.codegen import common, template
+from dockit.docpack import DocPack
+
+
+def _ir():
+    return common.build_ir(DocPack.open("ijazah1"), mode="template")
+
+
+def test_mm_converts_points_at_the_pdf_ratio():
+    """71.04pt * 25.4/72 = 25.0613... -> 25.06.
+    935.52pt * 25.4/72 = 330.0288 -> 330.03.
+    609.60pt * 25.4/72 = 215.0466... -> 215.05.
+    Catches: a 25.4/72.27 TeX-point ratio, or truncation instead of rounding."""
+    assert template.mm(71.04) == 25.06
+    assert template.mm(935.52) == 330.03
+    assert template.mm(609.60) == 215.05
+
+
+def test_template_mode_is_accepted_and_absolute_is_unchanged():
+    """Negative half of the mode boundary: adding a third mode must not
+    perturb the second.
+    Catches: routing template through a path that also alters absolute."""
+    assert common.MODES == ("flow", "absolute", "template")
+    absolute = common.build_ir(DocPack.open("ijazah1"), mode="absolute")
+    assert "rows" not in absolute["pages"][0]
+    assert absolute["pages"][0]["ops"][0]["op"] in {"run", "rule", "box",
+                                                    "image", "table"}
+
+
+def test_template_ir_carries_rows_with_resolved_alignment():
+    """ijazah1 page 1: 23 runs -> 20 rows. The masthead block is centred and
+    the signature row is left.
+    Catches: stamping every row 'left', which is what the run ops carry."""
+    page = _ir()["pages"][0]
+    assert len(page["rows"]) == 20
+    aligns = [r["align"] for r in page["rows"]]
+    assert aligns.count("center") == 16
+    assert page["rows"][0]["align"] == "left"
+
+
+def test_layout_vars_derive_from_the_measured_page():
+    """min content x 71.04pt -> 25.06mm; min content y 53.58pt -> 18.90mm;
+    page 935.52 x 609.60pt -> 330.03 x 215.05mm; median line 15.12pt ->
+    5.33mm. Modal font across 23 runs is helvetica at 15.12pt, 16 of them.
+    Catches: hardcoded A4 margins, or a mean font size instead of the mode."""
+    v = template.layout_vars(_ir()["pages"][0])
+    assert v["mar_side"] == 25.06
+    assert v["mar_top"] == 18.90
+    assert v["p_width"] == 330.03
+    assert v["p_height"] == 215.05
+    assert v["linesize"] == 5.33
+    assert v["d_font"] == "helvetica"
+    assert v["d_size"] == 15.12
+
+
+def test_the_config_block_is_emitted_verbatim():
+    """The whole block, asserted line for line -- this is the file's contract
+    with whoever edits it.
+    Catches: a reordered or renamed variable, and a missing points comment."""
+    php = template.generate(_ir())
+    for line in ("$mar_side  = 25.06;   // mm",
+                 "$mar_top   = 18.90;   // mm",
+                 "$p_width   = 330.03;  // mm",
+                 "$p_height  = 215.05;  // mm",
+                 "$r_width   = $p_width - ($mar_side * 2);",
+                 "$linesize  = 5.33;    // mm",
+                 "$border    = 0;",
+                 "$d_font    = 'helvetica';",
+                 "$d_size    = 15.12;   // POINTS, not mm"):
+        assert line in php, line
+
+
+def test_template_output_contains_no_setxy_and_no_points():
+    """The defining property of this mode. absolute keeps SetXY; template
+    must not have a single one.
+    Catches: reusing emit.page_ops, which positions every op absolutely."""
+    php = template.generate(_ir())
+    assert php.count("SetXY(") == 0
+    assert php.count("SetX(") == 0
+    absolute = common.build_ir(DocPack.open("ijazah1"), mode="absolute")
+    from dockit.codegen.fpdf import generate as absolute_generate
+    assert absolute_generate(absolute).count("SetXY(") > 0
+
+
+def test_the_document_opens_in_millimetres_at_the_measured_size():
+    """Catches: emitting 'A4', or the pt page size, or the wrong orientation."""
+    php = template.generate(_ir())
+    assert "$pdf = new FPDF('L', 'mm', array(330.03, 215.05));" in php
+
+
+def test_a_single_cell_row_emits_one_full_width_cell():
+    """'Terakreditasi Baik Sekali, ...' is a centred single-cell row of
+    height 13.92pt -> 4.91mm. Full width so the alignment has the column to
+    work against -- that is what re-centres a longer value.
+    Catches: emitting the measured run width, which would pin the text."""
+    php = template.generate(_ir())
+    assert ("$pdf->Cell($r_width, 4.91, 'Terakreditasi Baik Sekali, Keputusan "
+            "BAN-PT Nomor 8320/SK/BAN-PT/Ak.KP/S/X/2022, tanggal 19 Agustus "
+            "2025', $border, 1, 'C');") in php
+
+
+def test_a_chain_row_emits_cells_with_padding_and_one_line_break():
+    """DEKAN at x 71.04 w 55.11pt (word bbox 71.04-126.15) -> 19.44mm; gap to
+    REKTOR at 676.56 is 550.41pt -> 194.17mm; REKTOR w 64.0pt -> 22.58mm.
+    Only the last cell carries ln=1.
+    Catches: stacking the pair as two rows, or breaking after every cell."""
+    php = template.generate(_ir())
+    assert "$pdf->Cell(19.44, 5.84, 'DEKAN', $border, 0, 'L');" in php
+    assert "$pdf->Cell(194.17, 5.84, '', $border, 0, 'L');" in php
+    assert "$pdf->Cell(22.58, 5.84, 'REKTOR', $border, 1, 'L');" in php
+
+
+def test_vertical_rhythm_uses_ln_and_never_a_zero():
+    """Gaps become Ln(); a flattened sub-epsilon gap must emit nothing.
+    Catches: emitting Ln(0) for jitter, which clutters the file."""
+    php = template.generate(_ir())
+    assert "$pdf->Ln(" in php
+    assert "$pdf->Ln(0);" not in php
+    assert "$pdf->Ln(0.0);" not in php
+
+
+def test_an_anchored_seam_is_commented():
+    """The signature block's row starts at 539.42pt, and the gap above it is
+    67.68pt -- over the 40pt ANCHOR_GAP threshold, so the emitter marks it.
+    539.42pt * 25.4/72 = 190.2977... -> 190.30mm.
+    Catches: silently flowing past the points a reader most needs to see."""
+    php = template.generate(_ir())
+    assert "// anchored in source at y=190.30mm" in php
+
+
+def test_setfont_is_written_against_the_config_variables_when_modal():
+    """16 of 23 runs are helvetica 15.12; those emit against $d_font/$d_size
+    so an editor changes the document's face in one place.
+    Catches: emitting the literal family and size on every call."""
+    php = template.generate(_ir())
+    assert "$pdf->SetFont($d_font, '', $d_size);" in php
+
+
+def test_setfont_is_suppressed_when_unchanged():
+    """Consecutive rows in the same face must not restate it.
+    Catches: a SetFont before every Cell, tripling the file."""
+    php = template.generate(_ir())
+    assert php.count("$pdf->SetFont($d_font, '', $d_size);") < 16
+
+
+def test_tcpdf_target_differs_only_in_its_preamble():
+    """Catches: a TCPDF path that diverges in the row emission itself."""
+    php = template.generate(_ir(), class_name="TCPDF")
+    assert "$pdf = new TCPDF('L', 'mm', array(330.03, 215.05)" in php
+    assert "$pdf->Cell(19.44, 5.84, 'DEKAN', $border, 0, 'L');" in php
+
+
+def test_generated_template_lints(tmp_path):
+    """The real pipeline end to end: docpack -> build_ir -> generate -> php -l.
+    Catches: any syntax error a string assertion would miss."""
+    import shutil, subprocess
+    if shutil.which("php") is None:
+        import pytest
+        pytest.skip("php is not installed")
+    out = tmp_path / "t.php"
+    out.write_text(template.generate(_ir()), encoding="utf-8")
+    done = subprocess.run(["php", "-l", str(out)], capture_output=True, text=True)
+    assert done.returncode == 0, done.stdout
