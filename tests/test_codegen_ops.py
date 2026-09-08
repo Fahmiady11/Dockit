@@ -304,3 +304,137 @@ def test_graphic_and_image_ops_on_a_real_ingest(table_pdf, image_pdf, tmp_path):
     ingest(image_pdf, tmp_path / "i")
     placed, _ = ops.image_ops(DocPack.open(tmp_path / "i"), 1)
     assert placed and all(op["w"] > 0 and op["h"] > 0 for op in placed)
+
+
+def _table_pack(tmp_path, rows, cells=None, entry_bbox=None, name="tp"):
+    pack = DocPack.create(tmp_path / name)
+    pack.write_page(1, "", [])
+    pack.write_table("p0001_t01", rows)
+    if cells is not None:
+        pack.write_table_cells("p0001_t01", cells)
+    entry = {"id": "p0001_t01", "page": 1, "row_count": len(rows),
+             "cols": len(rows[0]), "header": rows[0], "strategy": "lattice",
+             "confidence": 0.9, "bbox": entry_bbox or [40.0, 200.0, 300.0, 260.0],
+             "continues": None, "adjacent": None, "suspect": None}
+    pack.write_manifest(pack.build_manifest(
+        source="x", sha256="y", kind="digital", ocr=None, toc=[],
+        pages=[{"n": 1, "chars": 0, "est_tokens": 0, "tables": 1, "images": 0,
+                "heading": None, "ocr_conf": None,
+                "width": 595.28, "height": 841.89}],
+        tables=[entry]))
+    return pack, entry
+
+
+def _cell(x0, top, x1, bottom, *, size=10.0, bold=False):
+    return {"bbox": [x0, top, x1, bottom],
+            "font": {"name": "AAAA+Times", "family": "Times", "size": size,
+                     "bold": bold, "italic": False, "color": "#000000"},
+            "lines": []}
+
+
+def test_table_ops_takes_widths_and_heights_from_the_cell_geometry(tmp_path):
+    """Defect 8: column width was 515.0/ncols, row height a literal 18,
+    and cell font a literal helvetica at 10pt, while table_cells offered
+    per-cell bbox and font."""
+    rows = [["A", "B"], ["1", "2"]]
+    cells = [[_cell(40.0, 200.0, 140.0, 220.0, bold=True),
+              _cell(140.0, 200.0, 300.0, 220.0, bold=True)],
+             [_cell(40.0, 220.0, 140.0, 245.0),
+              _cell(140.0, 220.0, 300.0, 245.0)]]
+    pack, entry = _table_pack(tmp_path, rows, cells)
+    built, warnings = ops.table_ops(pack, entry, [])
+    assert len(built) == 1
+    table = built[0]
+    assert table["widths"] == [100.0, 160.0]
+    assert table["heights"] == [20.0, 25.0]
+    assert (table["x"], table["y"]) == (40.0, 200.0)
+    assert table["fonts"][0][0] == ["times", "B", 10.0]
+    assert table["fonts"][1][0] == ["times", "", 10.0]
+    assert warnings == []
+
+
+def test_table_ops_uses_the_per_column_maximum_width(tmp_path):
+    """One short measured cell must not narrow its whole column."""
+    rows = [["A", "B"], ["1", "2"]]
+    cells = [[_cell(40.0, 200.0, 90.0, 220.0), _cell(140.0, 200.0, 300.0, 220.0)],
+             [_cell(40.0, 220.0, 140.0, 240.0), _cell(140.0, 220.0, 300.0, 240.0)]]
+    pack, entry = _table_pack(tmp_path, rows, cells, name="t2")
+    built, _ = ops.table_ops(pack, entry, [])
+    assert built[0]["widths"] == [100.0, 160.0]
+
+
+def test_table_ops_inherits_a_null_cells_font_from_its_row(tmp_path):
+    rows = [["A", "B"], ["1", "2"]]
+    cells = [[_cell(40.0, 200.0, 140.0, 220.0, bold=True), None],
+             [_cell(40.0, 220.0, 140.0, 240.0), None]]
+    pack, entry = _table_pack(tmp_path, rows, cells, name="t3")
+    built, _ = ops.table_ops(pack, entry, [])
+    assert built[0]["fonts"][0][1] == ["times", "B", 10.0]
+    assert built[0]["fonts"][1][1] == ["times", "", 10.0]
+
+
+def test_table_ops_derives_cell_borders_from_coincident_rules(tmp_path):
+    """This is what connects the rules built in Task 4 to the table they
+    belong to: a cell edge with a rule along it gets that edge drawn."""
+    rows = [["A"]]
+    cells = [[_cell(40.0, 200.0, 140.0, 220.0)]]
+    rules = [{"op": "rule", "x": 40.0, "y": 200.0, "w": 100.0, "h": 0.5,
+              "width": 1.0, "dir": "h"},
+             {"op": "rule", "x": 40.0, "y": 200.0, "w": 0.5, "h": 20.0,
+              "width": 1.0, "dir": "v"}]
+    pack, entry = _table_pack(tmp_path, rows, cells, name="t4")
+    built, _ = ops.table_ops(pack, entry, rules)
+    assert built[0]["borders"][0][0] == "LT"
+
+
+def test_table_ops_gives_no_borders_when_the_page_has_no_rules(tmp_path):
+    rows = [["A"]]
+    pack, entry = _table_pack(tmp_path, rows, [[_cell(40.0, 200.0, 140.0, 220.0)]],
+                              name="t5")
+    built, _ = ops.table_ops(pack, entry, [])
+    assert built[0]["borders"][0][0] == ""
+
+
+def test_table_ops_falls_back_to_uniform_widths_without_cell_geometry(tmp_path):
+    """table_cells returns None for a v1 pack, or when geometry was not
+    captured. Today's uniform behaviour is kept exactly, plus a warning
+    saying so."""
+    rows = [["A", "B", "C"], ["1", "2", "3"]]
+    pack, entry = _table_pack(tmp_path, rows, cells=None, name="t6")
+    built, warnings = ops.table_ops(pack, entry, [])
+    table = built[0]
+    assert table["widths"] == [round(515.0 / 3, 2)] * 3
+    assert table["heights"] == [18.0, 18.0]
+    assert table["fonts"][0][0] == ["helvetica", "B", 10.0]
+    assert table["fonts"][1][0] == ["helvetica", "", 10.0]
+    assert warnings == ["table p0001_t01: no cell geometry; emitted with "
+                        "uniform widths"]
+
+
+def test_table_ops_positions_the_uniform_fallback_at_the_manifest_bbox(tmp_path):
+    """The old build hardcoded x=40 and left y unset, so the table could
+    not sort into document position."""
+    rows = [["A"]]
+    pack, entry = _table_pack(tmp_path, rows, cells=None,
+                              entry_bbox=[71.04, 300.0, 500.0, 400.0], name="t7")
+    built, _ = ops.table_ops(pack, entry, [])
+    assert (built[0]["x"], built[0]["y"]) == (71.04, 300.0)
+
+
+def test_table_ops_emits_nothing_for_an_empty_table(tmp_path):
+    pack, entry = _table_pack(tmp_path, [[]], cells=None, name="t8")
+    pack.write_table("p0001_t01", [])
+    built, warnings = ops.table_ops(pack, entry, [])
+    assert (built, warnings) == ([], [])
+
+
+def test_table_ops_on_a_real_ingest_uses_measured_widths(table_pdf, tmp_path):
+    from dockit.ingest import ingest
+    ingest(table_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    entry = pack.manifest()["tables"][0]
+    rules, _ = ops.graphic_ops(pack, entry["page"])
+    built, warnings = ops.table_ops(pack, entry, rules)
+    assert built
+    assert len(set(built[0]["widths"])) > 1, "measured columns are not uniform"
+    assert "no cell geometry" not in " ".join(warnings)

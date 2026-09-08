@@ -160,3 +160,130 @@ def image_ops(pack, n: int) -> tuple[list[dict], list[str]]:
         built.append({"op": "image", "name": record["name"], "x": x, "y": y,
                       "w": width, "h": height})
     return built, warnings
+
+
+# The pre-geometry fallback constants, kept verbatim from the original
+# build so a pack without cell geometry generates exactly what it did
+# before -- 515pt is A4 portrait's width between 40pt margins.
+UNIFORM_TABLE_WIDTH = 515.0
+UNIFORM_ROW_HEIGHT = 18.0
+FALLBACK_CELL_FONT = ("helvetica", 10.0)
+
+# A rule and the cell edge it draws are measured independently, so they
+# agree to within about a point rather than exactly.
+BORDER_TOL = 1.0
+
+
+def table_ops(pack, entry: dict, rules: list[dict]) -> tuple[list[dict], list[str]]:
+    """One table, as a single grid op.
+
+    `rules` are this page's rule ops (from `graphic_ops`); a cell edge
+    with a rule along it is drawn as a `Cell` border, which is how the
+    reference reports in `example_report/fpdf` draw their lattices and
+    underlines.
+    """
+    rows = pack.table_rows(entry["id"])
+    if not rows or not any(rows):
+        return [], []
+
+    cells = pack.table_cells(entry["id"])
+    if not cells:
+        return _uniform_table(entry, rows)
+    return _measured_table(entry, rows, cells, rules)
+
+
+def _measured_table(entry, rows, cells, rules) -> tuple[list[dict], list[str]]:
+    ncols = max((len(row) for row in cells), default=0) or len(rows[0])
+
+    widths = []
+    for column in range(ncols):
+        measured = [geometry.to_rect(cells[r][column]["bbox"])[2]
+                    for r in range(len(cells))
+                    if column < len(cells[r]) and cells[r][column]]
+        widths.append(round(max(measured), 2) if measured
+                      else round(UNIFORM_TABLE_WIDTH / ncols, 2))
+
+    heights = []
+    for row in cells:
+        measured = [geometry.to_rect(cell["bbox"])[3] for cell in row if cell]
+        heights.append(round(max(measured), 2) if measured
+                       else UNIFORM_ROW_HEIGHT)
+
+    warnings: list[str] = []
+    faces, borders = [], []
+    for row in cells:
+        row_default = next((cell["font"] for cell in row if cell), {})
+        face_row, border_row = [], []
+        for cell in row:
+            font = (cell or {}).get("font") or row_default
+            family, style, warning = map_font(font)
+            if warning:
+                warnings.append(warning)
+            face_row.append([family, style,
+                             round(float(font.get("size")
+                                         or FALLBACK_CELL_FONT[1]), 2)])
+            border_row.append(_cell_border(cell, rules) if cell else "")
+        faces.append(face_row)
+        borders.append(border_row)
+
+    first = next((cell for row in cells for cell in row if cell), None)
+    x, y, _, _ = geometry.to_rect(first["bbox"])
+    return ([{"op": "table", "x": x, "y": y, "rows": rows, "widths": widths,
+              "heights": heights, "fonts": faces, "borders": borders}],
+            warnings)
+
+
+def _uniform_table(entry, rows) -> tuple[list[dict], list[str]]:
+    """Today's geometry-free behaviour, kept exactly, plus a warning.
+
+    The only change is position: the grid starts at the manifest entry's
+    own bbox rather than a hardcoded x=40 with no y, so it can sort into
+    document position with everything else on the page.
+    """
+    ncols = len(rows[0])
+    width = round(UNIFORM_TABLE_WIDTH / ncols, 2)
+    bbox = entry.get("bbox") or [40.0, 0.0, 40.0 + UNIFORM_TABLE_WIDTH, 0.0]
+    x, y, _, _ = geometry.to_rect(bbox)
+    family, size = FALLBACK_CELL_FONT
+    faces = [[[family, "B" if index == 0 else "", size] for _ in row]
+             for index, row in enumerate(rows)]
+    return ([{"op": "table", "x": x, "y": y, "rows": rows,
+              "widths": [width] * ncols,
+              "heights": [UNIFORM_ROW_HEIGHT] * len(rows),
+              "fonts": faces,
+              "borders": [["LTRB" for _ in row] for row in rows]}],
+            [f"table {entry['id']}: no cell geometry; emitted with "
+             "uniform widths"])
+
+
+def _cell_border(cell, rules) -> str:
+    """The subset of "LTRB" whose edges have a rule along them.
+
+    `rules` may be a page's whole `graphic_ops` output, which mixes in
+    `"box"` ops (no `dir`) alongside the `"rule"` ops this checks against;
+    only the latter represent a single edge, so the rest are ignored here.
+    """
+    lines = [rule for rule in rules if rule.get("op") == "rule"]
+    x, y, width, height = geometry.to_rect(cell["bbox"])
+    edges = ""
+    for code, segment in (("L", (x, y, x, y + height)),
+                          ("T", (x, y, x + width, y)),
+                          ("R", (x + width, y, x + width, y + height)),
+                          ("B", (x, y + height, x + width, y + height))):
+        if any(_rule_covers(rule, segment) for rule in lines):
+            edges += code
+    return edges
+
+
+def _rule_covers(rule, segment) -> bool:
+    ax, ay, bx, by = segment
+    rx, ry, rw, rh = rule["x"], rule["y"], rule["w"], rule["h"]
+    if rule["dir"] == "h":
+        if ay != by:
+            return False
+        return (abs(ry - ay) <= BORDER_TOL
+                and rx <= ax + BORDER_TOL and rx + rw >= bx - BORDER_TOL)
+    if ax != bx:
+        return False
+    return (abs(rx - ax) <= BORDER_TOL
+            and ry <= ay + BORDER_TOL and ry + rh >= by - BORDER_TOL)
