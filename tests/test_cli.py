@@ -307,3 +307,34 @@ def test_codegen_copies_the_images_directory_next_to_the_php(image_pdf,
     assert (out.parent / "images").is_dir()
     assert any(p.suffix == ".png" for p in (out.parent / "images").iterdir())
     assert str(out.parent / "images") in receipt["out"]
+
+
+def test_codegen_template_mode_writes_flowing_php(tmp_path, capsys):
+    """The real command end to end.
+    Catches: a mode accepted by build_ir but not reachable from the CLI."""
+    import json
+    from dockit.cli import main
+    out = tmp_path / "t.php"
+    main(["codegen", "ijazah1", "--target", "fpdf", "--mode", "template",
+          "-o", str(out)])
+    receipt = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert receipt["ok"] is True
+    assert receipt["stats"]["mode"] == "template"
+    php = out.read_text(encoding="utf-8")
+    assert php.count("SetXY(") == 0
+    assert "$r_width   = $p_width - ($mar_side * 2);" in php
+
+
+def test_fields_outside_template_mode_is_rejected(tmp_path, capsys):
+    """--fields only means something where placeholders exist.
+    Catches: silently ignoring the flag in absolute mode."""
+    import json
+    from dockit.cli import main
+    schema = tmp_path / "s.json"
+    schema.write_text('{"fields": {}}', encoding="utf-8")
+    code = main(["codegen", "ijazah1", "--target", "fpdf", "--mode", "absolute",
+                 "-o", str(tmp_path / "a.php"), "--fields", str(schema)])
+    receipt = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert code != 0
+    assert receipt["ok"] is False
+    assert receipt["error"]["code"] == "BAD_INPUT"

@@ -13,7 +13,14 @@ DEFAULT_REQUIRE = "require_once __DIR__ . '/fpdf/fpdf.php';"
 
 
 def generate(ir: dict, *, lib_path: str | None = None,
-             class_name: str = "FPDF") -> str:
+             class_name: str = "FPDF",
+             bindings: dict | None = None,
+             declarations: dict | None = None) -> str:
+    if ir["mode"] == "template":
+        from . import template
+        return template.generate(ir, lib_path=lib_path, class_name=class_name,
+                                 bindings=bindings, declarations=declarations)
+
     require = (f"require_once {php_string(lib_path)};" if lib_path
                else DEFAULT_REQUIRE)
     mode = ir["mode"]

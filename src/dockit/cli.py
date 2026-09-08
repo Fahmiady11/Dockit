@@ -280,10 +280,30 @@ def _cmd_codegen(args) -> int:
     else:
         from .codegen.fpdf import generate as gen
 
+    if args.fields and args.mode != "template":
+        raise DockitError("BAD_INPUT",
+                          "--fields applies to --mode template only",
+                          hint=f"drop --fields, or use --mode template")
+
     pack = DocPack.open(args.docpack)
     pages = parse_pages(args.pages, pack.page_count()) if args.pages else None
     ir = common.build_ir(pack, pages=pages, mode=args.mode)
-    source = gen(ir, lib_path=args.lib_path)
+
+    bindings = declarations = None
+    if args.fields:
+        from .fields import resolve
+        from .fields.schema import load
+        from .codegen import placeholders
+
+        outcome = resolve(pack, load(args.fields))
+        runs = [op for page in ir["pages"] for op in page["ops"]
+                if op["op"] == "run"]
+        bindings, field_warnings = placeholders.bind(runs, outcome["resolved"])
+        ir["warnings"].extend(field_warnings)
+        declarations = {var: text for text, var in bindings.items()}
+
+    source = gen(ir, lib_path=args.lib_path, bindings=bindings,
+                 declarations=declarations)
     out_path = Path(_ensure_parent(args.out))
     out_path.write_text(source, encoding="utf-8")
     written = [args.out]
@@ -485,7 +505,10 @@ def build_parser() -> argparse.ArgumentParser:
     codegen_parser = sub.add_parser("codegen", help="docpack -> TCPDF/FPDF PHP")
     codegen_parser.add_argument("docpack")
     codegen_parser.add_argument("--target", required=True, choices=("tcpdf", "fpdf"))
-    codegen_parser.add_argument("--mode", default="flow", choices=("flow", "absolute"))
+    codegen_parser.add_argument("--mode", default="flow",
+                                choices=("flow", "absolute", "template"))
+    codegen_parser.add_argument("--fields", default=None,
+                                help="field schema JSON; template mode only")
     codegen_parser.add_argument("-o", "--out", required=True)
     codegen_parser.add_argument("--pages", default=None)
     codegen_parser.add_argument("--lib-path", default=None)
