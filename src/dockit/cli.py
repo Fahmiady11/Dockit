@@ -309,8 +309,13 @@ def _cmd_codegen(args) -> int:
     written = [args.out]
 
     # The generated Image() calls are __DIR__-relative, so the bytes have
-    # to sit beside the .php or the PHP fails at run time.
-    if any(op["op"] == "image" for page in ir["pages"] for op in page["ops"]):
+    # to sit beside the .php or the PHP fails at run time. Conditioned on
+    # the ops the GENERATOR emits, not on the ops the IR carries: template
+    # mode keeps image ops in the IR but emits none of them, and copying an
+    # images/ tree next to a .php that never references it is litter.
+    emits_images = args.mode != "template" and any(
+        op["op"] == "image" for page in ir["pages"] for op in page["ops"])
+    if emits_images:
         images = Path(args.docpack) / "images"
         if images.is_dir():
             destination = out_path.parent / "images"

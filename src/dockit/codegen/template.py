@@ -48,7 +48,8 @@ def layout_vars(page: dict) -> dict:
     """
     runs = [op for op in page["ops"] if op["op"] == "run"]
     if runs:
-        mar_side = mm(min(op["x"] for op in runs))
+        mar_side_pt = min(op["x"] for op in runs)
+        mar_side = mm(mar_side_pt)
         mar_top = mm(min(op["y"] for op in runs))
         linesize = mm(statistics.median([op["h"] for op in runs]))
         faces: dict[tuple, int] = {}
@@ -57,9 +58,11 @@ def layout_vars(page: dict) -> dict:
             faces[key] = faces.get(key, 0) + 1
         family, size = max(faces.items(), key=lambda kv: kv[1])[0]
     else:
+        mar_side_pt = 0.0
         mar_side = mar_top = linesize = 0.0
         family, size = "helvetica", 11.0
     return {"mar_side": mar_side, "mar_top": mar_top,
+            "mar_side_pt": mar_side_pt,
             "p_width": mm(page["width"]), "p_height": mm(page["height"]),
             "r_width": mm(page["width"]) - mar_side * 2,
             "linesize": linesize, "d_font": family, "d_size": size}
@@ -104,8 +107,26 @@ def _value(text: str, bindings: dict[str, str] | None) -> str:
     return php_string(text)
 
 
+def _lead_pad(x: float, v: dict) -> float:
+    """The indent, in mm, a row starting at `x` needs to hold its position.
+
+    A flowing row starts at the left margin, so anything measured further in
+    loses its horizontal position entirely -- 187.7mm of it, for the
+    reference document's `Nomor:` line. An empty leading `Cell` restores it
+    without a single `SetX`, which is the one thing this mode may not emit.
+
+    0.0 means "already at the margin, emit nothing", so a row that is
+    correctly placed today is untouched. The threshold is `rows.EDGE_TOL`,
+    the horizontal constant -- NOT the vertical row-grouping window.
+    """
+    if x <= v["mar_side_pt"] + rows.EDGE_TOL:
+        return 0.0
+    return round(mm(x) - v["mar_side"], 2)
+
+
 def _row_lines(row: dict, font: _Font, r_width_expr: str,
-              bindings: dict[str, str] | None = None) -> list[str]:
+              bindings: dict[str, str] | None = None,
+              v: dict | None = None) -> list[str]:
     """One visual row: a full-width Cell, or a padded chain of them."""
     out: list[str] = []
     if row["gap_before"]:
@@ -116,11 +137,18 @@ def _row_lines(row: dict, font: _Font, r_width_expr: str,
     height = _num(mm(row["bottom"] - row["top"]))
     cells = row["cells"]
     align = ALIGN_CODE.get(row["align"], "L")
+    # A centred row keeps the full-width path even when it is indented:
+    # re-centring a longer value against `$r_width` is the whole point of
+    # 'C', and a leading pad would freeze it at the measured indent instead.
+    pad = 0.0 if (v is None or align == "C") else _lead_pad(cells[0]["x"], v)
+    if pad:
+        out.append(f"$pdf->Cell({_num(pad)}, {height}, '', $border, 0, 'L');")
 
     if len(cells) == 1:
         cell = cells[0]
         out += font.line(cell["family"], cell["style"], cell["size"])
-        out.append(f"$pdf->Cell({r_width_expr}, {height}, "
+        width = _num(mm(cell["w"])) if pad else r_width_expr
+        out.append(f"$pdf->Cell({width}, {height}, "
                    f"{_value(cell['text'], bindings)}, $border, 1, "
                    f"{php_string(align)});")
         return out
@@ -140,18 +168,25 @@ def _row_lines(row: dict, font: _Font, r_width_expr: str,
 
 
 def _table_lines(row: dict, font: _Font,
-                 bindings: dict[str, str] | None = None) -> list[str]:
+                 bindings: dict[str, str] | None = None,
+                 v: dict | None = None) -> list[str]:
     """A table grid, flowing: a Cell chain per row, Ln between them.
 
     No SetX: in a flowing document the cursor is already at the left margin
-    after each Ln, which is where a full-width grid starts.
+    after each Ln, and an indented grid gets there with an empty leading
+    Cell -- on EVERY grid row, because each row's `ln=1` returns the cursor
+    to the margin again.
     """
     op = row["op"]
     out: list[str] = []
     if row["gap_before"]:
-        out.append(f"$pdf->Ln({mm(row['gap_before'])});")
+        out.append(f"$pdf->Ln({_num(mm(row['gap_before']))});")
+    pad = 0.0 if v is None or op.get("x") is None else _lead_pad(op["x"], v)
     for index, cells in enumerate(op["rows"]):
         height = _num(mm(op["heights"][index]))
+        if pad:
+            out.append(f"$pdf->Cell({_num(pad)}, {height}, '', "
+                       "$border, 0, 'L');")
         for column, text in enumerate(cells):
             width = _num(mm(op["widths"][column]))
             family, style, size = op["fonts"][index][column]
@@ -163,6 +198,22 @@ def _table_lines(row: dict, font: _Font,
                        f"{php_string(border) if border else '0'}, "
                        f"{1 if last else 0}, 'L');")
     return out
+
+
+def _add_page(page: dict, first: dict) -> str:
+    """`AddPage(...)`, sized only when this page differs from the first.
+
+    The millimetre counterpart of `emit.page_break`. The config block stays
+    single -- it is the template's editable surface, and per-page variables
+    would defeat that -- but a page whose size or orientation differs must
+    still say so here, or it silently inherits page 1's `array(w, h)`.
+    """
+    if (page.get("orient"), page.get("width"), page.get("height")) == (
+            first.get("orient"), first.get("width"), first.get("height")):
+        return "$pdf->AddPage();"
+    return (f"$pdf->AddPage({php_string(page['orient'])}, "
+            f"array({_num(mm(page['width']))}, "
+            f"{_num(mm(page['height']))}));")
 
 
 def generate(ir: dict, *, lib_path: str | None = None,
@@ -210,13 +261,13 @@ def generate(ir: dict, *, lib_path: str | None = None,
 
     modal = (v["d_font"], v["d_size"])
     for page in pages:
-        lines.append("$pdf->AddPage();")
+        lines.append(_add_page(page, first))
         font = _Font(modal)
         for row in page.get("rows", []):
             if row.get("kind") == "table":
-                lines += _table_lines(row, font, bindings)
+                lines += _table_lines(row, font, bindings, v)
             else:
-                lines += _row_lines(row, font, "$r_width", bindings)
+                lines += _row_lines(row, font, "$r_width", bindings, v)
         lines.append("")
 
     lines += [("$pdf->Output(__DIR__ . '/output.pdf', 'F');" if is_tcpdf

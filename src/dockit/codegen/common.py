@@ -65,7 +65,11 @@ def build_ir(pack, *, pages=None, mode: str = "flow") -> dict:
                  "orient": orient, "ops": page_ops}
         if mode == "template":
             entry["rows"] = _template_rows(pack, page["n"], page_ops)
+            warnings.extend(_dropped_op_warnings(page["n"], page_ops))
         out_pages.append(entry)
+
+    if mode == "template":
+        warnings.extend(_margin_drift_warnings(out_pages))
 
     return {"unit": "pt", "mode": mode, "pages": out_pages,
             "source": manifest["source"], "warnings": _dedupe(warnings)}
@@ -212,7 +216,7 @@ def _template_rows(pack, n, page_ops) -> list[dict]:
                             for cell in row["cells"]]
             block_id = row["cells"][0]["block"]
             block_align = align_by_block.get(block_id, "left")
-            row["align"] = rows.resolve_align(row, block_align, column, tol)
+            row["align"] = rows.resolve_align(row, block_align, column)
             row["anchor"] = row["gap_before"] > rows.ANCHOR_GAP
             row["block"] = block_id
 
@@ -236,6 +240,64 @@ def _template_rows(pack, n, page_ops) -> list[dict]:
             previous_bottom = row["bottom"]
         built = merged
     return built
+
+
+DROPPED_KINDS = ("image", "rule", "box")
+
+# Two pages laid out to the same grid can still differ by a fraction of a
+# millimetre in their measured minimum x. Only a real difference is worth a
+# warning.
+MARGIN_DRIFT_MM = 1.0
+
+
+def _dropped_op_warnings(n: int, page_ops: list[dict]) -> list[str]:
+    """One warning per kind of non-text op template mode does not emit.
+
+    `_template_rows` keeps `run` and `table` and discards the rest. Placing
+    a rule or a box in a FLOWING document is a design question this mode
+    never answered -- there is no cursor-relative meaning for a line drawn
+    at an absolute y -- so the ops stay dropped. What must not happen is
+    dropping them in silence: on `dp_tes` page 1 that is an image, 52 rules
+    and 2 boxes gone from a receipt that reported nothing at all.
+    """
+    out: list[str] = []
+    for kind in DROPPED_KINDS:
+        count = sum(1 for op in page_ops if op["op"] == kind)
+        if count:
+            out.append(f"page {n}: {count} {kind} op"
+                       f"{'' if count == 1 else 's'} dropped; template mode "
+                       "emits text and tables only")
+    return out
+
+
+def _margin_drift_warnings(out_pages: list[dict]) -> list[str]:
+    """Pages whose own derived left margin disagrees with page 1's.
+
+    The generated config block is derived from page 1 and is deliberately
+    the only one: per-page layout variables would destroy the single
+    editable surface that is the point of this mode. So a later page that
+    was laid out to a different margin flows against the wrong `$mar_side`,
+    and the receipt has to say so.
+    """
+    from . import template
+
+    def has_text(page):
+        # A page with no runs derives a 0.0 margin, which is the absence of
+        # a measurement, not a disagreement with one.
+        return any(op["op"] == "run" for op in page["ops"])
+
+    # The reference is page 1 unconditionally, because page 1 is what the
+    # config block was derived from -- that is the value later pages
+    # actually flow against.
+    first = template.layout_vars(out_pages[0])["mar_side"]
+    out: list[str] = []
+    for page in [p for p in out_pages[1:] if has_text(p)]:
+        mar = template.layout_vars(page)["mar_side"]
+        if abs(mar - first) > MARGIN_DRIFT_MM:
+            out.append(f"page {page['n']}: derived left margin {mar:.2f}mm "
+                       f"differs from page 1's {first:.2f}mm; the config "
+                       "block uses page 1's")
+    return out
 
 
 def _dedupe(warnings: list[str]) -> list[str]:

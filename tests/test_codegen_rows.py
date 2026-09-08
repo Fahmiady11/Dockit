@@ -101,7 +101,7 @@ def test_resolve_align_passes_a_block_alignment_through():
     row = {"top": 455.2, "bottom": 470.0,
            "cells": [_run(71.04, 455.2, 55.2), _run(676.62, 456.6, 64.0)],
            "gap_before": 0.0}
-    assert rows.resolve_align(row, "left", [71.04, 877.81], 6.05) == "left"
+    assert rows.resolve_align(row, "left", [71.04, 877.81]) == "left"
 
 
 def test_resolve_align_promotes_a_lone_right_hugging_run_to_right():
@@ -113,16 +113,17 @@ def test_resolve_align_promotes_a_lone_right_hugging_run_to_right():
     single-line row right-aligned."""
     row = {"top": 53.58, "bottom": 67.5,
            "cells": [_run(603.12, 53.58, 181.84)], "gap_before": 0.0}
-    assert rows.resolve_align(row, "left", [71.04, 877.81], 6.05) == "left"
+    assert rows.resolve_align(row, "left", [71.04, 877.81]) == "left"
 
 
 def test_resolve_align_promotes_a_run_flush_with_the_column_right_edge():
-    """Right edge 875.0 is within tol of the column's 877.81, and the left
-    edge is far inside it, so this is right-aligned.
+    """Right edge 875.0 is 2.81pt short of the column's 877.81 -- inside
+    EDGE_TOL, the side-bearing slack a genuinely flush line can show -- and
+    the left edge is far inside it, so this is right-aligned.
     Catches: never promoting, leaving right-aligned content emitted as 'L'."""
     row = {"top": 53.58, "bottom": 67.5,
            "cells": [_run(700.0, 53.58, 175.0)], "gap_before": 0.0}
-    assert rows.resolve_align(row, "left", [71.04, 877.81], 6.05) == "right"
+    assert rows.resolve_align(row, "left", [71.04, 877.81]) == "right"
 
 
 def test_resolve_align_does_not_promote_when_the_block_says_center():
@@ -131,7 +132,7 @@ def test_resolve_align_does_not_promote_when_the_block_says_center():
     Catches: an override that outranks a positive inference."""
     row = {"top": 53.58, "bottom": 67.5,
            "cells": [_run(700.0, 53.58, 175.0)], "gap_before": 0.0}
-    assert rows.resolve_align(row, "center", [71.04, 877.81], 6.05) == "center"
+    assert rows.resolve_align(row, "center", [71.04, 877.81]) == "center"
 
 
 def test_resolve_align_without_a_column_returns_the_block_alignment():
@@ -139,7 +140,7 @@ def test_resolve_align_without_a_column_returns_the_block_alignment():
     Catches: a None-column crash."""
     row = {"top": 0.0, "bottom": 15.0, "cells": [_run(700.0, 0.0, 175.0)],
            "gap_before": 0.0}
-    assert rows.resolve_align(row, "left", None, 6.05) == "left"
+    assert rows.resolve_align(row, "left", None) == "left"
 
 
 def test_group_on_the_real_reference_page_finds_the_signature_chain_rows():

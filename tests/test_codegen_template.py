@@ -358,8 +358,10 @@ def test_template_output_renders_when_a_library_is_available(tmp_path):
     """The end-to-end proof: generate, run the PHP against a real FPDF, and
     confirm a PDF comes out. Skips with a reason when no library is present,
     exactly as --verify does.
-    Catches: PHP that lints but cannot run -- an undefined variable, a wrong
-    argument count, a call the library does not have."""
+    Catches: PHP that lints but cannot run -- a wrong argument count, or a
+    call the library does not have. NOT an undefined variable: PHP emits a
+    warning for one and still exits 0, so output.pdf is produced and both
+    assertions below pass."""
     import os, shutil, subprocess
     lib = os.environ.get("DOCKIT_FPDF_PATH")
     if not lib or not os.path.isfile(lib) or shutil.which("php") is None:
@@ -371,3 +373,256 @@ def test_template_output_renders_when_a_library_is_available(tmp_path):
                           cwd=tmp_path, timeout=120)
     assert done.returncode == 0, done.stderr[:400]
     assert (tmp_path / "output.pdf").is_file()
+
+
+def test_bind_refuses_a_field_name_that_is_a_php_expression():
+    """`x[phpinfo()]` is a schema key a user can write today. Bound, it
+    emits `$x[phpinfo()] = '...';` and `Cell(..., $x[phpinfo()], ...)` --
+    both of which LINT CLEAN and both of which call phpinfo() when the
+    generated file is run. The name is the half of a binding that becomes
+    code, so it is checked before the value is even looked at.
+    Catches: validating the resolved value but not the field name, which is
+    what `fields/schema.py` does and why the check has to live here."""
+    bindings, warns = placeholders.bind(
+        [_run("ANDI SULISTIAWATI")],
+        {"x[phpinfo()]": {"value": "ANDI SULISTIAWATI"}})
+    assert bindings == {}
+    assert warns == ["field x[phpinfo()]: name is not a usable PHP "
+                     "variable; left as a literal"]
+
+
+def test_bind_refuses_a_field_name_containing_a_space():
+    """`nomor ijazah` is the natural field name for this document family,
+    and `$nomor ijazah = '...'` is a PHP parse error -- the whole generated
+    file stops being runnable, which is worse than the expression case.
+    The name is refused, not slugified: rewriting it to `$nomor_ijazah`
+    would leave the generated file disagreeing with the schema the user
+    wrote, with nothing said about it.
+    Catches: a slugifying fix, which produces a binding whose name is not
+    the field's name (this asserts `bindings == {}`, so any renamed-but-
+    still-bound variant fails here)."""
+    bindings, warns = placeholders.bind(
+        [_run("Nomor: 001055542112025100011")],
+        {"nomor ijazah": {"value": "Nomor: 001055542112025100011"}})
+    assert bindings == {}
+    assert warns == ["field nomor ijazah: name is not a usable PHP "
+                     "variable; left as a literal"]
+
+
+def test_bind_accepts_a_name_of_letters_digits_and_underscores():
+    """The permitted shape in full: a leading underscore, an interior digit
+    and an interior underscore are all legal PHP identifiers and must keep
+    binding exactly as before the check existed.
+    Catches: an over-tight pattern -- `^[a-z]+$`, or one that forbids the
+    leading underscore -- which would refuse names that are perfectly
+    usable and silently stop emitting placeholders for them."""
+    bindings, warns = placeholders.bind(
+        [_run("ANDI SULISTIAWATI"), _run("180430240")],
+        {"_nama_2": {"value": "ANDI SULISTIAWATI"},
+         "nim1": {"value": "180430240"}})
+    assert bindings == {"ANDI SULISTIAWATI": "$_nama_2",
+                        "180430240": "$nim1"}
+    assert warns == []
+
+
+def test_a_rejected_field_name_leaves_the_output_lintable(tmp_path):
+    """End to end on the real pack: two hostile schema keys, resolved to
+    real page text, must produce a file `php -l` accepts and that contains
+    neither name.
+    Catches: emitting the declaration or the reference for a refused field
+    -- `$nomor ijazah = '...'` fails `php -l` outright, and `$x[phpinfo()]`
+    passes it while smuggling a call into the output, so the two keys
+    together catch both halves."""
+    import shutil, subprocess
+    if shutil.which("php") is None:
+        import pytest
+        pytest.skip("php is not installed")
+    ir = _ir()
+    runs = [op for page in ir["pages"] for op in page["ops"]
+            if op["op"] == "run"]
+    bindings, warns = placeholders.bind(
+        runs, {"x[phpinfo()]": {"value": "ANDI SULISTIAWATI"},
+               "nomor ijazah": {"value": "Nomor: 001055542112025100011"}})
+    assert bindings == {}
+    assert len(warns) == 2
+    php = template.generate(ir, bindings=bindings,
+                            declarations={var: text for text, var
+                                          in bindings.items()})
+    assert "phpinfo" not in php
+    assert "$nomor ijazah" not in php
+    out = tmp_path / "t.php"
+    out.write_text(php, encoding="utf-8")
+    done = subprocess.run(["php", "-l", str(out)], capture_output=True,
+                          text=True)
+    assert done.returncode == 0, done.stdout
+
+
+def test_an_indented_row_is_padded_to_its_source_x():
+    """ijazah1 page 1's `Nomor:` line starts at x=603.12pt = 212.77mm, and
+    the page's derived margin is 25.06mm. A flowing row starts at the
+    margin, so without a leading pad this line renders 187.71mm left of
+    where it belongs. The pad restores it with no SetX: 25.06 + 187.71 =
+    212.77mm, and the content follows at its own measured width.
+    Catches: emitting this row as `Cell($r_width, ..., 'L')`, which lints,
+    renders, and puts the line at the left margin."""
+    php = template.generate(_ir())
+    assert "$pdf->Cell(187.71, 4.91, '', $border, 0, 'L');" in php
+    assert php.count("$pdf->Cell(187.71, 4.91, '', $border, 0, 'L');") == 1
+    assert ("$pdf->Cell(64.15, 4.91, 'Nomor: 001055542112025100011', "
+            "$border, 1, 'L');") in php
+    lines = php.splitlines()
+    pad = lines.index("$pdf->Cell(187.71, 4.91, '', $border, 0, 'L');")
+    assert lines[pad + 1] == "$pdf->SetFont('helvetica', 'B', 13.92);"
+    assert lines[pad + 2] == ("$pdf->Cell(64.15, 4.91, "
+                              "'Nomor: 001055542112025100011', $border, 1, "
+                              "'L');")
+
+
+def test_a_centred_row_keeps_the_full_width_path_and_is_not_padded():
+    """The masthead starts at x=198.65pt, well inside the margin, so the
+    pad rule would fire on it -- and must not. A padded row is frozen at
+    its measured indent; re-centring a longer value against `$r_width` is
+    the entire reason 'C' exists.
+    Catches: padding every indented row, which silently converts every
+    centred line in the document into a fixed-position one. The line
+    immediately above the Cell is asserted, so an inserted pad fails."""
+    php = template.generate(_ir())
+    lines = php.splitlines()
+    masthead = lines.index(
+        "$pdf->Cell($r_width, 5.67, 'KEMENTERIAN PENDIDIKAN, KEBUDAYAAN, "
+        "RISET, DAN TEKNOLOGI', $border, 1, 'C');")
+    assert lines[masthead - 1] == "$pdf->SetFont('helvetica', '', 16.08);"
+
+
+def test_a_row_already_at_the_left_margin_is_not_padded():
+    """`DEKAN` sits at x=71.04pt, which IS the derived margin, so its chain
+    row needs nothing: the flowing cursor is already there.
+    Catches: an unconditional pad, which would emit a `Cell(0.00, ...)`
+    before every margin-aligned row and add a spurious cell to the chain."""
+    php = template.generate(_ir())
+    lines = php.splitlines()
+    dekan = lines.index("$pdf->Cell(19.44, 5.84, 'DEKAN', $border, 0, 'L');")
+    assert lines[dekan - 1] == "$pdf->SetFont($d_font, 'B', $d_size);"
+    assert lines[dekan - 2] == "$pdf->Ln(8.30);"
+    assert "$pdf->Cell(0.00," not in php
+
+
+def test_an_indented_table_is_padded_on_every_grid_row(tmp_path,
+                                                       centred_table_pdf):
+    """The grid starts at x=28.35pt = 10.00mm on a page whose derived
+    margin is 0.00mm. Each grid row ends with `ln=1`, which returns the
+    cursor to the margin, so the pad has to be re-emitted per row -- one
+    pad for the whole table would leave every row after the first shifted
+    left.
+    Catches: discarding the table's x entirely (the grid then starts at the
+    margin), and padding only the first row."""
+    from dockit.ingest import ingest
+    ingest(centred_table_pdf, tmp_path / "dp")
+    ir = common.build_ir(DocPack.open(tmp_path / "dp"), mode="template")
+    grid_rows = sum(len(r["op"]["rows"]) for p in ir["pages"]
+                    for r in p["rows"] if r["kind"] == "table")
+    php = template.generate(ir)
+    assert grid_rows == 2
+    assert php.count("$pdf->Cell(10.00, 7.06, '', $border, 0, 'L');") == 2
+
+
+def test_dropped_non_text_ops_are_reported_per_kind_with_a_count(tmp_path,
+                                                                 ruled_page_pdf):
+    """Template mode keeps `run` and `table` and drops `image`, `rule` and
+    `box`. On the reference `tes` pack that is an image, 52 rules and 2
+    boxes vanishing from a receipt that said nothing at all. The ruled
+    fixture carries 4 rules and 1 box, so this also pins the singular.
+    Catches: dropping graphics silently, and a message that says `1 box
+    ops`."""
+    from dockit.ingest import ingest
+    ingest(ruled_page_pdf, tmp_path / "dp")
+    ir = common.build_ir(DocPack.open(tmp_path / "dp"), mode="template")
+    assert [w for w in ir["warnings"] if "dropped" in w] == [
+        "page 1: 4 rule ops dropped; template mode emits text and tables only",
+        "page 1: 1 box op dropped; template mode emits text and tables only"]
+
+
+def test_a_dropped_image_is_reported_and_absolute_mode_is_silent(tmp_path,
+                                                                 masthead_image_pdf):
+    """The image half of the same rule, plus its negative: absolute mode
+    emits the image, so it must NOT warn about dropping one.
+    Catches: warning unconditionally in `build_ir` rather than only for
+    template mode."""
+    from dockit.ingest import ingest
+    ingest(masthead_image_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    template_ir = common.build_ir(pack, mode="template")
+    assert ("page 1: 1 image op dropped; template mode emits text and "
+            "tables only") in template_ir["warnings"]
+    absolute_ir = common.build_ir(pack, mode="absolute")
+    assert [w for w in absolute_ir["warnings"] if "dropped" in w] == []
+
+
+def _page(n, width, height, orient, x):
+    run = {"op": "run", "x": x, "y": 100.0, "w": 50.0, "h": 15.12,
+           "text": "x", "family": "helvetica", "style": "", "size": 15.12,
+           "color": "#000000", "align": "L"}
+    return {"n": n, "width": width, "height": height, "orient": orient,
+            "ops": [run], "rows": []}
+
+
+def test_a_page_of_a_different_size_gets_a_sized_add_page():
+    """The constructor states page 1's size once; a bare `AddPage()` on
+    every page silently gives page 2 page 1's dimensions. Mirrors what
+    `emit.page_break` already does for absolute mode, in millimetres.
+    Catches: a hardcoded `$pdf->AddPage();` -- the assertion is on the
+    exact sized call, and 297.00 x 210.00 is page 2's own landscape size,
+    not the 210.00 x 297.00 the constructor opened with."""
+    ir = {"source": "x.pdf", "pages": [_page(1, 595.28, 841.89, "P", 71.04),
+                                       _page(2, 841.89, 595.28, "L", 71.04)]}
+    php = template.generate(ir)
+    assert "$pdf = new FPDF('P', 'mm', array(210.00, 297.00));" in php
+    assert php.count("$pdf->AddPage();") == 1
+    assert "$pdf->AddPage('L', array(297.00, 210.00));" in php
+
+
+def test_a_same_sized_page_still_gets_a_bare_add_page():
+    """The negative half: restating the constructor's own size on every
+    page is noise, and `emit.page_break` does not do it either.
+    Catches: sizing every AddPage unconditionally."""
+    ir = {"source": "x.pdf", "pages": [_page(1, 595.28, 841.89, "P", 71.04),
+                                       _page(2, 595.28, 841.89, "P", 71.04)]}
+    php = template.generate(ir)
+    assert php.count("$pdf->AddPage();") == 2
+    assert "array(210.00, 297.00));" not in php.split("AddPage", 1)[1]
+
+
+def test_a_later_page_whose_margin_differs_is_reported():
+    """The config block is derived from page 1 and stays single -- one
+    editable surface is the point of the mode -- so a page laid out to a
+    different margin flows against the wrong `$mar_side` and must say so.
+    x=141.73pt is 50.00mm against page 1's 25.06mm.
+    Catches: silently applying page 1's layout to every page, which is what
+    a reader of the generated file cannot see."""
+    pages = [_page(1, 595.28, 841.89, "P", 71.04),
+             _page(2, 595.28, 841.89, "P", 141.73)]
+    assert common._margin_drift_warnings(pages) == [
+        "page 2: derived left margin 50.00mm differs from page 1's "
+        "25.06mm; the config block uses page 1's"]
+
+
+def test_a_margin_agreeing_within_a_millimetre_is_not_reported():
+    """Two pages laid out to the same grid still differ by a fraction of a
+    millimetre in their measured minimum x; 71.04pt vs 73.70pt is 0.94mm.
+    Catches: an exact-equality check, which would warn on every real
+    multi-page document."""
+    pages = [_page(1, 595.28, 841.89, "P", 71.04),
+             _page(2, 595.28, 841.89, "P", 73.70)]
+    assert common._margin_drift_warnings(pages) == []
+
+
+def test_a_page_with_no_runs_does_not_report_a_margin_difference():
+    """ijazah1 page 2 has no run ops at all, so its derived margin is 0.00
+    -- the absence of a measurement, not a disagreement with one.
+    Catches: warning on every blank page, which ijazah1 itself would
+    trigger."""
+    blank = {"n": 2, "width": 595.28, "height": 841.89, "orient": "P",
+             "ops": [], "rows": []}
+    assert common._margin_drift_warnings(
+        [_page(1, 595.28, 841.89, "P", 71.04), blank]) == []
+    assert [w for w in _ir()["warnings"] if "derived left margin" in w] == []

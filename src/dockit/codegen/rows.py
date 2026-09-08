@@ -23,6 +23,25 @@ TOL_CAP = 8.0
 # become a visible Ln() in the generated file.
 GAP_EPSILON = 1.0
 
+# The HORIZONTAL window for deciding that a cell's edge sits on the text
+# column's edge, or on the page margin.
+#
+# Deliberately not `tol`. `tol` is the VERTICAL row-grouping window, derived
+# from run heights (0.4 * median line height, clamped to 2-8pt); it answers
+# "were these runs on the same line?", which has nothing to do with "is this
+# edge flush?". Using it for both is a category error, and it was measurably
+# wrong: on ijazah1 `resolve_align` accepted a right edge 92.85pt short of
+# the column as "hugging" it, so the right-hand promotion never meant
+# anything.
+#
+# 3.0pt is bounded from both sides. Below: a terminal glyph's right side
+# bearing leaves a couple of points between the inked edge pdfplumber
+# reports and the advance edge the line was laid out to, so a genuinely
+# flush line can measure ~2.8pt short and must still snap. Above: one space
+# in the 15.12pt body face advances ~4.2pt (0.278em in Helvetica), and a
+# one-space indent is real layout that must never be swallowed.
+EDGE_TOL = 3.0
+
 # A gap this large reads as a deliberate seam -- the 82.8pt before the
 # signature block on the reference page. The emitter marks these so the
 # fragile points of a flowing document are visible.
@@ -67,8 +86,8 @@ def group(run_ops: list[dict], *, tol: float) -> list[dict]:
     return built
 
 
-def resolve_align(row: dict, block_align: str, column: list[float] | None,
-                  tol: float) -> str:
+def resolve_align(row: dict, block_align: str,
+                  column: list[float] | None) -> str:
     """The row's alignment: the block's, unless a lone run hugs the right.
 
     `infer_alignment` needs two or more lines before it will report "right",
@@ -76,11 +95,16 @@ def resolve_align(row: dict, block_align: str, column: list[float] | None,
     here, for one cell only, and only when the block inference had nothing
     positive to say -- a "center" verdict was reached with the whole block's
     evidence and outranks this.
+
+    The edge test uses `EDGE_TOL`. This function used to take the caller's
+    `tol` -- the vertical row-grouping window -- and use it as a horizontal
+    edge tolerance; that parameter is gone rather than deprecated, so no
+    caller can reintroduce the mix-up. See `EDGE_TOL`.
     """
     if block_align != "left" or column is None or len(row["cells"]) != 1:
         return block_align
     cell = row["cells"][0]
     right_edge = cell["x"] + cell["w"]
-    hugs_right = abs(column[1] - right_edge) <= tol
-    clear_of_left = cell["x"] - column[0] > tol
+    hugs_right = abs(column[1] - right_edge) <= EDGE_TOL
+    clear_of_left = cell["x"] - column[0] > EDGE_TOL
     return "right" if hugs_right and clear_of_left else block_align
