@@ -76,7 +76,11 @@ def test_never_ocr_fails_loudly_on_a_scan(scanned_pdf, tmp_path):
     assert caught.value.code == "NO_TEXT_LAYER"
 
 
-def test_unavailable_language_is_reported_clearly(scanned_pdf, tmp_path):
+def test_unavailable_language_is_reported_clearly(
+        scanned_pdf, tmp_path, monkeypatch):
+    from dockit.ingest import ocr as ocr_mod
+
+    monkeypatch.setattr(ocr_mod, "available_languages", lambda: ["eng"])
     with pytest.raises(DockitError) as caught:
         ingest(scanned_pdf, tmp_path / "dp", lang="fra")
     assert caught.value.code == "BAD_INPUT"
