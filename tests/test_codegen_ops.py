@@ -373,6 +373,27 @@ def test_table_ops_inherits_a_null_cells_font_from_its_row(tmp_path):
     assert built[0]["fonts"][1][1] == ["times", "", 10.0]
 
 
+def test_table_ops_tolerates_a_cell_whose_font_is_null(tmp_path):
+    """Real ingest emits cell records that are present but carry
+    `font: None` (a cell whose font could not be recorded, as opposed to
+    the whole cell being absent). codegen must always leave a runnable
+    .php behind, so this must not raise -- and it must not raise even
+    when EVERY cell in the row carries a null font, which is what a naive
+    `row_default` (picking the first non-null cell's font, without
+    checking that font itself is truthy) would still crash on, because
+    `row_default` itself becomes `None` rather than `{}`."""
+    rows = [["A", "B"], ["1", "2"]]
+    cells = [[dict(_cell(40.0, 200.0, 140.0, 220.0), font=None),
+              dict(_cell(140.0, 200.0, 300.0, 220.0), font=None)],
+             [_cell(40.0, 220.0, 140.0, 240.0),
+              _cell(140.0, 220.0, 300.0, 240.0)]]
+    pack, entry = _table_pack(tmp_path, rows, cells, name="t10")
+    built, warnings = ops.table_ops(pack, entry, [])
+    assert built[0]["fonts"][0][0] == ["helvetica", "", ops.FALLBACK_CELL_FONT[1]]
+    assert built[0]["fonts"][0][1] == ["helvetica", "", ops.FALLBACK_CELL_FONT[1]]
+    assert any("core-font fallback" in warning for warning in warnings)
+
+
 def test_table_ops_derives_cell_borders_from_coincident_rules(tmp_path):
     """This is what connects the rules built in Task 4 to the table they
     belong to: a cell edge with a rule along it gets that edge drawn."""

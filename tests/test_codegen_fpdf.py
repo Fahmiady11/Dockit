@@ -303,6 +303,21 @@ def test_absolute_mode_php_lints(text_pdf, tmp_path):
     assert done.returncode == 0, done.stdout
 
 
+def test_absolute_mode_lints_for_a_document_with_a_table(table_pdf, tmp_path):
+    """This is the test that would have caught the null-font crash:
+    absolute mode over a real ingested table was previously unexercised
+    -- test_absolute_mode_php_lints uses text_pdf, which has no tables, so
+    the entire absolute table path (ops._measured_table) was only ever
+    exercised against hand-built packs."""
+    ingest(table_pdf, tmp_path / "dp")
+    ir = common.build_ir(DocPack.open(tmp_path / "dp"), mode="absolute")
+    php = tmp_path / "out.php"
+    php.write_text(generate(ir), encoding="utf-8")
+    done = subprocess.run(["php", "-l", str(php)], capture_output=True,
+                          text=True)
+    assert done.returncode == 0, done.stdout
+
+
 def test_a_mixed_size_document_sizes_each_addpage(tmp_path):
     from dockit.docpack import DocPack
     pack = DocPack.create(tmp_path / "dp")

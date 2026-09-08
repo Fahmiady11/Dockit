@@ -215,10 +215,11 @@ def _measured_table(entry, rows, cells, rules) -> tuple[list[dict], list[str]]:
     warnings: list[str] = []
     faces, borders = [], []
     for row in cells:
-        row_default = next((cell["font"] for cell in row if cell), {})
+        row_default = next((cell["font"] for cell in row
+                            if cell and cell.get("font")), {})
         face_row, border_row = [], []
         for cell in row:
-            font = (cell or {}).get("font") or row_default
+            font = (cell or {}).get("font") or row_default or {}
             family, style, warning = map_font(font)
             if warning:
                 warnings.append(warning)
