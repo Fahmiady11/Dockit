@@ -23,7 +23,12 @@ def page_setup(entry: dict) -> tuple[str, float, float, str | None]:
         return ("P", A4_PORTRAIT[0], A4_PORTRAIT[1],
                 f"page {entry.get('n')}: no recorded page size; "
                 "assumed A4 portrait")
-    width, height = float(width), float(height)
+    try:
+        width, height = float(width), float(height)
+    except (TypeError, ValueError):
+        return ("P", A4_PORTRAIT[0], A4_PORTRAIT[1],
+                f"page {entry.get('n')}: no recorded page size; "
+                "assumed A4 portrait")
     return ("L" if width > height else "P",
             round(width, 2), round(height, 2), None)
 

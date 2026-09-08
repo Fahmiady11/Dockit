@@ -38,6 +38,14 @@ def test_a_zero_dimension_is_treated_as_absent():
     assert warning is not None
 
 
+def test_a_malformed_dimension_is_treated_as_absent():
+    """A non-numeric width degrades rather than raising."""
+    orient, width, height, warning = geometry.page_setup(
+        {"n": 1, "width": "unknown", "height": 100})
+    assert (orient, width, height) == ("P", 595.28, 841.89)
+    assert warning == "page 1: no recorded page size; assumed A4 portrait"
+
+
 def test_to_rect_converts_top_down_bbox_to_x_y_w_h():
     assert geometry.to_rect([10.111, 20.222, 30.333, 40.444]) == (
         10.11, 20.22, 20.22, 20.22)
