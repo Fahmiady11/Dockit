@@ -213,6 +213,41 @@ def test_a_table_row_breaks_only_on_its_last_cell(tmp_path):
     assert any(ln.rstrip().endswith("1, 'L');") for ln in grid)
 
 
+def test_a_page_that_is_only_a_table_still_emits_its_grid(tmp_path, table_only_pdf):
+    """table_only_pdf's page carries 0 run ops and 1 table op: every word on
+    the page falls inside the table's own bbox, so ingest emits only a
+    role == 'table' stub block (no text blocks at all) and the phase-1
+    anti-duplication rule keeps the table op because that stub is present.
+    Catches: `_template_rows`'s early `if not runs: return []` guard, which
+    fires before the table-merge logic ever runs and silently emits an
+    empty document for a page that is entirely a table."""
+    from dockit.ingest import ingest
+    ingest(table_only_pdf, tmp_path / "dp")
+    ir = common.build_ir(DocPack.open(tmp_path / "dp"), mode="template")
+    rows = ir["pages"][0]["rows"]
+    assert len(rows) > 0
+    assert any(row["kind"] == "table" for row in rows)
+    php = template.generate(ir)
+    assert php.count("$pdf->Cell(") > 0
+
+
+def test_a_page_with_neither_runs_nor_tables_emits_no_rows(tmp_path):
+    """A hand-built docpack whose only page has no run ops and no table ops
+    at all -- the genuinely blank case. Catches: a fix that removes the
+    early-return guard outright instead of narrowing it, which would leave
+    `rows` producing a non-empty list (e.g. a stray row) from nothing."""
+    pack = DocPack.create(tmp_path / "dp")
+    pack.write_page(1, "", [])
+    pack.write_manifest(pack.build_manifest(
+        source="x", sha256="y", kind="digital", ocr=None, toc=[],
+        pages=[{"n": 1, "chars": 0, "est_tokens": 0, "tables": 0,
+                "images": 0, "heading": None, "ocr_conf": None,
+                "width": 595.28, "height": 841.89}],
+        tables=[]))
+    ir = common.build_ir(pack, mode="template")
+    assert ir["pages"][0]["rows"] == []
+
+
 def test_the_false_positive_table_is_still_skipped_in_template_mode():
     """ijazah1's stream table has no stub block, so its text is already in
     the run stream. The phase-1 rule must apply here too.
