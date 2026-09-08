@@ -1240,17 +1240,19 @@ def test_a_table_that_shredded_words_scores_below_the_threshold():
 
 
 def test_repeated_fragments_count_every_time():
-    """tight_ledger's damage is 'c' and 'ol' fifty times each; a set-based
-    metric would count that as two misses and score ~0.98.
+    """tight_ledger's damage is 'c' and 'ol' fifty times each; multiplicities
+    matter. The table holds c:2, ol:2, real:2 (six tokens total). The page
+    holds real:2, c:1.
 
-    The table holds c:2, ol:2, real:2 -- six tokens. The page holds real:2.
-    Counter intersection takes the MINIMUM of each count, so the overlap is
-    real:2 and the ratio is 2/6. The page must supply two 'real' words for
-    that: with only one, the minimum is 1 and the ratio is 1/6.
-    Catches: using sets instead of multiplicities, which would score 1/3 of
-    the DISTINCT tokens matched and hide fifty repeats of one fragment."""
+    Counter intersection takes the MINIMUM of each count: real min(2,2)=2,
+    c min(2,1)=1, ol min(2,0)=0, so overlap is 3 and the ratio is 3/6 = 0.5.
+    A distinct-set metric would score 2 matched / 3 distinct = 2/3 ≈ 0.6667.
+    A per-instance membership bug (if token appears, count all instances) would
+    score (2 real + 2 c) / 6 = 4/6 ≈ 0.6667.
+    Catches: both wrong implementations, which score 2/3 where the correct
+    Counter & scores 1/2."""
     rows = [["c", "ol"], ["c", "ol"], ["real", "real"]]
-    assert _token_reality(rows, _words("real", "real")) == 2 / 6
+    assert _token_reality(rows, _words("real", "real", "c")) == 3 / 6
 
 
 def test_the_page_side_is_also_counted_with_multiplicity():
