@@ -1352,15 +1352,31 @@ def test_the_flag_carries_a_warning_naming_the_table_and_the_ratio(
     assert "read the page" in hits[0]
 
 
-def test_a_duplicate_header_table_keeps_its_own_suspect_reason(
-        merged_header_table_pdf, tmp_path):
-    """Two suspect reasons exist now. The older one must not be overwritten
-    by a later check that happens to run afterwards.
-    Catches: assigning entry['suspect'] unconditionally rather than only when
-    the reality check fires."""
-    from dockit.ingest import ingest
-    from dockit.docpack import DocPack
-    ingest(merged_header_table_pdf, tmp_path / "dp")
-    entries = DocPack.open(tmp_path / "dp").manifest()["tables"]
-    suspects = [e.get("suspect") for e in entries]
-    assert "low_token_reality" not in suspects
+def test_low_token_reality_outranks_duplicate_header_on_one_entry():
+    """A stream table can carry BOTH suspect reasons at once: a repeated
+    non-empty header value and cells whose tokens are not page words. When
+    both fire on the same entry, low_token_reality wins -- cells that are
+    not words at all are a more fundamental problem than a repeated column
+    name, and it is the flag the docx-exact converter keys off. The
+    duplicate_header warning must still be reported even though it loses the
+    entry['suspect'] slot.
+    Catches: an unconditional `entry['suspect'] = 'duplicate_header'`
+    assignment, which would leave suspect == 'duplicate_header' and silently
+    lose the more severe reason."""
+    dup_header_rows = [
+        ["Col", "Col"],
+        ["valu", "e"],
+        ["valu", "e"],
+    ]
+    page = _FakePage([[], [_FakeTable(dup_header_rows)]])  # lattice: none, stream: hit
+    _word_bbox = {"x0": 0.0, "x1": 10.0, "top": 0.0, "bottom": 5.0}
+    page.extract_words = lambda extra_attrs=None: [
+        {"text": "Please", **_word_bbox}, {"text": "read", **_word_bbox},
+        {"text": "the", **_word_bbox}, {"text": "document", **_word_bbox},
+        {"text": "carefully", **_word_bbox}]
+    found, warnings = tables_mod.extract_tables(page, 9)
+
+    assert len(found) == 1
+    assert found[0]["suspect"] == "low_token_reality"
+    assert any("low token reality" in w for w in warnings)
+    assert any("duplicate" in w.lower() for w in warnings)

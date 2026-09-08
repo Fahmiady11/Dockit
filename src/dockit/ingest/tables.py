@@ -842,7 +842,15 @@ def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
                             "directly rather than trusting its rows")
                 dupes = _duplicate_header_values(header)
                 if dupes:
-                    entry["suspect"] = "duplicate_header"
+                    # low_token_reality (set above, if it fired) outranks
+                    # duplicate_header: cells that are not words at all are a
+                    # more fundamental problem than a repeated column name,
+                    # and it is the flag the docx-exact converter keys off.
+                    # The warning still fires regardless -- both problems
+                    # are worth telling the reader about even when only one
+                    # reason is recorded on the entry.
+                    if "suspect" not in entry:
+                        entry["suspect"] = "duplicate_header"
                     warnings.append(
                         f"page {page_no}: table {table_id} header contains "
                         f"duplicate column name(s) ({', '.join(dupes)}) -- "
