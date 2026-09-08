@@ -177,10 +177,13 @@ BORDER_TOL = 1.0
 def table_ops(pack, entry: dict, rules: list[dict]) -> tuple[list[dict], list[str]]:
     """One table, as a single grid op.
 
-    `rules` are this page's rule ops (from `graphic_ops`); a cell edge
-    with a rule along it is drawn as a `Cell` border, which is how the
-    reference reports in `example_report/fpdf` draw their lattices and
-    underlines.
+    `rules` is the `op == "rule"` subset of this page's `graphic_ops`
+    output -- exactly what `common._absolute_ops` passes -- not that
+    return value whole; it still mixes in `"box"` ops, which have no
+    `dir` and are not single edges. Passing the unfiltered list is a
+    caller error. A cell edge with a rule along it is drawn as a `Cell`
+    border, which is how the reference reports in `example_report/fpdf`
+    draw their lattices and underlines.
     """
     rows = pack.table_rows(entry["id"])
     if not rows or not any(rows):
@@ -257,20 +260,14 @@ def _uniform_table(entry, rows) -> tuple[list[dict], list[str]]:
 
 
 def _cell_border(cell, rules) -> str:
-    """The subset of "LTRB" whose edges have a rule along them.
-
-    `rules` may be a page's whole `graphic_ops` output, which mixes in
-    `"box"` ops (no `dir`) alongside the `"rule"` ops this checks against;
-    only the latter represent a single edge, so the rest are ignored here.
-    """
-    lines = [rule for rule in rules if rule.get("op") == "rule"]
+    """The subset of "LTRB" whose edges have a rule along them."""
     x, y, width, height = geometry.to_rect(cell["bbox"])
     edges = ""
     for code, segment in (("L", (x, y, x, y + height)),
                           ("T", (x, y, x + width, y)),
                           ("R", (x + width, y, x + width, y + height)),
                           ("B", (x, y + height, x + width, y + height))):
-        if any(_rule_covers(rule, segment) for rule in lines):
+        if any(_rule_covers(rule, segment) for rule in rules):
             edges += code
     return edges
 

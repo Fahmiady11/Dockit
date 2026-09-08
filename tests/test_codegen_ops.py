@@ -433,7 +433,8 @@ def test_table_ops_on_a_real_ingest_uses_measured_widths(table_pdf, tmp_path):
     ingest(table_pdf, tmp_path / "dp")
     pack = DocPack.open(tmp_path / "dp")
     entry = pack.manifest()["tables"][0]
-    rules, _ = ops.graphic_ops(pack, entry["page"])
+    built_graphics, _ = ops.graphic_ops(pack, entry["page"])
+    rules = [op for op in built_graphics if op["op"] == "rule"]
     built, warnings = ops.table_ops(pack, entry, rules)
     assert built
     assert len(set(built[0]["widths"])) > 1, "measured columns are not uniform"
