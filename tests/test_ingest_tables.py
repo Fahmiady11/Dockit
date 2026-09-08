@@ -1282,3 +1282,85 @@ def test_none_cells_are_skipped_not_stringified():
     token 'none' to the table and depress the score.
     Catches: joining cells without filtering None."""
     assert _token_reality([["Item", None]], _words("Item")) == 1.0
+
+
+def test_a_shredded_stream_table_is_flagged_end_to_end(tight_ledger_pdf,
+                                                       tmp_path):
+    """The real pipeline, not a hand-built entry. tight_ledger measures 0.691
+    -- its cells contain 'valu'+'e' and 'c'+'ol' fifty times, none of which
+    are page words.
+    Catches: a metric wired up but never consulted, and a flag written under
+    a different key than the manifest reader expects."""
+    from dockit.ingest import ingest
+    from dockit.docpack import DocPack
+    ingest(tight_ledger_pdf, tmp_path / "dp")
+    entries = DocPack.open(tmp_path / "dp").manifest()["tables"]
+    assert [e["strategy"] for e in entries] == ["stream"]
+    assert entries[0]["suspect"] == "low_token_reality"
+
+
+def test_a_clean_stream_table_is_not_flagged(borderless_table_pdf, tmp_path):
+    """borderless_table measures 1.000 -- every token is a real page word.
+    This is the regression guard that matters most: without it the fix could
+    flag every stream table and the suite would stay green.
+    Catches: an inverted comparison, or a threshold of 1.0 that leaves no
+    slack."""
+    from dockit.ingest import ingest
+    from dockit.docpack import DocPack
+    ingest(borderless_table_pdf, tmp_path / "dp")
+    entries = DocPack.open(tmp_path / "dp").manifest()["tables"]
+    assert [e["strategy"] for e in entries] == ["stream"]
+    assert entries[0].get("suspect") is None
+
+
+def test_an_airy_borderless_table_is_not_flagged(airy_borderless_table_pdf,
+                                                 tmp_path):
+    """Also 1.000. A second clean case, because one is a coincidence.
+    Catches: a threshold tuned until exactly one fixture passes."""
+    from dockit.ingest import ingest
+    from dockit.docpack import DocPack
+    ingest(airy_borderless_table_pdf, tmp_path / "dp")
+    entries = DocPack.open(tmp_path / "dp").manifest()["tables"]
+    assert entries[0].get("suspect") is None
+
+
+def test_a_lattice_table_is_never_measured(table_pdf, tmp_path):
+    """A lattice table's text is removed from the page, so the same ratio
+    reads 0.000-0.091 for a perfectly good table. Measuring it would flag
+    every ruled table in existence.
+    Catches: applying the metric to both strategies."""
+    from dockit.ingest import ingest
+    from dockit.docpack import DocPack
+    ingest(table_pdf, tmp_path / "dp")
+    entries = DocPack.open(tmp_path / "dp").manifest()["tables"]
+    assert [e["strategy"] for e in entries] == ["lattice"]
+    assert entries[0].get("suspect") is None
+
+
+def test_the_flag_carries_a_warning_naming_the_table_and_the_ratio(
+        tight_ledger_pdf, tmp_path):
+    """A flag with no warning is invisible at the command line.
+    Catches: setting suspect without appending to warnings."""
+    from dockit.ingest import ingest
+    from dockit.docpack import DocPack
+    ingest(tight_ledger_pdf, tmp_path / "dp")
+    warnings = DocPack.open(tmp_path / "dp").manifest()["warnings"]
+    hits = [w for w in warnings if "low token reality" in w]
+    assert len(hits) == 1
+    assert "p0001_t01" in hits[0]
+    assert "0.69" in hits[0]
+    assert "read the page" in hits[0]
+
+
+def test_a_duplicate_header_table_keeps_its_own_suspect_reason(
+        merged_header_table_pdf, tmp_path):
+    """Two suspect reasons exist now. The older one must not be overwritten
+    by a later check that happens to run afterwards.
+    Catches: assigning entry['suspect'] unconditionally rather than only when
+    the reality check fires."""
+    from dockit.ingest import ingest
+    from dockit.docpack import DocPack
+    ingest(merged_header_table_pdf, tmp_path / "dp")
+    entries = DocPack.open(tmp_path / "dp").manifest()["tables"]
+    suspects = [e.get("suspect") for e in entries]
+    assert "low_token_reality" not in suspects

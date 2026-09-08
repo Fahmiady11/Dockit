@@ -826,6 +826,20 @@ def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
                 entry["header_font"] = _font_of(
                     _words_in(page_words, header_bbox), page_chars,
                     header_bbox) if header_bbox else None
+                # Stream only: a lattice table's text has been removed from
+                # the page by the time anything reads it, so this ratio would
+                # read near zero for a perfectly good ruled table.
+                if strategy == "stream":
+                    reality = _token_reality(rows, page_words)
+                    if reality is not None and reality < TOKEN_REALITY_MIN:
+                        entry["suspect"] = "low_token_reality"
+                        warnings.append(
+                            f"page {page_no}: table {table_id} has low token "
+                            f"reality ({reality:.2f}) -- {1 - reality:.0%} of "
+                            "its cell tokens are not words on the page, which "
+                            "usually means the grid cut through words rather "
+                            "than finding real columns; read the page "
+                            "directly rather than trusting its rows")
                 dupes = _duplicate_header_values(header)
                 if dupes:
                     entry["suspect"] = "duplicate_header"
