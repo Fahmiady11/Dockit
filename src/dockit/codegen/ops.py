@@ -190,7 +190,7 @@ def table_ops(pack, entry: dict, rules: list[dict]) -> tuple[list[dict], list[st
         return [], []
 
     cells = pack.table_cells(entry["id"])
-    if not cells:
+    if not cells or not any(cell for row in cells for cell in row):
         return _uniform_table(entry, rows)
     return _measured_table(entry, rows, cells, rules)
 

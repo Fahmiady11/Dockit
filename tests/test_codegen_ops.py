@@ -411,6 +411,22 @@ def test_table_ops_falls_back_to_uniform_widths_without_cell_geometry(tmp_path):
                         "uniform widths"]
 
 
+def test_table_ops_falls_back_when_every_cell_is_null(tmp_path):
+    """table_cells returns a non-empty grid where every cell is None as
+    a legitimate state (see DocPack.table_cells), not an error. That grid
+    must take the same uniform-fallback path as cells=None, rather than
+    reaching _measured_table and crashing on a null first cell."""
+    rows = [["A", "B", "C"], ["1", "2", "3"]]
+    cells = [[None, None, None], [None, None, None]]
+    pack, entry = _table_pack(tmp_path, rows, cells, name="t9")
+    built, warnings = ops.table_ops(pack, entry, [])
+    table = built[0]
+    assert table["widths"] == [round(515.0 / 3, 2)] * 3
+    assert table["heights"] == [18.0, 18.0]
+    assert warnings == ["table p0001_t01: no cell geometry; emitted with "
+                        "uniform widths"]
+
+
 def test_table_ops_positions_the_uniform_fallback_at_the_manifest_bbox(tmp_path):
     """The old build hardcoded x=40 and left y unset, so the table could
     not sort into document position."""
