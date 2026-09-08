@@ -42,6 +42,15 @@
 - Every `python`/`pytest` means `.venv/bin/python -m pytest`. **Never use the `rtk` shell wrapper** — it has misreported results, including mangling a `diff` exit code so a failing comparison printed as identical. Use `/usr/bin/diff`, `/usr/bin/grep`, plain `php`.
 - Commit straight to `dockit-implementation`. No worktree, no branch, no push.
 
+- **Two pre-existing failures are excluded from every suite gate and are NOT yours to fix.** `tests/test_convert_html_fidelity.py` is untracked work belonging to someone else and its failures are order-dependent; `test_install.py::test_the_mit_claim_is_backed_by_a_licence_file` fails because the README was rewritten without the literal string `MIT-licensed`. Always run the suite as:
+
+  ```bash
+  .venv/bin/python -m pytest -q --ignore=tests/test_convert_html_fidelity.py \
+    --deselect tests/test_install.py::test_the_mit_claim_is_backed_by_a_licence_file
+  ```
+
+  Baseline under that command is **779 passed, 1 skipped, 1 deselected**. Do not edit `README.md`, `tests/test_install.py`, or the html fidelity file.
+
 ### Strict-assertion policy (spec §10.1) — binds every test in this plan
 
 - **Assert equality, not membership.** Where a whole string is impractical, assert the complete statement line, never a fragment.
@@ -127,11 +136,11 @@ Expected: four files.
 
 Run:
 ```bash
-.venv/bin/python -m pytest -q 2>&1 | tail -1
+.venv/bin/python -m pytest -q --ignore=tests/test_convert_html_fidelity.py --deselect tests/test_install.py::test_the_mit_claim_is_backed_by_a_licence_file 2>&1 | tail -1
 .venv/bin/python -m pytest tests/test_convert_docx_layout.py tests/test_convert_docx_exact.py \
   tests/test_convert_docx_advanced.py tests/test_convert_docx_html.py tests/test_layout_ir.py -q 2>&1 | tail -1
 ```
-Expected: full suite `780 passed, 1 skipped`; Word files `297 passed`. Note both numbers — every later task compares against them.
+Expected: full suite `779 passed, 1 skipped, 1 deselected`; Word files `297 passed`. Note both numbers — every later task compares against them.
 
 ---
 
@@ -420,10 +429,10 @@ Expected: 17 passed
 
 Run:
 ```bash
-.venv/bin/python -m pytest -q 2>&1 | tail -1
+.venv/bin/python -m pytest -q --ignore=tests/test_convert_html_fidelity.py --deselect tests/test_install.py::test_the_mit_claim_is_backed_by_a_licence_file 2>&1 | tail -1
 git diff --stat -- src/dockit/convert/ | tail -1
 ```
-Expected: `797 passed, 1 skipped` (780 + 17). The `git diff --stat` must print NOTHING for `src/dockit/convert/` beyond the four pre-existing dirty files — compare against the Task 0 record; no new file may appear.
+Expected: `796 passed, 1 skipped, 1 deselected` (779 + 17). The `git diff --stat` must print NOTHING for `src/dockit/convert/` beyond the four pre-existing dirty files — compare against the Task 0 record; no new file may appear.
 
 - [ ] **Step 6: Commit**
 
@@ -903,9 +912,9 @@ for m in flow absolute; do for t in fpdf tcpdf; do
   /usr/bin/diff -q /tmp/tpl_base/${m}_${t}.php /tmp/chk_${m}_${t}.php && echo "$m/$t identical" || echo "$m/$t CHANGED"
 done; done
 git diff --stat -- src/dockit/convert/
-.venv/bin/python -m pytest -q 2>&1 | tail -1
+.venv/bin/python -m pytest -q --ignore=tests/test_convert_html_fidelity.py --deselect tests/test_install.py::test_the_mit_claim_is_backed_by_a_licence_file 2>&1 | tail -1
 ```
-Expected: four `identical` lines; `src/dockit/convert/` showing only the four pre-existing dirty files from Task 0; `812 passed, 1 skipped` (797 + 15).
+Expected: four `identical` lines; `src/dockit/convert/` showing only the four pre-existing dirty files from Task 0; `811 passed, 1 skipped, 1 deselected` (796 + 15).
 
 - [ ] **Step 7: Commit**
 
@@ -1068,10 +1077,10 @@ Expected: 18 passed
 
 Run:
 ```bash
-.venv/bin/python -m pytest -q 2>&1 | tail -1
+.venv/bin/python -m pytest -q --ignore=tests/test_convert_html_fidelity.py --deselect tests/test_install.py::test_the_mit_claim_is_backed_by_a_licence_file 2>&1 | tail -1
 git diff --stat -- src/dockit/convert/
 ```
-Expected: `815 passed, 1 skipped`; no new file under `src/dockit/convert/`.
+Expected: `814 passed, 1 skipped, 1 deselected`; no new file under `src/dockit/convert/`.
 
 - [ ] **Step 7: Commit**
 
@@ -1256,10 +1265,10 @@ Expected: 24 passed
 
 Run:
 ```bash
-.venv/bin/python -m pytest -q 2>&1 | tail -1
+.venv/bin/python -m pytest -q --ignore=tests/test_convert_html_fidelity.py --deselect tests/test_install.py::test_the_mit_claim_is_backed_by_a_licence_file 2>&1 | tail -1
 git diff --stat -- src/dockit/convert/
 ```
-Expected: `821 passed, 1 skipped`; nothing new under `src/dockit/convert/`.
+Expected: `820 passed, 1 skipped, 1 deselected`; nothing new under `src/dockit/convert/`.
 
 - [ ] **Step 7: Commit**
 
@@ -1391,14 +1400,14 @@ Expected: all passed
 
 Run:
 ```bash
-.venv/bin/python -m pytest -q 2>&1 | tail -1
+.venv/bin/python -m pytest -q --ignore=tests/test_convert_html_fidelity.py --deselect tests/test_install.py::test_the_mit_claim_is_backed_by_a_licence_file 2>&1 | tail -1
 for m in flow absolute; do for t in fpdf tcpdf; do
   .venv/bin/python -m dockit codegen "$(pwd)/ijazah1" --target $t --mode $m -o /tmp/c2_${m}_${t}.php >/dev/null
   /usr/bin/diff -q /tmp/tpl_base/${m}_${t}.php /tmp/c2_${m}_${t}.php && echo "$m/$t identical" || echo "$m/$t CHANGED"
 done; done
 git diff --stat -- src/dockit/convert/
 ```
-Expected: `823 passed, 1 skipped`; four `identical`; nothing new under `convert/`.
+Expected: `822 passed, 1 skipped, 1 deselected`; four `identical`; nothing new under `convert/`.
 
 - [ ] **Step 7: Commit**
 
@@ -1558,8 +1567,11 @@ placeholder warnings, and the anchoring caveat a flowing document carries."
 
 - [ ] **Full suite**
 
-Run: `.venv/bin/python -m pytest -q`
-Expected: `824 passed, 1 skipped` — the Task 0 baseline of 780 plus exactly the 44 tests this plan adds. A different number means a test was skipped or lost.
+Run:
+```bash
+.venv/bin/python -m pytest -q --ignore=tests/test_convert_html_fidelity.py --deselect tests/test_install.py::test_the_mit_claim_is_backed_by_a_licence_file
+```
+Expected: `823 passed, 1 skipped, 1 deselected` — the Task 0 baseline of 779 plus exactly the 44 tests this plan adds. A different number means a test was skipped or lost.
 
 - [ ] **Success criteria 1-6 on the reference docpack**
 
