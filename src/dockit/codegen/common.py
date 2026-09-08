@@ -155,28 +155,63 @@ def _template_rows(pack, n, page_ops) -> list[dict]:
             page_center = float(entry["width"]) / 2
             break
 
+    lines = pack.page_lines(n)
     lines_by_block: dict[str, list[list[float]]] = {}
-    for line in pack.page_lines(n):
+    for line in lines:
         lines_by_block.setdefault(line.get("block"), []).append(line["bbox"])
     align_by_block = {
         block_id: infer_alignment(bboxes, column, page_center=page_center)
         for block_id, bboxes in lines_by_block.items()}
 
-    # A run carries no block id, so it is matched to one by vertical
-    # containment -- the same line geometry produced both.
-    def block_align_for(run):
+    def _line_for(run):
+        """The line a run was built from, by (top, x-range) -- exact.
+
+        `ops._line_runs` copies the owning line's own top into every run it
+        emits from that line, and derives the run's x from that same
+        line's words, so this match is not a heuristic on the preferred
+        path.
+        """
+        for line in lines:
+            x0, top, x1, _bottom = line["bbox"]
+            if abs(top - run["y"]) <= 0.01 and x0 - 0.01 <= run["x"] <= x1 + 0.01:
+                return line
+        return None
+
+    def block_id_for(run):
+        """A run's owning block id.
+
+        Two blocks can share a y-range -- on ijazah1 page 1, `b10` (DEKAN)
+        and `b12` (REKTOR) both cover 456.62-470.3pt, one to the left of
+        the column and one to the right -- so picking the first block
+        whose vertical span contains the run is ambiguous and order-
+        dependent. Binding through the run's own line sidesteps that
+        entirely, since the line already carries the correct block id.
+
+        The fallback -- vertical containment over blocks -- only fires
+        when `page_lines` was empty and `ops._block_runs` built the runs
+        instead (one run per block segment, evenly dividing the block's
+        height): there is exactly one run per block there, so the
+        overlap ambiguity above cannot arise on that path.
+        """
+        line = _line_for(run)
+        if line is not None:
+            return line.get("block")
         for block in blocks:
             x0, top, x1, bottom = block["bbox"]
             if top - 1.0 <= run["y"] <= bottom + 1.0:
-                return align_by_block.get(block["id"], "left")
-        return "left"
+                return block["id"]
+        return None
 
     tol = rows.tolerance(runs)
     built = rows.group(runs, tol=tol)
     for row in built:
-        block_align = block_align_for(row["cells"][0])
+        row["cells"] = [{**cell, "block": block_id_for(cell)}
+                        for cell in row["cells"]]
+        block_id = row["cells"][0]["block"]
+        block_align = align_by_block.get(block_id, "left")
         row["align"] = rows.resolve_align(row, block_align, column, tol)
         row["anchor"] = row["gap_before"] > rows.ANCHOR_GAP
+        row["block"] = block_id
     return built
 
 

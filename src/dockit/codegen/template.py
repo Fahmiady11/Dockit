@@ -13,7 +13,6 @@ import statistics
 
 from . import rows
 from .emit import php_string
-from .fonts import map_font  # noqa: F401  (kept for parity with the other emitters)
 
 MM_PER_PT = 25.4 / 72
 DEFAULT_REQUIRE_FPDF = "require_once __DIR__ . '/fpdf/fpdf.php';"

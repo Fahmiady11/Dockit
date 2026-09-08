@@ -150,6 +150,24 @@ def test_tcpdf_target_differs_only_in_its_preamble():
     assert "$pdf->Cell(19.44, 5.84, 'DEKAN', $border, 0, 'L');" in php
 
 
+def test_a_run_in_a_vertically_overlapping_block_takes_its_own_blocks_alignment():
+    """ijazah1 page 1 blocks p0001_b10 (DEKAN, x 71.04-126.15) and
+    p0001_b12 (REKTOR, x 676.56-740.56) overlap in y: b10 spans
+    455.18-470.3, b12 spans 456.62-471.74, so REKTOR's run at y=456.62
+    falls inside BOTH blocks' vertical span. A first-match-by-id search
+    over blocks would return b10 for REKTOR (it comes first in
+    page_blocks order) -- indistinguishable on alignment alone, since
+    both blocks resolve to 'left'. Binding the run to its own line (which
+    carries the correct block id) gets it right regardless of id order.
+    Catches: resolving a run's owning block by vertical containment over
+    blocks, which is ambiguous whenever two blocks share a y-range."""
+    page = _ir()["pages"][0]
+    row = next(r for r in page["rows"]
+               if any(c["text"] == "REKTOR" for c in r["cells"]))
+    rektor = next(c for c in row["cells"] if c["text"] == "REKTOR")
+    assert rektor["block"] == "p0001_b12"
+
+
 def test_generated_template_lints(tmp_path):
     """The real pipeline end to end: docpack -> build_ir -> generate -> php -l.
     Catches: any syntax error a string assertion would miss."""
