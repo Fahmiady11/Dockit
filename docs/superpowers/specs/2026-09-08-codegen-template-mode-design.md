@@ -287,9 +287,12 @@ changes length. This was raised before the decision and accepted.
 Two mitigations, both cheap:
 
 1. Where a row's `gap_before` exceeds 40 pt, the emitter writes
-   `// anchored in source at y=<mm>mm` above it. The 82.8 pt gap before the
+   `// anchored in source at y=<mm>mm` above it. The 67.68 pt gap before the
    signature block on `ijazah1` is exactly such a seam, so the fragile points
-   are visible and a hand-edit to `SetY` is a one-line change.
+   are visible and a hand-edit to `SetY` is a one-line change. (67.68 pt is
+   the measured bottom-to-top gap; the 82.8 pt figure quoted while this was
+   being designed was a top-to-top distance and double-counted the preceding
+   row's own height.)
 2. The generated header comment states that the file flows, and that a block
    needing a fixed position should use `SetY`.
 
