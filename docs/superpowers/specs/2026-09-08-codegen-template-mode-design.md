@@ -44,8 +44,9 @@ Constraints carried in:
 - Neither TCPDF nor FPDF is vendored. `php -l` plus string assertions are the
   default verification; a real render is possible only when the caller
   supplies `--lib-path`.
-- **The Word converters must be bit-for-bit unaffected.** See §2.1 — this is a
-  hard gate, not an aspiration.
+- **The Word converters' output must be unchanged, part for part.** See §2.1 —
+  a hard gate, not an aspiration. Note it is measured on zip member content,
+  not archive bytes, for the reason recorded there.
 
 ### 2.1 The Word guarantee
 
@@ -60,17 +61,38 @@ Three properties, all checked mechanically:
    Importing from those modules is allowed; editing them is not. The
    single-line right-alignment gap `infer_alignment` has is therefore closed
    in `codegen/rows.py`, never at its source (§5.4).
-2. **Byte-identical output.** `to_docx`, `to_docx_exact` and `to_docx_layout`
-   are deterministic — verified by running each twice and comparing: the
-   `.docx` files match byte for byte, not merely structurally. So the
-   guarantee is a hash comparison. Baseline captured from the tree this work
-   starts on, SHA-256 truncated to 16 hex characters:
+2. **Identical output, hashed by zip MEMBER CONTENT — not by archive bytes.**
+
+   A first draft of this spec asserted the `.docx` files were byte-identical
+   and gave archive hashes. That was wrong, and the first run of the gate
+   caught it: a `.docx` is a zip, each entry carries an mtime with two-second
+   granularity, so two conversions in the same two-second window match and
+   two a minute apart do not. The original "verified deterministic" check ran
+   both conversions back to back and landed inside one window — it proved
+   nothing.
+
+   The content of every part IS deterministic. So the hash is taken over the
+   members, sorted by name, each name followed by its bytes:
+
+   ```python
+   def content_hash(path):
+       z = zipfile.ZipFile(path)
+       h = hashlib.sha256()
+       for name in sorted(z.namelist()):
+           h.update(name.encode())
+           h.update(z.read(name))
+       return h.hexdigest()[:16]
+   ```
+
+   Verified stable across a three-second gap for all nine combinations, while
+   the archive bytes differ over the same gap. Baseline captured from the tree
+   this work starts on:
 
    | docpack | `to_docx` | `to_docx_exact` | `to_docx_layout` |
    | --- | --- | --- | --- |
-   | `ijazah1` | `131f647965619e1f` | `065d8d7dec87b84f` | `208ff122554a14e1` |
-   | `tes` | `d193285f398e253b` | `d4cc8459a3509b33` | `bd4aa635f2b05321` |
-   | `tes3` | `70ffd1aa875eb9b5` | `cbfdacf06208512c` | `fcadecbd00cd495f` |
+   | `ijazah1` | `1b8efa8e7f917072` | `86bc244901815485` | `463744793c5a80df` |
+   | `tes` | `7132e86e6a60d104` | `c6f6b21c19edecb7` | `eae41420186bc648` |
+   | `tes3` | `8fb552f7a3e3ce1d` | `307f1a0cdc8cc8d1` | `9306b0a5e8edd083` |
 
    (`ijazah1` is the docpack of `file_input/tes4.pdf`; `tes` and `tes3` are
    ingested from `file_input/tes.pdf` and `file_input/tes3.pdf`.)

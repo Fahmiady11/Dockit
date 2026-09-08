@@ -12,14 +12,26 @@
 
 ## Global Constraints
 
-- **The Word converters must be bit-for-bit unaffected.** `git diff --stat <base>..HEAD -- src/dockit/convert/` must print NOTHING. Importing from `convert/docx_layout.py` is allowed; editing anything under `src/dockit/convert/` is forbidden.
-- Word baseline hashes (SHA-256, first 16 hex chars) that must still match at the end:
+- **The Word converters' output must be unchanged.** `git diff --stat <base>..HEAD -- src/dockit/convert/` must print NOTHING. Importing from `convert/docx_layout.py` is allowed; editing anything under `src/dockit/convert/` is forbidden.
+- **Hash zip MEMBER CONTENT, never archive bytes.** A `.docx` is a zip whose entry mtimes have two-second granularity, so archive bytes differ between runs a minute apart while the content is identical. Always use:
+
+  ```python
+  def content_hash(path):
+      z = zipfile.ZipFile(path)
+      h = hashlib.sha256()
+      for name in sorted(z.namelist()):
+          h.update(name.encode())
+          h.update(z.read(name))
+      return h.hexdigest()[:16]
+  ```
+
+- Word baseline content hashes that must still match at the end:
 
   | docpack | `to_docx` | `to_docx_exact` | `to_docx_layout` |
   | --- | --- | --- | --- |
-  | `ijazah1` | `131f647965619e1f` | `065d8d7dec87b84f` | `208ff122554a14e1` |
-  | `tes` | `d193285f398e253b` | `d4cc8459a3509b33` | `bd4aa635f2b05321` |
-  | `tes3` | `70ffd1aa875eb9b5` | `cbfdacf06208512c` | `fcadecbd00cd495f` |
+  | `ijazah1` | `1b8efa8e7f917072` | `86bc244901815485` | `463744793c5a80df` |
+  | `tes` | `7132e86e6a60d104` | `c6f6b21c19edecb7` | `eae41420186bc648` |
+  | `tes3` | `8fb552f7a3e3ce1d` | `307f1a0cdc8cc8d1` | `9306b0a5e8edd083` |
 
 - The five Word test files (`test_convert_docx_layout.py`, `test_convert_docx_exact.py`, `test_convert_docx_advanced.py`, `test_convert_docx_html.py`, `test_layout_ir.py`) must report **exactly 297 passed** — the same number, not merely "no failures".
 - **`flow` and `absolute` output must not change.**
@@ -67,8 +79,17 @@ Run:
 ```bash
 mkdir -p /tmp/tpl_base
 .venv/bin/python - <<'PY' | tee /tmp/tpl_base/word_hashes.txt
-import hashlib, warnings, pathlib
+import hashlib, warnings, pathlib, zipfile
 warnings.filterwarnings("ignore")
+
+def content_hash(path):
+    """Zip MEMBER content -- entry mtimes vary between runs, content does not."""
+    z = zipfile.ZipFile(path)
+    h = hashlib.sha256()
+    for name in sorted(z.namelist()):
+        h.update(name.encode()); h.update(z.read(name))
+    return h.hexdigest()[:16]
+
 from dockit.ingest import ingest
 from dockit.docpack import DocPack
 from dockit.convert import docx, docx_exact, docx_layout
@@ -85,8 +106,7 @@ for pname, proot in sorted(packs.items()):
                       ("to_docx_layout", docx_layout.to_docx_layout)):
         out = f"/tmp/tpl_base/{pname}_{label}.docx"
         fn(pack, out)
-        print("%-8s %-16s %s" % (pname, label,
-              hashlib.sha256(open(out, "rb").read()).hexdigest()[:16]))
+        print("%-8s %-16s %s" % (pname, label, content_hash(out)))
 PY
 ```
 Expected: nine rows matching the Global Constraints table exactly. **If any hash differs, STOP** — the tree is not at the state the spec was written against, and the whole Word gate is void until that is explained.
@@ -308,7 +328,7 @@ Create `src/dockit/codegen/rows.py`:
 Pure data: no docpack, and deliberately no import from `dockit.convert`.
 Template mode needs one gap that `convert.docx_layout.infer_alignment` does
 not cover, and closing it here rather than there is what keeps the Word
-converters bit-for-bit unaffected.
+converters unaffected, part for part.
 
 Every coordinate is a point measured from the page top, the convention the
 rest of this package uses. Millimetres happen at emit time, not here.
@@ -659,7 +679,7 @@ def _template_rows(pack, n, page_ops) -> list[dict]:
     enough lines for the inference to mean anything, and then applied to the
     rows those lines fall in. `infer_alignment` and `text_column` are
     imported from the docx converter unchanged -- one alignment rule for the
-    whole project, and the Word path must stay bit-for-bit untouched.
+    whole project, and the Word path must stay untouched.
     """
     runs = [op for op in page_ops if op["op"] == "run"]
     if not runs:
@@ -902,7 +922,7 @@ is what lets a longer value re-centre itself.
 
 build_ir gains the mode and stamps aligned rows onto each page. Alignment is
 inferred per block by convert/docx_layout.infer_alignment, imported unchanged:
-the Word converters must stay bit-for-bit identical."
+the Word converters output must stay identical part for part."
 ```
 
 ---
@@ -1482,17 +1502,25 @@ Run:
 ```bash
 git diff --stat -- src/dockit/convert/
 .venv/bin/python - <<'PY'
-import hashlib, warnings
+import hashlib, warnings, zipfile
 warnings.filterwarnings("ignore")
 from dockit.docpack import DocPack
 from dockit.convert import docx, docx_exact, docx_layout
+
+def content_hash(path):
+    """Zip MEMBER content -- entry mtimes vary between runs, content does not."""
+    z = zipfile.ZipFile(path); h = hashlib.sha256()
+    for name in sorted(z.namelist()):
+        h.update(name.encode()); h.update(z.read(name))
+    return h.hexdigest()[:16]
+
 EXPECT = {
- ("ijazah1","to_docx"):"131f647965619e1f", ("ijazah1","to_docx_exact"):"065d8d7dec87b84f",
- ("ijazah1","to_docx_layout"):"208ff122554a14e1",
- ("tes","to_docx"):"d193285f398e253b", ("tes","to_docx_exact"):"d4cc8459a3509b33",
- ("tes","to_docx_layout"):"bd4aa635f2b05321",
- ("tes3","to_docx"):"70ffd1aa875eb9b5", ("tes3","to_docx_exact"):"cbfdacf06208512c",
- ("tes3","to_docx_layout"):"fcadecbd00cd495f"}
+ ("ijazah1","to_docx"):"1b8efa8e7f917072", ("ijazah1","to_docx_exact"):"86bc244901815485",
+ ("ijazah1","to_docx_layout"):"463744793c5a80df",
+ ("tes","to_docx"):"7132e86e6a60d104", ("tes","to_docx_exact"):"c6f6b21c19edecb7",
+ ("tes","to_docx_layout"):"eae41420186bc648",
+ ("tes3","to_docx"):"8fb552f7a3e3ce1d", ("tes3","to_docx_exact"):"307f1a0cdc8cc8d1",
+ ("tes3","to_docx_layout"):"9306b0a5e8edd083"}
 packs = {"ijazah1":"ijazah1", "tes":"/tmp/tpl_base/dp_tes", "tes3":"/tmp/tpl_base/dp_tes3"}
 bad = 0
 for pname, proot in sorted(packs.items()):
@@ -1501,7 +1529,7 @@ for pname, proot in sorted(packs.items()):
                       ("to_docx_layout",docx_layout.to_docx_layout)):
         out = f"/tmp/tpl_base/chk_{pname}_{label}.docx"
         fn(pack, out)
-        got = hashlib.sha256(open(out,"rb").read()).hexdigest()[:16]
+        got = content_hash(out)
         ok = got == EXPECT[(pname,label)]
         bad += 0 if ok else 1
         print(("ok   " if ok else "DIFF "), pname, label, got)
