@@ -315,6 +315,33 @@ def test_bind_never_matches_a_substring():
     assert warns[0].startswith("field hari: value not found")
 
 
+def test_two_fields_resolving_to_the_same_text_do_not_silently_overwrite():
+    """Two date fields (or two place fields) can legitimately resolve to the
+    same string; each independently matches exactly one run, so the
+    multi-match rule alone never fires for either of them.
+    Catches: last-write-wins into `bindings` under sorted iteration, which
+    drops the losing field's binding with no warning at all -- the field
+    just silently vanishes from the template instead of being reported."""
+    runs = [_run("25 Juli 2025"), _run("Kolaka")]
+    bindings, warns = placeholders.bind(
+        runs, {"tgl_lulus": {"value": "25 Juli 2025"},
+              "tgl_ijazah": {"value": "25 Juli 2025"}})
+    assert bindings == {"25 Juli 2025": "$tgl_ijazah"}
+    assert warns == ["field tgl_lulus: value already bound to $tgl_ijazah; "
+                     "left as a literal"]
+
+
+def test_a_field_whose_value_is_empty_is_not_bound():
+    """An empty string strips to '' and would otherwise equality-match any
+    run whose own text is empty after stripping.
+    Catches: skipping the emptiness check and binding a run to a placeholder
+    that carries no real value at all."""
+    bindings, warns = placeholders.bind(
+        [_run(""), _run("x")], {"kosong": {"value": ""}})
+    assert bindings == {}
+    assert warns == ["field kosong: value is empty; no placeholder emitted"]
+
+
 def test_generate_emits_the_variable_and_declares_it():
     """The generated file must still run unchanged, so the declaration keeps
     the original value.

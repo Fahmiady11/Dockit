@@ -12,11 +12,25 @@ table-cell strategies leave it None.
 
 
 def bind(run_ops: list[dict], resolved: dict) -> tuple[dict[str, str], list[str]]:
-    """`({run text: "$name"}, warnings)` for the fields that bind cleanly."""
+    """`({run text: "$name"}, warnings)` for the fields that bind cleanly.
+
+    A run text can be claimed by at most one field. Two fields that each,
+    independently, match exactly one (the same) run would otherwise both
+    "succeed" and the second assignment into `bindings` would silently
+    overwrite the first -- the field that lost would vanish with nothing
+    reported, which is worse than the multi-match case because there the
+    ambiguity is at least surfaced. So claims are tracked across the whole
+    call, not per field, and the loser is warned, not dropped quietly.
+    """
     bindings: dict[str, str] = {}
     warnings: list[str] = []
+    claimed_by: dict[str, str] = {}  # run text -> "$name" that already claimed it
     for name, hit in sorted(resolved.items()):
         wanted = str(hit["value"]).strip()
+        if not wanted:
+            warnings.append(f"field {name}: value is empty; no placeholder "
+                            "emitted")
+            continue
         matches = [op["text"] for op in run_ops if op["text"].strip() == wanted]
         if not matches:
             warnings.append(f"field {name}: value not found in page text; "
@@ -26,5 +40,11 @@ def bind(run_ops: list[dict], resolved: dict) -> tuple[dict[str, str], list[str]
             warnings.append(f"field {name}: value matches {len(matches)} runs; "
                             "left as a literal")
             continue
-        bindings[matches[0]] = f"${name}"
+        text = matches[0]
+        if text in claimed_by:
+            warnings.append(f"field {name}: value already bound to "
+                            f"{claimed_by[text]}; left as a literal")
+            continue
+        bindings[text] = f"${name}"
+        claimed_by[text] = f"${name}"
     return bindings, warnings
