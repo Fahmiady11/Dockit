@@ -142,10 +142,9 @@ def _table_lines(row: dict, font: _Font) -> list[str]:
     if row["gap_before"]:
         out.append(f"$pdf->Ln({mm(row['gap_before'])});")
     for index, cells in enumerate(op["rows"]):
-        height = mm(op["heights"][index])
+        height = _num(mm(op["heights"][index]))
         for column, text in enumerate(cells):
-            width = mm(op["widths"][column] if column < len(op["widths"])
-                       else op["widths"][-1])
+            width = _num(mm(op["widths"][column]))
             family, style, size = op["fonts"][index][column]
             border = op["borders"][index][column]
             out += font.line(family, style, size)

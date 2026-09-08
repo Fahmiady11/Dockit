@@ -233,9 +233,12 @@ def test_a_page_that_is_only_a_table_still_emits_its_grid(tmp_path, table_only_p
 
 def test_a_page_with_neither_runs_nor_tables_emits_no_rows(tmp_path):
     """A hand-built docpack whose only page has no run ops and no table ops
-    at all -- the genuinely blank case. Catches: a fix that removes the
-    early-return guard outright instead of narrowing it, which would leave
-    `rows` producing a non-empty list (e.g. a stray row) from nothing."""
+    at all -- the genuinely blank case.
+    Catches: a `_template_rows` that raises on an empty page (`text_column`,
+    `rows.tolerance` and `rows.group` are never reached with anything to
+    choke on, but a careless rewrite of the guard could still call into
+    run-dependent code unconditionally), or one that emits a spurious row
+    from nothing."""
     pack = DocPack.create(tmp_path / "dp")
     pack.write_page(1, "", [])
     pack.write_manifest(pack.build_manifest(
