@@ -353,3 +353,21 @@ def test_generate_emits_the_variable_and_declares_it():
     assert "$nama = 'ANDI SULISTIAWATI';" in php
     assert "$pdf->Cell($r_width, 10.38, $nama, $border, 1, 'C');" in php
     assert php.count("'ANDI SULISTIAWATI'") == 1
+
+def test_template_output_renders_when_a_library_is_available(tmp_path):
+    """The end-to-end proof: generate, run the PHP against a real FPDF, and
+    confirm a PDF comes out. Skips with a reason when no library is present,
+    exactly as --verify does.
+    Catches: PHP that lints but cannot run -- an undefined variable, a wrong
+    argument count, a call the library does not have."""
+    import os, shutil, subprocess
+    lib = os.environ.get("DOCKIT_FPDF_PATH")
+    if not lib or not os.path.isfile(lib) or shutil.which("php") is None:
+        import pytest
+        pytest.skip("set DOCKIT_FPDF_PATH to a real fpdf.php to run this")
+    out = tmp_path / "t.php"
+    out.write_text(template.generate(_ir(), lib_path=lib), encoding="utf-8")
+    done = subprocess.run(["php", str(out)], capture_output=True, text=True,
+                          cwd=tmp_path, timeout=120)
+    assert done.returncode == 0, done.stderr[:400]
+    assert (tmp_path / "output.pdf").is_file()

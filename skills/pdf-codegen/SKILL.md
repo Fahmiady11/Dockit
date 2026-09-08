@@ -12,25 +12,56 @@ first.
 
 ## The command
 
-    dockit codegen <docpack> --target {tcpdf,fpdf} --mode {flow,absolute} -o out.php
+    dockit codegen <docpack> --target {tcpdf,fpdf} --mode {flow,absolute,template} -o out.php
 
 Both `--target tcpdf` and `--target fpdf` are fully implemented, working code
 generators — neither is a stub. They emit different PHP APIs (see
 [tcpdf](references/tcpdf.md) and [fpdf](references/fpdf.md)); pick whichever
 library the destination project already uses.
 
-## `--mode flow` vs. `--mode absolute`
+## `--mode flow` vs. `--mode absolute` vs. `--mode template`
 
 | Mode | Output | Use when |
 | --- | --- | --- |
 | `flow` | `MultiCell` per text block, in document order, letting the library handle line wrapping and page flow | Building a **template** meant to be edited and reused with new data |
 | `absolute` | The page at its recorded size and orientation, with `SetXY` + `Cell` per text run, `Line`/`Rect` for the source's rules and filled boxes, `Image` for each placed image, and table grids at their measured column widths and row heights | Reproducing an **existing layout** as faithfully as possible |
+| `template` | Millimetre units, a named layout block, a `Cell` chain per visual row, inferred alignment, and optional `--fields` placeholders. Fully flowing — no `SetXY` — so a longer value re-centres itself | Producing a file you will **edit and reuse** with new data |
 
 `flow` mode is the starting point for turning a document into a fillable
 template — see [templating](references/templating.md) for how to replace its
-literal values with variables. `absolute` mode is for "make PHP that draws
-this exact page again," and is the mode `--verify` is most useful against,
-since position-faithfulness is exactly what it's measuring.
+literal values with variables, or use `--mode template` to get most of that
+done for you. `absolute` mode is for "make PHP that draws this exact page
+again," and is the mode `--verify` is most useful against, since
+position-faithfulness is exactly what it's measuring.
+
+### `--mode template` in more detail
+
+`template` mode is **single-record**: the config block and any `--fields`
+declarations are written once near the top of the file, and there is no
+`foreach` — it produces one document per run, not a batch. Every emitted
+number is millimetres except the font size (`$d_size`), which both TCPDF and
+FPDF take in **points** regardless of the unit the document was built in;
+the config block marks that line `// POINTS, not mm` so it isn't mistaken
+for the rest. A table whose text is already present in the page's own text
+stream is skipped, exactly as in `absolute` mode, to avoid duplicating it.
+
+The file **flows**: there is no `SetXY` (and no `SetX`) anywhere in it, so
+content that must sit at a fixed position has to use `SetY` instead. The
+generator marks every seam where the source had an unusually large gap
+above a row with a `// anchored in source at y=…mm` comment — those are the
+fragile points to check first if a page reflows badly after an edit.
+
+With `--fields <schema.json>`, resolved field values that match exactly one
+run in the page text are bound to a declared PHP variable instead of being
+emitted as a literal; anything that doesn't bind cleanly is reported as a
+receipt warning and left as a literal string:
+
+| Warning | Meaning |
+| --- | --- |
+| `field <name>: value matches N runs; left as a literal` | The value occurs more than once; pick the occurrence by hand. |
+| `field <name>: value not found in page text; no placeholder emitted` | The field resolved from a table cell or slice, not from a text run. |
+| `field <name>: value already bound to $<other>; left as a literal` | Another field's value already claimed this exact run text. |
+| `field <name>: value is empty; no placeholder emitted` | The resolved value was empty after stripping. |
 
 `--pages 1,3-5` limits generation to a page subset (default: every page in
 the docpack).
@@ -102,7 +133,8 @@ common cause, it is just no longer silent; see
 
 | Receipt code | What to do |
 | --- | --- |
-| `BAD_INPUT` on `--mode`/`--target` | Use one of `flow`/`absolute`, `tcpdf`/`fpdf` |
+| `BAD_INPUT` on `--mode`/`--target` | Use one of `flow`/`absolute`/`template`, `tcpdf`/`fpdf` |
+| `BAD_INPUT` on `--fields` | `--fields` only applies with `--mode template`; drop it or switch modes |
 | `NOT_FOUND` (docpack) | Run `doc-ingest` first |
 | Similarity below 0.85 for a page | Font fallback (see above), or the page uses a role/feature the IR builder emits generically — check that page's blocks |
 | `php -l` fails on the output | This should not happen from valid input; treat as a bug and inspect the generated file directly |

@@ -1,71 +1,143 @@
-# Turning a flow-mode file into a template
+# Turning a document into a reusable template
 
-`--mode flow` output is the right starting point for a reusable template
-(fill-in-the-blanks PHP you'll run again with new data), because it already
-uses relative positioning (`MultiCell(0, ...)` — full width, library-managed
-wrapping) rather than every block pinned to its exact source coordinates.
-`--mode absolute` output is much harder to template usefully: editing one
-value's length shifts nothing else, so the rest of the page stays frozen at
-its original positions and starts overlapping or gapping.
+    dockit codegen <docpack> --target {tcpdf,fpdf} --mode template -o invoice_tpl.php
 
-## The manual process
+`--mode template` is a dedicated PHP emitter for exactly this job: it groups
+the page's text runs into visual rows, infers each row's alignment, and
+writes a **fully flowing** file — `Cell` chains and `Ln()` gaps, never
+`SetXY`/`SetX` — so that editing one value's length re-centres the row
+instead of leaving everything after it frozen at its original coordinates.
+It is the mode to reach for whenever the end goal is "a file someone will
+edit and rerun with new data," not a one-off replica.
 
-1. Generate with `--mode flow`:
+Like the other modes, it is single-record: the config block (and any
+`--fields` declarations) are written once near the top of the file, and
+there is no `foreach` — one run of the generated PHP produces one document.
 
-       dockit codegen <docpack> --target tcpdf --mode flow -o invoice_tpl.php
+## The config block
 
-2. Find the literal values that should vary per invocation — the PHP string
-   arguments to `MultiCell(...)` (or `Cell(...)` for a table row). These are
-   plain single-quoted PHP string literals, easy to grep for: an invoice
-   number, a date, a customer name, a line-item table's row data.
+Every generated file opens with a small named block of values measured off
+the source page:
 
-3. Replace each one with a PHP variable, and add a small config block near
-   the top of the file so the values are declared in one place:
+```php
+$mar_side  = 25.06;   // mm
+$mar_top   = 18.90;   // mm
+$p_width   = 330.03;  // mm
+$p_height  = 215.05;  // mm
+$r_width   = $p_width - ($mar_side * 2);
+$linesize  = 5.33;    // mm
+$border    = 0;
+$d_font    = 'helvetica';
+$d_size    = 15.12;   // POINTS, not mm
+```
 
-   ```php
-   // Fill these in per invoice:
-   $invoice_no = 'INV-2026-0412';
-   $invoice_date = '2026-04-12';
-   $vendor = 'Acme Supplies';
-   ```
+`$mar_side`/`$mar_top` are the minimum x/y any text run was found at;
+`$p_width`/`$p_height` are the page's own measured size; `$r_width` is the
+usable row width row cells are laid out against; `$d_font`/`$d_size` are the
+**modal** font (the face most runs share), so most `SetFont` calls in the
+body can reference the variable instead of restating a literal, making the
+whole document's face editable in one place.
 
-   then change the corresponding call sites from the literal to the
-   variable, e.g. `$pdf->MultiCell(0, 15.4, 'INV-2026-0412', 0, 'L');`
-   becomes `$pdf->MultiCell(0, 15.4, $invoice_no, 0, 'L');`.
+**Every value here is millimetres except `$d_size`.** TCPDF and FPDF both
+take font size in points no matter what unit the rest of the document is
+constructed in, and the generator's own comment on that line — `// POINTS,
+not mm` — exists so an editor doesn't "fix" it into the wrong unit.
 
-4. For a repeating structure (a line-items table), replace the generated
-   per-row `Cell(...)` calls with a `foreach` over an array of rows built
-   from real data, keeping the same width/border/height arguments the
-   generator used so the visual result doesn't shift:
+## Text rows vs. chain rows
 
-   ```php
-   foreach ($line_items as $row) {
-       foreach ($row as $i => $cell) {
-           $pdf->Cell($widths[$i], 18, $cell, 1, 0, 'L');
-       }
-       $pdf->Ln(18);
-   }
-   ```
+A visual row that is a single piece of text (a heading, a centred caption)
+becomes one full-width `Cell` against `$r_width`, using the row's inferred
+alignment:
 
-## What dockit does not do for you
+```php
+$pdf->Cell($r_width, 4.91, 'Terakreditasi Baik Sekali, ...', $border, 1, 'C');
+```
 
-`dockit codegen` has no `--templatize` flag and no notion of "which blocks
-are dynamic" — the IR it builds (`dockit.codegen.common.build_ir`) treats
-every block as a literal value to render, because it has no way to know
-which values in a single source document are meant to vary versus which are
-fixed boilerplate (a company name is a literal in the sample; whether it's
-also a literal in the *template* depends on whether every future document
-shares that same vendor). Templating is inherently a step that needs a human
-(or a model) to look at the sample document and decide which values are
-per-document data — treat generated `flow`-mode output as the drafting
-surface for that decision, not a finished template.
+A row made of several runs side by side (a two-signature line, a label next
+to a value) becomes a chain: one `Cell` per piece at its own measured width,
+with a blank spacer `Cell` for the gap between pieces, and only the *last*
+cell in the chain carries the line-break flag:
 
-## Why `absolute` mode resists this
+```php
+$pdf->Cell(19.44, 5.84, 'DEKAN', $border, 0, 'L');
+$pdf->Cell(194.17, 5.84, '', $border, 0, 'L');
+$pdf->Cell(22.58, 5.84, 'REKTOR', $border, 1, 'L');
+```
 
-`absolute`-mode `SetXY`/`Cell` calls are computed from the source document's
-exact bounding boxes. Substituting a longer or shorter value changes nothing
-about the following calls' `SetXY` coordinates — they were baked in from the
-original layout, not derived from where the previous call left off. Use
-`absolute` mode only when you want an exact visual replica of one specific
-document, and generate a fresh `flow`-mode file instead if what you actually
-want is a template.
+A table is emitted the same way — a `Cell` chain per table row with `Ln()`
+between rows — with no `SetX`, since in a flowing document the cursor is
+already back at the left margin after each `Ln()`. A table whose text is
+already present in the page's own text stream is skipped entirely, exactly
+as `absolute` mode skips it, so the same content isn't duplicated.
+
+## The anchoring caveat
+
+The file flows: vertical position always comes from accumulated `Ln()`
+gaps, never a coordinate, so there is no `SetXY` (and no `SetX`) anywhere in
+the output. That is what makes edits safe by default — but a source
+document sometimes has a block that was positioned with unusual intent (a
+signature block pushed to the bottom of the page, say), and flowing content
+naturally cannot preserve that on its own. Wherever the gap above a row is
+unusually large, the generator marks the seam:
+
+```php
+// anchored in source at y=190.30mm
+```
+
+That comment is not itself a fix — it is a flag. If a page reflows badly
+after an edit, these are the seams to check first; pin the row with
+`$pdf->SetY(...)` if it genuinely needs to stay at a fixed position.
+
+## `--fields`: binding values to variables
+
+    dockit codegen <docpack> --target fpdf --mode template --fields schema.json -o out.php
+
+Pass a field schema (the same kind `doc-extract` resolves) and the
+generator will try to bind each resolved field's value to a declared PHP
+variable instead of emitting it as a literal, when that value's text
+matches **exactly one** run on the page (whitespace-trimmed, never a
+substring match). A field that binds gets a declaration at the top of the
+file:
+
+```php
+// Fill these in per document:
+$nama = 'ANDI SULISTIAWATI';
+```
+
+and every place that text appeared is replaced with `$nama` instead of the
+literal string. A field that doesn't bind cleanly is left as a literal and
+reported on the receipt instead:
+
+| Warning | Meaning |
+| --- | --- |
+| `field <name>: value matches N runs; left as a literal` | The value occurs more than once; pick the occurrence by hand. |
+| `field <name>: value not found in page text; no placeholder emitted` | The field resolved from a table cell or slice, not from a text run. |
+| `field <name>: value already bound to $<other>; left as a literal` | Another field's value already claimed this exact run text. |
+| `field <name>: value is empty; no placeholder emitted` | The resolved value was empty after stripping. |
+
+`--fields` only applies with `--mode template`; passing it with `flow` or
+`absolute` is a `BAD_INPUT` error.
+
+## Without a field schema
+
+A document you have no field schema for still gets literals, not
+placeholders — `--mode template` on its own always produces a runnable file
+with every value written in, and that is still a useful starting point.
+For that case, the manual route from before this mode existed still works:
+generate, find the literal `Cell`/`MultiCell` string arguments that should
+vary per invocation, and replace them by hand with a small config block of
+your own:
+
+```php
+// Fill these in per invoice:
+$invoice_no = 'INV-2026-0412';
+$invoice_date = '2026-04-12';
+$vendor = 'Acme Supplies';
+```
+
+then change the corresponding call sites from the literal to the variable,
+e.g. `$pdf->Cell($r_width, 15.4, 'INV-2026-0412', 0, 'L');` becomes
+`$pdf->Cell($r_width, 15.4, $invoice_no, 0, 'L');`. `dockit codegen` has no
+notion of "which values are dynamic" beyond what `--fields` resolves for
+you — deciding what should vary per document is inherently a step that
+needs a human (or a model) looking at the sample and the schema together.
