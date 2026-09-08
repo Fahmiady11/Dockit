@@ -13,23 +13,19 @@ from .ops import HAIRLINE
 
 
 def php_string(value: str) -> str:
-    """A PHP literal for `value`.
+    """Single-quoted PHP literal: only backslash and quote need escaping.
 
-    Single-quoted by default, because a single-quoted literal needs only
-    backslash and quote escaped and that is what this generator has
-    always emitted. A value carrying a newline switches to double quotes:
-    a single-quoted literal does not interpret `\\n`, so the newline
-    would land in the PDF as a literal backslash-n or a raw line break
-    inside the source. Double quotes also mean `$` has to be escaped.
+    Deliberately NOT switched to double quotes for a value containing a
+    newline. A single-quoted PHP literal may span lines, and a raw newline
+    inside one IS a newline character, so the two forms are equivalent --
+    but flow-mode output is contractually byte-identical to the
+    pre-fidelity generator (spec success criterion 5), and flow's `text`
+    ops carry multi-line block text straight into MultiCell. Escaping here
+    changed every multi-line block in that frozen output. Nothing reaching
+    a `Cell` can contain a newline anyway: `ops.run_ops` splits on it on
+    both its paths.
     """
-    if "\n" not in value and "\r" not in value:
-        return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
-    escaped = (value.replace("\\", "\\\\")
-                    .replace('"', '\\"')
-                    .replace("$", "\\$")
-                    .replace("\r", "\\r")
-                    .replace("\n", "\\n"))
-    return f'"{escaped}"'
+    return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
 def constructor_args(page: dict, mode: str) -> str:

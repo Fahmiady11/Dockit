@@ -121,16 +121,41 @@ def test_tcpdf_flow_mode_preamble_is_unchanged(text_pdf, tmp_path):
     assert "$pdf->SetAutoPageBreak(true, 40);" in php
 
 
-def test_php_string_escapes_a_newline_into_a_double_quoted_literal(tmp_path):
-    """A PHP single-quoted literal does not interpret \\n, so a string
-    carrying one has to switch quoting. Strings without a newline keep
-    single quotes so existing generated output is unchanged."""
+def test_php_string_keeps_single_quotes_and_a_raw_newline(tmp_path):
+    """A double-quoted escaped form was tried and reverted: flow-mode
+    output is contractually byte-identical to the pre-fidelity generator
+    (success criterion 5), and flow's `text` ops carry multi-line block
+    text straight into MultiCell, so switching quote style for a
+    newline-carrying value changed every multi-line block in that frozen
+    output. A single-quoted PHP literal can span lines -- a raw newline
+    inside one is simply a newline character -- so there is no need to
+    escape it."""
     from dockit.codegen import emit
     assert emit.php_string("plain") == "'plain'"
     assert emit.php_string("O'Brien") == "'O\\'Brien'"
-    assert emit.php_string("a\nb") == '"a\\nb"'
-    assert emit.php_string('has "quotes" and $var\n') == (
-        '"has \\"quotes\\" and \\$var\\n"')
+    assert emit.php_string("a\nb") == "'a\nb'"
+    assert emit.php_string("a\\b") == "'a\\\\b'"
+
+
+def test_a_multi_line_flow_literal_is_valid_php(tmp_path):
+    """The reverted quoting has to actually be valid PHP, not merely match
+    an expected string: a single-quoted literal spanning raw newlines is
+    legal PHP syntax."""
+    pack = DocPack.create(tmp_path / "dp")
+    pack.write_page(1, "", [{"id": "p0001_b01", "page": 1, "bbox": [1, 2, 3, 4],
+                             "role": "body", "text": "line one\nline two",
+                             "font": {"name": "helvetica", "size": 10.0},
+                             "order": 0}])
+    pack.write_manifest(pack.build_manifest(
+        source="x", sha256="y", kind="digital", ocr=None, toc=[],
+        pages=[{"n": 1, "chars": 1, "est_tokens": 1, "tables": 0, "images": 0,
+                "heading": None, "ocr_conf": None}], tables=[]))
+    php = tmp_path / "e.php"
+    php.write_text(tcpdf.generate(common.build_ir(pack, mode="flow")),
+                   encoding="utf-8")
+    done = subprocess.run(["php", "-l", str(php)], capture_output=True,
+                          text=True)
+    assert done.returncode == 0, done.stdout
 
 
 def test_tcpdf_re_exports_php_string_for_its_existing_importers(tmp_path):
