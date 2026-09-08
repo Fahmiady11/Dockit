@@ -212,6 +212,27 @@ def _template_rows(pack, n, page_ops) -> list[dict]:
         row["align"] = rows.resolve_align(row, block_align, column, tol)
         row["anchor"] = row["gap_before"] > rows.ANCHOR_GAP
         row["block"] = block_id
+
+    for row in built:
+        row["kind"] = "text"
+
+    tables = [op for op in page_ops if op["op"] == "table"]
+    if tables:
+        merged = built + [{"kind": "table", "op": op, "top": op["y"],
+                           "bottom": op["y"] + sum(op["heights"]),
+                           "cells": [], "align": "left", "anchor": False,
+                           "gap_before": 0.0} for op in tables]
+        merged.sort(key=lambda r: r["top"])
+        previous_bottom = None
+        for row in merged:
+            if previous_bottom is None:
+                row["gap_before"] = 0.0
+            else:
+                gap = row["top"] - previous_bottom
+                row["gap_before"] = round(gap, 2) if gap >= rows.GAP_EPSILON else 0.0
+            row["anchor"] = row["gap_before"] > rows.ANCHOR_GAP
+            previous_bottom = row["bottom"]
+        built = merged
     return built
 
 

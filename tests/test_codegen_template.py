@@ -179,3 +179,46 @@ def test_generated_template_lints(tmp_path):
     out.write_text(template.generate(_ir()), encoding="utf-8")
     done = subprocess.run(["php", "-l", str(out)], capture_output=True, text=True)
     assert done.returncode == 0, done.stdout
+
+
+def test_a_table_emits_a_cell_grid_in_the_flow(tmp_path):
+    """A genuine table document (the table_pdf fixture has a stub block, so
+    the phase-1 anti-duplication rule keeps its table op). Its grid must emit
+    as Cell chains with Ln between rows, and still no SetXY.
+    Catches: dropping tables entirely in template mode, or positioning the
+    grid absolutely inside an otherwise flowing file."""
+    from tests import fixtures
+    from dockit.ingest import ingest
+    src = fixtures.make_table_pdf(tmp_path / "t.pdf")
+    ingest(src, tmp_path / "dp")
+    ir = common.build_ir(DocPack.open(tmp_path / "dp"), mode="template")
+    php = template.generate(ir)
+    assert php.count("SetXY(") == 0
+    assert "$pdf->Ln(" in php
+    header = fixtures.GROUND_TRUTH["table"]["header"][0]
+    assert php.count(f"'{header}'") == 1
+
+
+def test_a_table_row_breaks_only_on_its_last_cell(tmp_path):
+    """Catches: ln=1 on every cell, which would stack a table one cell per
+    line."""
+    from tests import fixtures
+    from dockit.ingest import ingest
+    src = fixtures.make_table_pdf(tmp_path / "t.pdf")
+    ingest(src, tmp_path / "dp")
+    php = template.generate(common.build_ir(DocPack.open(tmp_path / "dp"),
+                                            mode="template"))
+    grid = [ln for ln in php.splitlines() if ln.startswith("$pdf->Cell(")]
+    assert any(ln.rstrip().endswith("0, 'L');") for ln in grid)
+    assert any(ln.rstrip().endswith("1, 'L');") for ln in grid)
+
+
+def test_the_false_positive_table_is_still_skipped_in_template_mode():
+    """ijazah1's stream table has no stub block, so its text is already in
+    the run stream. The phase-1 rule must apply here too.
+    Catches: reintroducing the duplicate-text bug in the new mode."""
+    ir = _ir()
+    php = template.generate(ir)
+    assert any("skipped to avoid duplication" in w for w in ir["warnings"])
+    assert php.count("'KEMENTERIAN PENDIDIKAN, KEBUDAYAAN, RISET, DAN "
+                     "TEKNOLOGI'") == 1

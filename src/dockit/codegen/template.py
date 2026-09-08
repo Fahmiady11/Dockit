@@ -131,6 +131,31 @@ def _row_lines(row: dict, font: _Font, r_width_expr: str) -> list[str]:
     return out
 
 
+def _table_lines(row: dict, font: _Font) -> list[str]:
+    """A table grid, flowing: a Cell chain per row, Ln between them.
+
+    No SetX: in a flowing document the cursor is already at the left margin
+    after each Ln, which is where a full-width grid starts.
+    """
+    op = row["op"]
+    out: list[str] = []
+    if row["gap_before"]:
+        out.append(f"$pdf->Ln({mm(row['gap_before'])});")
+    for index, cells in enumerate(op["rows"]):
+        height = mm(op["heights"][index])
+        for column, text in enumerate(cells):
+            width = mm(op["widths"][column] if column < len(op["widths"])
+                       else op["widths"][-1])
+            family, style, size = op["fonts"][index][column]
+            border = op["borders"][index][column]
+            out += font.line(family, style, size)
+            last = column == len(cells) - 1
+            out.append(f"$pdf->Cell({width}, {height}, {php_string(text)}, "
+                       f"{php_string(border) if border else '0'}, "
+                       f"{1 if last else 0}, 'L');")
+    return out
+
+
 def generate(ir: dict, *, lib_path: str | None = None,
              class_name: str = "FPDF") -> str:
     is_tcpdf = class_name.upper().startswith("TCPDF")
@@ -169,7 +194,10 @@ def generate(ir: dict, *, lib_path: str | None = None,
         lines.append("$pdf->AddPage();")
         font = _Font(modal)
         for row in page.get("rows", []):
-            lines += _row_lines(row, font, "$r_width")
+            if row.get("kind") == "table":
+                lines += _table_lines(row, font)
+            else:
+                lines += _row_lines(row, font, "$r_width")
         lines.append("")
 
     lines += [("$pdf->Output(__DIR__ . '/output.pdf', 'F');" if is_tcpdf
