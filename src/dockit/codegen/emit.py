@@ -1,0 +1,215 @@
+"""Ops -> the PHP call lines TCPDF and FPDF share.
+
+The two libraries differ in their constructor, their header/footer
+switches and their `Output` argument order, so each generator keeps its
+own preamble. Everything between `AddPage` and `Output` -- `SetFont`,
+`SetTextColor`, `SetFillColor`, `SetLineWidth`, `SetXY`, `Cell`, `Line`,
+`Rect`, `Image` -- is the same call in both, and lives here so five op
+kinds are not written twice.
+"""
+
+from . import geometry
+from .ops import HAIRLINE
+
+
+def php_string(value: str) -> str:
+    """A PHP literal for `value`.
+
+    Single-quoted by default, because a single-quoted literal needs only
+    backslash and quote escaped and that is what this generator has
+    always emitted. A value carrying a newline switches to double quotes:
+    a single-quoted literal does not interpret `\\n`, so the newline
+    would land in the PDF as a literal backslash-n or a raw line break
+    inside the source. Double quotes also mean `$` has to be escaped.
+    """
+    if "\n" not in value and "\r" not in value:
+        return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
+    escaped = (value.replace("\\", "\\\\")
+                    .replace('"', '\\"')
+                    .replace("$", "\\$")
+                    .replace("\r", "\\r")
+                    .replace("\n", "\\n"))
+    return f'"{escaped}"'
+
+
+def constructor_args(page: dict, mode: str) -> str:
+    """The orientation and size arguments for one document's constructor.
+
+    `flow` mode keeps the frozen `'P', 'pt', 'A4'` triple. `absolute`
+    opens the page's real recorded size, because a coordinate measured on
+    a 935.52 x 609.6pt page means nothing on A4.
+    """
+    if mode == "flow":
+        return "'P', 'pt', 'A4'"
+    return (f"{php_string(page['orient'])}, 'pt', "
+            f"array({page['width']}, {page['height']})")
+
+
+def page_break(page: dict, first: dict, mode: str) -> str:
+    """`AddPage(...)`, sized only when this page differs from the first.
+
+    A document may mix page sizes; re-stating the constructor's own size
+    on every page would be noise.
+    """
+    if mode == "flow" or (page["orient"], page["width"], page["height"]) == (
+            first["orient"], first["width"], first["height"]):
+        return "$pdf->AddPage();"
+    return (f"$pdf->AddPage({php_string(page['orient'])}, "
+            f"array({page['width']}, {page['height']}));")
+
+
+class _State:
+    """The last font, text colour, fill colour and line width emitted.
+
+    Suppressing an unchanged setter is not an optimisation: generated
+    source is meant to be read, and re-stating SetFont before every Cell
+    triples its length.
+    """
+
+    def __init__(self):
+        self.font = None
+        self.text_color = None
+        self.fill_color = None
+        self.line_width = None
+
+    def font_line(self, family, style, size):
+        key = (family, style, size)
+        if key == self.font:
+            return []
+        self.font = key
+        return [f"$pdf->SetFont({php_string(family)}, "
+                f"{php_string(style)}, {size});"]
+
+    def text_color_line(self, color):
+        key = geometry.rgb(color)
+        if key == self.text_color:
+            return []
+        self.text_color = key
+        return [f"$pdf->SetTextColor({key[0]}, {key[1]}, {key[2]});"]
+
+    def fill_color_line(self, color):
+        key = geometry.rgb(color)
+        if key == self.fill_color:
+            return []
+        self.fill_color = key
+        return [f"$pdf->SetFillColor({key[0]}, {key[1]}, {key[2]});"]
+
+    def line_width_line(self, width):
+        value = round(width or HAIRLINE, 3)
+        if value == self.line_width:
+            return []
+        self.line_width = value
+        return [f"$pdf->SetLineWidth({value});"]
+
+
+def page_ops(ops: list[dict]) -> list[str]:
+    """One page's ABSOLUTE-mode ops as PHP lines.
+
+    Flow mode does not come through here -- see `flow_page_ops`, which is a
+    transcription of the frozen pre-change loop.
+    """
+    state = _State()
+    lines: list[str] = []
+    for op in ops:
+        kind = op["op"]
+        if kind == "run":
+            lines += state.font_line(op["family"], op["style"], op["size"])
+            lines += state.text_color_line(op["color"])
+            lines.append(f"$pdf->SetXY({op['x']}, {op['y']});")
+            lines.append(f"$pdf->Cell({op['w']}, {op['h']}, "
+                         f"{php_string(op['text'])}, 0, 0, "
+                         f"{php_string(op['align'])});")
+        elif kind == "rule":
+            lines += state.line_width_line(op["width"])
+            if op["dir"] == "h":
+                lines.append(f"$pdf->Line({op['x']}, {op['y']}, "
+                             f"{round(op['x'] + op['w'], 2)}, {op['y']});")
+            else:
+                lines.append(f"$pdf->Line({op['x']}, {op['y']}, {op['x']}, "
+                             f"{round(op['y'] + op['h'], 2)});")
+        elif kind == "box":
+            style = ("DF" if op["stroke"] and op["fill"]
+                     else "F" if op["fill"] else "D")
+            if op["fill"]:
+                lines += state.fill_color_line(op["fill"])
+            if op["stroke"]:
+                lines += state.line_width_line(op["width"])
+            lines.append(f"$pdf->Rect({op['x']}, {op['y']}, {op['w']}, "
+                         f"{op['h']}, {php_string(style)});")
+        elif kind == "image":
+            lines.append(f"$pdf->Image(__DIR__ . "
+                         f"{php_string('/images/' + op['name'])}, "
+                         f"{op['x']}, {op['y']}, {op['w']}, {op['h']});")
+        elif kind == "table":
+            lines += _table_lines(op, state)
+    return lines
+
+
+def _table_lines(op, state) -> list[str]:
+    """An absolute-mode table grid at its measured geometry.
+
+    `SetX` before every row because `Cell(..., ln=0)` leaves the cursor at
+    the end of the last cell, and the next row has to start back at the
+    table's own left edge rather than the page margin.
+    """
+    lines = [f"$pdf->SetXY({op['x']}, {op['y']});"]
+    faces = op["fonts"]
+    borders = op["borders"]
+    heights = op["heights"]
+    widths = op["widths"]
+    for index, row in enumerate(op["rows"]):
+        height = heights[index]
+        lines.append(f"$pdf->SetX({op['x']});")
+        for column, cell in enumerate(row):
+            width = widths[column] if column < len(widths) else widths[-1]
+            family, style, size = faces[index][column]
+            border = borders[index][column]
+            lines += state.font_line(family, style, size)
+            lines.append(f"$pdf->Cell({width}, {height}, "
+                         f"{php_string(cell)}, "
+                         f"{php_string(border) if border else '0'}, 0, 'L');")
+        lines.append(f"$pdf->Ln({height});")
+    return lines
+
+
+def flow_page_ops(ops: list[dict], *, table_preamble: bool) -> list[str]:
+    """The FROZEN pre-change flow loop, transcribed.
+
+    This is a compatibility surface, not a design: `flow` mode seeds
+    hand-edited templates and its output must stay byte-identical (success
+    criterion 5). Three details are load-bearing and must not be
+    "improved":
+
+    * `SetFont` is emitted before EVERY `MultiCell`, never suppressed --
+      the change-tracking `_State` deliberately does not apply here.
+    * A table's cells are `Cell(width, 18, text, 1, 0, 'L')` with an
+      integer 18 and an integer border 1, and the header row is bold at
+      size 10. The flow table op carries no measured geometry to use
+      instead.
+    * `table_preamble` emits the extra `SetFont('helvetica', '', 10);`
+      that the TCPDF generator has always written before a flow table and
+      the FPDF generator has not.
+
+    MultiCell, unlike Cell, does honour a newline, which is why flow mode
+    can keep passing a whole block's text in one call.
+    """
+    lines: list[str] = []
+    for op in ops:
+        if op["op"] == "text":
+            lines.append(f"$pdf->SetFont({php_string(op['family'])}, "
+                         f"{php_string(op['style'])}, {op['size']});")
+            lines.append(f"$pdf->MultiCell(0, {op['h']}, "
+                         f"{php_string(op['text'])}, 0, 'L');")
+            if op["role"] == "heading":
+                lines.append("$pdf->Ln(6);")
+        elif op["op"] == "table":
+            if table_preamble:
+                lines.append("$pdf->SetFont('helvetica', '', 10);")
+            for index, row in enumerate(op["rows"]):
+                lines.append(f"$pdf->SetFont('helvetica', "
+                             f"{php_string('B' if index == 0 else '')}, 10);")
+                for width, cell in zip(op["widths"], row):
+                    lines.append(f"$pdf->Cell({width}, 18, "
+                                 f"{php_string(cell)}, 1, 0, 'L');")
+                lines.append("$pdf->Ln(18);")
+    return lines

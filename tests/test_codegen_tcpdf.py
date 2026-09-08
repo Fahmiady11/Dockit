@@ -15,15 +15,25 @@ def test_font_mapping_covers_the_core_families():
         "helvetica", "", "Wingdings-Nonsense -> helvetica (core-font fallback)")
 
 
-def test_ir_absolute_mode_keeps_block_coordinates(text_pdf, tmp_path):
+def test_ir_absolute_mode_places_the_first_line_not_the_first_block(
+        text_pdf, tmp_path):
+    """Used to assert `ir["format"] == "A4"` and that the first op carried
+    the first BLOCK's coordinates. Task 7 removed the top-level "format"
+    key and moved absolute mode onto per-run ops built from line geometry
+    (see ops.run_ops / ops._line_runs), so the first op's x/y now come
+    from the first LINE in page_lines, not the first block's bbox."""
     ingest(text_pdf, tmp_path / "dp")
     pack = DocPack.open(tmp_path / "dp")
     ir = common.build_ir(pack, mode="absolute")
     first = ir["pages"][0]["ops"][0]
-    block = pack.page_blocks(1)[0]
-    assert ir["unit"] == "pt" and ir["format"] == "A4"
-    assert first["x"] == block["bbox"][0]
-    assert first["y"] == block["bbox"][1]
+    page = ir["pages"][0]
+    line = pack.page_lines(1)[0]
+    assert "format" not in ir
+    assert ir["unit"] == "pt"
+    assert {"width", "height", "orient"} <= page.keys()
+    assert first["op"] == "run"
+    assert first["x"] == line["bbox"][0]
+    assert first["y"] == line["bbox"][1]
 
 
 def test_ir_flow_mode_drops_coordinates(text_pdf, tmp_path):
@@ -46,7 +56,7 @@ def test_generated_tcpdf_contains_the_document_text(text_pdf, tmp_path):
     ir = common.build_ir(DocPack.open(tmp_path / "dp"), mode="absolute")
     php = tcpdf.generate(ir)
     assert fixtures.GROUND_TRUTH["text"]["heading"] in php
-    assert "new TCPDF('P', 'pt', 'A4'" in php
+    assert "new TCPDF('P', 'pt', array(" in php
     assert "SetXY(" in php
 
 
@@ -91,3 +101,38 @@ def test_php_string_escaping_is_safe(tmp_path):
                    encoding="utf-8")
     assert subprocess.run(["php", "-l", str(php)],
                           capture_output=True).returncode == 0
+
+
+def test_tcpdf_absolute_mode_opens_the_real_page_size_and_zero_margins(tmp_path):
+    from tests.test_codegen_fpdf import _landscape_pack
+    php = tcpdf.generate(common.build_ir(_landscape_pack(tmp_path),
+                                         mode="absolute"))
+    assert "new TCPDF('L', 'pt', array(935.52, 609.6), true, 'UTF-8', false)" in php
+    assert "$pdf->SetMargins(0, 0, 0);" in php
+    assert "$pdf->SetAutoPageBreak(false);" in php
+
+
+def test_tcpdf_flow_mode_preamble_is_unchanged(text_pdf, tmp_path):
+    ingest(text_pdf, tmp_path / "dp")
+    php = tcpdf.generate(common.build_ir(DocPack.open(tmp_path / "dp"),
+                                         mode="flow"))
+    assert "new TCPDF('P', 'pt', 'A4', true, 'UTF-8', false)" in php
+    assert "$pdf->SetMargins(40, 40, 40);" in php
+    assert "$pdf->SetAutoPageBreak(true, 40);" in php
+
+
+def test_php_string_escapes_a_newline_into_a_double_quoted_literal(tmp_path):
+    """A PHP single-quoted literal does not interpret \\n, so a string
+    carrying one has to switch quoting. Strings without a newline keep
+    single quotes so existing generated output is unchanged."""
+    from dockit.codegen import emit
+    assert emit.php_string("plain") == "'plain'"
+    assert emit.php_string("O'Brien") == "'O\\'Brien'"
+    assert emit.php_string("a\nb") == '"a\\nb"'
+    assert emit.php_string('has "quotes" and $var\n') == (
+        '"has \\"quotes\\" and \\$var\\n"')
+
+
+def test_tcpdf_re_exports_php_string_for_its_existing_importers(tmp_path):
+    from dockit.codegen import emit, tcpdf as tcpdf_module
+    assert tcpdf_module.php_string is emit.php_string

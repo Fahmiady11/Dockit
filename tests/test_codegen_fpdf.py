@@ -20,13 +20,20 @@ class FPDF {
     public function __construct($orientation = 'P', $unit = 'pt', $size = 'A4') {}
     public function SetMargins($l, $t, $r) {}
     public function SetAutoPageBreak($auto, $margin = 0) {}
-    public function AddPage() {}
+    public function AddPage($orientation = '', $size = '') {}
     public function SetFont($family, $style = '', $size = 0) {}
     public function SetXY($x, $y) {}
     public function SetX($x) {}
     public function Cell($w, $h = 0, $txt = '', $border = 0, $ln = 0, $align = '') {}
     public function MultiCell($w, $h, $txt, $border = 0, $align = 'J') {}
     public function Ln($h = null) {}
+    public function SetTextColor($r, $g = -1, $b = -1) {}
+    public function SetFillColor($r, $g = -1, $b = -1) {}
+    public function SetDrawColor($r, $g = -1, $b = -1) {}
+    public function SetLineWidth($w) {}
+    public function Line($x1, $y1, $x2, $y2) {}
+    public function Rect($x, $y, $w, $h, $style = '') {}
+    public function Image($file, $x = null, $y = null, $w = 0, $h = 0) {}
 
     public function Output($dest = '', $name = '') {
         if ($dest !== 'F' || $name === '') {
@@ -185,3 +192,134 @@ def test_verify_reports_missing_source_pdf_clearly(text_pdf, tmp_path):
     assert str(missing_source) in result["warnings"][0]
     assert "not found" in result["warnings"][0]
     assert "pdftoppm" not in result["warnings"][0]
+
+
+def _landscape_pack(tmp_path):
+    from dockit.docpack import DocPack
+    pack = DocPack.create(tmp_path / "dp")
+    font = {"name": "AAAA+Times", "family": "Times", "size": 12.0,
+            "bold": True, "italic": False, "color": "#ff0000"}
+    pack.write_page(1, "", [{"id": "p0001_b01", "page": 1, "role": "body",
+                             "bbox": [40.0, 100.0, 300.0, 114.0],
+                             "text": "hello", "order": 0, "font": font}])
+    pack.write_page_lines(1, [{"block": "p0001_b01",
+                               "bbox": [40.0, 100.0, 300.0, 114.0],
+                               "runs": [{"text": "hello",
+                                         "words": [[40.0, 90.0]],
+                                         "font": font}]}])
+    pack.write_page_graphics(1, {
+        "rules": [{"bbox": [40.0, 200.0, 500.0, 201.0], "width": 1.42,
+                   "dir": "h"}],
+        "boxes": [{"bbox": [10.0, 300.0, 200.0, 340.0], "width": 0.5,
+                   "stroke": True, "fill": "#eeeeee"}]})
+    pack.write_page_images(1, [{"name": "p0001_i01.png", "src": "image",
+                                "bbox": [71.0, 400.0, 191.0, 460.0]}])
+    pack.write_manifest(pack.build_manifest(
+        source="x", sha256="y", kind="digital", ocr=None, toc=[],
+        pages=[{"n": 1, "chars": 1, "est_tokens": 1, "tables": 0, "images": 1,
+                "heading": None, "ocr_conf": None,
+                "width": 935.52, "height": 609.6}],
+        tables=[]))
+    return pack
+
+
+def test_absolute_mode_opens_the_real_page_size(tmp_path):
+    """Defect 1 + 2: a hardcoded portrait A4 with 40pt margins and auto
+    page break, under coordinates that are already page-absolute."""
+    ir = common.build_ir(_landscape_pack(tmp_path), mode="absolute")
+    php = generate(ir)
+    assert "new FPDF('L', 'pt', array(935.52, 609.6))" in php
+    assert "$pdf->SetMargins(0, 0, 0);" in php
+    assert "$pdf->SetAutoPageBreak(false);" in php
+    assert "SetMargins(40, 40, 40)" not in php
+
+
+def test_flow_mode_preamble_is_unchanged(text_pdf, tmp_path):
+    """flow mode is the template seed and must stay byte-identical."""
+    ingest(text_pdf, tmp_path / "dp")
+    php = generate(common.build_ir(DocPack.open(tmp_path / "dp"), mode="flow"))
+    assert "new FPDF('P', 'pt', 'A4')" in php
+    assert "$pdf->SetMargins(40, 40, 40);" in php
+    assert "$pdf->SetAutoPageBreak(true, 40);" in php
+
+
+def test_absolute_mode_emits_run_colour_rules_boxes_and_images(tmp_path):
+    php = generate(common.build_ir(_landscape_pack(tmp_path), mode="absolute"))
+    assert "$pdf->SetTextColor(255, 0, 0);" in php
+    assert "$pdf->SetXY(40.0, 100.0);" in php
+    assert "$pdf->Cell(50.0, 14.0, 'hello', 0, 0, 'L');" in php
+    assert "$pdf->SetLineWidth(1.42);" in php
+    assert "$pdf->Line(40.0, 200.0, 500.0, 200.0);" in php
+    assert "$pdf->SetFillColor(238, 238, 238);" in php
+    assert "$pdf->Rect(10.0, 300.0, 190.0, 40.0, 'DF');" in php
+    assert ("$pdf->Image(__DIR__ . '/images/p0001_i01.png', "
+            "71.0, 400.0, 120.0, 60.0);") in php
+
+
+def test_absolute_mode_sets_a_repeated_font_and_colour_only_once(tmp_path):
+    """Generated source has to stay readable; re-stating an unchanged
+    SetFont before every Cell triples its length."""
+    from dockit.docpack import DocPack
+    pack = DocPack.create(tmp_path / "dp")
+    font = {"name": "AAAA+Times", "family": "Times", "size": 12.0,
+            "bold": False, "italic": False, "color": "#000000"}
+    pack.write_page(1, "", [{"id": "p0001_b01", "page": 1, "role": "body",
+                             "bbox": [40.0, 100.0, 300.0, 200.0],
+                             "text": "a", "order": 0, "font": font}])
+    pack.write_page_lines(1, [
+        {"block": "p0001_b01", "bbox": [40.0, 100.0, 300.0, 114.0],
+         "runs": [{"text": "a", "words": [[40.0, 60.0]], "font": font}]},
+        {"block": "p0001_b01", "bbox": [40.0, 120.0, 300.0, 134.0],
+         "runs": [{"text": "b", "words": [[40.0, 60.0]], "font": font}]}])
+    pack.write_manifest(pack.build_manifest(
+        source="x", sha256="y", kind="digital", ocr=None, toc=[],
+        pages=[{"n": 1, "chars": 2, "est_tokens": 1, "tables": 0, "images": 0,
+                "heading": None, "ocr_conf": None,
+                "width": 595.28, "height": 841.89}],
+        tables=[]))
+    php = generate(common.build_ir(pack, mode="absolute"))
+    assert php.count("SetFont('times'") == 1
+    assert php.count("SetTextColor(0, 0, 0)") == 1
+
+
+def test_absolute_mode_generated_php_has_no_newline_inside_a_cell(
+        text_pdf, tmp_path):
+    """Success criterion 2. Neither library honours \\n inside Cell."""
+    ingest(text_pdf, tmp_path / "dp")
+    php = generate(common.build_ir(DocPack.open(tmp_path / "dp"),
+                                   mode="absolute"))
+    for line in php.splitlines():
+        assert not (line.strip().startswith("$pdf->Cell(") and "\\n" in line)
+
+
+def test_absolute_mode_php_lints(text_pdf, tmp_path):
+    ingest(text_pdf, tmp_path / "dp")
+    php = tmp_path / "out.php"
+    php.write_text(generate(common.build_ir(DocPack.open(tmp_path / "dp"),
+                                            mode="absolute")),
+                   encoding="utf-8")
+    done = subprocess.run(["php", "-l", str(php)], capture_output=True,
+                          text=True)
+    assert done.returncode == 0, done.stdout
+
+
+def test_a_mixed_size_document_sizes_each_addpage(tmp_path):
+    from dockit.docpack import DocPack
+    pack = DocPack.create(tmp_path / "dp")
+    font = {"name": "Times", "family": "Times", "size": 12.0}
+    for n in (1, 2):
+        pack.write_page(n, "", [{"id": f"p{n:04d}_b01", "page": n,
+                                 "role": "body", "text": "x", "order": 0,
+                                 "bbox": [10.0, 10.0, 100.0, 24.0],
+                                 "font": font}])
+    pack.write_manifest(pack.build_manifest(
+        source="x", sha256="y", kind="digital", ocr=None, toc=[],
+        pages=[{"n": 1, "chars": 1, "est_tokens": 1, "tables": 0, "images": 0,
+                "heading": None, "ocr_conf": None,
+                "width": 595.28, "height": 841.89},
+               {"n": 2, "chars": 1, "est_tokens": 1, "tables": 0, "images": 0,
+                "heading": None, "ocr_conf": None,
+                "width": 935.52, "height": 609.6}],
+        tables=[]))
+    php = generate(common.build_ir(pack, mode="absolute"))
+    assert "$pdf->AddPage('L', array(935.52, 609.6));" in php
