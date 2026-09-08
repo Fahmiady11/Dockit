@@ -1637,9 +1637,27 @@ until the next commit."
 - Consumes: the IR from Task 6; `geometry.rgb` (Task 1).
 - Produces:
   - `emit.php_string(value: str) -> str` — moved here from `tcpdf.py`, which re-exports it for compatibility
-  - `emit.page_ops(ops: list[dict], mode: str) -> list[str]`
+  - `emit.page_ops(ops: list[dict]) -> list[str]` — **absolute-mode ops only**
+  - `emit.flow_page_ops(ops: list[dict], *, table_preamble: bool) -> list[str]` — the frozen pre-change flow loop, verbatim
   - `emit.constructor_args(page: dict, mode: str) -> str`
+  - `emit.page_break(page: dict, first: dict, mode: str) -> str`
   - `tcpdf.php_string` stays importable (`fpdf.py` imports it today)
+
+**Why flow emission is a separate function.** Routing flow ops through the
+new absolute machinery breaks byte-identity three ways, and byte-identity is
+binding (Global Constraints, success criterion 5):
+
+1. `_State` suppresses a repeated `SetFont`; the old flow loop emitted one
+   before **every** `MultiCell` unconditionally.
+2. A flow table op carries no `fonts`/`heights`/`borders`, so the shared
+   table path would default to `'LTRB'`, `18.0` and `helvetica`/`10.0` where
+   the old output has `1`, `18`, and a bold header row at `10`.
+3. `tcpdf.py:60` emits an extra `$pdf->SetFont('helvetica', '', 10);` before
+   each flow table that `fpdf.py` does not. A single shared code path drops
+   it. `table_preamble=True` is how TCPDF keeps it.
+
+So `flow_page_ops` is a transcription of the two pre-change loops, not a
+re-derivation. Do not "improve" it.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -1855,6 +1873,7 @@ kinds are not written twice.
 """
 
 from . import geometry
+from .ops import HAIRLINE
 
 
 def php_string(value: str) -> str:
@@ -1940,7 +1959,6 @@ class _State:
         return [f"$pdf->SetFillColor({key[0]}, {key[1]}, {key[2]});"]
 
     def line_width_line(self, width):
-        from .ops import HAIRLINE
         value = round(width or HAIRLINE, 3)
         if value == self.line_width:
             return []
@@ -1948,8 +1966,12 @@ class _State:
         return [f"$pdf->SetLineWidth({value});"]
 
 
-def page_ops(ops: list[dict], mode: str) -> list[str]:
-    """One page's ops as PHP lines."""
+def page_ops(ops: list[dict]) -> list[str]:
+    """One page's ABSOLUTE-mode ops as PHP lines.
+
+    Flow mode does not come through here -- see `flow_page_ops`, which is a
+    transcription of the frozen pre-change loop.
+    """
     state = _State()
     lines: list[str] = []
     for op in ops:
@@ -1983,53 +2005,77 @@ def page_ops(ops: list[dict], mode: str) -> list[str]:
                          f"{php_string('/images/' + op['name'])}, "
                          f"{op['x']}, {op['y']}, {op['w']}, {op['h']});")
         elif kind == "table":
-            lines += _table_lines(op, state, mode)
-        elif kind == "text":
-            lines += _flow_text_lines(op, state)
+            lines += _table_lines(op, state)
     return lines
 
 
-def _flow_text_lines(op, state) -> list[str]:
-    """The frozen flow-mode emission: a MultiCell the library wraps.
+def _table_lines(op, state) -> list[str]:
+    """An absolute-mode table grid at its measured geometry.
 
-    MultiCell, unlike Cell, does honour a newline, which is why flow mode
-    can keep passing a whole block's text in one call.
+    `SetX` before every row because `Cell(..., ln=0)` leaves the cursor at
+    the end of the last cell, and the next row has to start back at the
+    table's own left edge rather than the page margin.
     """
-    lines = state.font_line(op["family"], op["style"], op["size"])
-    lines.append(f"$pdf->MultiCell(0, {op['h']}, {php_string(op['text'])}, "
-                 f"0, 'L');")
-    if op["role"] == "heading":
-        lines.append("$pdf->Ln(6);")
-    return lines
-
-
-def _table_lines(op, state, mode) -> list[str]:
-    lines: list[str] = []
-    if mode == "absolute":
-        lines.append(f"$pdf->SetXY({op['x']}, {op['y']});")
-    faces = op.get("fonts") or []
-    borders = op.get("borders") or []
-    heights = op.get("heights") or []
+    lines = [f"$pdf->SetXY({op['x']}, {op['y']});"]
+    faces = op["fonts"]
+    borders = op["borders"]
+    heights = op["heights"]
+    widths = op["widths"]
     for index, row in enumerate(op["rows"]):
-        height = heights[index] if index < len(heights) else 18.0
-        if mode == "absolute":
-            lines.append(f"$pdf->SetX({op['x']});")
+        height = heights[index]
+        lines.append(f"$pdf->SetX({op['x']});")
         for column, cell in enumerate(row):
-            if column < len(op["widths"]):
-                width = op["widths"][column]
-            else:
-                width = op["widths"][-1]
-            face = (faces[index][column]
-                    if index < len(faces) and column < len(faces[index])
-                    else ["helvetica", "", 10.0])
-            border = (borders[index][column]
-                      if index < len(borders) and column < len(borders[index])
-                      else "LTRB")
-            lines += state.font_line(face[0], face[1], face[2])
+            width = widths[column] if column < len(widths) else widths[-1]
+            family, style, size = faces[index][column]
+            border = borders[index][column]
+            lines += state.font_line(family, style, size)
             lines.append(f"$pdf->Cell({width}, {height}, "
                          f"{php_string(cell)}, "
                          f"{php_string(border) if border else '0'}, 0, 'L');")
         lines.append(f"$pdf->Ln({height});")
+    return lines
+
+
+def flow_page_ops(ops: list[dict], *, table_preamble: bool) -> list[str]:
+    """The FROZEN pre-change flow loop, transcribed.
+
+    This is a compatibility surface, not a design: `flow` mode seeds
+    hand-edited templates and its output must stay byte-identical (success
+    criterion 5). Three details are load-bearing and must not be
+    "improved":
+
+    * `SetFont` is emitted before EVERY `MultiCell`, never suppressed --
+      the change-tracking `_State` deliberately does not apply here.
+    * A table's cells are `Cell(width, 18, text, 1, 0, 'L')` with an
+      integer 18 and an integer border 1, and the header row is bold at
+      size 10. The flow table op carries no measured geometry to use
+      instead.
+    * `table_preamble` emits the extra `SetFont('helvetica', '', 10);`
+      that the TCPDF generator has always written before a flow table and
+      the FPDF generator has not.
+
+    MultiCell, unlike Cell, does honour a newline, which is why flow mode
+    can keep passing a whole block's text in one call.
+    """
+    lines: list[str] = []
+    for op in ops:
+        if op["op"] == "text":
+            lines.append(f"$pdf->SetFont({php_string(op['family'])}, "
+                         f"{php_string(op['style'])}, {op['size']});")
+            lines.append(f"$pdf->MultiCell(0, {op['h']}, "
+                         f"{php_string(op['text'])}, 0, 'L');")
+            if op["role"] == "heading":
+                lines.append("$pdf->Ln(6);")
+        elif op["op"] == "table":
+            if table_preamble:
+                lines.append("$pdf->SetFont('helvetica', '', 10);")
+            for index, row in enumerate(op["rows"]):
+                lines.append(f"$pdf->SetFont('helvetica', "
+                             f"{php_string('B' if index == 0 else '')}, 10);")
+                for width, cell in zip(op["widths"], row):
+                    lines.append(f"$pdf->Cell({width}, 18, "
+                                 f"{php_string(cell)}, 1, 0, 'L');")
+                lines.append("$pdf->Ln(18);")
     return lines
 ```
 
@@ -2080,7 +2126,10 @@ def generate(ir: dict, *, lib_path: str | None = None,
 
     for page in pages:
         lines.append(emit.page_break(page, first, mode))
-        lines += emit.page_ops(page["ops"], mode)
+        if mode == "flow":
+            lines += emit.flow_page_ops(page["ops"], table_preamble=False)
+        else:
+            lines += emit.page_ops(page["ops"])
         lines.append("")
 
     lines += ["$pdf->Output('F', __DIR__ . '/output.pdf');", ""]
@@ -2139,7 +2188,12 @@ def generate(ir: dict, *, lib_path: str | None = None,
 
     for page in pages:
         lines.append(emit.page_break(page, first, mode))
-        lines += emit.page_ops(page["ops"], mode)
+        if mode == "flow":
+            # table_preamble=True: this generator has always written an
+            # extra SetFont('helvetica', '', 10) before a flow table.
+            lines += emit.flow_page_ops(page["ops"], table_preamble=True)
+        else:
+            lines += emit.page_ops(page["ops"])
         lines.append("")
 
     lines += ["$pdf->Output(__DIR__ . '/output.pdf', 'F');", ""]
@@ -2224,11 +2278,44 @@ def test_verify_pairs_a_filtered_source_page_with_the_right_replica_page(
 Append to `tests/test_cli.py`:
 
 ```python
-def test_codegen_receipt_carries_font_fallback_warnings(text_pdf, tmp_path,
-                                                        capsys):
+def test_codegen_receipt_carries_a_font_fallback_warning(tmp_path, capsys):
     """Defect 11: an unmapped font silently became helvetica, and the
     pdf-codegen skill documents that as the single most common cause of a
-    low similarity score."""
+    low similarity score.
+
+    Built by hand rather than from a fixture PDF because every fixture is
+    set in helvetica, which maps cleanly and so cannot exercise the
+    fallback at all.
+    """
+    import json
+    from dockit.cli import main
+    from dockit.docpack import DocPack
+
+    pack = DocPack.create(tmp_path / "dp")
+    font = {"name": "AAAAAV+Garamond", "family": "Garamond", "size": 12.0,
+            "bold": False, "italic": False, "color": "#000000"}
+    pack.write_page(1, "", [{"id": "p0001_b01", "page": 1, "role": "body",
+                             "bbox": [40.0, 100.0, 300.0, 114.0],
+                             "text": "hello", "order": 0, "font": font}])
+    pack.write_manifest(pack.build_manifest(
+        source="x.pdf", sha256="y", kind="digital", ocr=None, toc=[],
+        pages=[{"n": 1, "chars": 5, "est_tokens": 2, "tables": 0, "images": 0,
+                "heading": None, "ocr_conf": None,
+                "width": 595.28, "height": 841.89}],
+        tables=[]))
+
+    main(["codegen", str(tmp_path / "dp"), "--target", "fpdf",
+          "--mode", "absolute", "-o", str(tmp_path / "out.php")])
+    receipt = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert receipt["ok"] is True
+    assert receipt["stats"]["mode"] == "absolute"
+    assert "Garamond -> helvetica (core-font fallback)" in receipt["warnings"]
+
+
+def test_codegen_receipt_has_no_warnings_for_a_clean_document(text_pdf,
+                                                              tmp_path, capsys):
+    """The fixtures are helvetica at a recorded A4 size, so nothing should
+    degrade. A warning here means a false positive in the warning path."""
     import json
     from dockit.cli import main
 
@@ -2237,8 +2324,7 @@ def test_codegen_receipt_carries_font_fallback_warnings(text_pdf, tmp_path,
     main(["codegen", str(tmp_path / "dp"), "--target", "fpdf",
           "--mode", "absolute", "-o", str(tmp_path / "out.php")])
     receipt = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
-    assert receipt["ok"] is True
-    assert receipt["stats"]["mode"] == "absolute"
+    assert "warnings" not in receipt, receipt.get("warnings")
 
 
 def test_codegen_copies_the_images_directory_next_to_the_php(image_pdf,
