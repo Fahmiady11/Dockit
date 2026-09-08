@@ -97,7 +97,15 @@ class _Font:
                 f"{size});"]
 
 
-def _row_lines(row: dict, font: _Font, r_width_expr: str) -> list[str]:
+def _value(text: str, bindings: dict[str, str] | None) -> str:
+    """A PHP literal, or the bare variable this text is bound to."""
+    if bindings and text in bindings:
+        return bindings[text]
+    return php_string(text)
+
+
+def _row_lines(row: dict, font: _Font, r_width_expr: str,
+              bindings: dict[str, str] | None = None) -> list[str]:
     """One visual row: a full-width Cell, or a padded chain of them."""
     out: list[str] = []
     if row["gap_before"]:
@@ -113,7 +121,7 @@ def _row_lines(row: dict, font: _Font, r_width_expr: str) -> list[str]:
         cell = cells[0]
         out += font.line(cell["family"], cell["style"], cell["size"])
         out.append(f"$pdf->Cell({r_width_expr}, {height}, "
-                   f"{php_string(cell['text'])}, $border, 1, "
+                   f"{_value(cell['text'], bindings)}, $border, 1, "
                    f"{php_string(align)});")
         return out
 
@@ -121,7 +129,7 @@ def _row_lines(row: dict, font: _Font, r_width_expr: str) -> list[str]:
         out += font.line(cell["family"], cell["style"], cell["size"])
         last = index == len(cells) - 1
         out.append(f"$pdf->Cell({_num(mm(cell['w']))}, {height}, "
-                   f"{php_string(cell['text'])}, $border, "
+                   f"{_value(cell['text'], bindings)}, $border, "
                    f"{1 if last else 0}, {php_string(align)});")
         if not last:
             gap = cells[index + 1]["x"] - (cell["x"] + cell["w"])
@@ -131,7 +139,8 @@ def _row_lines(row: dict, font: _Font, r_width_expr: str) -> list[str]:
     return out
 
 
-def _table_lines(row: dict, font: _Font) -> list[str]:
+def _table_lines(row: dict, font: _Font,
+                 bindings: dict[str, str] | None = None) -> list[str]:
     """A table grid, flowing: a Cell chain per row, Ln between them.
 
     No SetX: in a flowing document the cursor is already at the left margin
@@ -149,14 +158,17 @@ def _table_lines(row: dict, font: _Font) -> list[str]:
             border = op["borders"][index][column]
             out += font.line(family, style, size)
             last = column == len(cells) - 1
-            out.append(f"$pdf->Cell({width}, {height}, {php_string(text)}, "
+            out.append(f"$pdf->Cell({width}, {height}, "
+                       f"{_value(text, bindings)}, "
                        f"{php_string(border) if border else '0'}, "
                        f"{1 if last else 0}, 'L');")
     return out
 
 
 def generate(ir: dict, *, lib_path: str | None = None,
-             class_name: str = "FPDF") -> str:
+             class_name: str = "FPDF",
+             bindings: dict[str, str] | None = None,
+             declarations: dict[str, str] | None = None) -> str:
     is_tcpdf = class_name.upper().startswith("TCPDF")
     default_require = DEFAULT_REQUIRE_TCPDF if is_tcpdf else DEFAULT_REQUIRE_FPDF
     require = (f"require_once {php_string(lib_path)};" if lib_path
@@ -175,7 +187,15 @@ def generate(ir: dict, *, lib_path: str | None = None,
         "// should use SetY -- the anchored-seam comments below mark where.",
         require,
         "",
-    ] + _config_block(v) + [""]
+    ] + _config_block(v)
+
+    if declarations:
+        lines.append("")
+        lines.append("// Fill these in per document:")
+        for var, value in sorted(declarations.items()):
+            lines.append(f"{var} = {php_string(value)};")
+
+    lines.append("")
 
     ctor = (f"{php_string(first['orient'])}, 'mm', "
             f"array({_num(v['p_width'])}, {_num(v['p_height'])})")
@@ -194,9 +214,9 @@ def generate(ir: dict, *, lib_path: str | None = None,
         font = _Font(modal)
         for row in page.get("rows", []):
             if row.get("kind") == "table":
-                lines += _table_lines(row, font)
+                lines += _table_lines(row, font, bindings)
             else:
-                lines += _row_lines(row, font, "$r_width")
+                lines += _row_lines(row, font, "$r_width", bindings)
         lines.append("")
 
     lines += [("$pdf->Output(__DIR__ . '/output.pdf', 'F');" if is_tcpdf

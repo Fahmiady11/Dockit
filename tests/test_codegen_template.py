@@ -260,3 +260,69 @@ def test_the_false_positive_table_is_still_skipped_in_template_mode():
     assert any("skipped to avoid duplication" in w for w in ir["warnings"])
     assert php.count("'KEMENTERIAN PENDIDIKAN, KEBUDAYAAN, RISET, DAN "
                      "TEKNOLOGI'") == 1
+
+
+from dockit.codegen import placeholders
+
+
+def _run(text):
+    return {"op": "run", "x": 0, "y": 0, "w": 10, "h": 15.12, "text": text,
+            "family": "helvetica", "style": "", "size": 15.12,
+            "color": "#000000", "align": "L"}
+
+
+def test_bind_substitutes_a_value_matching_exactly_one_run():
+    """Catches: no binding at all, and binding by identity rather than text."""
+    runs = [_run("ANDI SULISTIAWATI"), _run("Dengan ini menyatakan bahwa")]
+    bindings, warns = placeholders.bind(
+        runs, {"nama": {"value": "ANDI SULISTIAWATI"}})
+    assert bindings == {"ANDI SULISTIAWATI": "$nama"}
+    assert warns == []
+
+
+def test_bind_ignores_surrounding_whitespace():
+    """Catches: a strict equality that misses a value the extractor trimmed."""
+    bindings, _ = placeholders.bind([_run("  ANDI SULISTIAWATI  ")],
+                                    {"nama": {"value": "ANDI SULISTIAWATI"}})
+    assert bindings == {"  ANDI SULISTIAWATI  ": "$nama"}
+
+
+def test_bind_refuses_a_value_matching_more_than_one_run():
+    """Guessing which occurrence was meant is worse than a literal.
+    Catches: binding the first match and silently rewriting the wrong one."""
+    runs = [_run("2025"), _run("2025")]
+    bindings, warns = placeholders.bind(runs, {"tahun": {"value": "2025"}})
+    assert bindings == {}
+    assert warns == ["field tahun: value matches 2 runs; left as a literal"]
+
+
+def test_bind_reports_a_value_absent_from_the_text():
+    """The field resolved from a table cell or a slice, not a run.
+    Catches: a silent no-op that leaves the user wondering."""
+    bindings, warns = placeholders.bind([_run("x")], {"nim": {"value": "999"}})
+    assert bindings == {}
+    assert warns == ["field nim: value not found in page text; "
+                     "no placeholder emitted"]
+
+
+def test_bind_never_matches_a_substring():
+    """'25' inside 'Lulus pada Tanggal 25 Juli 2025' must not be rewritten.
+    Catches: an `in` test instead of equality -- the failure mode that would
+    corrupt sentences."""
+    bindings, warns = placeholders.bind(
+        [_run("Lulus pada Tanggal 25 Juli 2025")], {"hari": {"value": "25"}})
+    assert bindings == {}
+    assert warns[0].startswith("field hari: value not found")
+
+
+def test_generate_emits_the_variable_and_declares_it():
+    """The generated file must still run unchanged, so the declaration keeps
+    the original value.
+    Catches: substituting without declaring, producing an undefined variable."""
+    ir = _ir()
+    php = template.generate(
+        ir, bindings={"ANDI SULISTIAWATI": "$nama"},
+        declarations={"$nama": "ANDI SULISTIAWATI"})
+    assert "$nama = 'ANDI SULISTIAWATI';" in php
+    assert "$pdf->Cell($r_width, 10.38, $nama, $border, 1, 'C');" in php
+    assert php.count("'ANDI SULISTIAWATI'") == 1
