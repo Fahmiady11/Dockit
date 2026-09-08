@@ -319,6 +319,64 @@ def test_absolute_mode_lints_for_a_document_with_a_table(table_pdf, tmp_path):
     assert done.returncode == 0, done.stdout
 
 
+def _measured_table_pack(tmp_path, name="mt"):
+    """A hand-built pack whose table rows are 20pt tall but pitched 40pt
+    apart -- the real-world shape (row height smaller than row pitch)
+    that made F1's cumulative-Ln() drift possible."""
+    from dockit.docpack import DocPack
+    pack = DocPack.create(tmp_path / name)
+    pack.write_page(1, "", [])
+    rows = [["A", "B"], ["1", "2"], ["x", "y"]]
+    font = {"name": "AAAA+Times", "family": "Times", "size": 10.0,
+            "bold": False, "italic": False, "color": "#000000"}
+
+    def cell(x0, top, x1, bottom):
+        return {"bbox": [x0, top, x1, bottom], "font": font, "lines": []}
+
+    cells = [[cell(40.0, 100.0, 140.0, 120.0), cell(140.0, 100.0, 300.0, 120.0)],
+             [cell(40.0, 140.0, 140.0, 160.0), cell(140.0, 140.0, 300.0, 160.0)],
+             [cell(40.0, 180.0, 140.0, 200.0), cell(140.0, 180.0, 300.0, 200.0)]]
+    pack.write_table("p0001_t01", rows)
+    pack.write_table_cells("p0001_t01", cells)
+    entry = {"id": "p0001_t01", "page": 1, "row_count": 3, "cols": 2,
+             "header": rows[0], "strategy": "lattice", "confidence": 0.9,
+             "bbox": [40.0, 100.0, 300.0, 200.0], "continues": None,
+             "adjacent": None, "suspect": None}
+    pack.write_manifest(pack.build_manifest(
+        source="x", sha256="y", kind="digital", ocr=None, toc=[],
+        pages=[{"n": 1, "chars": 0, "est_tokens": 0, "tables": 1, "images": 0,
+                "heading": None, "ocr_conf": None,
+                "width": 595.28, "height": 841.89}],
+        tables=[entry]))
+    return pack
+
+
+def test_absolute_table_rows_are_positioned_absolutely_not_accumulated(tmp_path):
+    """F1: a cell bbox is a text extent, not a row pitch, so accumulating
+    row heights via Ln() drifted cumulatively -- ijazah1's real table
+    drifted 160pt over 20 rows. Each row must be positioned from its own
+    measured top, and nothing should depend on the cursor afterwards."""
+    pack = _measured_table_pack(tmp_path)
+    php = generate(common.build_ir(pack, mode="absolute"))
+    assert "$pdf->SetXY(40.0, 100.0);" in php
+    assert "$pdf->SetXY(40.0, 140.0);" in php
+    assert "$pdf->SetXY(40.0, 180.0);" in php
+    assert "$pdf->Ln(" not in php
+
+
+def test_table_cell_colour_reaches_settextcolor(tmp_path):
+    """F4: table cells previously emitted no SetTextColor, so a grid
+    rendered in whatever colour a preceding run op left in _State. Cell
+    fonts already carry colour; it must reach the page."""
+    pack = _measured_table_pack(tmp_path, name="mt2")
+    # Recolour the first cell red so it differs from the rest of the grid.
+    cells = pack.table_cells("p0001_t01")
+    cells[0][0]["font"] = dict(cells[0][0]["font"], color="#ff0000")
+    pack.write_table_cells("p0001_t01", cells)
+    php = generate(common.build_ir(pack, mode="absolute"))
+    assert "$pdf->SetTextColor(255, 0, 0);" in php
+
+
 def test_a_mixed_size_document_sizes_each_addpage(tmp_path):
     from dockit.docpack import DocPack
     pack = DocPack.create(tmp_path / "dp")

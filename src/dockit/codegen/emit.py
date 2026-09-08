@@ -144,27 +144,33 @@ def page_ops(ops: list[dict]) -> list[str]:
 def _table_lines(op, state) -> list[str]:
     """An absolute-mode table grid at its measured geometry.
 
-    `SetX` before every row because `Cell(..., ln=0)` leaves the cursor at
-    the end of the last cell, and the next row has to start back at the
-    table's own left edge rather than the page margin.
+    Each row is positioned with its own `SetXY(x, tops[index])` rather
+    than by accumulating `heights` through `Ln()`: a cell bbox is a text
+    extent, not a row pitch, so the gap between rows is not in `heights`
+    and accumulating it drifts cumulatively over a tall table. Nothing
+    after a row depends on the cursor -- every op positions itself -- so
+    there is no trailing `Ln()`.
     """
     lines = [f"$pdf->SetXY({op['x']}, {op['y']});"]
     faces = op["fonts"]
     borders = op["borders"]
     heights = op["heights"]
     widths = op["widths"]
+    tops = op["tops"]
+    colors = op["colors"]
     for index, row in enumerate(op["rows"]):
         height = heights[index]
-        lines.append(f"$pdf->SetX({op['x']});")
+        lines.append(f"$pdf->SetXY({op['x']}, {tops[index]});")
         for column, cell in enumerate(row):
-            width = widths[column] if column < len(widths) else widths[-1]
+            width = widths[column]
             family, style, size = faces[index][column]
             border = borders[index][column]
+            color = colors[index][column]
             lines += state.font_line(family, style, size)
+            lines += state.text_color_line(color)
             lines.append(f"$pdf->Cell({width}, {height}, "
                          f"{php_string(cell)}, "
                          f"{php_string(border) if border else '0'}, 0, 'L');")
-        lines.append(f"$pdf->Ln({height});")
     return lines
 
 

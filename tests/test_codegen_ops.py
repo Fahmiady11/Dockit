@@ -363,6 +363,35 @@ def test_table_ops_uses_the_per_column_maximum_width(tmp_path):
     assert built[0]["widths"] == [100.0, 160.0]
 
 
+def test_table_ops_records_each_rows_measured_top(tmp_path):
+    """A cell bbox is a text extent, not a row pitch: the gap between rows
+    is not in it, so accumulating `heights` from a running sum drifts
+    cumulatively over a tall table (measured on the real reference
+    docpack: 160pt of drift by row 20). This grid's rows are 20pt tall
+    but the real row pitch is 40pt apart -- the real-world shape, height
+    smaller than pitch -- so `tops` must come from each row's own cell
+    bboxes, not from `heights` accumulated from the first row's top."""
+    rows = [["A", "B"], ["1", "2"], ["x", "y"]]
+    cells = [[_cell(40.0, 100.0, 140.0, 120.0), _cell(140.0, 100.0, 300.0, 120.0)],
+             [_cell(40.0, 140.0, 140.0, 160.0), _cell(140.0, 140.0, 300.0, 160.0)],
+             [_cell(40.0, 180.0, 140.0, 200.0), _cell(140.0, 180.0, 300.0, 200.0)]]
+    pack, entry = _table_pack(tmp_path, rows, cells, name="t11")
+    built, _ = ops.table_ops(pack, entry, [])
+    table = built[0]
+    assert table["heights"] == [20.0, 20.0, 20.0]
+    assert table["tops"] == [100.0, 140.0, 180.0]
+    running_sum_of_heights = [100.0, 100.0 + 20.0, 100.0 + 40.0]
+    assert table["tops"] != running_sum_of_heights
+
+
+def test_table_ops_uniform_fallback_tops_advance_by_the_uniform_height(tmp_path):
+    rows = [["A"], ["1"], ["2"]]
+    pack, entry = _table_pack(tmp_path, rows, cells=None,
+                              entry_bbox=[40.0, 300.0, 200.0, 400.0], name="t12")
+    built, _ = ops.table_ops(pack, entry, [])
+    assert built[0]["tops"] == [300.0, 318.0, 336.0]
+
+
 def test_table_ops_inherits_a_null_cells_font_from_its_row(tmp_path):
     rows = [["A", "B"], ["1", "2"]]
     cells = [[_cell(40.0, 200.0, 140.0, 220.0, bold=True), None],

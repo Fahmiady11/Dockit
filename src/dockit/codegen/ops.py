@@ -212,12 +212,32 @@ def _measured_table(entry, rows, cells, rules) -> tuple[list[dict], list[str]]:
         heights.append(round(max(measured), 2) if measured
                        else UNIFORM_ROW_HEIGHT)
 
+    first = next((cell for row in cells for cell in row if cell), None)
+    x, y, _, _ = geometry.to_rect(first["bbox"])
+
+    # A cell bbox is a text extent, not a row pitch -- the gap between
+    # rows is not in `heights`, so accumulating it via Ln() drifts
+    # cumulatively over a tall table. Each row's own measured top is
+    # carried instead, so every row is positioned absolutely. A row with
+    # no non-null cell (no geometry of its own) falls back to the
+    # previous row's top plus that row's height -- or, for row 0, the
+    # table's own `y` -- so `tops` is always exactly `len(rows)` long.
+    tops = []
+    for index, row in enumerate(cells):
+        measured = [geometry.to_rect(cell["bbox"])[1] for cell in row if cell]
+        if measured:
+            tops.append(round(min(measured), 2))
+        elif index == 0:
+            tops.append(round(y, 2))
+        else:
+            tops.append(round(tops[index - 1] + heights[index - 1], 2))
+
     warnings: list[str] = []
-    faces, borders = [], []
+    faces, borders, colors = [], [], []
     for row in cells:
         row_default = next((cell["font"] for cell in row
                             if cell and cell.get("font")), {})
-        face_row, border_row = [], []
+        face_row, border_row, color_row = [], [], []
         for cell in row:
             font = (cell or {}).get("font") or row_default or {}
             family, style, warning = map_font(font)
@@ -227,13 +247,14 @@ def _measured_table(entry, rows, cells, rules) -> tuple[list[dict], list[str]]:
                              round(float(font.get("size")
                                          or FALLBACK_CELL_FONT[1]), 2)])
             border_row.append(_cell_border(cell, rules) if cell else "")
+            color_row.append(font.get("color"))
         faces.append(face_row)
         borders.append(border_row)
+        colors.append(color_row)
 
-    first = next((cell for row in cells for cell in row if cell), None)
-    x, y, _, _ = geometry.to_rect(first["bbox"])
     return ([{"op": "table", "x": x, "y": y, "rows": rows, "widths": widths,
-              "heights": heights, "fonts": faces, "borders": borders}],
+              "heights": heights, "fonts": faces, "borders": borders,
+              "tops": tops, "colors": colors}],
             warnings)
 
 
@@ -251,11 +272,14 @@ def _uniform_table(entry, rows) -> tuple[list[dict], list[str]]:
     family, size = FALLBACK_CELL_FONT
     faces = [[[family, "B" if index == 0 else "", size] for _ in row]
              for index, row in enumerate(rows)]
+    tops = [round(y + index * UNIFORM_ROW_HEIGHT, 2) for index in range(len(rows))]
     return ([{"op": "table", "x": x, "y": y, "rows": rows,
               "widths": [width] * ncols,
               "heights": [UNIFORM_ROW_HEIGHT] * len(rows),
               "fonts": faces,
-              "borders": [["LTRB" for _ in row] for row in rows]}],
+              "borders": [["LTRB" for _ in row] for row in rows],
+              "tops": tops,
+              "colors": [[None for _ in row] for row in rows]}],
             [f"table {entry['id']}: no cell geometry; emitted with "
              "uniform widths"])
 
