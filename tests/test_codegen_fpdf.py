@@ -319,6 +319,24 @@ def test_absolute_mode_lints_for_a_document_with_a_table(table_pdf, tmp_path):
     assert done.returncode == 0, done.stdout
 
 
+def test_absolute_mode_emits_a_real_tables_grid(table_pdf, tmp_path):
+    """table_pdf's ingest writes a genuine `role == "table"` stub block, so
+    the duplication guard in common._absolute_ops must not suppress this
+    table's op: the generated PHP must still contain its Cell() grid."""
+    ingest(table_pdf, tmp_path / "dp")
+    ir = common.build_ir(DocPack.open(tmp_path / "dp"), mode="absolute")
+    assert not any("table skipped to avoid duplication" in warning
+                  for warning in ir["warnings"])
+    php = tmp_path / "out.php"
+    php.write_text(generate(ir), encoding="utf-8")
+    done = subprocess.run(["php", "-l", str(php)], capture_output=True,
+                          text=True)
+    assert done.returncode == 0, done.stdout
+    text = php.read_text(encoding="utf-8")
+    assert fixtures.GROUND_TRUTH["table"]["header"][0] in text
+    assert "->Cell(" in text
+
+
 def _measured_table_pack(tmp_path, name="mt"):
     """A hand-built pack whose table rows are 20pt tall but pitched 40pt
     apart -- the real-world shape (row height smaller than row pitch)

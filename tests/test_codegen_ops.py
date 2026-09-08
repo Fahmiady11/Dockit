@@ -609,3 +609,91 @@ def test_build_ir_still_rejects_an_unknown_mode(tmp_path):
     with pytest.raises(DockitError) as excinfo:
         common.build_ir(_pack(tmp_path, [BLOCK]), mode="sideways")
     assert excinfo.value.code == "BAD_INPUT"
+
+
+def _pack_with_table(tmp_path, blocks, rows, name="dpt", lines=None):
+    """A hand-built pack carrying both ordinary blocks and a manifest
+    table entry, so a test can control whether a `role == "table"` stub
+    block is among `blocks` -- ingest's marker that a table's text was
+    lifted out of the text stream."""
+    pack = DocPack.create(tmp_path / name)
+    pack.write_page(1, "", blocks)
+    if lines is not None:
+        pack.write_page_lines(1, lines)
+    pack.write_table("p0001_t01", rows)
+    entry = {"id": "p0001_t01", "page": 1, "row_count": len(rows),
+             "cols": len(rows[0]), "header": rows[0], "strategy": "stream",
+             "confidence": 0.6, "bbox": [40.0, 200.0, 300.0, 260.0],
+             "continues": None, "adjacent": None, "suspect": None}
+    pack.write_manifest(pack.build_manifest(
+        source="x", sha256="y", kind="digital", ocr=None, toc=[],
+        pages=[{"n": 1, "chars": 1, "est_tokens": 1, "tables": 1, "images": 0,
+                "heading": None, "ocr_conf": None,
+                "width": 595.28, "height": 841.89}],
+        tables=[entry]))
+    return pack
+
+
+_TABLE_PAGE_LINES = [{"block": "p0001_b01", "bbox": [40.0, 100.0, 300.0, 114.0],
+                      "runs": [{"text": "hello", "words": [[40.0, 90.0]],
+                                "font": dict(BLOCK["font"])}]}]
+
+
+def test_build_ir_absolute_skips_a_table_whose_text_is_still_in_the_text_stream(
+        tmp_path):
+    """The ijazah1 defect: ingest produced a false-positive `stream` table
+    with no stub block, so the table's text is still in the line stream
+    and the table op would duplicate every word onscreen. The pack has a
+    body block AND a matching line sidecar entry, so `run_ops` genuinely
+    emits a `run` op -- the guard fires on emitted text, not on blocks."""
+    pack = _pack_with_table(tmp_path, [BLOCK], rows=[["A", "B"], ["1", "2"]],
+                            lines=_TABLE_PAGE_LINES)
+    ir = common.build_ir(pack, mode="absolute")
+    kinds = [op["op"] for op in ir["pages"][0]["ops"]]
+    assert "run" in kinds
+    assert "table" not in kinds
+    assert ("table p0001_t01: text is already in the page text stream "
+            "(no table stub block); table skipped to avoid duplication"
+            ) in ir["warnings"]
+
+
+def test_build_ir_absolute_keeps_a_table_that_has_a_stub_block(tmp_path):
+    """The regression guard that matters most: a page WITH a stub block
+    must still emit its table op exactly as before, or the fix would
+    silently suppress every genuine table."""
+    stub = dict(BLOCK, id="p0001_b02", role="table",
+                text="[table p0001_t01 -- see tables/p0001_t01.csv]",
+                bbox=[40.0, 200.0, 300.0, 214.0])
+    pack = _pack_with_table(tmp_path, [BLOCK, stub],
+                            rows=[["A", "B"], ["1", "2"]], name="dpt2",
+                            lines=_TABLE_PAGE_LINES)
+    ir = common.build_ir(pack, mode="absolute")
+    kinds = [op["op"] for op in ir["pages"][0]["ops"]]
+    assert "table" in kinds
+    assert not any("table skipped to avoid duplication" in warning
+                  for warning in ir["warnings"])
+
+
+def test_build_ir_flow_still_emits_a_table_without_a_stub_block(tmp_path):
+    """flow mode's output is frozen and byte-identical to the
+    pre-fidelity generator: it must keep emitting its table op exactly as
+    it does today, stub or no stub."""
+    pack = _pack_with_table(tmp_path, [BLOCK], rows=[["A", "B"], ["1", "2"]],
+                            name="dpt3", lines=_TABLE_PAGE_LINES)
+    ir = common.build_ir(pack, mode="flow")
+    kinds = [op["op"] for op in ir["pages"][0]["ops"]]
+    assert "table" in kinds
+
+
+def test_build_ir_absolute_emits_a_table_on_a_page_with_no_text(tmp_path):
+    """The case the original (blocks-based) guard got wrong: a page with
+    zero blocks has no text stream at all, so its table duplicates
+    nothing and must still be emitted, stub or no stub."""
+    pack = _pack_with_table(tmp_path, [], rows=[["A", "B"], ["1", "2"]],
+                            name="dpt4")
+    ir = common.build_ir(pack, mode="absolute")
+    kinds = [op["op"] for op in ir["pages"][0]["ops"]]
+    assert "run" not in kinds
+    assert "table" in kinds
+    assert not any("table skipped to avoid duplication" in warning
+                  for warning in ir["warnings"])

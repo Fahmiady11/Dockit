@@ -76,7 +76,15 @@ def _absolute_ops(pack, n, entries) -> tuple[list[dict], list[str]]:
         warnings.extend(page_warnings)
 
     rules = [op for op in built if op["op"] == "rule"]
+    has_stub = any(block.get("role") == "table" for block in pack.page_blocks(n))
+    emitted_text = any(op["op"] == "run" for op in built)
+    skip_tables = emitted_text and not has_stub
     for entry in entries:
+        if skip_tables:
+            warnings.append(
+                f"table {entry['id']}: text is already in the page text stream "
+                "(no table stub block); table skipped to avoid duplication")
+            continue
         table, table_warnings = ops.table_ops(pack, entry, rules)
         built.extend(table)
         warnings.extend(table_warnings)
