@@ -44,6 +44,49 @@ Constraints carried in:
 - Neither TCPDF nor FPDF is vendored. `php -l` plus string assertions are the
   default verification; a real render is possible only when the caller
   supplies `--lib-path`.
+- **The Word converters must be bit-for-bit unaffected.** See §2.1 — this is a
+  hard gate, not an aspiration.
+
+### 2.1 The Word guarantee
+
+Template mode imports `infer_alignment` and `text_column` from
+`convert/docx_layout.py`, so the Word path is the one existing subsystem this
+work can plausibly disturb. It must not.
+
+Three properties, all checked mechanically:
+
+1. **No file under `src/dockit/convert/` may be modified by this work.**
+   `git diff --stat <base>..HEAD -- src/dockit/convert/` must print nothing.
+   Importing from those modules is allowed; editing them is not. The
+   single-line right-alignment gap `infer_alignment` has is therefore closed
+   in `codegen/rows.py`, never at its source (§5.4).
+2. **Byte-identical output.** `to_docx`, `to_docx_exact` and `to_docx_layout`
+   are deterministic — verified by running each twice and comparing: the
+   `.docx` files match byte for byte, not merely structurally. So the
+   guarantee is a hash comparison. Baseline captured from the tree this work
+   starts on, SHA-256 truncated to 16 hex characters:
+
+   | docpack | `to_docx` | `to_docx_exact` | `to_docx_layout` |
+   | --- | --- | --- | --- |
+   | `ijazah1` | `131f647965619e1f` | `065d8d7dec87b84f` | `208ff122554a14e1` |
+   | `tes` | `d193285f398e253b` | `d4cc8459a3509b33` | `bd4aa635f2b05321` |
+   | `tes3` | `70ffd1aa875eb9b5` | `cbfdacf06208512c` | `fcadecbd00cd495f` |
+
+   (`ijazah1` is the docpack of `file_input/tes4.pdf`; `tes` and `tes3` are
+   ingested from `file_input/tes.pdf` and `file_input/tes3.pdf`.)
+
+3. **The Word test suites keep their exact pass counts.** At baseline,
+   `tests/test_convert_docx_layout.py`, `test_convert_docx_exact.py`,
+   `test_convert_docx_advanced.py`, `test_convert_docx_html.py` and
+   `test_layout_ir.py` together report **297 passed**. Not "no failures" —
+   the same number, so a silently skipped or deleted test is caught too.
+
+A baseline note: `src/dockit/convert/docx_layout.py`, `layout_ir.py` and their
+two test files carry uncommitted changes that predate this work. The hashes
+above were taken from that working tree, which is the correct reference for
+"unaffected by template mode". Those files stay untouched; if they are
+committed or reverted mid-flight the baseline must be recaptured before the
+comparison means anything.
 
 Measured on the reference docpack `ijazah1/` (v4, 2 pages), which this design
 is calibrated against:
@@ -256,7 +299,47 @@ reintroduce the absolute mode the user chose against.
 
 ## 10. Testing strategy
 
-TDD, mirroring phase 1.
+TDD, mirroring phase 1, under a strict-assertion policy.
+
+### 10.1 Strict assertions
+
+Phase 1 shipped two crashes past 766 green tests. Both escaped the same way:
+tests asserted that something was *present* rather than that it was *exactly
+right*, and no test drove the real command end to end. This phase's tests are
+written against that failure mode.
+
+Binding rules for every test in this phase:
+
+- **Assert equality, not membership.** `assert php == expected` or
+  `assert ops == [...]`, never `assert "Cell(" in php` where the full line can
+  be written out. Where a whole file is impractical, assert the exact line:
+  `assert "$pdf->Cell($r_width, 5.16, 'DEKAN', $border, 0, 'L');" in php` —
+  the complete statement, not a fragment of it.
+- **Assert exact counts.** `assert php.count("SetXY(") == 0`, not "few".
+  Any test that admits a range admits a regression inside that range.
+- **No test may pass against a stub.** For each new test, state in one comment
+  what wrong implementation it would catch. A test whose answer is "none" is
+  deleted, not kept for coverage.
+- **Every numeric expectation is computed by hand in the test's docstring**,
+  showing the point value, the conversion, and the millimetre result — e.g.
+  `71.04pt * 25.4/72 = 25.06mm`. A magic number nobody can re-derive is how a
+  wrong constant survives review.
+- **Negative assertions accompany positive ones** wherever a mode boundary
+  exists: a template test asserts template output contains no `SetXY` AND that
+  absolute output still does.
+- **No `pytest.approx` on emitted strings**, and no float tolerance in an
+  assertion about generated PHP. Emission is deterministic; a tolerance there
+  hides a rounding change.
+
+### 10.2 End-to-end, not only unit
+
+At least one test per emitted construct must run the real pipeline —
+`ingest` (or the reference docpack) → `build_ir` → generate → `php -l` — not
+a hand-built op list. The null-font crash and the 160pt table drift both lived
+in the gap between hand-built fixtures and real documents, and neither would
+have survived one real end-to-end run.
+
+### 10.3 Files
 
 New:
 
@@ -294,7 +377,11 @@ page; it skips with a reported reason when the library is absent, exactly as
 7. With a schema resolving the student name, that run emits as `$nama` and the
    config block declares it; a value matching two runs stays literal and warns.
 8. `flow` and `absolute` output for the same docpack are unchanged.
-9. Full suite green.
+9. **Word is untouched**: `git diff --stat <base>..HEAD -- src/dockit/convert/`
+   prints nothing; all nine baseline hashes in §2.1 match; and the five Word
+   test files report exactly 297 passed.
+10. Full suite green, with a pass count equal to the baseline plus exactly the
+    number of tests this work adds — no test silently skipped or removed.
 
 ## 12. Files in scope
 
