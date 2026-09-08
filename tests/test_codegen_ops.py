@@ -455,3 +455,107 @@ def test_table_ops_on_a_real_ingest_uses_measured_widths(table_pdf, tmp_path):
     assert built
     assert len(set(built[0]["widths"])) > 1, "measured columns are not uniform"
     assert "no cell geometry" not in " ".join(warnings)
+
+
+from dockit.codegen import common
+from dockit.errors import DockitError
+import pytest
+
+
+def test_build_ir_absolute_carries_per_page_size_and_orientation(tmp_path):
+    """Defect 1: both emitters opened with a hardcoded portrait A4, so
+    every absolute coordinate landed on a page of the wrong size. The
+    reference ijazah page is 935.52 x 609.6pt landscape."""
+    pack = DocPack.create(tmp_path / "dp")
+    pack.write_page(1, "", [BLOCK])
+    pack.write_manifest(pack.build_manifest(
+        source="x", sha256="y", kind="digital", ocr=None, toc=[],
+        pages=[{"n": 1, "chars": 1, "est_tokens": 1, "tables": 0, "images": 0,
+                "heading": None, "ocr_conf": None,
+                "width": 935.52, "height": 609.6}],
+        tables=[]))
+    ir = common.build_ir(pack, mode="absolute")
+    assert "format" not in ir
+    assert ir["pages"][0]["orient"] == "L"
+    assert (ir["pages"][0]["width"], ir["pages"][0]["height"]) == (935.52, 609.6)
+
+
+def test_build_ir_absolute_orders_graphics_before_content(tmp_path):
+    pack = DocPack.create(tmp_path / "dp")
+    pack.write_page(1, "", [BLOCK])
+    pack.write_page_graphics(1, {"rules": [], "boxes": [
+        {"bbox": [0.0, 400.0, 595.0, 500.0], "width": 0.0,
+         "stroke": False, "fill": "#eeeeee"}]})
+    pack.write_manifest(pack.build_manifest(
+        source="x", sha256="y", kind="digital", ocr=None, toc=[],
+        pages=[{"n": 1, "chars": 1, "est_tokens": 1, "tables": 0, "images": 0,
+                "heading": None, "ocr_conf": None,
+                "width": 595.28, "height": 841.89}],
+        tables=[]))
+    kinds = [op["op"] for op in common.build_ir(pack, mode="absolute")["pages"][0]["ops"]]
+    assert kinds[0] == "box"
+
+
+def test_build_ir_collects_and_dedupes_warnings(tmp_path):
+    """Two Garamond runs must not produce the same warning twice, and the
+    first-seen order is preserved so the receipt reads predictably."""
+    garamond = {"name": "AAAA+Garamond", "family": "Garamond", "size": 12.0,
+                "bold": False, "italic": False, "color": "#000000"}
+    lines = [{"block": "p0001_b01", "bbox": [40.0, 100.0, 300.0, 114.0],
+              "runs": [{"text": "one", "words": [[40.0, 90.0]], "font": garamond},
+                       {"text": "two", "words": [[92.0, 140.0]], "font": garamond}]}]
+    pack = _pack(tmp_path, [BLOCK], lines)
+    ir = common.build_ir(pack, mode="absolute")
+    assert ir["warnings"] == ["Garamond -> helvetica (core-font fallback)"]
+
+
+def test_build_ir_reports_a_page_with_no_recorded_size(tmp_path):
+    """A hand-built pack records no width/height (see
+    tests/test_codegen_tcpdf.py:83). That degrades with a warning."""
+    pack = DocPack.create(tmp_path / "dp")
+    pack.write_page(1, "", [BLOCK])
+    pack.write_manifest(pack.build_manifest(
+        source="x", sha256="y", kind="digital", ocr=None, toc=[],
+        pages=[{"n": 1, "chars": 1, "est_tokens": 1, "tables": 0, "images": 0,
+                "heading": None, "ocr_conf": None}],
+        tables=[]))
+    ir = common.build_ir(pack, mode="absolute")
+    assert "page 1: no recorded page size; assumed A4 portrait" in ir["warnings"]
+    assert ir["pages"][0]["width"] == 595.28
+
+
+def test_build_ir_flow_mode_still_emits_only_block_text_ops(text_pdf, tmp_path):
+    """flow mode is the seed for hand-edited templates and must not
+    change: its ops keep the 'text' shape, in block order, with x/y of
+    None."""
+    from dockit.ingest import ingest
+    ingest(text_pdf, tmp_path / "dp")
+    ir = common.build_ir(DocPack.open(tmp_path / "dp"), mode="flow")
+    assert {op["op"] for page in ir["pages"] for op in page["ops"]} <= {"text",
+                                                                       "table"}
+    text = [op for page in ir["pages"] for op in page["ops"]
+            if op["op"] == "text"]
+    assert text and all(op["x"] is None and op["y"] is None for op in text)
+
+
+def test_build_ir_absolute_emits_no_text_ops(text_pdf, tmp_path):
+    from dockit.ingest import ingest
+    ingest(text_pdf, tmp_path / "dp")
+    ir = common.build_ir(DocPack.open(tmp_path / "dp"), mode="absolute")
+    kinds = {op["op"] for page in ir["pages"] for op in page["ops"]}
+    assert "text" not in kinds
+    assert "run" in kinds
+
+
+def test_build_ir_honours_the_pages_filter(text_pdf, tmp_path):
+    from dockit.ingest import ingest
+    ingest(text_pdf, tmp_path / "dp")
+    ir = common.build_ir(DocPack.open(tmp_path / "dp"), pages=[2],
+                         mode="absolute")
+    assert [page["n"] for page in ir["pages"]] == [2]
+
+
+def test_build_ir_still_rejects_an_unknown_mode(tmp_path):
+    with pytest.raises(DockitError) as excinfo:
+        common.build_ir(_pack(tmp_path, [BLOCK]), mode="sideways")
+    assert excinfo.value.code == "BAD_INPUT"

@@ -1,78 +1,134 @@
-"""docpack blocks -> a drawing IR both PHP generators consume.
+"""docpack -> a drawing IR both PHP generators consume.
 
-Both generators (tcpdf.py, and fpdf.py in a later task) emit a document in
-points on A4, matching pdfplumber's coordinate space -- bbox is
-``[x0, top, x1, bottom]`` measured from the page top -- so a block's
-bounding box transfers into ``SetXY``/``Cell`` calls with no conversion.
-This was locked down during Task 7's OCR work (72/300 DPI scale factor) and
-re-confirmed here: textlayer.py and ocr.py both still emit that exact shape.
+Both generators emit in points, matching pdfplumber's coordinate space --
+`bbox` is `[x0, top, x1, bottom]` measured from the page top -- so a
+block's bounding box transfers into `SetXY`/`Cell` calls with no
+conversion.
 
-Role handling is deliberately defensive: "heading", "body", and "table"
-(the ingest layer's own placeholder-block role -- see
-ingest/roles.py:make_table_stub_block) are the roles in use today. A
-"table"-role block is skipped here entirely: its text is a short
-ingest-internal reference ("[table ... -- see tables/....csv]"), never
-renderable content, and the real table data is already emitted below as
-its own "table" op from the manifest/CSV. Any other role this module has
-no special-case for (e.g. some future "figure" block role) still gets a
-"text" op emitted for it -- it just doesn't get the heading's implicit
-bold -- rather than being skipped or raising.
+Two modes, two op vocabularies:
+
+`flow` emits one `text` op per block, in block order, with no
+coordinates, and the generators turn each into a `MultiCell` that the
+library wraps and paginates itself. It is the starting point for a
+hand-edited template, and its output is deliberately frozen.
+
+`absolute` emits placed ops -- `run`, `rule`, `box`, `image`, `table` --
+built by `ops.py` from the per-line, graphics, image and per-cell table
+sidecars, ordered by `geometry.order_ops` into a background layer and a
+content layer. It is the mode `--verify` measures.
+
+Nothing here raises except `BAD_INPUT` on an unknown mode. Every
+shortfall in the docpack -- a missing sidecar, an unmapped font, a page
+with no recorded size -- becomes a string in `ir["warnings"]`, which
+`_cmd_codegen` puts on the receipt. `codegen` always has to leave a
+runnable .php behind.
 """
 
 from ..errors import DockitError
+from . import geometry, ops
 from .fonts import map_font
 
 MODES = ("flow", "absolute")
-DEFAULT_SIZE = 11.0
+DEFAULT_SIZE = ops.DEFAULT_SIZE
 
 
 def build_ir(pack, *, pages=None, mode: str = "flow") -> dict:
     if mode not in MODES:
         raise DockitError("BAD_INPUT", f"unknown codegen mode: {mode}",
                           hint=f"use one of {', '.join(MODES)}")
+
     manifest = pack.manifest()
     wanted = set(pages) if pages else {p["n"] for p in manifest["pages_index"]}
-    tables_by_page: dict[int, list[str]] = {}
+    tables_by_page: dict[int, list[dict]] = {}
     for entry in manifest.get("tables", []):
-        tables_by_page.setdefault(entry["page"], []).append(entry["id"])
+        tables_by_page.setdefault(entry["page"], []).append(entry)
 
+    warnings: list[str] = []
     out_pages = []
     for page in manifest["pages_index"]:
         if page["n"] not in wanted:
             continue
-        ops = []
-        for block in pack.page_blocks(page["n"]):
-            if block["role"] == "table":
-                # Ingest-internal placeholder text (see
-                # ingest/roles.py:make_table_stub_block) -- the real table
-                # is emitted separately below as its own "table" op.
-                continue
-            if not block["text"].strip():
-                continue
-            family, style, _ = map_font(block["font"])
-            size = block["font"]["size"] or DEFAULT_SIZE
-            if block["role"] == "heading" and not style:
-                style = "B"
-            x0, top, x1, bottom = block["bbox"]
-            ops.append({
-                "op": "text",
-                "x": x0 if mode == "absolute" else None,
-                "y": top if mode == "absolute" else None,
-                "w": round(x1 - x0, 2) if mode == "absolute" else 0,
-                "h": round(min(bottom - top, size * 1.4), 2),
-                "text": block["text"],
-                "family": family, "style": style, "size": round(size, 2),
-                "role": block["role"],
-            })
-        for table_id in tables_by_page.get(page["n"], []):
-            rows = pack.table_rows(table_id)
-            if not rows:
-                continue
-            width = 515.0 / len(rows[0])
-            ops.append({"op": "table", "x": 40 if mode == "absolute" else None,
-                        "y": None, "rows": rows,
-                        "widths": [round(width, 2)] * len(rows[0])})
-        out_pages.append({"n": page["n"], "ops": ops})
+        orient, width, height, warning = geometry.page_setup(page)
+        if warning:
+            warnings.append(warning)
 
-    return {"format": "A4", "unit": "pt", "mode": mode, "pages": out_pages,
-            "source": manifest["source"]}
+        if mode == "flow":
+            page_ops, page_warnings = _flow_ops(
+                pack, page["n"], tables_by_page.get(page["n"], []))
+        else:
+            page_ops, page_warnings = _absolute_ops(
+                pack, page["n"], tables_by_page.get(page["n"], []))
+        warnings.extend(page_warnings)
+
+        out_pages.append({"n": page["n"], "width": width, "height": height,
+                          "orient": orient, "ops": page_ops})
+
+    return {"unit": "pt", "mode": mode, "pages": out_pages,
+            "source": manifest["source"], "warnings": _dedupe(warnings)}
+
+
+def _absolute_ops(pack, n, entries) -> tuple[list[dict], list[str]]:
+    warnings: list[str] = []
+    built: list[dict] = []
+    for builder in (ops.graphic_ops, ops.run_ops, ops.image_ops):
+        page_ops, page_warnings = builder(pack, n)
+        built.extend(page_ops)
+        warnings.extend(page_warnings)
+
+    rules = [op for op in built if op["op"] == "rule"]
+    for entry in entries:
+        table, table_warnings = ops.table_ops(pack, entry, rules)
+        built.extend(table)
+        warnings.extend(table_warnings)
+
+    return geometry.order_ops(built), warnings
+
+
+def _flow_ops(pack, n, entries) -> tuple[list[dict], list[str]]:
+    """The frozen pre-fidelity op stream, block-level and unordered.
+
+    Kept byte-for-byte compatible: one `text` op per non-table block with
+    `x`/`y` of None, then one `table` op per table, in manifest order. The
+    only change is that a font fallback now surfaces as a warning instead
+    of being discarded.
+    """
+    built: list[dict] = []
+    warnings: list[str] = []
+    for block in pack.page_blocks(n):
+        if block["role"] == "table" or not block["text"].strip():
+            continue
+        family, style, warning = map_font(block["font"])
+        if warning:
+            warnings.append(warning)
+        size = block["font"]["size"] or DEFAULT_SIZE
+        if block["role"] == "heading" and not style:
+            style = "B"
+        _, top, _, _ = geometry.to_rect(block["bbox"])
+        bottom = float(block["bbox"][3])
+        built.append({
+            "op": "text", "x": None, "y": None, "w": 0,
+            "h": round(min(bottom - top, size * 1.4), 2),
+            "text": block["text"], "family": family, "style": style,
+            "size": round(size, 2), "role": block["role"],
+        })
+
+    for entry in entries:
+        rows = pack.table_rows(entry["id"])
+        if not rows:
+            continue
+        width = ops.UNIFORM_TABLE_WIDTH / len(rows[0])
+        built.append({"op": "table", "x": None, "y": None, "rows": rows,
+                      "widths": [round(width, 2)] * len(rows[0])})
+    return built, warnings
+
+
+def _dedupe(warnings: list[str]) -> list[str]:
+    """First-seen order, no repeats -- a receipt reporting the same font
+    fallback once per run is unreadable."""
+    seen: set[str] = set()
+    out = []
+    for warning in warnings:
+        if warning not in seen:
+            seen.add(warning)
+            out.append(warning)
+    return out
