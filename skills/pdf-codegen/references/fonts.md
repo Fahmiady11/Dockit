@@ -9,21 +9,23 @@ embed the source document's actual font files.
 
 ## Structured fields come first
 
-A v4+ font record carries its own `family`, `bold`, and `italic` fields, and
-those are preferred over the embedded PDF name:
+A v4+ font record carries its own `family`, `bold`, and `italic` fields,
+checked before the embedded PDF name:
 
-- **Family** is matched on `font["family"]` first (lowercased, spaces
-  removed); only if that matches no alias is the `+`-stripped embedded name
-  (`font["name"]`, e.g. `AAAAAV+Garamond-Bold` → `garamondbold`) tried
-  instead.
+- **Family** matching tries `font["family"]` first — lowercased, with
+  spaces removed, nothing else stripped — against the alias table below.
+  This is the *primary* path whenever the record has a `family` value at
+  all. Only if no alias matches the family does matching fall back to the
+  embedded name (`font["name"]`), which is normalised differently: its
+  subset prefix is stripped at the `+` (`AAAAAV+Garamond-Bold` →
+  `Garamond-Bold`), then it is lowercased with spaces, hyphens **and**
+  underscores all removed. If neither the family nor the embedded name
+  matches any alias, the family falls back to `helvetica` and `map_font`
+  returns a warning.
 - **Style** comes straight from the record's own `bold`/`italic` booleans
   whenever either key is present on the record at all — not from
-  substring-sniffing the name.
-
-The name-substring heuristics below (both for family and for style) are the
-fallback path, used only when the record has neither a matching `family` nor
-a `bold`/`italic` key — i.e. a pre-v4 docpack whose font record is just a
-raw embedded name.
+  substring-sniffing the name. See "Style detection" below for what
+  happens when neither key is present.
 
 ## The mapping table
 
@@ -35,10 +37,11 @@ raw embedded name.
 | `symbol` | `symbol` |
 | `zapfdingbats` | `zapfdingbats`, `dingbats` |
 
-Matching strips any PDF subset prefix (`ABCDEF+FontName` → `FontName`),
-lowercases, and removes spaces/hyphens/underscores before checking aliases —
-so `Arial-BoldMT`, `Arial Bold`, and `ARIAL_BOLD` all resolve the same way.
-This applies to both the `family` field and the embedded-name fallback.
+Aliases are checked as a case-insensitive substring of whichever normalised
+candidate reached them (see "Structured fields come first" above for which
+normalisation applies to `family` versus the embedded name) — so, via the
+embedded-name path, `Arial-BoldMT`, `Arial Bold`, and `ARIAL_BOLD` all
+resolve the same way.
 
 ## Style detection (pre-v4 fallback only)
 
