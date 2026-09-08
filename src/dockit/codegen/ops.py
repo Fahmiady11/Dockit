@@ -101,3 +101,62 @@ def _block_runs(blocks, n) -> tuple[list[dict], list[str]]:
                 "color": font.get("color"), "align": "L",
             })
     return built, warnings
+
+
+# The 0.2mm hairline both libraries default to. pdfplumber reports a
+# stroked line's width as 0 when the PDF sets none, and a 0 passed to
+# SetLineWidth would draw the thinnest line the device can manage --
+# device-dependent, so pin it instead.
+HAIRLINE = 0.567
+
+
+def graphic_ops(pack, n: int) -> tuple[list[dict], list[str]]:
+    """One page's vector rules and boxes.
+
+    `dir` is trusted when present and inferred from the aspect when not,
+    matching `ingest.graphics.orientation`'s own rule: thin in height and
+    wider than tall is horizontal.
+    """
+    data = pack.page_graphics(n)
+    built: list[dict] = []
+
+    for rule in data.get("rules") or []:
+        x, y, width, height = geometry.to_rect(rule["bbox"])
+        built.append({
+            "op": "rule", "x": x, "y": y, "w": width, "h": height,
+            "width": round(float(rule.get("width") or 0.0), 2),
+            "dir": rule.get("dir") or ("h" if width >= height else "v"),
+        })
+
+    for box in data.get("boxes") or []:
+        stroke, fill = bool(box.get("stroke")), box.get("fill")
+        if not stroke and not fill:
+            continue
+        x, y, width, height = geometry.to_rect(box["bbox"])
+        built.append({
+            "op": "box", "x": x, "y": y, "w": width, "h": height,
+            "width": round(float(box.get("width") or 0.0), 2),
+            "stroke": stroke, "fill": fill,
+        })
+
+    return built, []
+
+
+def image_ops(pack, n: int) -> tuple[list[dict], list[str]]:
+    """One page's image placements.
+
+    `name` is the file `write_image` wrote into the docpack's `images/`
+    directory; `_cmd_codegen` copies that directory next to the generated
+    .php so the emitted path resolves.
+    """
+    built: list[dict] = []
+    warnings: list[str] = []
+    for record in pack.page_images(n):
+        if not record.get("bbox"):
+            warnings.append(f"page {n}: image {record.get('name')} has no "
+                            "recorded placement; skipped")
+            continue
+        x, y, width, height = geometry.to_rect(record["bbox"])
+        built.append({"op": "image", "name": record["name"], "x": x, "y": y,
+                      "w": width, "h": height})
+    return built, warnings

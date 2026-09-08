@@ -198,3 +198,109 @@ def test_run_ops_on_a_real_ingest_matches_the_line_count(text_pdf, tmp_path):
     built, _ = ops.run_ops(pack, 1)
     assert len(built) >= len(pack.page_lines(1))
     assert all("\n" not in op["text"] for op in built)
+
+
+def _graphics_pack(tmp_path, graphics=None, images=None, name="gp"):
+    pack = DocPack.create(tmp_path / name)
+    pack.write_page(1, "", [])
+    if graphics is not None:
+        pack.write_page_graphics(1, graphics)
+    if images is not None:
+        pack.write_page_images(1, images)
+    pack.write_manifest(pack.build_manifest(
+        source="x", sha256="y", kind="digital", ocr=None, toc=[],
+        pages=[{"n": 1, "chars": 0, "est_tokens": 0, "tables": 0, "images": 0,
+                "heading": None, "ocr_conf": None,
+                "width": 595.28, "height": 841.89}],
+        tables=[]))
+    return pack
+
+
+def test_graphic_ops_emits_horizontal_and_vertical_rules(tmp_path):
+    """Defect 6: page_graphics had no caller in codegen at all, so table
+    borders and underlines -- the dominant visual structure in this
+    document family -- were absent from generated PHP."""
+    pack = _graphics_pack(tmp_path, graphics={
+        "rules": [{"bbox": [40.0, 200.0, 500.0, 201.0], "width": 1.42,
+                   "dir": "h"},
+                  {"bbox": [40.0, 200.0, 41.0, 400.0], "width": 0.0,
+                   "dir": "v"}],
+        "boxes": []})
+    built, warnings = ops.graphic_ops(pack, 1)
+    assert [(op["dir"], op["width"]) for op in built] == [("h", 1.42), ("v", 0.0)]
+    assert built[0]["x"] == 40.0 and built[0]["w"] == 460.0
+    assert warnings == []
+
+
+def test_graphic_ops_emits_boxes_by_stroke_and_fill(tmp_path):
+    pack = _graphics_pack(tmp_path, graphics={"rules": [], "boxes": [
+        {"bbox": [10.0, 10.0, 100.0, 50.0], "width": 0.5,
+         "stroke": True, "fill": "#eeeeee"},
+        {"bbox": [10.0, 60.0, 100.0, 100.0], "width": 0.5,
+         "stroke": True, "fill": None},
+        {"bbox": [10.0, 110.0, 100.0, 150.0], "width": 0.0,
+         "stroke": False, "fill": "#ff0000"},
+    ]})
+    built, _ = ops.graphic_ops(pack, 1)
+    assert [(op["stroke"], op["fill"]) for op in built] == [
+        (True, "#eeeeee"), (True, None), (False, "#ff0000")]
+
+
+def test_graphic_ops_drops_a_box_that_is_neither_stroked_nor_filled(tmp_path):
+    """It draws nothing, so emitting a Rect for it is noise in the
+    generated source."""
+    pack = _graphics_pack(tmp_path, graphics={"rules": [], "boxes": [
+        {"bbox": [10.0, 10.0, 100.0, 50.0], "width": 0.0,
+         "stroke": False, "fill": None}]})
+    built, _ = ops.graphic_ops(pack, 1)
+    assert built == []
+
+
+def test_graphic_ops_is_empty_when_the_sidecar_is_absent(tmp_path):
+    """page_graphics returns both lists empty for a pack that has no such
+    file; absence is legitimate, not an error."""
+    built, warnings = ops.graphic_ops(_graphics_pack(tmp_path, name="g2"), 1)
+    assert (built, warnings) == ([], [])
+
+
+def test_graphic_ops_infers_a_missing_direction_from_the_aspect(tmp_path):
+    pack = _graphics_pack(tmp_path, graphics={
+        "rules": [{"bbox": [40.0, 200.0, 500.0, 201.0], "width": 1.0}],
+        "boxes": []}, name="g3")
+    built, _ = ops.graphic_ops(pack, 1)
+    assert built[0]["dir"] == "h"
+
+
+def test_image_ops_emits_a_placement(tmp_path):
+    """Defect 7: page_images had no caller in codegen, so the bytes
+    write_image had already written were never referenced."""
+    pack = _graphics_pack(tmp_path, images=[
+        {"name": "p0001_i01.png", "bbox": [71.0, 53.6, 191.0, 113.6],
+         "src": "image"}], name="i1")
+    built, warnings = ops.image_ops(pack, 1)
+    assert built == [{"op": "image", "name": "p0001_i01.png", "x": 71.0,
+                      "y": 53.6, "w": 120.0, "h": 60.0}]
+    assert warnings == []
+
+
+def test_image_ops_skips_an_image_with_no_recorded_placement(tmp_path):
+    """ingest records placement as optional (images.py:191 writes
+    boxes.get(...), which can be None). An image without a rectangle has
+    no position to draw at."""
+    pack = _graphics_pack(tmp_path, images=[
+        {"name": "p0001_i01.png", "bbox": None, "src": "annot"}], name="i2")
+    built, warnings = ops.image_ops(pack, 1)
+    assert built == []
+    assert warnings == ["page 1: image p0001_i01.png has no recorded "
+                        "placement; skipped"]
+
+
+def test_graphic_and_image_ops_on_a_real_ingest(table_pdf, image_pdf, tmp_path):
+    from dockit.ingest import ingest
+    ingest(table_pdf, tmp_path / "t")
+    rules, _ = ops.graphic_ops(DocPack.open(tmp_path / "t"), 1)
+    assert rules, "a bordered table page should yield rules"
+
+    ingest(image_pdf, tmp_path / "i")
+    placed, _ = ops.image_ops(DocPack.open(tmp_path / "i"), 1)
+    assert placed and all(op["w"] > 0 and op["h"] > 0 for op in placed)
