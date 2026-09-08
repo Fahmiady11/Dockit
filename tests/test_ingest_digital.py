@@ -93,6 +93,36 @@ def test_key_value_rows_stay_intact_when_real_columns_establish_gutter(
     ]
 
 
+def test_tight_same_font_columns_do_not_merge_across_spanning_lines(tmp_path):
+    from fpdf import FPDF
+
+    pdf = FPDF(unit="pt", format=(600, 300))
+    pdf.add_page()
+    pdf.set_font("Courier", size=10)
+    heading = "FULL WIDTH HEADING " + "across " * 9
+    middle = "FULL WIDTH MIDDLE " + "across " * 9
+    ending = "FULL WIDTH ENDING " + "across " * 9
+    for y, text in [(90, heading), (110, middle), (130, ending)]:
+        pdf.text(50, y, text.rstrip())
+    for y, suffix in [(100, "before"), (120, "after")]:
+        pdf.text(60, y, f"Left column {suffix} boundary")
+        pdf.text(340, y, f"Right column {suffix} boundary")
+    source = tmp_path / "tight-mixed.pdf"
+    pdf.output(source)
+
+    with pdfplumber.open(source) as document:
+        blocks, lines = textlayer.extract_blocks_with_lines(document.pages[0], 1)
+
+    assert [block["text"] for block in blocks] == [
+        heading.rstrip(), "Left column before boundary",
+        "Right column before boundary", middle.rstrip(),
+        "Left column after boundary", "Right column after boundary",
+        ending.rstrip(),
+    ]
+    assert len(lines) == 7
+    assert [line["block"] for line in lines] == [block["id"] for block in blocks]
+
+
 def test_page_range_limits_the_work(text_pdf, tmp_path):
     manifest = ingest(text_pdf, tmp_path / "dp", pages="1")
     assert manifest["pages"] == 1

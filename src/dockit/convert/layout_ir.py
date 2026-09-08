@@ -457,13 +457,25 @@ def build_page_layout(
 
     items.extend(table_items)
 
+    image_items: list[LayoutItem] = []
     for image in images:
         if image.get("bbox") is not None:
-            items.append(
+            image_items.append(
                 LayoutItem(kind="image", bbox=_bbox(image), payload={"image": image})
             )
 
-    items.sort(key=_item_sort_key)
+    if infer_layout:
+        items.extend(image_items)
+        items.sort(key=_item_sort_key)
+    else:
+        # OCR block order is authoritative; only images need positioning.
+        for image_item in sorted(image_items, key=_item_sort_key):
+            position = next(
+                (index for index, item in enumerate(items)
+                 if _item_sort_key(item) > _item_sort_key(image_item)),
+                len(items),
+            )
+            items.insert(position, image_item)
     page_bbox = (0.0, 0.0, float(width), float(height))
     sections = (
         _detect_sections(items, page_bbox)

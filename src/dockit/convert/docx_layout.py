@@ -2167,16 +2167,14 @@ def to_docx_layout(pack, out) -> Path:
             )
             _apply_page_geometry(word_section, width, height, margins)
             if len(layout_section.columns) == 2:
-                widths = tuple(
-                    layout_column.bbox[2] - layout_column.bbox[0]
-                    for layout_column in layout_section.columns
-                )
+                # Word starts at the page margin. Extend the outer columns
+                # to those margins while retaining the measured gutter.
+                render_bounds = [
+                    (left_margin, layout_section.columns[0].bbox[2]),
+                    (layout_section.columns[1].bbox[0], width - right_margin),
+                ]
+                widths = tuple(right - left for left, right in render_bounds)
                 _set_word_columns(word_section, widths, layout_section.gutter)
-                render_bounds = []
-                origin = left_margin
-                for column_width in widths:
-                    render_bounds.append((origin, origin + column_width))
-                    origin += column_width + layout_section.gutter
             else:
                 available_right = width - right_margin
                 _set_word_columns(

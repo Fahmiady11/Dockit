@@ -94,6 +94,32 @@ def test_positioned_images_are_items_but_do_not_own_text_lines():
     assert items[1].line_indices == (0,)
 
 
+@pytest.mark.parametrize("with_images", [False, True])
+def test_ocr_fallback_preserves_source_block_order_when_placing_images(with_images):
+    blocks = [_block("left1", (10, 10, 85, 20)),
+              _block("left2", (10, 40, 85, 50)),
+              _block("right1", (115, 10, 190, 20))]
+    lines = [_line(block["id"], block["bbox"], block["id"]) for block in blocks]
+    images = ([{"name": "between.png", "bbox": [20, 25, 80, 35]}]
+              if with_images else [])
+
+    layout, warnings = build_page_layout(
+        page=1, width=200, height=300, blocks=blocks, lines=lines,
+        images=images, infer_layout=False,
+    )
+
+    items = _items(layout)
+    assert [item.payload["block"]["id"] for item in items
+            if item.kind == "paragraph"] == ["left1", "left2", "right1"]
+    assert [index for item in items for index in item.line_indices] == [0, 1, 2]
+    assert len(layout.sections) == len(layout.sections[0].columns) == 1
+    assert warnings == ()
+    if with_images:
+        assert [item.kind for item in items] == [
+            "paragraph", "image", "paragraph", "paragraph"]
+        assert items[1].payload["image"]["name"] == "between.png"
+
+
 def test_disabled_inference_returns_searchable_single_column_fallback():
     line = _line("b1", (20, 20, 180, 30), "ocr text")
 

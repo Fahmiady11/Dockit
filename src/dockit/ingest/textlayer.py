@@ -394,16 +394,32 @@ def extract_blocks_with_lines(
     # id is not known until then.
     built_by_group: list[list[tuple[dict, list[list[dict]]]]] = []
     columns = _columns(words, float(page.width))
-    for column in columns:
+    lines_by_group = [_lines(column) for column in columns]
+    for group_index, lines in enumerate(lines_by_group):
         built: list[tuple[dict, list[list[dict]]]] = []
-        lines = _lines(column)
+        boundaries = []
+        if len(columns) == 3:
+            # Paragraphs on either side of a spanning/column transition
+            # must remain separate even when font and leading are identical.
+            other_groups = (
+                lines_by_group[1:] if group_index == 0 else lines_by_group[:1]
+            )
+            boundaries = [
+                line[0]["top"] for other in other_groups for line in other
+            ]
         gaps = [lines[i][0]["top"] - lines[i - 1][0]["bottom"]
                 for i in range(1, len(lines))]
         line_heights = [_line_height(line) for line in lines]
         gap_limit = _gap_threshold(gaps, line_heights)
         group: list[list[dict]] = []
         for line in lines:
-            if group and _starts_new_block(line, group[-1], gap_limit):
+            crosses_boundary = group and any(
+                group[-1][0]["top"] < boundary <= line[0]["top"]
+                for boundary in boundaries
+            )
+            if group and (
+                crosses_boundary or _starts_new_block(line, group[-1], gap_limit)
+            ):
                 built.append((_make_block(group, page_no, body_size), group))
                 group = []
             group.append(line)

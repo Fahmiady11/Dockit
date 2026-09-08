@@ -3366,6 +3366,38 @@ def test_one_two_one_layout_uses_continuous_sections_and_native_columns(tmp_path
     assert [br.get(qn("w:type")) for br in breaks].count("column") == 1
 
 
+def test_inset_columns_use_margin_anchored_widths_and_matching_paragraph_indents(tmp_path):
+    from docx.oxml.ns import qn
+
+    boxes = [(10, 10, 590, 25), (60, 50, 260, 80), (340, 50, 540, 80),
+             (390, 85, 510, 100), (10, 110, 590, 125)]
+    texts = ["full width heading", "left inset column", "right column anchor",
+             "right inset column", "full width ending"]
+    blocks = [_fidelity_block(f"b{i}", box, text)
+              for i, (box, text) in enumerate(zip(boxes, texts))]
+    lines = [_fidelity_line(block["id"], block["bbox"], block["text"])
+             for block in blocks]
+    pack = _manual_fidelity_pack(tmp_path, [{"n": 1, "width": 600, "height": 300,
+                                            "blocks": blocks, "lines": lines}])
+
+    document = Document(str(dl.to_docx_layout(pack, tmp_path / "inset.docx")))
+
+    assert len(document.sections) == 3
+    section = document.sections[1]
+    assert section.left_margin.pt == 10
+    assert section.right_margin.pt == 10
+    cols = section._sectPr.xpath("./w:cols")[0]
+    assert cols.get(qn("w:space")) == "1600"
+    assert [col.get(qn("w:w")) for col in cols.findall(qn("w:col"))] == [
+        "5000", "5000"]
+    left = next(p for p in document.paragraphs if p.text == "left inset column")
+    right = next(p for p in document.paragraphs if p.text == "right inset column")
+    anchor = next(p for p in document.paragraphs if p.text == "right column anchor")
+    assert left.paragraph_format.left_indent.pt == 50
+    assert right.paragraph_format.left_indent.pt == 50
+    assert anchor.paragraph_format.left_indent is None
+
+
 def test_each_internal_section_repeats_page_size_and_margins(tmp_path):
     page = _two_column_page()
     footer = _fidelity_block("footer", (10, 50, 190, 70), "footer")
