@@ -1,4 +1,5 @@
 import subprocess
+from pathlib import Path
 
 from PIL import Image
 
@@ -338,3 +339,31 @@ def test_a_mixed_size_document_sizes_each_addpage(tmp_path):
         tables=[]))
     php = generate(common.build_ir(pack, mode="absolute"))
     assert "$pdf->AddPage('L', array(935.52, 609.6));" in php
+
+def test_verify_pairs_a_filtered_source_page_with_the_right_replica_page(
+        text_pdf, tmp_path, monkeypatch):
+    """Defect 12: verify_generated rendered replica page n for source
+    page n. With --pages 3 the replica has one page, so the comparison
+    asked for a page that does not exist."""
+    from dockit.codegen import verify as verify_module
+    from dockit.ingest import raster
+
+    ingest(text_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    php = tmp_path / "out.php"
+    php.write_text("<?php file_put_contents(__DIR__.'/output.pdf', 'x');",
+                   encoding="utf-8")
+    (tmp_path / "fpdf").mkdir()
+    (tmp_path / "fpdf" / "fpdf.php").write_text("<?php", encoding="utf-8")
+
+    asked = []
+
+    def fake_render(path, n, dpi=100):
+        asked.append((Path(path).name, n))
+        return Image.new("L", (10, 10), color=255)
+
+    monkeypatch.setattr(raster, "render_page_image", fake_render)
+    verify_module.verify_generated(php, pack, text_pdf, pages=[2],
+                                   lib_path=str(tmp_path / "fpdf" / "fpdf.php"))
+    assert ("output.pdf", 1) in asked, asked
+    assert ("output.pdf", 2) not in asked

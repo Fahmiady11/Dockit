@@ -243,3 +243,67 @@ def test_convert_pdf_searchable_target_requires_source(text_pdf, tmp_path):
     payload = json.loads(result.stdout)
     assert payload["ok"] is False
     assert payload["error"]["code"] == "BAD_INPUT"
+
+def test_codegen_receipt_carries_a_font_fallback_warning(tmp_path, capsys):
+    """Defect 11: an unmapped font silently became helvetica, and the
+    pdf-codegen skill documents that as the single most common cause of a
+    low similarity score.
+
+    Built by hand rather than from a fixture PDF because every fixture is
+    set in helvetica, which maps cleanly and so cannot exercise the
+    fallback at all.
+    """
+    import json
+    from dockit.cli import main
+    from dockit.docpack import DocPack
+
+    pack = DocPack.create(tmp_path / "dp")
+    font = {"name": "AAAAAV+Garamond", "family": "Garamond", "size": 12.0,
+            "bold": False, "italic": False, "color": "#000000"}
+    pack.write_page(1, "", [{"id": "p0001_b01", "page": 1, "role": "body",
+                             "bbox": [40.0, 100.0, 300.0, 114.0],
+                             "text": "hello", "order": 0, "font": font}])
+    pack.write_manifest(pack.build_manifest(
+        source="x.pdf", sha256="y", kind="digital", ocr=None, toc=[],
+        pages=[{"n": 1, "chars": 5, "est_tokens": 2, "tables": 0, "images": 0,
+                "heading": None, "ocr_conf": None,
+                "width": 595.28, "height": 841.89}],
+        tables=[]))
+
+    main(["codegen", str(tmp_path / "dp"), "--target", "fpdf",
+          "--mode", "absolute", "-o", str(tmp_path / "out.php")])
+    receipt = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert receipt["ok"] is True
+    assert receipt["stats"]["mode"] == "absolute"
+    assert "Garamond -> helvetica (core-font fallback)" in receipt["warnings"]
+
+def test_codegen_receipt_has_no_warnings_for_a_clean_document(text_pdf,
+                                                              tmp_path, capsys):
+    """The fixtures are helvetica at a recorded A4 size, so nothing should
+    degrade. A warning here means a false positive in the warning path."""
+    import json
+    from dockit.cli import main
+
+    main(["ingest", str(text_pdf), "-o", str(tmp_path / "dp")])
+    capsys.readouterr()
+    main(["codegen", str(tmp_path / "dp"), "--target", "fpdf",
+          "--mode", "absolute", "-o", str(tmp_path / "out.php")])
+    receipt = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert "warnings" not in receipt, receipt.get("warnings")
+
+def test_codegen_copies_the_images_directory_next_to_the_php(image_pdf,
+                                                             tmp_path, capsys):
+    """The generated Image() call is __DIR__-relative, so without the copy
+    it references a path that does not exist beside the .php."""
+    import json
+    from dockit.cli import main
+
+    main(["ingest", str(image_pdf), "-o", str(tmp_path / "dp")])
+    capsys.readouterr()
+    out = tmp_path / "gen" / "out.php"
+    main(["codegen", str(tmp_path / "dp"), "--target", "fpdf",
+          "--mode", "absolute", "-o", str(out)])
+    receipt = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert (out.parent / "images").is_dir()
+    assert any(p.suffix == ".png" for p in (out.parent / "images").iterdir())
+    assert str(out.parent / "images") in receipt["out"]

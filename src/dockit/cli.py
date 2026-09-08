@@ -1,6 +1,7 @@
 """Argument parsing and dispatch. No business logic lives here."""
 
 import argparse
+import shutil
 import sys
 from pathlib import Path
 
@@ -283,17 +284,31 @@ def _cmd_codegen(args) -> int:
     pages = parse_pages(args.pages, pack.page_count()) if args.pages else None
     ir = common.build_ir(pack, pages=pages, mode=args.mode)
     source = gen(ir, lib_path=args.lib_path)
-    Path(_ensure_parent(args.out)).write_text(source, encoding="utf-8")
+    out_path = Path(_ensure_parent(args.out))
+    out_path.write_text(source, encoding="utf-8")
+    written = [args.out]
+
+    # The generated Image() calls are __DIR__-relative, so the bytes have
+    # to sit beside the .php or the PHP fails at run time.
+    if any(op["op"] == "image" for page in ir["pages"] for op in page["ops"]):
+        images = Path(args.docpack) / "images"
+        if images.is_dir():
+            destination = out_path.parent / "images"
+            shutil.copytree(images, destination, dirs_exist_ok=True)
+            written.append(str(destination))
 
     stats = {"target": args.target, "mode": args.mode, "pages": len(ir["pages"])}
+    warnings = list(ir.get("warnings") or [])
     if args.verify:
         from .codegen import verify as codegen_verify
 
         source_pdf = args.source or pack.manifest()["source"]
-        stats["verify"] = codegen_verify.verify_generated(
+        result = codegen_verify.verify_generated(
             args.out, pack, source_pdf, pages=pages, lib_path=args.lib_path)
+        stats["verify"] = result
+        warnings.extend(result.get("warnings") or [])
 
-    receipt.emit("codegen", out=[args.out], stats=stats,
+    receipt.emit("codegen", out=written, stats=stats, warnings=warnings,
                  next_="php -l " + args.out)
     return 0
 

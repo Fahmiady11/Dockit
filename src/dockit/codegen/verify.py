@@ -73,10 +73,15 @@ def verify_generated(php_path, pack, source_pdf, *, pages=None,
                              "pass --source explicitly"]}
 
     scores = []
-    for n in (pages or [p["n"] for p in pack.manifest()["pages_index"]]):
+    # The generated PHP only contains the pages `build_ir` was given, so
+    # the replica's page 1 is the FIRST requested source page, not source
+    # page 1. Pairing them by number compared page 3 against a replica
+    # page 3 that does not exist.
+    requested = pages or [p["n"] for p in pack.manifest()["pages_index"]]
+    for index, n in enumerate(requested, start=1):
         try:
             original = raster.render_page_image(source_pdf, n, dpi=100)
-            replica = raster.render_page_image(produced, n, dpi=100)
+            replica = raster.render_page_image(produced, index, dpi=100)
         except Exception as exc:
             warnings.append(f"page {n}: could not render for comparison ({exc})")
             continue
