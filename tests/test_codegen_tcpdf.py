@@ -7,10 +7,12 @@ from tests import fixtures
 
 
 def test_font_mapping_covers_the_core_families():
-    assert fonts.map_font("ABCDEF+Helvetica-Bold") == ("helvetica", "B")
-    assert fonts.map_font("Times-BoldItalic") == ("times", "BI")
-    assert fonts.map_font("Courier") == ("courier", "")
-    assert fonts.map_font("Wingdings-Nonsense") == ("helvetica", "")
+    assert fonts.map_font({"name": "ABCDEF+Helvetica-Bold"}) == (
+        "helvetica", "B", None)
+    assert fonts.map_font({"name": "Times-BoldItalic"}) == ("times", "BI", None)
+    assert fonts.map_font({"name": "Courier"}) == ("courier", "", None)
+    assert fonts.map_font({"name": "Wingdings-Nonsense"}) == (
+        "helvetica", "", "Wingdings-Nonsense -> helvetica (core-font fallback)")
 
 
 def test_ir_absolute_mode_keeps_block_coordinates(text_pdf, tmp_path):

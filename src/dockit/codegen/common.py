@@ -49,7 +49,7 @@ def build_ir(pack, *, pages=None, mode: str = "flow") -> dict:
                 continue
             if not block["text"].strip():
                 continue
-            family, style = map_font(block["font"]["name"])
+            family, style, _ = map_font(block["font"])
             size = block["font"]["size"] or DEFAULT_SIZE
             if block["role"] == "heading" and not style:
                 style = "B"
