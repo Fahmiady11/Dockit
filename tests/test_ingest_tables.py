@@ -1189,3 +1189,94 @@ def test_cell_lines_treats_a_font_size_of_zero_as_unmeasurable():
         dict(_char("B", 20.0, 21.0), top=25.0, bottom=34.0)]
 
     assert len(_cell_lines(glyphs, (10.0, 5.0, 60.0, 40.0), 0.0)) == 1
+
+
+from dockit.ingest.tables import (TOKEN_REALITY_MIN, _page_tokens,
+                                  _token_reality)
+
+
+def _words(*texts):
+    """pdfplumber word dicts, reduced to the one key the metric reads."""
+    return [{"text": t} for t in texts]
+
+
+def test_the_threshold_sits_inside_the_measured_gap():
+    """Every legitimate stream table in the corpus scores 1.000; the damaged
+    ones score 0.691 (tight_ledger) and 0.576 (tes4.pdf). Any value strictly
+    between 0.691 and 1.000 separates them.
+    Catches: a threshold moved outside that band, which would either flag a
+    clean table or pass a shredded one."""
+    assert 0.691 < TOKEN_REALITY_MIN < 1.000
+
+
+def test_page_tokens_case_folds_and_splits_on_word_characters():
+    """'Nomor:' and 'nomor' are the same token; punctuation is not a token.
+    Catches: a naive str.split(), which would make 'Nomor:' and 'Nomor'
+    distinct and depress every score."""
+    assert _page_tokens(_words("Nomor: 0010", "KEMENTERIAN")) == {
+        "nomor": 1, "0010": 1, "kementerian": 1}
+
+
+def test_a_table_whose_every_token_is_a_real_page_word_scores_one():
+    """The borderless_table and airy_borderless fixtures both measure 1.000.
+    Catches: a metric that counts page tokens missing from the table -- the
+    inverse ratio -- which would score a small clean table far below 1."""
+    rows = [["Item", "Qty"], ["Bolt", "12"]]
+    assert _token_reality(rows, _words("Item", "Qty", "Bolt", "12",
+                                       "and", "some", "prose")) == 1.0
+
+
+def test_a_table_that_shredded_words_scores_below_the_threshold():
+    """The real failure shape: a grid cutting 'PENDIDIKAN,' into 'PENDIDIKA'
+    and 'N,'. Neither fragment is a page word. 2 of 4 table tokens are real,
+    so the ratio is 0.5.
+    Catches: a substring or prefix match, which would count 'pendidika' as
+    present inside 'pendidikan' and score 1.0."""
+    rows = [["KEMENTERIAN", "PENDIDIKA"], ["N,", "KEBUDAYAAN"]]
+    got = _token_reality(rows, _words("KEMENTERIAN", "PENDIDIKAN,",
+                                      "KEBUDAYAAN"))
+    assert got == 0.5
+    assert got < TOKEN_REALITY_MIN
+
+
+def test_repeated_fragments_count_every_time():
+    """tight_ledger's damage is 'c' and 'ol' fifty times each; a set-based
+    metric would count that as two misses and score ~0.98.
+
+    The table holds c:2, ol:2, real:2 -- six tokens. The page holds real:2.
+    Counter intersection takes the MINIMUM of each count, so the overlap is
+    real:2 and the ratio is 2/6. The page must supply two 'real' words for
+    that: with only one, the minimum is 1 and the ratio is 1/6.
+    Catches: using sets instead of multiplicities, which would score 1/3 of
+    the DISTINCT tokens matched and hide fifty repeats of one fragment."""
+    rows = [["c", "ol"], ["c", "ol"], ["real", "real"]]
+    assert _token_reality(rows, _words("real", "real")) == 2 / 6
+
+
+def test_the_page_side_is_also_counted_with_multiplicity():
+    """The mirror of the test above, pinning the Counter-intersection
+    semantics rather than assuming them: the same table against a page with
+    only ONE 'real' scores 1/6, not 2/6, because the minimum of (2, 1) is 1.
+    Catches: an implementation testing `token in page` instead of
+    intersecting counters, which would score 2/6 here."""
+    rows = [["c", "ol"], ["c", "ol"], ["real", "real"]]
+    assert _token_reality(rows, _words("real")) == 1 / 6
+
+
+def test_an_empty_table_is_unmeasurable_rather_than_zero():
+    """No tokens means no evidence, not evidence of fabrication.
+    Catches: returning 0.0, which would flag every empty-celled table."""
+    assert _token_reality([["", ""], [None, ""]], _words("prose")) is None
+
+
+def test_a_page_with_no_words_is_unmeasurable():
+    """An OCR page can yield no extract_words output.
+    Catches: a ZeroDivisionError, or returning 0.0 and flagging the table."""
+    assert _token_reality([["Item"]], []) is None
+
+
+def test_none_cells_are_skipped_not_stringified():
+    """pdfplumber writes None for a missing cell. str(None) would add the
+    token 'none' to the table and depress the score.
+    Catches: joining cells without filtering None."""
+    assert _token_reality([["Item", None]], _words("Item")) == 1.0

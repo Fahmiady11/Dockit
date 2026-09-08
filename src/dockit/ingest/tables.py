@@ -4,6 +4,9 @@ Which strategy fired is recorded, because stream results are markedly less
 trustworthy and the agent needs to know when to go read the page instead.
 """
 
+import re
+from collections import Counter
+
 from . import fonts
 
 _LATTICE = {"vertical_strategy": "lines", "horizontal_strategy": "lines"}
@@ -403,6 +406,66 @@ def detect_adjacent(page_tables: list[dict], page_no: int,
 def _clean(rows) -> list[list[str]]:
     return [[(cell or "").replace("\n", " ").strip() for cell in row]
             for row in rows]
+
+
+# A stream table is accepted on whitespace alignment alone, so pdfplumber
+# will happily lay a grid over ordinary prose and cut through words --
+# "PENDIDIKAN," becomes "PENDIDIKA" and "N,". Neither fragment is a word on
+# the page, and that is the signal: a real table's cells contain real words.
+#
+# Measured over this repo's corpus, legitimate stream tables score exactly
+# 1.000 (borderless_table, airy_borderless_table) while damaged ones score
+# 0.691 (tight_ledger -- "c"+"ol" fifty times) and 0.576 (file_input/tes4.pdf
+# -- a 20x6 grid over a page of prose). 0.90 sits inside that gap at the
+# conservative end: it tolerates one token in ten being unmatched, which
+# absorbs a stray hyphenation without flagging, and still catches a table
+# that has begun to fragment.
+#
+# DELIBERATELY NOT shared with convert/layout_ir.accept_stream_table. That
+# function is handed the candidate table's own lines and asks whether the
+# cells explain the region they claim, so LOW coverage there means the table
+# under-explains. Here the input is the whole page's words and LOW reality
+# means the table invented tokens. Opposite sign, different input; the two
+# thresholds share a number and nothing else. `ingest` must also never
+# import from `convert`, which is downstream of it.
+TOKEN_REALITY_MIN = 0.90
+
+# Lattice tables are never measured: ingest removes their text from the page
+# (see ingest/__init__.py's table_bboxes), so the same ratio reads 0.000 to
+# 0.091 for perfectly good tables.
+_TOKEN_RE = re.compile(r"\w+", re.UNICODE)
+
+
+def _page_tokens(words) -> Counter:
+    """Case-folded word-token multiplicities over pdfplumber word dicts."""
+    counter: Counter = Counter()
+    for word in words:
+        counter.update(_TOKEN_RE.findall((word.get("text") or "").casefold()))
+    return counter
+
+
+def _token_reality(rows, page_words) -> float | None:
+    """What fraction of this table's tokens are real words on the page.
+
+    None -- not 0.0 -- when there is nothing to measure: a table of empty
+    cells, or a page whose words could not be extracted. Absence of evidence
+    is not evidence of fabrication, and returning 0.0 there would flag every
+    such table.
+
+    Multiplicities, not sets: tight_ledger's damage is the same two fragments
+    repeated fifty times, which a set would score as two misses.
+    """
+    table: Counter = Counter()
+    for row in rows:
+        for cell in row:
+            if cell:
+                table.update(_TOKEN_RE.findall(str(cell).casefold()))
+    if not table:
+        return None
+    page = _page_tokens(page_words)
+    if not page:
+        return None
+    return sum((table & page).values()) / sum(table.values())
 
 
 def _duplicate_header_values(header) -> list[str]:
