@@ -24,19 +24,65 @@ $pdf->Output(__DIR__ . '/output.pdf', 'F');
 
 ## What each op becomes
 
-- **Text block, `flow` mode**: `SetFont(family, style, size)` then
-  `MultiCell(0, h, text, 0, 'L')` — width `0` means "fill the printable
-  width," letting TCPDF wrap the text itself. A `heading`-role block gets an
-  extra `Ln(6)` after it for breathing room.
-- **Text block, `absolute` mode**: `SetFont(...)` then `SetXY(x, y)` followed
-  by a fixed-width, fixed-height `Cell(w, h, text, 0, 1, 'L')` at the block's
-  exact source position.
+### `flow` mode (frozen, byte-for-byte, per spec)
+
+- **Text block**: `SetFont(family, style, size)` then `MultiCell(0, h, text,
+  0, 'L')` — width `0` means "fill the printable width," letting TCPDF wrap
+  the text itself. A `heading`-role block gets an extra `Ln(6)` after it for
+  breathing room.
 - **Table**: forced `helvetica` (bold for the header row, regular otherwise)
   regardless of the source font, one `Cell(width, 18, cell, 1, 0, 'L')` per
   column with a `1` border, `Ln(18)` between rows. Column widths are the
   table's total available width (515pt, i.e. A4 minus 2x40pt margins) divided
   evenly across columns — not measured from the source table's actual column
   widths.
+
+### `absolute` mode (position-faithful, reads the docpack sidecars)
+
+- **Text run**: `SetFont(...)`, `SetTextColor(...)` (when the run's color
+  changed since the last one), then `SetXY(x, y)` followed by
+  `Cell(w, h, text, 0, 0, align)` at the run's exact source position — one
+  per text **run** from the per-line sidecar, not one per block, so a
+  multi-line block no longer overprints on a single baseline.
+- **Rule**: `Line(x0, y0, x1, y1)`, preceded by `SetLineWidth(...)` when the
+  stroke width changed.
+- **Filled or stroked box**: `Rect(x, y, w, h, style)` where `style` is
+  `'F'` (filled), `'D'` (stroked only) or `'DF'` (both), preceded by
+  `SetFillColor`/`SetLineWidth` as needed.
+- **Image**: `Image(__DIR__ . '/images/<name>', x, y, w, h)` — one per
+  placed image; see "The `images/` copy" below.
+- **Table**: a single grid at its *measured* geometry — per-column widths
+  and per-row heights from `tables/<id>.bbox.json`, a `SetFont` per cell
+  using that cell's own mapped font, and a `Cell(width, height, cell,
+  border, 0, 'L')` per cell where `border` is the measured subset of
+  `"LTRB"` for that cell (or `0` when no rule lies along any of its edges).
+  This only falls back to forced `helvetica` and uniform widths when the
+  docpack has no cell geometry (`table <id>: no cell geometry; emitted with
+  uniform widths` on the receipt).
+
+### The `images/` copy
+
+When any `image` op is emitted, `dockit codegen` also copies the docpack's
+`images/` directory to sit next to the generated `.php` (`shutil.copytree`,
+`dirs_exist_ok=True`), because the `Image()` calls above are
+`__DIR__`-relative and would otherwise fail at PHP runtime. Both the `.php`
+path and the copied `images/` directory are listed in the receipt's `out`.
+
+## Constructor and margins: flow vs. absolute
+
+The constructor's page-size argument depends on the mode: `flow` mode always
+opens `'P', 'pt', 'A4'`, the frozen A4-portrait default. `absolute` mode
+opens the page at its **recorded** size and orientation instead —
+`new TCPDF('L', 'pt', array(935.52, 609.6), true, 'UTF-8', false)` — because
+its coordinates are already page-absolute and mean nothing against a fixed
+A4 canvas.
+
+Margins and page-break follow the same split: `flow` mode calls
+`SetMargins(40, 40, 40)` and `SetAutoPageBreak(true, 40)`. `absolute` mode
+calls `SetMargins(0, 0, 0)` and `SetAutoPageBreak(false)`, since every
+`SetXY`/`Cell`/`Rect`/`Image` call it emits already carries the source's own
+absolute position — a margin or an automatic page break would shift every
+one of them.
 
 ## `--lib-path`
 

@@ -23,15 +23,40 @@ $pdf->Output('F', __DIR__ . '/output.pdf');
 
 ## What each op becomes
 
-Identical op-for-op to the TCPDF generator (same shared IR from
-`dockit.codegen.common.build_ir`): `flow` mode uses `MultiCell` with a
-trailing `Ln(6)` after headings; `absolute` mode uses `SetXY` + a
-fixed-size `Cell`; tables are forced `helvetica`, bordered `Cell`s, evenly
-split across the printable 515pt width.
+Identical op-for-op to the TCPDF generator, since both share `emit.py` and
+the same IR from `dockit.codegen.common.build_ir`:
+
+- **`flow` mode** (frozen, byte-for-byte, per spec): one `MultiCell` per
+  text block with a trailing `Ln(6)` after headings; tables are forced
+  `helvetica`, bordered `Cell`s, evenly split across the printable 515pt
+  width, regardless of the source table's real geometry.
+- **`absolute` mode**: `SetXY` + a fixed-size `Cell` per text **run** (not
+  block — the per-line sidecar keeps a multi-line block from overprinting
+  on one baseline), `Line` for the source's rules, `Rect` for its filled or
+  stroked boxes, `Image` for each placed image, and a table grid at its
+  *measured* column widths, row heights, per-cell fonts and per-cell
+  borders (falling back to uniform widths/`helvetica` only when the
+  docpack has no cell geometry — see [fonts](fonts.md) and the warning
+  table in `SKILL.md`).
+
+## Constructor and margins: flow vs. absolute
+
+The constructor's page-size argument depends on the mode: `flow` mode
+always opens `'P', 'pt', 'A4'`, the frozen A4-portrait default. `absolute`
+mode opens the page at its **recorded** size and orientation instead —
+`new FPDF('L', 'pt', array(935.52, 609.6))` — because its coordinates are
+already page-absolute and mean nothing against a fixed A4 canvas.
+
+Margins and page-break follow the same split: `flow` mode calls
+`SetMargins(40, 40, 40)` and `SetAutoPageBreak(true, 40)`. `absolute` mode
+calls `SetMargins(0, 0, 0)` and `SetAutoPageBreak(false)`, since every
+`SetXY`/`Cell`/`Rect`/`Image` call it emits already carries the source's
+own absolute position — a margin or an automatic page break would shift
+every one of them.
 
 ## Differences from the TCPDF generator
 
-- **Constructor**: `new FPDF('P', 'pt', 'A4')` — three arguments, no
+- **Constructor**: `new FPDF(...)` — three arguments, no
   Unicode/encoding flag and no "declare true type font subsetting" flag.
 - **No header/footer suppression calls**: FPDF has no built-in running
   header or footer to suppress, so the `SetPrintHeader(false)` /

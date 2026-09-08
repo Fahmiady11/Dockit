@@ -24,7 +24,7 @@ library the destination project already uses.
 | Mode | Output | Use when |
 | --- | --- | --- |
 | `flow` | `MultiCell` per text block, in document order, letting the library handle line wrapping and page flow | Building a **template** meant to be edited and reused with new data |
-| `absolute` | `SetXY` + `Cell` per block, at its exact source bbox | Reproducing an **existing layout** as faithfully as possible |
+| `absolute` | The page at its recorded size and orientation, with `SetXY` + `Cell` per text run, `Line`/`Rect` for the source's rules and filled boxes, `Image` for each placed image, and table grids at their measured column widths and row heights | Reproducing an **existing layout** as faithfully as possible |
 
 `flow` mode is the starting point for turning a document into a fillable
 template — see [templating](references/templating.md) for how to replace its
@@ -34,6 +34,30 @@ since position-faithfulness is exactly what it's measuring.
 
 `--pages 1,3-5` limits generation to a page subset (default: every page in
 the docpack).
+
+### What `absolute` mode reads
+
+Fidelity comes from docpack sidecars, so a **v4 docpack gives the best
+result**. Page size and orientation come from the manifest; text position
+from `pages/NNNN.lines.json`; rules and filled boxes from
+`pages/NNNN.graphics.json`; image placement from `pages/NNNN.images.json`;
+table column widths, row heights, per-cell fonts and per-cell borders from
+`tables/<id>.bbox.json`.
+
+Where a sidecar is missing the generator degrades and says so on the
+receipt rather than failing:
+
+| Warning | Meaning |
+| --- | --- |
+| `page N: no line geometry; emitted block-level` | An OCR'd page, or a pre-v4 docpack. Text is placed per block, split on newlines. Re-ingest for per-line placement. |
+| `page N: no recorded page size; assumed A4 portrait` | A hand-built docpack. Coordinates land on A4. |
+| `table <id>: no cell geometry; emitted with uniform widths` | Pre-v2 table data. Columns are evenly divided. |
+| `page N: image <name> has no recorded placement; skipped` | Ingest captured the bytes but no rectangle. |
+| `<family> -> helvetica (core-font fallback)` | Outside the five core fonts. |
+
+When any image is emitted, `codegen` also copies the docpack's `images/`
+directory next to the generated `.php`, because the `Image()` calls it
+writes are `__DIR__`-relative. Both are listed in the receipt's `out`.
 
 ## `--verify`: separating generated code from working code
 
@@ -65,12 +89,14 @@ where you're running the command.
 
 Every generator maps embedded PDF font names onto one of five PDF core fonts
 (`helvetica`, `times`, `courier`, `symbol`, `zapfdingbats`) via
-`dockit.codegen.fonts.map_font`. A font this mapping doesn't recognize
-silently falls back to `helvetica` — no warning is raised at generation time.
-If a `--verify` similarity score comes back low, an unmapped font family is
-the single most common cause; see [fonts](references/fonts.md) for the exact
-mapping table and how to check for a fallback before you spend time debugging
-anything else.
+`dockit.codegen.fonts.map_font`, which takes the whole font record (not a
+name string) and returns `(family, style, warning)`.
+A font this mapping doesn't recognize falls back to `helvetica` and is
+reported on the receipt as `<family> -> helvetica (core-font fallback)`,
+once per family. Check the receipt's `warnings` before you spend time
+debugging a low similarity score — an unmapped family is still the most
+common cause, it is just no longer silent; see
+[fonts](references/fonts.md) for the exact mapping table.
 
 ## When it goes wrong
 
