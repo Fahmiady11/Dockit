@@ -1097,15 +1097,17 @@ differ between runs of identical output:
 cd /Users/muhammadfahmiadysusilo/Documents/Disk/Dev/Python/project-AI
 SP=/private/tmp/claude-501/-Users-muhammadfahmiadysusilo-Documents-Disk-Dev-Python-project-AI/ad20ffe7-d83f-425d-a499-cf7422d05b51/scratchpad
 for pack in dp_tes dp_tes3 dp_tes4; do
-  for conv in docx docx_exact docx_layout; do
+  for conv in docx docx-exact docx-layout; do
+    # The CLI's --to choices are HYPHENATED: docx, docx-exact, docx-layout,
+    # html, json, pdf-searchable. An underscore is rejected as BAD_INPUT.
     ./bin/dockit convert "$SP/$pack" --to $conv \
-      -o "$SP/gate/${pack}_${conv}.docx" >/dev/null
+      -o "$SP/gate/new_${pack}_${conv//-/_}.docx" >/dev/null
   done
 done
 /Users/muhammadfahmiadysusilo/Documents/Disk/Dev/Python/project-AI/.venv/bin/python - <<'PY'
 import hashlib, pathlib, zipfile
 SP = pathlib.Path("/private/tmp/claude-501/-Users-muhammadfahmiadysusilo-Documents-Disk-Dev-Python-project-AI/ad20ffe7-d83f-425d-a499-cf7422d05b51/scratchpad/gate")
-for path in sorted(SP.glob("*.docx")):
+for path in sorted(SP.glob("new_*.docx")):
     z = zipfile.ZipFile(path)
     h = hashlib.sha256()
     for name in sorted(z.namelist()):
@@ -1115,10 +1117,24 @@ for path in sorted(SP.glob("*.docx")):
 PY
 ```
 
-Expected: nine hashes. Compare them against the same nine produced from
-the `$SP/gate/old` tree (rerun the block above with
-`PYTHONPATH="$SP/gate/old/src" .venv/bin/python -m dockit convert ...`).
-Every pair must match. Also run:
+Expected: nine hashes, matching these baselines, which the controller
+captured from the pre-change tree at commit `80f759f` BEFORE Task 1 ran
+(the docpacks are unchanged by this plan, so these stay valid):
+
+| file | sha256[:16] |
+| --- | --- |
+| `dp_tes_docx` | `7132e86e6a60d104` |
+| `dp_tes_docx_exact` | `c6f6b21c19edecb7` |
+| `dp_tes_docx_layout` | `eae41420186bc648` |
+| `dp_tes3_docx` | `8fb552f7a3e3ce1d` |
+| `dp_tes3_docx_exact` | `307f1a0cdc8cc8d1` |
+| `dp_tes3_docx_layout` | `fa91502367d619cb` |
+| `dp_tes4_docx` | `1b8efa8e7f917072` |
+| `dp_tes4_docx_exact` | `86bc244901815485` |
+| `dp_tes4_docx_layout` | `c4eb2309f10f8a3c` |
+
+The glob in the Python block must match the `new_` prefix written above.
+Every pair must match exactly. Also run:
 
 ```bash
 /usr/bin/git diff --stat -- src/dockit/convert/
