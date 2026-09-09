@@ -18,6 +18,16 @@ This adds one signal at the point of detection — **what fraction of a stream
 table's tokens are real words on the page** — and flags the table when that
 fraction is low. The table is still written. Nothing is deleted.
 
+To be precise about what this signal detects: it is word-boundary violation,
+not tabularity. It answers whether the grid's cell edges landed inside a
+word, nothing more. A grid laid over ordinary prose whose column gutters
+happen to fall on whitespace is the identical defect — a table that is not a
+table — but it produces no fragments and so scores 1.000 and passes
+unflagged. `ijazah1` is only caught because its cuts happened to land
+mid-word; the same document re-paginated so its gutters missed every word
+would dodge this signal while remaining just as invented. This is a real,
+useful signal with that stated limit — not a general table detector.
+
 ## 2. Context: what is actually wrong, and what is not
 
 Three facts, each verified against the source, that between them explain the
@@ -83,6 +93,14 @@ precisely so block-building can exclude table-owned words afterwards. Page
 words are the only text available at that moment, and they are also the most
 direct expression of the question being asked: did this grid invent tokens
 that are not words on the page?
+
+This is a word-boundary check, not a tabularity check, and the difference
+matters for what a passing score means. A high reality score says the cells
+did not cut through any words; it says nothing about whether the region is
+actually columnar data rather than prose whose gutters landed on spaces by
+coincidence. The metric cannot see that case at all — it has no fragments to
+count — so it will pass a grid over prose exactly as readily as it passes a
+genuine table, provided the grid's edges happened to miss every word.
 
 ### 3.2 The threshold
 

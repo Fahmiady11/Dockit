@@ -1324,6 +1324,41 @@ def test_an_airy_borderless_table_is_not_flagged(airy_borderless_table_pdf,
     assert entries[0].get("suspect") is None
 
 
+def test_a_mid_word_bold_prefix_does_not_depress_reality(
+        bold_prefix_table_pdf, tmp_path):
+    """FIX 1 regression: `bold_prefix_table` is a correct, legitimate stream
+    table (identical shape/content to `borderless_table`) whose three
+    body-row first-column words each carry a two-character bold prefix with
+    no gap -- "Widget" is printed as bold "Wi" immediately followed by
+    regular "dget".
+
+    Hand-derived why the two tokenisations disagree: pdfplumber's
+    `extract_words(extra_attrs=["fontname", "size"])` starts a NEW word
+    wherever a requested extra attribute changes mid-run, so on the page
+    that call sees "Wi" and "dget" as two separate page words -- neither of
+    which is "widget". `extract_table` (what actually produces this
+    table's cell text, and what `_token_reality` must agree with) reads
+    cells by CHARACTER position and merges them into the intact "Widget"
+    regardless of font changes. Measured directly against this fixture:
+    reality with the attributed word list is 0.8696 (would be flagged,
+    below TOKEN_REALITY_MIN); with a plain `extract_words()` (no
+    extra_attrs) it is 1.0000 (correct) -- the two tokenisations start and
+    end words in different places, and only the plain one agrees with how
+    the cell text was itself extracted.
+
+    Catches: measuring reality against the attributed `page_words` list
+    (the one built with extra_attrs for font measurement) instead of a
+    separately-extracted plain word list, which would flag this entirely
+    correct table for a tokenisation artefact rather than any real damage.
+    """
+    from dockit.ingest import ingest
+    from dockit.docpack import DocPack
+    ingest(bold_prefix_table_pdf, tmp_path / "dp")
+    entries = DocPack.open(tmp_path / "dp").manifest()["tables"]
+    assert [e["strategy"] for e in entries] == ["stream"]
+    assert entries[0].get("suspect") is None
+
+
 def test_a_lattice_table_is_never_measured(table_pdf, tmp_path):
     """A lattice table's text is removed from the page, so the same ratio
     reads 0.000-0.091 for a perfectly good table. Measuring it would flag

@@ -232,6 +232,50 @@ def test_table_receipt_omits_adjacent_warnings_for_an_ordinary_table(
     assert not any("side-by-side" in w for w in payload.get("warnings", []))
 
 
+def test_table_receipt_explains_low_token_reality_correctly(
+    tight_ledger_pdf, tmp_path
+):
+    """`low_token_reality` cells are shredded fragments, not a merged
+    side-by-side table -- the diagnosis must match. Before this fix, `dockit
+    table` gave every `suspect` reason the same `duplicate_header` sentence
+    ("...confirm this is one table and not two side by side"), which is
+    flatly wrong for a table whose cells are not words at all."""
+    docpack_dir = tmp_path / "dp"
+    ingest(tight_ledger_pdf, docpack_dir)
+    payload = json.loads(_run("table", str(docpack_dir), "p0001_t01").stdout)
+    assert payload["stats"]["suspect"] == "low_token_reality"
+    assert any(
+        "suspect (low_token_reality) -- its cells contain fragments rather "
+        "than words, so its rows are probably not data" in w
+        for w in payload["warnings"]
+    ), payload
+    assert not any("two side by side" in w for w in payload["warnings"])
+
+
+def test_table_receipt_explains_duplicate_header_correctly(
+    table_pdf, tmp_path
+):
+    """The `duplicate_header` sentence must keep its exact prior wording --
+    only its diagnosis for OTHER reasons was wrong. `suspect` is set here by
+    directly editing the manifest rather than constructing a real
+    duplicate-header table, since the wording under test lives entirely in
+    the CLI's reason-to-explanation mapping, not in table detection."""
+    docpack_dir = tmp_path / "dp"
+    ingest(table_pdf, docpack_dir)
+    manifest_path = docpack_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["tables"][0]["suspect"] = "duplicate_header"
+    manifest_path.write_text(json.dumps(manifest))
+
+    payload = json.loads(_run("table", str(docpack_dir), "p0001_t01").stdout)
+    assert payload["stats"]["suspect"] == "duplicate_header"
+    assert any(
+        "suspect (duplicate_header) -- read the page to confirm this is one "
+        "table and not two side by side" in w
+        for w in payload["warnings"]
+    ), payload
+
+
 def test_convert_pdf_searchable_target_requires_source(text_pdf, tmp_path):
     docpack_dir = tmp_path / "dp"
     ingest(text_pdf, docpack_dir)

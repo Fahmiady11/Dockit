@@ -53,6 +53,18 @@ GROUND_TRUTH = {
         "header_lines": 14,
         "table_lines": 30,
     },
+    # Same header/rows as borderless_table -- a legitimate stream table --
+    # but three body-row cells carry a two-character BOLD prefix mid-word
+    # ("Wi" + "dget"), reproducing pdfplumber's word-splitting-on-extra_attrs
+    # artefact (see ingest/tables.py's _token_reality docstring).
+    # extract_table still reads each cell as the intact word; only a word
+    # list built with extra_attrs=["fontname", "size"] sees it as two words.
+    "bold_prefix_table": {
+        "header": ["Item", "Qty", "Unit Price", "Total"],
+        "rows": [["Widget", "3", "10.00", "30.00"],
+                 ["Gadget", "1", "45.00", "45.00"],
+                 ["Sprocket", "7", "2.50", "17.50"]],
+    },
     "continued_table": {
         "header": ["No", "Kode", "Nama", "Nilai"],
         "page1_rows": [["1", "ABC101", "Course One", "A"],
@@ -877,6 +889,53 @@ def make_borderless_table_pdf(path) -> Path:
         for width, cell in zip(widths, row):
             pdf.set_xy(x, y0 + r * y_gap)
             pdf.cell(width, y_gap, cell, border=0)
+            x += width
+    return _finish(pdf, path)
+
+
+def make_bold_prefix_table_pdf(path) -> Path:
+    """Same shape and content as `borderless_table` -- a legitimate 4x4
+    stream table -- except the first column's three body-row words each
+    carry a two-character BOLD prefix with no gap before the regular
+    remainder: "Wi" + "dget", "Ga" + "dget", "Sp" + "rocket". `pdf.write()`
+    (not `pdf.cell()`) draws the two runs back to back at the same
+    baseline, exactly as a source document bolds part of a word.
+
+    This reproduces pdfplumber's word-splitting-on-extra_attrs artefact:
+    `extract_words(extra_attrs=["fontname", "size"])` starts a new word
+    wherever fontname changes, so "Widget" arrives as page words "Wi" and
+    "dget" -- neither of which is the table cell's own text (extract_table
+    reads it, correctly, as the intact "Widget"). A plain
+    `extract_words()` has no such boundary and reads "Widget" as one word,
+    matching the cell. See `ingest/tables.py`'s `_token_reality` docstring.
+    """
+    pdf = _new_pdf()
+    pdf.add_page()
+    pdf.set_font("helvetica", "B", 12)
+    pdf.cell(0, 20, "Line Items", new_x="LMARGIN", new_y="NEXT")
+    widths = [140, 80, 110, 110]
+    y_gap = 14
+    x0, y0 = 40, 70
+    rows = [GROUND_TRUTH["bold_prefix_table"]["header"]] + \
+        GROUND_TRUTH["bold_prefix_table"]["rows"]
+    for r, row in enumerate(rows):
+        x = x0
+        for c, (width, cell) in enumerate(zip(widths, row)):
+            pdf.set_xy(x, y0 + r * y_gap)
+            if r == 0:
+                pdf.set_font("helvetica", "B", 11)
+                pdf.cell(width, y_gap, cell, border=0)
+            elif c == 0:
+                # Body row, first column: bold 2-char prefix, then the rest
+                # of the SAME word in regular weight, with no gap between.
+                prefix, rest = cell[:2], cell[2:]
+                pdf.set_font("helvetica", "B", 11)
+                pdf.write(y_gap, prefix)
+                pdf.set_font("helvetica", "", 11)
+                pdf.write(y_gap, rest)
+            else:
+                pdf.set_font("helvetica", "", 11)
+                pdf.cell(width, y_gap, cell, border=0)
             x += width
     return _finish(pdf, path)
 

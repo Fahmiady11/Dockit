@@ -192,9 +192,13 @@ pages, treat text from those pages as unreliable and check the page image (if
 rendered) before quoting it. A warning naming a table as having a
 `duplicate_header` or `low_token_reality` flag means that table's structure is
 unreliable — read the page directly rather than trusting its rows and columns.
-When converting to other formats with `dockit convert --to docx` or `dockit codegen`,
-a table flagged `low_token_reality` is skipped entirely to avoid drawing a grid
-over prose; a `duplicate_header` table is still drawn (its content may still be useful).
+`dockit codegen` skips a table flagged `low_token_reality` in absolute and
+template mode, to avoid drawing a grid over prose -- flow mode does not check
+`suspect` at all and still draws it. `dockit convert --to json` passes the
+`suspect` field through unchanged; `--to docx` does not read it -- docx
+decides whether to draw a table using its own, independent coverage test,
+which can agree or disagree with `suspect`. A `duplicate_header` table is
+still drawn everywhere (its content may still be useful).
 
 ## When it goes wrong
 

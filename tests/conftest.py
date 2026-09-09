@@ -81,6 +81,11 @@ def airy_borderless_table_pdf(tmp_path):
 
 
 @pytest.fixture
+def bold_prefix_table_pdf(tmp_path):
+    return fixtures.make_bold_prefix_table_pdf(tmp_path / "bold_prefix_table.pdf")
+
+
+@pytest.fixture
 def continued_table_pdf(tmp_path):
     return fixtures.make_continued_table_pdf(tmp_path / "continued_table.pdf")
 

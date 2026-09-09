@@ -447,6 +447,25 @@ def _page_tokens(words) -> Counter:
 def _token_reality(rows, page_words) -> float | None:
     """What fraction of this table's tokens are real words on the page.
 
+    `page_words` must come from a PLAIN `page.extract_words()` -- no
+    `extra_attrs` -- never from the `extra_attrs=["fontname", "size"]` list
+    `extract_tables` also builds for font measurement. pdfplumber starts a
+    new word wherever a requested extra attribute changes mid-run, so a
+    bolded "Wi" inside "Widget" splits that ONE page word into two, "Wi" and
+    "dget", while `extract_table` reads the cell's text as the intact
+    "widget" (`extract_table` walks characters, not words, and never sees
+    the split). Measuring reality against the attributed list then makes
+    "widget" un-matchable no matter how correct the table is -- it is
+    flagging a tokenisation artefact, not real damage. A plain word list has
+    no such attribute boundaries, so it starts and ends a word exactly where
+    `extract_table` does: on whitespace. Reproduced on a 4x4 borderless
+    stream table with a two-character bold prefix on three body rows --
+    reality against the attributed list measured 0.8636 (flagged); against
+    the plain list, 1.0000 (correct). Roughly one word in ten carrying any
+    mid-word font or size change crosses TOKEN_REALITY_MIN this way:
+    superscript footnote markers, ordinals, currency glyphs in another face,
+    small caps, subscripts in scientific tables -- none of them damage.
+
     None -- not 0.0 -- when there is nothing to measure: a table of empty
     cells, or a page whose words could not be extracted. Absence of evidence
     is not evidence of fabrication, and returning 0.0 there would flag every
@@ -454,6 +473,18 @@ def _token_reality(rows, page_words) -> float | None:
 
     Multiplicities, not sets: tight_ledger's damage is the same two fragments
     repeated fifty times, which a set would score as two misses.
+
+    What this measures, precisely, is WORD-BOUNDARY VIOLATION, not
+    tabularity. It answers "did this grid's cell boundaries land inside a
+    word", nothing more. A grid laid over ordinary prose whose column
+    gutters happen to fall on space characters is exactly as bogus a table
+    as one that cuts words in half, but it scores 1.000 here and passes
+    unflagged -- the metric has no opinion on whether the cells it measured
+    are columns of data or just prose that got lucky about where the lines
+    fell. `ijazah1` is caught only because its cuts happened to land
+    mid-word; a differently-spaced grid over the same prose could dodge this
+    signal entirely. It is a real, useful signal with this stated limit, not
+    a table detector.
     """
     table: Counter = Counter()
     for row in rows:
@@ -685,6 +716,14 @@ def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
     # for a real pdfplumber Page (same tolerance as `table.rows` below);
     # without chars, colour simply reports None.
     page_chars = getattr(page, "chars", None) or []
+    # A SEPARATE, plain word list -- no extra_attrs -- for `_token_reality`
+    # only. `page_words` above cannot be reused for that: pdfplumber starts
+    # a new word wherever an extra attribute changes mid-word, so an
+    # attributed list disagrees with how `extract_table` reads a cell's
+    # text. See `_token_reality`'s docstring for the reproduction. Computed
+    # once per page rather than once per stream table, since every stream
+    # table on a page would otherwise re-extract it identically.
+    page_words_plain = page.extract_words()
     for strategy, settings, confidence in (("lattice", _LATTICE, 0.9),
                                            ("stream", _STREAM, 0.6)):
         try:
@@ -830,7 +869,7 @@ def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
                 # the page by the time anything reads it, so this ratio would
                 # read near zero for a perfectly good ruled table.
                 if strategy == "stream":
-                    reality = _token_reality(rows, page_words)
+                    reality = _token_reality(rows, page_words_plain)
                     if reality is not None and reality < TOKEN_REALITY_MIN:
                         entry["suspect"] = "low_token_reality"
                         warnings.append(

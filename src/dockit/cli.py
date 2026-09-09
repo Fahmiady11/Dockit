@@ -117,6 +117,28 @@ def _cmd_slice(args) -> int:
     return 0
 
 
+# A table's `suspect` reason names a different defect each time, and the
+# diagnosis handed to an agent must match: `duplicate_header` cells are
+# intact but the table may be two merged side by side, while
+# `low_token_reality` cells are shredded fragments -- not two tables, one
+# damaged one. Conflating the two used to hand out the `duplicate_header`
+# sentence for BOTH reasons, telling an agent to go check for a merged table
+# when the real problem was that the grid cut through words. A reason with
+# no entry here (future work, or a value this CLI predates) degrades to a
+# generic "read the page to confirm" rather than repeating either wrong,
+# specific diagnosis.
+_SUSPECT_EXPLANATIONS = {
+    "duplicate_header": ("read the page to confirm this is one table and "
+                         "not two side by side"),
+    "low_token_reality": ("its cells contain fragments rather than words, "
+                          "so its rows are probably not data"),
+}
+
+
+def _suspect_explanation(reason: str) -> str:
+    return _SUSPECT_EXPLANATIONS.get(reason, "read the page to confirm")
+
+
 def _cmd_table(args) -> int:
     from . import retrieve
     from .docpack import DocPack
@@ -143,8 +165,8 @@ def _cmd_table(args) -> int:
     warnings = []
     if suspect:
         warnings.append(
-            f"{args.table_id}: suspect ({suspect}) -- read the page to confirm "
-            "this is one table and not two side by side")
+            f"{args.table_id}: suspect ({suspect}) -- "
+            f"{_suspect_explanation(suspect)}")
     if continues:
         warnings.append(
             f"{args.table_id}: continues {continues}; its header comes from "
