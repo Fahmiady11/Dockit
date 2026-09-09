@@ -389,6 +389,21 @@ def test_compatible_two_column_rows_merge():
     assert [len(column.items) for column in layout.sections[0].columns] == [2, 2]
 
 
+def test_two_column_labels_merge_with_wider_text_at_the_same_origins():
+    layout = _layout_for_boxes(
+        (71.04, 455.18, 126.15, 470.30),
+        (676.56, 456.62, 740.56, 471.74),
+        (71.04, 539.42, 306.37, 571.58),
+        (676.56, 540.86, 877.81, 572.78),
+        width=935.52,
+        height=609.60,
+    )
+
+    assert len(layout.sections) == 1
+    assert len(layout.sections[0].columns) == 2
+    assert [len(column.items) for column in layout.sections[0].columns] == [2, 2]
+
+
 def test_a_row_inside_one_existing_column_keeps_the_two_column_section():
     layout = _layout_for_boxes(
         (10, 0, 85, 15),

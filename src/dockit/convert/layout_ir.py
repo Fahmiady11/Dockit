@@ -245,12 +245,11 @@ def _classify_row(
 def _compatible_columns(
     existing: Sequence[BBox], candidate: Sequence[BBox]
 ) -> bool:
+    """Rows share columns when each column retains a left or right anchor."""
     return all(
-        abs(old_edge - new_edge) <= COLUMN_BOUNDARY_TOLERANCE_PT
+        min(abs(old_box[0] - new_box[0]), abs(old_box[2] - new_box[2]))
+        <= COLUMN_BOUNDARY_TOLERANCE_PT
         for old_box, new_box in zip(existing, candidate)
-        for old_edge, new_edge in zip(
-            (old_box[0], old_box[2]), (new_box[0], new_box[2])
-        )
     )
 
 
