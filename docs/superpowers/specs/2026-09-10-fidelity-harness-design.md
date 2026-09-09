@@ -27,9 +27,17 @@ overprints its neighbour. Prototyped against the current build:
 
 | document | overflowing cells | total overflow |
 | --- | --- | --- |
-| `tes4` | 17 | 759.86pt |
+| `tes4` | 19 | 270.11pt |
 | `tes3` | 11 | **6803.24pt** |
-| `tes` | 19 | 380.90pt |
+| `tes` | 16 | 236.38pt |
+
+(Measured after the Garamond -> times mapping landed. Before it the totals
+were 759.86, 6803.24 and 380.90pt: fixing one font mapping removed 64% of
+`tes4`'s overflow and 38% of `tes`'s, and moved `tes3` not at all, because
+`tes3` is Metropolis and helvetica is already the right class for it. That
+is a second argument for the harness -- a single mapping change swung two
+documents hard and left the third untouched, which is not something a
+render comparison would have quantified.)
 
 That table is the argument for the harness. Reading the three rendered
 pages, `tes` looks the worst -- it is the busiest, and its header visibly
@@ -80,13 +88,18 @@ Per document, all of it derived rather than eyeballed:
 
 | metric | today, on `tes` |
 | --- | --- |
-| overflowing cells, and total overflow in points | 19, 380.90pt |
+| overflowing cells, and total overflow in points | 16, 236.38pt |
 | rows whose `top + height` passes the next row's `top` | 0 |
 | tables whose right edge passes the page width | 0 |
-| `--verify` raster similarity, per page | 0.9440 |
+| `--verify` raster similarity, per page | 0.9519 |
 | `php -l` clean on every generated file | yes |
 | every `.docx` opens as a valid zip with a readable `document.xml` | yes |
 | `flow` output byte-identical to the committed baseline | yes |
+
+`flow`'s baseline was refreshed once, deliberately, when the Garamond
+mapping changed: 22 lines per affected file, every one a `SetFont`. A
+font-mapping fix cannot be confined to two of three modes, so freezing
+`flow` against it would have left that mode alone with the wrong face.
 
 The first three are new. The rest already exist as ad-hoc checks that have
 been run by hand repeatedly during this branch; the harness is where they
@@ -96,10 +109,12 @@ stop being ad-hoc.
 
 Both were measured while designing this, and both are out of scope:
 
-- **Core-font fallback widens text.** The corpus is Garamond and
-  Metropolis; FPDF's core fonts are not, so `Garamond -> helvetica`
-  (already warned about at ingest) makes `Nilai x SKS` 47.52pt wide in a
-  31.18pt column. Most of the 19 overflows on `tes` are this.
+- **Core fonts are not the document's fonts.** The corpus is Garamond,
+  Metropolis and Pristina. Mapping Garamond to times took most of the
+  width error out, but times is not Garamond and Pristina is a script face
+  with no core equivalent at all. The real fix is embedding the actual
+  faces with `AddFont`, which the user has raised as future work
+  (auto-download and convert to the FPDF/TCPDF format).
 - **Table cells do not wrap.** `FORMULASI & TEKNOLOGI SEDIAAN FARMASI CAIR
   & SEMI PADAT` is two lines in the source and one 225.61pt line in a
   155.91pt cell here, because `Cell` does not wrap and `MultiCell` would
@@ -116,8 +131,8 @@ The comparison is **one-sided**: a metric that improves is not a failure,
 and the harness prints what improved so the baseline can be refreshed
 deliberately. A metric that worsens fails.
 
-This is what keeps the suite green today with 47 overflowing cells across
-the corpus while still making the 48th a build failure. The alternative --
+This is what keeps the suite green today with 46 overflowing cells across
+the corpus while still making the 47th a build failure. The alternative --
 failing on any overflow at all -- would put the suite in the red until the
 font and wrapping work lands, which turns a gate into a to-do list.
 
