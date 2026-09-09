@@ -1064,3 +1064,141 @@ def test_a_table_with_no_rows_does_not_consume_its_rules(tmp_path):
     page_ops, warnings = common._absolute_ops(pack, 1, [entry])
     assert [op["op"] for op in page_ops] == ["rule", "rule"]
     assert [w for w in warnings if "cell borders" in w] == []
+
+
+def _span_pack(tmp_path):
+    """A 3x3 table with one cell spanning two ROWS and one spanning two
+    COLUMNS -- the two shapes `dp_tes` page 1 actually contains.
+
+    Column edges 40/100/160/220 -> three 60pt columns, 180pt printed.
+    Row edges 200/220/245/265 -> heights 20/25/20, 65pt printed.
+
+      row 0:  c0            c1 (spans rows 0-1)   c2
+      row 1:  c0            None                  c2
+      row 2:  c0            c1 (spans cols 1-2)   None
+
+    A covered position is None in `table_cells` and '' in `table_rows`,
+    which is the convention the reference document uses: its header's
+    `Nilai` spans two columns and the covered index is exactly that.
+    """
+    rows = [["A", "B", "C"], ["D", "", "E"], ["F", "wide", ""]]
+    cells = [[_cell(40.0, 200.0, 100.0, 220.0),
+              _cell(100.0, 200.0, 160.0, 245.0),
+              _cell(160.0, 200.0, 220.0, 220.0)],
+             [_cell(40.0, 220.0, 100.0, 245.0),
+              None,
+              _cell(160.0, 220.0, 220.0, 245.0)],
+             [_cell(40.0, 245.0, 100.0, 265.0),
+              _cell(100.0, 245.0, 220.0, 265.0),
+              None]]
+    return _table_pack(tmp_path, rows, cells, name="span")
+
+
+def test_column_widths_come_from_the_distinct_cell_edges(tmp_path):
+    """A spanning cell's full bbox width was attributed to every column it
+    touched, so summing the per-column maxima counted the span twice. On
+    `dp_tes` page 1 that put the table's right edge at 912.76pt on a
+    612.28pt page -- 325.99pt of overrun, and the table ran off the sheet
+    in both absolute and template mode.
+
+    Here the three columns are 60pt each, so 180pt total; the per-column
+    maximum makes column 1 as wide as the 120pt spanning cell and yields
+    [60.0, 120.0, 60.0] summing to 240pt.
+
+    Catches: `max` of cell widths per column."""
+    pack, entry = _span_pack(tmp_path)
+    built, _ = ops.table_ops(pack, entry, [])
+    assert built[0]["widths"] == [60.0, 60.0, 60.0]
+    assert sum(built[0]["widths"]) == 180.0
+
+
+def test_row_heights_come_from_the_distinct_cell_edges(tmp_path):
+    """The vertical half of the same defect, and it needs a cell that
+    spans two ROWS to show up at all -- without one the per-row maximum
+    happens to equal the row pitch and the wrong statistic looks right.
+    On `dp_tes` 32 cells span two rows; its heights summed to 346.52pt
+    against a 299.06pt printed table, and five rows overran the top of the
+    row below, which the render showed as overprinted text.
+
+    Here row 0's middle cell spans rows 0-1, so the per-row maximum gives
+    row 0 a height of 45.0 against its true 20.0, and the three heights
+    sum to 90.0 against a printed 65.0.
+
+    Catches: `max` of cell heights per row, which yields [45.0, 25.0,
+    20.0]."""
+    pack, entry = _span_pack(tmp_path)
+    built, _ = ops.table_ops(pack, entry, [])
+    table = built[0]
+    assert table["heights"] == [20.0, 25.0, 20.0]
+    assert sum(table["heights"]) == 65.0
+    assert table["tops"] == [200.0, 220.0, 245.0]
+
+
+def test_no_row_overruns_the_top_of_the_row_below(tmp_path):
+    """The property behind the visible defect, stated directly: a row that
+    reaches past the next row's top overprints it. Five rows did on
+    `dp_tes`.
+
+    Catches: any height statistic that exceeds the row pitch -- the
+    per-row maximum gives row 0 200.0 + 45.0 = 245.0 against the next
+    row's top of 220.0."""
+    pack, entry = _span_pack(tmp_path)
+    built, _ = ops.table_ops(pack, entry, [])
+    table = built[0]
+    for index in range(len(table["tops"]) - 1):
+        assert (table["tops"][index] + table["heights"][index]
+                == table["tops"][index + 1]), f"row {index} overruns"
+
+
+def test_spans_record_each_cell_s_column_and_row_extent(tmp_path):
+    """Correct widths alone still clip a spanning cell: drawn at one
+    column's width, `Indeks Prestasi Kumulatif (IPK)` on the reference
+    document would be squeezed into a 17pt column. The op therefore
+    carries each cell's `[colspan, rowspan]`, and `[0, 0]` marks a
+    position another cell covers so the generators emit nothing there
+    rather than drawing a border the page does not have.
+
+    Catches: omitting spans entirely, and marking a covered position
+    `[1, 1]`, which would draw a spurious internal border."""
+    pack, entry = _span_pack(tmp_path)
+    built, _ = ops.table_ops(pack, entry, [])
+    assert built[0]["spans"] == [[[1, 1], [1, 2], [1, 1]],
+                                 [[1, 1], [0, 0], [1, 1]],
+                                 [[1, 1], [2, 1], [0, 0]]]
+
+
+def test_a_spanning_cell_is_drawn_at_its_full_extent(tmp_path):
+    """Correct widths are not enough on their own: the generator walks
+    `widths` positionally, so a cell spanning two columns was still drawn
+    at the first column's width and its text clipped. On the reference
+    document `Indeks Prestasi Kumulatif (IPK)` would be squeezed into
+    17.01pt.
+
+    The row-2 cell spans columns 1 and 2, so it is drawn 120.0 wide, and
+    the row-0 cell spans rows 0 and 1, so it is drawn 45.0 tall (20 + 25).
+
+    Catches: passing `widths[column]` and `heights[index]` for every cell
+    regardless of span, which emits this cell at 60.0 wide."""
+    from dockit.codegen import fpdf as fpdf_gen
+    pack, entry = _span_pack(tmp_path)
+    php = fpdf_gen.generate(common.build_ir(pack, mode="absolute"))
+    assert "$pdf->Cell(120.0, 20.0, 'wide'," in php
+    assert "$pdf->Cell(60.0, 45.0, 'B'," in php
+
+
+def test_a_covered_position_advances_the_cursor_without_drawing(tmp_path):
+    """A position another cell covers must emit no text and no border --
+    the page has neither -- but it still has to advance the cursor, or
+    every cell after it in the row lands one column too far left. Row 1's
+    middle position is covered by the row-0 cell spanning down into it.
+
+    Catches: skipping a covered position outright (row 1's 'E' would then
+    be drawn at the middle column's x instead of the right column's), and
+    drawing it as an ordinary empty cell with a border."""
+    from dockit.codegen import fpdf as fpdf_gen
+    pack, entry = _span_pack(tmp_path)
+    php = fpdf_gen.generate(common.build_ir(pack, mode="absolute"))
+    assert "$pdf->Cell(60.0, 25.0, '', 0, 0, 'L');" in php
+    row_one = php[php.index("$pdf->Cell(60.0, 25.0, 'D'"):]
+    assert row_one.index("$pdf->Cell(60.0, 25.0, '', 0, 0, 'L');") < \
+        row_one.index("'E'")

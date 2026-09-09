@@ -269,18 +269,34 @@ def _table_lines(row: dict, font: _Font,
     if row["gap_before"]:
         out.append(f"$pdf->Ln({_num(mm(row['gap_before']))});")
     pad = 0.0 if v is None or op.get("x") is None else _lead_pad(op["x"], v)
+    spans = op.get("spans")
+    tops, heights = op.get("tops"), op["heights"]
     for index, cells in enumerate(op["rows"]):
-        height = _num(mm(op["heights"][index]))
+        height = _num(mm(heights[index]))
         if pad:
             out.append(f"$pdf->Cell({_num(pad)}, {height}, '', "
                        "$border, 0, 'L');")
         for column, text in enumerate(cells):
-            width = _num(mm(op["widths"][column]))
+            last = column == len(cells) - 1
+            colspan, rowspan = (spans[index][column] if spans else (1, 1))
+            if not colspan:
+                # Covered by another cell: no text, no border, but the
+                # column still has to be stepped over -- see
+                # emit._table_lines for the same reasoning.
+                out.append(f"$pdf->Cell({_num(mm(op['widths'][column]))}, "
+                           f"{height}, '', 0, {1 if last else 0}, 'L');")
+                continue
+            # Summed in POINTS before conversion, like every other length
+            # here: mm(120) is 42.33 while mm(60) + mm(60) is 42.34.
+            width = _num(mm(sum(op["widths"][column:column + colspan])))
+            cell_height = height
+            if tops and rowspan > 1:
+                end = min(index + rowspan - 1, len(tops) - 1)
+                cell_height = _num(mm(tops[end] + heights[end] - tops[index]))
             family, style, size = op["fonts"][index][column]
             border = op["borders"][index][column]
             out += font.line(family, style, size)
-            last = column == len(cells) - 1
-            out.append(f"$pdf->Cell({width}, {height}, "
+            out.append(f"$pdf->Cell({width}, {cell_height}, "
                        f"{_value(text, bindings)}, "
                        f"{php_string(border) if border else '0'}, "
                        f"{1 if last else 0}, 'L');")

@@ -158,17 +158,29 @@ def _table_lines(op, state) -> list[str]:
     widths = op["widths"]
     tops = op["tops"]
     colors = op["colors"]
+    spans = op.get("spans")
     for index, row in enumerate(op["rows"]):
         height = heights[index]
         lines.append(f"$pdf->SetXY({op['x']}, {tops[index]});")
         for column, cell in enumerate(row):
-            width = widths[column]
+            colspan, rowspan = (spans[index][column] if spans else (1, 1))
+            if not colspan:
+                # A position another cell covers. The page has no text and
+                # no border here, but `Cell` is what advances the cursor,
+                # so the column still has to be stepped over or every cell
+                # after it in this row lands a column too far left.
+                lines.append(f"$pdf->Cell({widths[column]}, {height}, "
+                             "'', 0, 0, 'L');")
+                continue
+            width = round(sum(widths[column:column + colspan]), 2)
+            last = min(index + rowspan - 1, len(tops) - 1)
+            cell_height = round(tops[last] + heights[last] - tops[index], 2)
             family, style, size = faces[index][column]
             border = borders[index][column]
             color = colors[index][column]
             lines += state.font_line(family, style, size)
             lines += state.text_color_line(color)
-            lines.append(f"$pdf->Cell({width}, {height}, "
+            lines.append(f"$pdf->Cell({width}, {cell_height}, "
                          f"{php_string(cell)}, "
                          f"{php_string(border) if border else '0'}, 0, 'L');")
     return lines

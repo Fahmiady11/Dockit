@@ -200,16 +200,33 @@ def table_ops(pack, entry: dict, rules: list[dict]) -> tuple[list[dict], list[st
     return _measured_table(entry, rows, cells, rules)
 
 
-def _grid(cells, ncols: int) -> tuple[float, float, list, list, list]:
-    """`(x, y, widths, heights, tops)` -- the geometry the grid is drawn at.
+def _edges(values: list[float]) -> list[float]:
+    """Sorted distinct grid lines from a flat list of cell boundaries.
+
+    Two cells meeting at one printed rule report that rule's position
+    independently, and the two measurements agree to about a point rather
+    than exactly, so boundaries within `BORDER_TOL` are one edge. The same
+    tolerance `_rule_covers` uses, for the same reason, rather than a
+    second constant that could drift away from it.
+    """
+    edges: list[float] = []
+    for value in sorted(values):
+        if not edges or value - edges[-1] > BORDER_TOL:
+            edges.append(round(value, 2))
+    return edges
+
+
+def _ragged_grid(cells, ncols: int):
+    """The pre-reconstruction geometry, for cells that do not share edges.
 
     A column is as wide as its WIDEST measured cell and a row as tall as
-    its tallest, so this is not the union of the cell bboxes: a narrow
-    cell in a wide column is still drawn the column's full width, at a
-    cumulative x that no cell of that row need sit on. `_measured_table`
-    puts these numbers in the op and `emit._table_lines` strokes borders
-    against them, so `_emitted_borders` reads them from here rather than
-    guessing where a `Cell` border lands.
+    its tallest. That over-counts wherever a cell spans -- which is why
+    `_grid` reconstructs from the edges when it can -- but it is the right
+    answer for a stream table, whose bboxes are text extents rather than
+    ruled cells and so have no shared edges to reconstruct from.
+
+    Every cell reports a `[1, 1]` span here: without a reconstructed grid
+    there is nothing for a span to be measured against.
     """
     widths = []
     for column in range(ncols):
@@ -228,13 +245,6 @@ def _grid(cells, ncols: int) -> tuple[float, float, list, list, list]:
     first = next((cell for row in cells for cell in row if cell), None)
     x, y, _, _ = geometry.to_rect(first["bbox"])
 
-    # A cell bbox is a text extent, not a row pitch -- the gap between
-    # rows is not in `heights`, so accumulating it via Ln() drifts
-    # cumulatively over a tall table. Each row's own measured top is
-    # carried instead, so every row is positioned absolutely. A row with
-    # no non-null cell (no geometry of its own) falls back to the
-    # previous row's top plus that row's height -- or, for row 0, the
-    # table's own `y` -- so `tops` is always exactly `len(cells)` long.
     tops = []
     for index, row in enumerate(cells):
         measured = [geometry.to_rect(cell["bbox"])[1] for cell in row if cell]
@@ -245,12 +255,98 @@ def _grid(cells, ncols: int) -> tuple[float, float, list, list, list]:
         else:
             tops.append(round(tops[index - 1] + heights[index - 1], 2))
 
-    return x, y, widths, heights, tops
+    spans = [[[0, 0] if not cell else [1, 1] for cell in row] for row in cells]
+    return x, y, widths, heights, tops, spans
+
+
+def _grid(cells, ncols: int):
+    """`(x, y, widths, heights, tops, spans)` -- the geometry the grid is
+    drawn at, reconstructed from the cells' own boundaries.
+
+    Widths and heights come from the DISTINCT edges, not from a per-column
+    or per-row maximum. The maximum is wrong wherever a cell spans, because
+    pdfplumber reports that cell's whole bbox at every index it covers, so
+    summing the maxima counts the span once per column it crosses. On
+    `dp_tes` page 1 -- 7 cells spanning columns and 32 spanning rows -- the
+    maxima summed to 881.58pt of width against a 555.59pt printed table and
+    346.52pt of height against 299.06pt, which put the right edge 326pt off
+    the sheet and left five rows overprinting the row below. The distinct
+    edges reproduce both printed extents exactly.
+
+    `spans` carries each cell's `[colspan, rowspan]` so a spanning cell can
+    be drawn at its real extent, with `[0, 0]` where another cell covers
+    the position. A covered position is already `None` here and `''` in
+    `table_rows`, but the op does not carry `cells`, so the generators need
+    this to tell "empty cell" from "not a cell at all".
+
+    A row with no measured cell keeps the previous behaviour: its top
+    follows the row above, so `tops` is always exactly `len(cells)` long.
+    """
+    xs = [value for row in cells for cell in row if cell
+          for value in (cell["bbox"][0], cell["bbox"][2])]
+    ys = [value for row in cells for cell in row if cell
+          for value in (cell["bbox"][1], cell["bbox"][3])]
+    x_edges, y_edges = _edges(xs), _edges(ys)
+
+    # Reconstruction is only meaningful when the cells actually share their
+    # boundaries -- a lattice table, where every bbox is a ruled cell. A
+    # stream table's bboxes are text extents that stop wherever the text
+    # does, so two cells in one column end at different x and every such
+    # mismatch would become its own column. The declared shape is the
+    # check: `ncols` columns and `len(cells)` rows must come back out. When
+    # they do not, the cells are ragged and the per-column/per-row maximum
+    # -- which is what shipped before, and is right for that shape -- is
+    # used unchanged.
+    aligned = (len(x_edges) - 1 == ncols and len(y_edges) - 1 == len(cells))
+    if not aligned:
+        return _ragged_grid(cells, ncols)
+
+    widths = [round(x_edges[i + 1] - x_edges[i], 2)
+              for i in range(len(x_edges) - 1)]
+
+    def _extent(edges: list[float], low: float, high: float) -> tuple[int, int]:
+        """The half-open range of `edges` cells that `low`..`high` covers."""
+        covered = [i for i in range(len(edges) - 1)
+                   if low <= edges[i] + BORDER_TOL
+                   and high >= edges[i + 1] - BORDER_TOL]
+        return (covered[0], covered[-1] + 1) if covered else (0, 0)
+
+    heights, tops, spans = [], [], []
+    for index, row in enumerate(cells):
+        measured = [cell for cell in row if cell]
+        if measured:
+            top = round(min(cell["bbox"][1] for cell in measured), 2)
+            start, _ = _extent(y_edges, top, top)
+            start = next((i for i in range(len(y_edges) - 1)
+                          if abs(y_edges[i] - top) <= BORDER_TOL), start)
+            tops.append(y_edges[start])
+            heights.append(round(y_edges[start + 1] - y_edges[start], 2)
+                           if start + 1 < len(y_edges) else UNIFORM_ROW_HEIGHT)
+        elif index == 0:
+            tops.append(round(y_edges[0], 2) if y_edges else 0.0)
+            heights.append(UNIFORM_ROW_HEIGHT)
+        else:
+            tops.append(round(tops[index - 1] + heights[index - 1], 2))
+            heights.append(UNIFORM_ROW_HEIGHT)
+
+        row_spans = []
+        for cell in row:
+            if not cell:
+                row_spans.append([0, 0])
+                continue
+            c0, c1 = _extent(x_edges, cell["bbox"][0], cell["bbox"][2])
+            r0, r1 = _extent(y_edges, cell["bbox"][1], cell["bbox"][3])
+            row_spans.append([max(1, c1 - c0), max(1, r1 - r0)])
+        spans.append(row_spans)
+
+    x = x_edges[0] if x_edges else 0.0
+    y = tops[0] if tops else 0.0
+    return x, y, widths, heights, tops, spans
 
 
 def _measured_table(entry, rows, cells, rules) -> tuple[list[dict], list[str]]:
     ncols = max((len(row) for row in cells), default=0) or len(rows[0])
-    x, y, widths, heights, tops = _grid(cells, ncols)
+    x, y, widths, heights, tops, spans = _grid(cells, ncols)
 
     warnings: list[str] = []
     faces, borders, colors = [], [], []
@@ -274,7 +370,7 @@ def _measured_table(entry, rows, cells, rules) -> tuple[list[dict], list[str]]:
 
     return ([{"op": "table", "x": x, "y": y, "rows": rows, "widths": widths,
               "heights": heights, "fonts": faces, "borders": borders,
-              "tops": tops, "colors": colors}],
+              "tops": tops, "colors": colors, "spans": spans}],
             warnings)
 
 
@@ -354,7 +450,7 @@ def _emitted_borders(cells, rules) -> list[tuple[float, float, float, float]]:
     # consults `rules` and so redraws none of them.
     if not any(cell for row in cells for cell in row):
         return []
-    x, _y, widths, heights, tops = _grid(
+    x, _y, widths, heights, tops, spans = _grid(
         cells, max(len(row) for row in cells))
 
     edges = [x]
@@ -363,13 +459,19 @@ def _emitted_borders(cells, rules) -> list[tuple[float, float, float, float]]:
 
     segments: list[tuple[float, float, float, float]] = []
     for index, row in enumerate(cells):
-        top = tops[index]
-        bottom = round(top + heights[index], 2)
         for column, cell in enumerate(row):
             if not cell:
                 continue
+            # A spanning cell's border is stroked around its whole extent,
+            # so the segment reaches to the far edge of the last column and
+            # row it covers -- not one cell on.
+            colspan, rowspan = spans[index][column]
             border = _cell_border(cell, rules)
-            left, right = edges[column], edges[column + 1]
+            top = tops[index]
+            last = min(index + rowspan - 1, len(tops) - 1)
+            bottom = round(tops[last] + heights[last], 2)
+            left = edges[column]
+            right = edges[min(column + colspan, len(edges) - 1)]
             if "L" in border:
                 segments.append((left, top, left, bottom))
             if "T" in border:

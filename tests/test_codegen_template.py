@@ -783,3 +783,31 @@ def test_a_duplicate_header_table_is_still_emitted(tmp_path):
     ir = common.build_ir(pack, mode="absolute")
     kinds = [o["op"] for p in ir["pages"] for o in p["ops"]]
     assert kinds.count("table") == 1
+
+
+def test_a_spanning_grid_cell_is_drawn_at_its_full_extent_in_mm(tmp_path):
+    """Template mode walks `widths` positionally too, so it clipped a
+    spanning cell exactly as absolute mode did. Same fixture, same spans,
+    converted to millimetres.
+
+    Column edges 40/100/160/220pt -> three 60pt columns -> 21.17mm each.
+    The row-2 cell spans two of them: mm(120) = 42.33, which is NOT
+    21.17 + 21.17 = 42.34 -- the sum is converted in points, as everywhere
+    else in this module.
+
+    The row-0 cell spans rows 0-1, a 45pt extent, and `mm(45)` is 15.87
+    rather than the 15.88 the exact arithmetic suggests: `mm` multiplies by
+    a precomputed `MM_PER_PT`, so 45 * 0.35277... lands at
+    15.874999999999998 and rounds down, where 45 * 25.4 / 72 would be
+    exactly 15.875. Asserted as what the one conversion function returns,
+    not as what hand arithmetic says it should.
+
+    Catches: passing `widths[column]` for every cell, which draws this one
+    21.17mm wide; and adding converted widths, which gives 42.34."""
+    import sys
+    sys.path.insert(0, "tests")
+    from test_codegen_ops import _span_pack
+    pack, _entry = _span_pack(tmp_path)
+    php = template.generate(common.build_ir(pack, mode="template"))
+    assert "$pdf->Cell(42.33, 7.06, 'wide'," in php
+    assert "$pdf->Cell(21.17, 15.87, 'B'," in php
