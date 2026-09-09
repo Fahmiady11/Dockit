@@ -77,10 +77,19 @@ Per document: `ingest`, then
 - `convert --to docx`, `docx-exact`, `docx-layout`, `html`, `json`
 - `codegen --mode flow|absolute|template` x `--target fpdf|tcpdf`
 
-For the `fpdf` targets the generated PHP is executed against real FPDF
-1.86, and the resulting PDF rasterised. TCPDF is linted but not executed:
-the project vendors no TCPDF, and `php -l` is what its output is checked
-with today.
+Both targets are executed, not just linted, and the resulting PDFs
+rasterised. **TCPDF is the primary target**: the system this generator
+feeds is PHP-based and uses TCPDF, so its output is the one that has to be
+right. FPDF stays in the matrix because it is the stricter of the two --
+it has no `writeHTML`, no real `MultiCell` control, no font embedding --
+so code that renders correctly under FPDF renders correctly under TCPDF,
+and a divergence between the two is itself a finding.
+
+**Pin TCPDF to `^6.6`.** Version 7.x is not the same library: it is a
+rewrite over `tc-lib-pdf`, and the generated code fails inside the
+constructor before reaching a single emitted line
+(`Com\Tecnick\Pdf\Font\Exception: unable to read file: helvetica.json`).
+Verified against 6.11.4, where all three modes run and produce PDFs.
 
 ## 6. What is measured
 
@@ -122,6 +131,15 @@ Both were measured while designing this, and both are out of scope:
 
 `tes3`'s 6803.24pt is a third, larger defect: ingest detects two rows for a
 600pt table. Also out of scope, also recorded.
+
+A fourth, measured while adding TCPDF: **the generator emits FPDF-shaped
+code**. At 150dpi against the same source, FPDF absolute scores 0.9491 and
+TCPDF absolute 0.9311 -- the richer library scores WORSE, because
+`SetXY` + `Cell` uses none of what makes it richer. TCPDF's `writeHTML`,
+its `MultiCell` padding control and its `addTTFfont` are exactly what
+would close the wrapping and font-substitution defects above, and FPDF
+cannot do any of them. The gap is a measure of unused capability, not of
+TCPDF being worse.
 
 ## 8. Baselines
 
@@ -179,6 +197,7 @@ bin/fidelity-report                the visual layer (script, not a test)
 - Fixing the font fallback, the missing cell wrapping, or `tes3`'s row
   collapse. The harness exists to measure them.
 - Touching `src/dockit/convert/`, or `flow` mode's frozen output.
-- Executing TCPDF. It is linted, as it is today.
+- Rewriting the generator to use TCPDF's richer API. That is the work the
+  measurements below argue for, not part of building the instrument.
 - Pixel-diffing renders as a test assertion. The visual layer is for a
   person; the numbers are the gate.
