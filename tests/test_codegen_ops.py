@@ -41,8 +41,8 @@ def test_map_font_warns_by_name_when_it_cannot_map_a_family():
     family, style, warning = fonts.map_font(
         {"name": "AAAAAV+Garamond-Bold", "family": "Garamond",
          "bold": True, "italic": False})
-    assert (family, style) == ("helvetica", "B")
-    assert warning == "Garamond -> helvetica (core-font fallback)"
+    assert (family, style) == ("times", "B")
+    assert warning == "Garamond -> times (nearest core font)"
 
 
 def test_map_font_warning_names_the_embedded_font_when_family_is_absent():
@@ -177,7 +177,7 @@ def test_run_ops_carries_a_font_fallback_warning_up(tmp_path):
                                  "size": 12.0, "bold": False,
                                  "italic": False, "color": "#000000"}}]}]
     _, warnings = ops.run_ops(_pack(tmp_path, [BLOCK], lines), 1)
-    assert warnings == ["Garamond -> helvetica (core-font fallback)"]
+    assert warnings == ["Garamond -> times (nearest core font)"]
 
 
 def test_run_ops_defaults_a_missing_font_size(tmp_path):
@@ -556,7 +556,7 @@ def test_build_ir_collects_and_dedupes_warnings(tmp_path):
                        {"text": "two", "words": [[92.0, 140.0]], "font": garamond}]}]
     pack = _pack(tmp_path, [BLOCK], lines)
     ir = common.build_ir(pack, mode="absolute")
-    assert ir["warnings"] == ["Garamond -> helvetica (core-font fallback)"]
+    assert ir["warnings"] == ["Garamond -> times (nearest core font)"]
 
 
 def test_build_ir_reports_a_page_with_no_recorded_size(tmp_path):
@@ -1202,3 +1202,44 @@ def test_a_covered_position_advances_the_cursor_without_drawing(tmp_path):
     row_one = php[php.index("$pdf->Cell(60.0, 25.0, 'D'"):]
     assert row_one.index("$pdf->Cell(60.0, 25.0, '', 0, 0, 'L');") < \
         row_one.index("'E'")
+
+
+def test_a_known_serif_maps_to_times_not_helvetica():
+    """Garamond is a serif and helvetica is not, so the old fallback was
+    wrong twice over: the letterforms, and the width. Helvetica is the
+    wider face, so text measured from the original overflows the box it is
+    drawn in -- on the reference document `Nilai x SKS` came out 47.52pt
+    wide in its own 31.18pt column and overprinted the neighbouring cell.
+
+    Times is still a substitution, not Garamond, so the warning stays --
+    it just names a nearer face and says why it is not silent.
+
+    Catches: adding garamond to the `times` alias list, which would map it
+    correctly but report no substitution at all."""
+    family, style, warning = fonts.map_font(
+        {"name": "AAAAAV+Garamond-Bold", "family": "Garamond",
+         "bold": True, "italic": False})
+    assert (family, style) == ("times", "B")
+    assert warning == "Garamond -> times (nearest core font)"
+
+
+def test_an_unknown_family_still_falls_back_to_helvetica():
+    """The nearest-face map covers the families measured in this corpus;
+    everything else keeps the behaviour it had. Pristina is a script face
+    with no core equivalent and must not be forced onto one.
+
+    Catches: routing every unmapped family through the nearest-face map
+    and so claiming a match that was never made."""
+    _, _, warning = fonts.map_font({"name": "ZZZZZZ+Pristina",
+                                    "family": "Pristina"})
+    assert warning == "Pristina -> helvetica (core-font fallback)"
+
+
+def test_an_exact_core_font_is_not_reported_as_a_substitution():
+    """Times itself is a core font: matched by alias, no warning at all.
+
+    Catches: the nearest-face map shadowing the exact alias match and
+    warning about a font that needed no substitution."""
+    family, _, warning = fonts.map_font({"family": "Times New Roman"})
+    assert family == "times"
+    assert warning is None

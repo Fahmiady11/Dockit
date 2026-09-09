@@ -13,6 +13,24 @@ CORE = {
 }
 FALLBACK = "helvetica"
 
+# Families that are not core fonts but whose CLASS is known, mapped to the
+# nearest core face. Sending a serif to helvetica is wrong twice over: the
+# letterforms, and the width. Helvetica is the wider face, so text whose box
+# was measured from the original overflows it -- on the reference document
+# `Nilai x SKS` came out 47.52pt wide in its own 31.18pt column and
+# overprinted the cell beside it.
+#
+# This is still a substitution, so it still warns; the warning just names a
+# nearer face. A family with no core equivalent -- Pristina, a script face,
+# is the corpus's example -- is deliberately NOT listed, because forcing it
+# onto a serif would claim a resemblance that is not there.
+#
+# Temporary by intent: the real fix is to embed the actual face with
+# `AddFont`, at which point this map should shrink rather than grow.
+NEAREST = {
+    "garamond": "times",
+}
+
 
 def map_font(font: dict | None) -> tuple[str, str, str | None]:
     """`(family, style, warning)` for one block, run or cell font record.
@@ -50,4 +68,10 @@ def map_font(font: dict | None) -> tuple[str, str, str | None]:
                 return canonical, style, None
 
     label = font.get("family") or embedded or "unknown"
+    for candidate in (declared, lowered):
+        if not candidate:
+            continue
+        for known, nearest in NEAREST.items():
+            if known in candidate:
+                return nearest, style, f"{label} -> {nearest} (nearest core font)"
     return FALLBACK, style, f"{label} -> {FALLBACK} (core-font fallback)"

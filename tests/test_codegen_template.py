@@ -49,7 +49,7 @@ def test_layout_vars_derive_from_the_measured_page():
     assert v["p_width"] == 330.03
     assert v["p_height"] == 215.05
     assert v["linesize"] == 5.33
-    assert v["d_font"] == "helvetica"
+    assert v["d_font"] == "times"
     assert v["d_size"] == 15.12
 
 
@@ -65,7 +65,7 @@ def test_the_config_block_is_emitted_verbatim():
                  "$r_width   = $p_width - ($mar_side * 2);",
                  "$linesize  = 5.33;    // mm",
                  "$border    = 0;",
-                 "$d_font    = 'helvetica';",
+                 "$d_font    = 'times';",
                  "$d_size    = 15.12;   // POINTS, not mm"):
         assert line in php, line
 
@@ -472,7 +472,7 @@ def test_an_indented_row_is_padded_to_its_source_x():
             "$border, 1, 'L');") in php
     lines = php.splitlines()
     pad = lines.index("$pdf->Cell(187.71, 4.91, '', $border, 0, 'L');")
-    assert lines[pad + 1] == "$pdf->SetFont('helvetica', 'B', 13.92);"
+    assert lines[pad + 1] == "$pdf->SetFont('times', 'B', 13.92);"
     assert lines[pad + 2] == ("$pdf->Cell(64.15, 4.91, "
                               "'Nomor: 001055542112025100011', $border, 1, "
                               "'L');")
@@ -491,7 +491,7 @@ def test_a_centred_row_keeps_the_full_width_path_and_is_not_padded():
     masthead = lines.index(
         "$pdf->Cell($r_width, 5.67, 'KEMENTERIAN PENDIDIKAN, KEBUDAYAAN, "
         "RISET, DAN TEKNOLOGI', $border, 1, 'C');")
-    assert lines[masthead - 1] == "$pdf->SetFont('helvetica', '', 16.08);"
+    assert lines[masthead - 1] == "$pdf->SetFont('times', '', 16.08);"
 
 
 def test_a_row_already_at_the_left_margin_is_not_padded():

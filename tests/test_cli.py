@@ -319,7 +319,7 @@ def test_codegen_receipt_carries_a_font_fallback_warning(tmp_path, capsys):
     receipt = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert receipt["ok"] is True
     assert receipt["stats"]["mode"] == "absolute"
-    assert "Garamond -> helvetica (core-font fallback)" in receipt["warnings"]
+    assert "Garamond -> times (nearest core font)" in receipt["warnings"]
 
 def test_codegen_receipt_has_no_warnings_for_a_clean_document(text_pdf,
                                                               tmp_path, capsys):
