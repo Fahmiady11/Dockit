@@ -353,15 +353,17 @@ def test_codegen_copies_the_images_directory_next_to_the_php(image_pdf,
     assert str(out.parent / "images") in receipt["out"]
 
 
-def test_codegen_template_mode_does_not_copy_the_images_directory(image_pdf,
-                                                                  tmp_path,
-                                                                  capsys):
-    """Template mode emits no Image() call at all -- the image ops are in
-    the IR but dropped at emit -- so copying the docpack's images/ tree
-    beside the .php leaves a directory nothing references.
-    Catches: keying the copy on the IR's ops (which still carry the image)
-    rather than on what the generator actually emitted. Asserted against
-    the absolute run on the same docpack, which must still copy."""
+def test_codegen_template_mode_copies_the_images_directory(image_pdf,
+                                                           tmp_path,
+                                                           capsys):
+    """Template mode now emits Image() calls, so the PNG has to sit beside
+    the .php or PHP fails at run time. This test previously asserted the
+    opposite, correctly: the copy was skipped BECAUSE the generator
+    dropped every image op.
+    Catches: leaving `args.mode != "template"` in the condition, which
+    would emit a .php referencing an images/ tree that was never copied.
+    Asserted against the absolute run on the same docpack, which must
+    still copy."""
     import json
     from dockit.cli import main
 
@@ -371,9 +373,10 @@ def test_codegen_template_mode_does_not_copy_the_images_directory(image_pdf,
     main(["codegen", str(tmp_path / "dp"), "--target", "fpdf",
           "--mode", "template", "-o", str(out)])
     receipt = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
-    assert not (out.parent / "images").exists()
-    assert receipt["out"] == [str(out)]
-    assert "Image(" not in out.read_text(encoding="utf-8")
+    assert (out.parent / "images").is_dir()
+    assert any(p.suffix == ".png" for p in (out.parent / "images").iterdir())
+    assert str(out.parent / "images") in receipt["out"]
+    assert "$pdf->Image(__DIR__ . '/images/" in out.read_text(encoding="utf-8")
 
     absolute = tmp_path / "abs" / "out.php"
     main(["codegen", str(tmp_path / "dp"), "--target", "fpdf",

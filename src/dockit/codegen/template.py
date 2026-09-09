@@ -11,7 +11,7 @@ take in points whatever unit the document was constructed with.
 
 import statistics
 
-from . import rows
+from . import geometry, rows
 from .emit import php_string
 
 MM_PER_PT = 25.4 / 72
@@ -22,6 +22,20 @@ DEFAULT_REQUIRE_TCPDF = "require_once __DIR__ . '/vendor/autoload.php';"
 # takes the one-letter code. Kept as a mapping, not a `[0].upper()` slice, so
 # an unrecognised word still falls back to 'L' instead of raising.
 ALIGN_CODE = {"left": "L", "center": "C", "right": "R"}
+
+# `geometry.order_ops` builds a background layer of exactly these kinds and
+# sorts it ahead of the content ops. Named here so the filter below tracks
+# that definition instead of restating it as a literal tuple in two places.
+GRAPHIC_KINDS = geometry.GRAPHIC_OPS + ("image",)
+
+GRAPHIC_HEADER = [
+    "// --- anchored layer: absolute mm coordinates, does NOT flow with",
+    "// the rows below. Line/Rect/Image take their own coordinates and",
+    "// never move the cursor, so drawing them here is safe -- but they",
+    "// also never re-position when a bound value changes length. That is",
+    "// correct for a masthead or a footer outline; a rule that must",
+    "// follow the text belongs in the flow, placed by hand.",
+]
 
 
 def mm(pt: float) -> float:
@@ -80,6 +94,70 @@ def _config_block(v: dict) -> list[str]:
         f"$d_font    = {php_string(v['d_font'])};",
         f"$d_size    = {_num(v['d_size'])};   // POINTS, not mm",
     ]
+
+
+def _graphic_lines(page: dict) -> list[str]:
+    """The page's boxes, rules and images at their own mm coordinates.
+
+    Filtered from `page["ops"]`, never re-sorted: `geometry.order_ops`
+    already placed every graphic ahead of the content ops and every box
+    ahead of every rule, so a filled box cannot paint over the text it
+    frames. Preserving that order is the whole reason to filter.
+
+    Line width is converted like any other length. FPDF's own default is
+    0.567pt, which is 0.2mm in a mm-unit document, so passing an
+    unconverted 0.567 would draw a line nearly three times too thick. The
+    last graphic's width stays in effect for whatever follows, exactly as
+    `emit._State` leaves it in absolute mode.
+
+    A rule's far endpoint is converted from the SUM in points --
+    `mm(x + w)`, not `mm(x) + mm(w)`. On the reference fixture those give
+    105.83 and 105.84; absolute mode adds in points too.
+    """
+    graphics = [op for op in page["ops"] if op["op"] in GRAPHIC_KINDS]
+    if not graphics:
+        return []
+
+    out = list(GRAPHIC_HEADER)
+    width = None
+    for op in graphics:
+        kind = op["op"]
+        if kind == "rule":
+            value = mm(op["width"])
+            if value != width:
+                width = value
+                out.append(f"$pdf->SetLineWidth({_num(value)});")
+            if op["dir"] == "h":
+                out.append(
+                    f"$pdf->Line({_num(mm(op['x']))}, {_num(mm(op['y']))}, "
+                    f"{_num(mm(op['x'] + op['w']))}, {_num(mm(op['y']))});")
+            else:
+                out.append(
+                    f"$pdf->Line({_num(mm(op['x']))}, {_num(mm(op['y']))}, "
+                    f"{_num(mm(op['x']))}, {_num(mm(op['y'] + op['h']))});")
+        elif kind == "box":
+            style = ("DF" if op["stroke"] and op["fill"]
+                     else "F" if op["fill"] else "D")
+            if op["fill"]:
+                red, green, blue = geometry.rgb(op["fill"])
+                out.append(f"$pdf->SetFillColor({red}, {green}, {blue});")
+            if op["stroke"]:
+                value = mm(op["width"])
+                if value != width:
+                    width = value
+                    out.append(f"$pdf->SetLineWidth({_num(value)});")
+            out.append(
+                f"$pdf->Rect({_num(mm(op['x']))}, {_num(mm(op['y']))}, "
+                f"{_num(mm(op['w']))}, {_num(mm(op['h']))}, "
+                f"{php_string(style)});")
+        elif kind == "image":
+            out.append(
+                f"$pdf->Image(__DIR__ . "
+                f"{php_string('/images/' + op['name'])}, "
+                f"{_num(mm(op['x']))}, {_num(mm(op['y']))}, "
+                f"{_num(mm(op['w']))}, {_num(mm(op['h']))});")
+    out.append("")
+    return out
 
 
 class _Font:
@@ -262,6 +340,7 @@ def generate(ir: dict, *, lib_path: str | None = None,
     modal = (v["d_font"], v["d_size"])
     for page in pages:
         lines.append(_add_page(page, first))
+        lines += _graphic_lines(page)
         font = _Font(modal)
         for row in page.get("rows", []):
             if row.get("kind") == "table":

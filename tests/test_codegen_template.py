@@ -526,36 +526,99 @@ def test_an_indented_table_is_padded_on_every_grid_row(tmp_path,
     assert php.count("$pdf->Cell(10.00, 7.06, '', $border, 0, 'L');") == 2
 
 
-def test_dropped_non_text_ops_are_reported_per_kind_with_a_count(tmp_path,
-                                                                 ruled_page_pdf):
-    """Template mode keeps `run` and `table` and drops `image`, `rule` and
-    `box`. On the reference `tes` pack that is an image, 52 rules and 2
-    boxes vanishing from a receipt that said nothing at all. The ruled
-    fixture carries 4 rules and 1 box, so this also pins the singular.
-    Catches: dropping graphics silently, and a message that says `1 box
-    ops`."""
+def test_rules_and_boxes_are_emitted_in_millimetres(tmp_path, ruled_page_pdf):
+    """The whole point of the change: template mode used to drop these and
+    warn. The fixture's box is at (340, 120, 120, 80)pt and its rules at
+    y=120, 140 (vertical), 278 and 280 -- 0.6pt line width. Divide by
+    72/25.4: the box lands at 119.94, 42.33 sized 42.33 x 28.22 and the
+    width becomes 0.21mm.
+
+    An endpoint is converted from the SUM of points, never added after
+    conversion: mm(60)+mm(240) is 105.84 while mm(300) is 105.83, and
+    absolute mode already converts the sum.
+
+    Catches: emitting the ops in points (a 0.6mm-wide line, 3x too thick,
+    and a box 2.8x too far right), adding converted endpoints, and
+    dropping the ops as before."""
     from dockit.ingest import ingest
     ingest(ruled_page_pdf, tmp_path / "dp")
     ir = common.build_ir(DocPack.open(tmp_path / "dp"), mode="template")
-    assert [w for w in ir["warnings"] if "dropped" in w] == [
-        "page 1: 4 rule ops dropped; template mode emits text and tables only",
-        "page 1: 1 box op dropped; template mode emits text and tables only"]
+    php = template.generate(ir)
+    assert "$pdf->SetLineWidth(0.21);" in php
+    assert "$pdf->Rect(119.94, 42.33, 42.33, 28.22, 'D');" in php
+    assert php.count("$pdf->Line(") == 4
+    assert "$pdf->Line(21.17, 42.33, 105.83, 42.33);" in php
+    assert "$pdf->Line(21.17, 49.39, 21.17, 91.72);" in php
+    assert "$pdf->Line(21.17, 98.07, 105.83, 98.07);" in php
+    assert "$pdf->Line(21.17, 98.78, 105.83, 98.78);" in php
+    assert [w for w in ir["warnings"] if "dropped" in w] == []
 
 
-def test_a_dropped_image_is_reported_and_absolute_mode_is_silent(tmp_path,
-                                                                 masthead_image_pdf):
-    """The image half of the same rule, plus its negative: absolute mode
-    emits the image, so it must NOT warn about dropping one.
-    Catches: warning unconditionally in `build_ir` rather than only for
-    template mode."""
+def test_an_image_is_emitted_with_a_dir_relative_path(tmp_path,
+                                                      masthead_image_pdf):
+    """The masthead logo, at (200, 10) sized 120x56 pt -> 70.56, 3.53,
+    42.33, 19.76 mm. The path is __DIR__-relative because `dockit codegen`
+    copies the docpack's images/ directory next to the .php.
+    Catches: an absolute or docpack-relative path (broken the moment the
+    .php is moved), and points instead of millimetres."""
     from dockit.ingest import ingest
     ingest(masthead_image_pdf, tmp_path / "dp")
-    pack = DocPack.open(tmp_path / "dp")
-    template_ir = common.build_ir(pack, mode="template")
-    assert ("page 1: 1 image op dropped; template mode emits text and "
-            "tables only") in template_ir["warnings"]
-    absolute_ir = common.build_ir(pack, mode="absolute")
-    assert [w for w in absolute_ir["warnings"] if "dropped" in w] == []
+    ir = common.build_ir(DocPack.open(tmp_path / "dp"), mode="template")
+    php = template.generate(ir)
+    assert ("$pdf->Image(__DIR__ . '/images/p0001_i01.png', 70.56, 3.53, "
+            "42.33, 19.76);") in php
+
+
+def test_graphics_precede_the_first_row_and_stay_cursor_free(tmp_path,
+                                                             ruled_page_pdf):
+    """`geometry.order_ops` puts graphics in a background layer so a filled
+    box cannot paint over the text it frames, and template mode must keep
+    that: every graphic before the first Cell. And the mode's defining rule
+    still holds -- Line/Rect/Image take their own coordinates and never
+    move the cursor, so no SetXY/SetX is needed or allowed.
+    Catches: appending graphics after the rows (a filled box would hide
+    them), and reaching for SetXY to place them."""
+    from dockit.ingest import ingest
+    ingest(ruled_page_pdf, tmp_path / "dp")
+    ir = common.build_ir(DocPack.open(tmp_path / "dp"), mode="template")
+    php = template.generate(ir)
+    assert "SetXY" not in php
+    assert "SetX(" not in php
+    assert php.index("$pdf->Rect(") < php.index("$pdf->Cell(")
+    assert php.index("$pdf->Line(") < php.index("$pdf->Cell(")
+    assert php.index("$pdf->AddPage(") < php.index("$pdf->Rect(")
+
+
+def test_a_page_without_graphics_gets_no_layer_at_all(tmp_path, text_pdf):
+    """A page of pure prose must not gain a header comment for an empty
+    layer -- template output is meant to be hand-edited, and a comment
+    announcing a block that is not there is noise. `text_pdf` is the
+    graphics-free fixture: two pages, 3 runs then 2, and no rule, box or
+    image on either.
+    Catches: emitting GRAPHIC_HEADER unconditionally."""
+    from dockit.ingest import ingest
+    ingest(text_pdf, tmp_path / "dp")
+    ir = common.build_ir(DocPack.open(tmp_path / "dp"), mode="template")
+    assert [op["op"] for page in ir["pages"] for op in page["ops"]] == [
+        "run", "run", "run", "run", "run"]
+    php = template.generate(ir)
+    assert "anchored layer" not in php
+    assert "$pdf->Line(" not in php
+    assert "$pdf->Rect(" not in php
+    assert "$pdf->Image(" not in php
+
+
+def test_no_receipt_claims_an_op_was_dropped(tmp_path, ruled_page_pdf):
+    """`DROPPED_KINDS` and `_dropped_op_warnings` existed only because
+    template mode discarded these ops. It emits them now, so a receipt
+    still saying "dropped" would be a lie about the generated file.
+    Catches: leaving the warning in place beside the new emission."""
+    from dockit.ingest import ingest
+    ingest(ruled_page_pdf, tmp_path / "dp")
+    ir = common.build_ir(DocPack.open(tmp_path / "dp"), mode="template")
+    assert [w for w in ir["warnings"] if "dropped" in w] == []
+    assert not hasattr(common, "DROPPED_KINDS")
+    assert not hasattr(common, "_dropped_op_warnings")
 
 
 def _page(n, width, height, orient, x):
