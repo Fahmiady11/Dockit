@@ -172,6 +172,11 @@ FALLBACK_CELL_FONT = ("helvetica", 10.0)
 # A rule and the cell edge it draws are measured independently, so they
 # agree to within about a point rather than exactly.
 BORDER_TOL = 1.0
+# Coordinates emitted into PHP are rounded to two decimal places.  A border
+# only replaces a source rule when it lands on that same rounded axis and its
+# segments cover the rule end-to-end; BORDER_TOL is intentionally looser for
+# recognising imperfectly measured cell edges.
+EMITTED_BORDER_TOL = 0.01
 
 
 def table_ops(pack, entry: dict, rules: list[dict]) -> tuple[list[dict], list[str]]:
@@ -195,9 +200,17 @@ def table_ops(pack, entry: dict, rules: list[dict]) -> tuple[list[dict], list[st
     return _measured_table(entry, rows, cells, rules)
 
 
-def _measured_table(entry, rows, cells, rules) -> tuple[list[dict], list[str]]:
-    ncols = max((len(row) for row in cells), default=0) or len(rows[0])
+def _grid(cells, ncols: int) -> tuple[float, float, list, list, list]:
+    """`(x, y, widths, heights, tops)` -- the geometry the grid is drawn at.
 
+    A column is as wide as its WIDEST measured cell and a row as tall as
+    its tallest, so this is not the union of the cell bboxes: a narrow
+    cell in a wide column is still drawn the column's full width, at a
+    cumulative x that no cell of that row need sit on. `_measured_table`
+    puts these numbers in the op and `emit._table_lines` strokes borders
+    against them, so `_emitted_borders` reads them from here rather than
+    guessing where a `Cell` border lands.
+    """
     widths = []
     for column in range(ncols):
         measured = [geometry.to_rect(cells[r][column]["bbox"])[2]
@@ -221,7 +234,7 @@ def _measured_table(entry, rows, cells, rules) -> tuple[list[dict], list[str]]:
     # carried instead, so every row is positioned absolutely. A row with
     # no non-null cell (no geometry of its own) falls back to the
     # previous row's top plus that row's height -- or, for row 0, the
-    # table's own `y` -- so `tops` is always exactly `len(rows)` long.
+    # table's own `y` -- so `tops` is always exactly `len(cells)` long.
     tops = []
     for index, row in enumerate(cells):
         measured = [geometry.to_rect(cell["bbox"])[1] for cell in row if cell]
@@ -231,6 +244,13 @@ def _measured_table(entry, rows, cells, rules) -> tuple[list[dict], list[str]]:
             tops.append(round(y, 2))
         else:
             tops.append(round(tops[index - 1] + heights[index - 1], 2))
+
+    return x, y, widths, heights, tops
+
+
+def _measured_table(entry, rows, cells, rules) -> tuple[list[dict], list[str]]:
+    ncols = max((len(row) for row in cells), default=0) or len(rows[0])
+    x, y, widths, heights, tops = _grid(cells, ncols)
 
     warnings: list[str] = []
     faces, borders, colors = [], [], []
@@ -287,11 +307,14 @@ def _uniform_table(entry, rows) -> tuple[list[dict], list[str]]:
 def _cell_edges(cell) -> tuple[tuple[str, tuple[float, float, float, float]], ...]:
     """A cell's four ("L"/"T"/"R"/"B", segment) pairs, in that order.
 
-    The single definition of a cell's edge geometry. `_cell_border` asks
-    which edges have a rule along them; `consumed_rules` asks which rules
-    lie along an edge. They must agree on the segments exactly -- a rule
-    suppressed without its edge being drawn is a line that vanishes from
-    the output -- so neither computes them itself.
+    The single definition of a cell's edge geometry, used by `_cell_border`
+    to ask which of the cell's edges have a rule along them. That answers
+    which border CODES the cell carries; it does not say where the border
+    is drawn, because `emit._table_lines` strokes it at the grid geometry
+    `_grid` computes, not at the cell's bbox. `_emitted_borders` is what
+    knows the difference, and `consumed_rules` suppresses against that --
+    a rule suppressed without its edge being drawn is a line that vanishes
+    from the output.
 
     Segments are `(ax, ay, bx, by)` in pdfplumber's top-down space, which
     is what `_rule_covers` expects.
@@ -309,15 +332,70 @@ def _cell_border(cell, rules) -> str:
                    if any(_rule_covers(rule, segment) for rule in rules))
 
 
-def consumed_rules(cells, rules: list[dict]) -> list[int]:
-    """Indices into `rules` of every rule drawn as one of `cells`' borders.
+def _emitted_borders(cells, rules) -> list[tuple[float, float, float, float]]:
+    """Every segment a `Cell` border of this table will actually stroke.
 
-    The inverse of `_cell_border`, over the same `_cell_edges` segments and
-    the same `_rule_covers` predicate, so a rule reported here is exactly a
-    rule some cell already draws. `common._absolute_ops` drops those from
-    the page's op stream: emitting them as `Line` calls as well draws the
-    lattice twice -- 50 of `dp_tes` page 1's 52 rules, and all 14 of
-    `dp_tes3` page 1's.
+    Two geometries are in play and they are not the same one. `_cell_border`
+    reads a cell's own bbox edges to decide which of "LTRB" that cell
+    carries; `emit._table_lines` then strokes those codes against the GRID
+    -- column left at `x + sum(widths[:c])`, column right a whole
+    `widths[c]` further on, row top at `tops[r]` and row bottom
+    `heights[r]` below it -- where a width is the per-column MAXIMUM cell
+    width. On `dp_tes` page 1 the two disagree by hundreds of points, so a
+    rule can sit on a cell edge while no border is stroked anywhere near
+    it. This yields the stroked segments, in `_rule_covers`' `(ax, ay, bx,
+    by)` form, so `consumed_rules` can prove what is drawn end-to-end.
+
+    A `None` cell draws no border (`_measured_table` records `""` for it)
+    and contributes nothing.
+    """
+    # `table_ops`' own guard, repeated: a grid with no non-null cell has no
+    # measured geometry, so it is drawn by `_uniform_table`, which never
+    # consults `rules` and so redraws none of them.
+    if not any(cell for row in cells for cell in row):
+        return []
+    x, _y, widths, heights, tops = _grid(
+        cells, max(len(row) for row in cells))
+
+    edges = [x]
+    for width in widths:
+        edges.append(round(edges[-1] + width, 2))
+
+    segments: list[tuple[float, float, float, float]] = []
+    for index, row in enumerate(cells):
+        top = tops[index]
+        bottom = round(top + heights[index], 2)
+        for column, cell in enumerate(row):
+            if not cell:
+                continue
+            border = _cell_border(cell, rules)
+            left, right = edges[column], edges[column + 1]
+            if "L" in border:
+                segments.append((left, top, left, bottom))
+            if "T" in border:
+                segments.append((left, top, right, top))
+            if "R" in border:
+                segments.append((right, top, right, bottom))
+            if "B" in border:
+                segments.append((left, bottom, right, bottom))
+    return segments
+
+
+def consumed_rules(cells, rules: list[dict]) -> list[int]:
+    """Indices into `rules` of every rule a border of this table redraws.
+
+    Suppression has to be guarded on the segments that are STROKED, not the
+    cell edge that was measured: `_cell_border` derives a cell's border
+    codes from its own bbox, while `emit._table_lines` draws them at the
+    grid `_grid` builds from per-column maximum widths and per-row
+    `tops`/`heights`. `_emitted_borders` supplies those real segments, then
+    `_segments_cover_rule` requires their co-linear union to cover the
+    source rule end-to-end. Merely landing one short border on a long rule
+    is not replacement, nor is drawing the border on a nearby axis.
+
+    `common._absolute_ops` drops what is reported here from the page's op
+    stream: emitting them as `Line` calls as well draws the lattice twice
+    -- 35 of `dp_tes` page 1's 52 rules, and all 14 of `dp_tes3` page 1's.
 
     Indices, not the dicts: rule dicts are unhashable, and the caller
     removes by object identity, for which an index into the list it already
@@ -331,10 +409,65 @@ def consumed_rules(cells, rules: list[dict]) -> list[int]:
     """
     if not cells:
         return []
-    return sorted({index for row in cells for cell in row if cell
-                   for _code, segment in _cell_edges(cell)
-                   for index, rule in enumerate(rules)
-                   if _rule_covers(rule, segment)})
+    segments = _emitted_borders(cells, rules)
+    return [index for index, rule in enumerate(rules)
+            if _segments_cover_rule(rule, segments)]
+
+
+def table_owned_rules(cells, rules: list[dict]) -> list[int]:
+    """Indices of rules that describe at least one measured table edge.
+
+    This is deliberately broader than :func:`consumed_rules`.  A flowing
+    template delegates its lattice to the generated table even when that
+    table's normalized grid will stroke the edge at a slightly different
+    coordinate.  Absolute output cannot make that trade-off and continues
+    to require exact end-to-end replacement through ``consumed_rules``.
+    """
+    if not cells:
+        return []
+    edges = [segment for row in cells for cell in row if cell
+             for _code, segment in _cell_edges(cell)]
+    return [index for index, rule in enumerate(rules)
+            if any(_rule_covers(rule, edge) for edge in edges)]
+
+
+def _segments_cover_rule(rule, segments) -> bool:
+    """Whether co-linear emitted segments replace all of ``rule``.
+
+    ``_rule_covers`` answers the opposite question: whether a source rule is
+    close and long enough to assign one cell-edge border code.  Suppression
+    needs stronger evidence.  The border segments must be on the same rounded
+    axis and their union must cover the source rule without gaps.
+    """
+    horizontal = rule["dir"] == "h"
+    axis = rule["y"] if horizontal else rule["x"]
+    start = rule["x"] if horizontal else rule["y"]
+    length = rule["w"] if horizontal else rule["h"]
+    end = start + length
+    if end < start:
+        start, end = end, start
+
+    intervals = []
+    for ax, ay, bx, by in segments:
+        if horizontal:
+            if ay != by or abs(ay - axis) > EMITTED_BORDER_TOL:
+                continue
+            intervals.append((min(ax, bx), max(ax, bx)))
+        else:
+            if ax != bx or abs(ax - axis) > EMITTED_BORDER_TOL:
+                continue
+            intervals.append((min(ay, by), max(ay, by)))
+
+    covered = start
+    for left, right in sorted(intervals):
+        if right < covered - EMITTED_BORDER_TOL:
+            continue
+        if left > covered + EMITTED_BORDER_TOL:
+            break
+        covered = max(covered, right)
+        if covered >= end - EMITTED_BORDER_TOL:
+            return True
+    return False
 
 
 def _rule_covers(rule, segment) -> bool:

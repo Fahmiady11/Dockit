@@ -58,7 +58,8 @@ def build_ir(pack, *, pages=None, mode: str = "flow") -> dict:
                 pack, page["n"], tables_by_page.get(page["n"], []))
         else:
             page_ops, page_warnings = _absolute_ops(
-                pack, page["n"], tables_by_page.get(page["n"], []))
+                pack, page["n"], tables_by_page.get(page["n"], []),
+                flowing_tables=mode == "template")
         warnings.extend(page_warnings)
 
         entry = {"n": page["n"], "width": width, "height": height,
@@ -74,15 +75,19 @@ def build_ir(pack, *, pages=None, mode: str = "flow") -> dict:
             "source": manifest["source"], "warnings": _dedupe(warnings)}
 
 
-def _absolute_ops(pack, n, entries) -> tuple[list[dict], list[str]]:
+def _absolute_ops(pack, n, entries, *,
+                  flowing_tables: bool = False) -> tuple[list[dict], list[str]]:
     """One page's placed ops, with each table's own rules drawn once.
 
-    A rule that some emitted table takes as a cell border is removed from
-    the stream: `emit.page_ops` would otherwise draw it as a `Line` and the
-    `Cell` border would draw it again. Absolute and template mode both
-    arrive here -- `build_ir` routes every non-`flow` mode through this
-    function -- so the two modes cannot disagree about who owns a rule.
-    `flow` never calls this and never emitted a rule.
+    Absolute output suppresses only a rule that emitted `Cell` borders will
+    replace end-to-end.  "Replace end-to-end" is `ops.consumed_rules`' whole
+    subtlety: borders are drawn at normalized grid geometry, not necessarily
+    at the cell bboxes that selected their codes.
+
+    Template output sets ``flowing_tables`` and uses broader ownership.  Its
+    table moves with document flow, so every rule recognized as one of its
+    measured cell edges must move with it rather than remain source-anchored.
+    `flow` never calls this function and never emitted a rule.
     """
     warnings: list[str] = []
     built: list[dict] = []
@@ -141,12 +146,16 @@ def _absolute_ops(pack, n, entries) -> tuple[list[dict], list[str]]:
         # cover: `ops.table_ops` returns ([], []) when `table_rows` is
         # empty or all-blank. Do not replace it with `if skip: continue`
         # -- that reads as redundant and is not.
-        taken = ops.consumed_rules(pack.table_cells(entry["id"]), rules)
+        cells = pack.table_cells(entry["id"])
+        taken = (ops.table_owned_rules(cells, rules) if flowing_tables
+                 else ops.consumed_rules(cells, rules))
         if taken:
             consumed.update(taken)
+            ownership = ("owned by flowing table" if flowing_tables
+                         else "drawn as cell borders")
             warnings.append(
                 f"table {entry['id']}: {len(taken)} rule"
-                f"{'' if len(taken) == 1 else 's'} drawn as cell borders; "
+                f"{'' if len(taken) == 1 else 's'} {ownership}; "
                 "not emitted separately")
 
     # By object identity, not by value: `graphic_ops` builds each rule dict

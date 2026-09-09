@@ -23,9 +23,14 @@ DEFAULT_REQUIRE_TCPDF = "require_once __DIR__ . '/vendor/autoload.php';"
 # an unrecognised word still falls back to 'L' instead of raising.
 ALIGN_CODE = {"left": "L", "center": "C", "right": "R"}
 
-# `geometry.order_ops` builds a background layer of exactly these kinds and
-# sorts it ahead of the content ops. Named here so the filter below tracks
-# that definition instead of restating it as a literal tuple in two places.
+# The ops this module lifts out of the flow. It is `geometry.GRAPHIC_OPS`
+# -- box and rule, the background layer `order_ops` sorts ahead of every
+# content op -- PLUS `image`, which `order_ops` does NOT put in that layer:
+# an image sorts among the content ops by (y, x), alongside `run` and
+# `table`. It is added here because `Image()`, like `Line()` and `Rect()`,
+# takes its own coordinates and never moves the cursor, so it cannot be
+# placed by a flowing row. `GRAPHIC_OPS` is referenced rather than
+# retyped so the two definitions of the background layer cannot drift.
 GRAPHIC_KINDS = geometry.GRAPHIC_OPS + ("image",)
 
 GRAPHIC_HEADER = [
@@ -99,10 +104,14 @@ def _config_block(v: dict) -> list[str]:
 def _graphic_lines(page: dict) -> list[str]:
     """The page's boxes, rules and images at their own mm coordinates.
 
-    Filtered from `page["ops"]`, never re-sorted: `geometry.order_ops`
-    already placed every graphic ahead of the content ops and every box
-    ahead of every rule, so a filled box cannot paint over the text it
-    frames. Preserving that order is the whole reason to filter.
+    Filtered from `page["ops"]`, never re-sorted, because `order_ops` has
+    already put those ops in the order they must be drawn in: boxes first,
+    then rules, so a filled box cannot paint over the lattice it frames.
+    Images are not in that background layer -- `order_ops` sorts them
+    among the content ops by (y, x) -- but a filter preserves order, so
+    lifting them out leaves them after every box and rule, and the whole
+    block is emitted before the first row (`generate`), which is why every
+    `Image()` still precedes every `Cell`.
 
     Line width is converted like any other length. FPDF's own default is
     0.567pt, which is 0.2mm in a mm-unit document, so passing an

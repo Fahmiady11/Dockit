@@ -779,6 +779,150 @@ def test_consumed_rules_is_empty_without_cell_geometry():
     assert ops.consumed_rules([[None, None]], rules) == []
 
 
+def test_consumed_rules_spares_a_rule_no_emitted_border_lands_on():
+    """A column is drawn at its per-column MAXIMUM width, so a cell that is
+    narrower than its column has its 'R' border stroked at the COLUMN's
+    right edge, not the cell's. Suppressing on the cell bbox therefore
+    deletes rules that nothing redraws -- 9 of them on `dp_tes` page 1,
+    including that table's own 290.55pt right border.
+
+    Hand-derived: column 1's cells are 60pt wide in row 0 and 160pt wide in
+    row 1, so `widths` is [100.0, 160.0] and the drawn column edges are
+    x=40, 140, 300 -- while row 0 column 1's own bbox ends at x=200. Rule 0
+    at x=140 is row 0 column 0's 'R' AND row 0 column 1's 'L', and 140 is a
+    drawn edge, so it is consumed. Rule 1 at x=200 is row 0 column 1's own
+    right bbox edge, whose border is stroked 100pt away at x=300 -- a
+    hundred times `BORDER_TOL`, so nothing redraws it and it must survive.
+
+    Catches: suppressing on `_cell_edges` (the pre-fix predicate: returns
+    [0, 1], and rule 1 vanishes from the page), and dropping the
+    coincidence test so nothing is ever suppressed (returns [])."""
+    cells = [[_cell(40.0, 200.0, 140.0, 220.0),
+              _cell(140.0, 200.0, 200.0, 220.0)],
+             [_cell(40.0, 220.0, 140.0, 240.0),
+              _cell(140.0, 220.0, 300.0, 240.0)]]
+    rules = [{"op": "rule", "x": 140.0, "y": 200.0, "w": 0.0, "h": 20.0,
+              "width": 1.0, "dir": "v"},
+             {"op": "rule", "x": 200.0, "y": 200.0, "w": 0.0, "h": 20.0,
+              "width": 1.0, "dir": "v"}]
+    assert ops.consumed_rules(cells, rules) == [0]
+
+
+def test_consumed_rules_spares_a_rule_only_partly_redrawn_by_borders():
+    """A border must redraw the WHOLE rule before the rule is suppressed.
+
+    The first cell carries a top border at y=200, but the second cell starts
+    10pt lower and carries none.  The emitted grid therefore redraws only
+    x=40..140 of the source rule's x=40..300 span.  Suppressing because the
+    long rule covers that one short segment loses x=140..300 from the page.
+
+    Catches: treating ``_rule_covers(rule, emitted_segment)`` as sufficient
+    proof that the emitted borders cover the rule (the pre-fix predicate
+    returns ``[0]``).
+    """
+    cells = [[_cell(40.0, 200.0, 140.0, 220.0),
+              _cell(140.0, 210.0, 300.0, 230.0)]]
+    rules = [{"op": "rule", "x": 40.0, "y": 200.0, "w": 260.0, "h": 0.0,
+              "width": 1.0, "dir": "h"}]
+
+    assert ops.consumed_rules(cells, rules) == []
+
+
+def test_consumed_rules_spares_a_rule_redrawn_on_a_different_axis():
+    """A nearby border is not the same stroke at render resolution.
+
+    ``BORDER_TOL`` lets a rule 0.71pt above a measured cell edge assign the
+    cell's ``T`` code.  The grid then strokes that code at y=200.71, not at
+    the source rule's y=200.00; at 100 dpi those land on different pixels.
+
+    Catches: reusing the permissive cell-detection tolerance as proof that
+    the emitted border replaces the source rule (the pre-fix predicate
+    returns ``[0]`` and lowers the reference-page similarity).
+    """
+    cells = [[_cell(40.0, 200.71, 140.0, 220.71)]]
+    rules = [{"op": "rule", "x": 40.0, "y": 200.0, "w": 100.0, "h": 0.0,
+              "width": 1.0, "dir": "h"}]
+
+    assert ops.consumed_rules(cells, rules) == []
+
+
+def test_table_owned_rules_include_an_edge_not_redrawn_on_the_same_axis():
+    """Template ownership is intentionally broader than replacement.
+
+    The source rule is close enough to assign the cell's top border, so it
+    belongs to the table.  The flowing grid will draw that border at y=200.71
+    rather than y=200.00, which means absolute mode must still keep the rule.
+    """
+    cells = [[_cell(40.0, 200.71, 140.0, 220.71)]]
+    rules = [{"op": "rule", "x": 40.0, "y": 200.0, "w": 100.0, "h": 0.0,
+              "width": 1.0, "dir": "h"}]
+
+    assert ops.table_owned_rules(cells, rules) == [0]
+    assert ops.consumed_rules(cells, rules) == []
+
+
+def test_template_suppresses_owned_rule_that_absolute_keeps(tmp_path):
+    """A flowing template must not retain source-anchored table lattice.
+
+    Absolute output keeps the rule because its generated border is on a
+    different axis.  Template output delegates the entire table lattice to
+    the flowing Cell grid and therefore removes every table-owned rule.
+    """
+    rows = [["A"]]
+    cells = [[_cell(40.0, 200.71, 140.0, 220.71)]]
+    pack, _entry = _table_pack(tmp_path, rows, cells, name="mode_policy")
+    pack.write_page_graphics(1, {"rules": [
+        {"bbox": [40.0, 200.0, 140.0, 200.0], "width": 1.0, "dir": "h"}],
+        "boxes": []})
+
+    absolute = common.build_ir(pack, mode="absolute")
+    template_ir = common.build_ir(pack, mode="template")
+
+    assert [op["op"] for op in absolute["pages"][0]["ops"]] == [
+        "rule", "table"]
+    assert [op["op"] for op in template_ir["pages"][0]["ops"]] == ["table"]
+    assert not any("owned by flowing table" in warning
+                   for warning in absolute["warnings"])
+    assert template_ir["warnings"] == [
+        "table p0001_t01: 1 rule owned by flowing table; "
+        "not emitted separately"]
+
+
+def test_a_rule_no_border_lands_on_is_still_emitted_as_a_line(tmp_path):
+    """The page-level consequence of the case above: the spared rule has to
+    come back out of `_absolute_ops` as a `rule` op, because that is what
+    `emit.page_ops` turns into the `Line` call that draws it.
+
+    Same geometry, now in a docpack: the x=140 rule is consumed and the
+    x=200 rule is emitted, so the page carries exactly one `rule` op. The
+    border codes are unchanged either way -- 'R' on row 0 column 0 and 'LR'
+    on row 0 column 1 -- which is the point: the fix narrows what is
+    SUPPRESSED without narrowing what is DRAWN.
+
+    Catches: suppressing on the cell bbox (no `rule` op survives, and the
+    warning says 2 rules), and suppressing nothing (2 `rule` ops survive
+    and the x=140 lattice line is drawn twice)."""
+    rows = [["A", "B"], ["1", "2"]]
+    cells = [[_cell(40.0, 200.0, 140.0, 220.0),
+              _cell(140.0, 200.0, 200.0, 220.0)],
+             [_cell(40.0, 220.0, 140.0, 240.0),
+              _cell(140.0, 220.0, 300.0, 240.0)]]
+    pack, entry = _table_pack(tmp_path, rows, cells, name="t13")
+    pack.write_page_graphics(1, {"rules": [
+        {"bbox": [140.0, 200.0, 140.0, 220.0], "width": 1.0, "dir": "v"},
+        {"bbox": [200.0, 200.0, 200.0, 220.0], "width": 1.0, "dir": "v"},
+    ], "boxes": []})
+
+    page_ops, warnings = common._absolute_ops(pack, 1, [entry])
+    assert [op["op"] for op in page_ops] == ["rule", "table"]
+    assert (page_ops[0]["x"], page_ops[0]["y"], page_ops[0]["h"]) == (
+        200.0, 200.0, 20.0)
+    assert page_ops[1]["widths"] == [100.0, 160.0]
+    assert page_ops[1]["borders"] == [["R", "LR"], ["", ""]]
+    assert warnings == ["table p0001_t01: 1 rule drawn as cell borders; "
+                        "not emitted separately"]
+
+
 def test_cell_edges_names_the_four_segments_in_ltrb_order():
     """`_cell_border` builds its string by concatenating these codes, so
     the order IS the output order -- 'LTRB', never 'TLBR'. Segments are
@@ -814,10 +958,11 @@ def test_a_tables_own_rules_are_not_emitted_separately(stroked_lattice_pdf,
 
 
 def test_suppression_reaches_template_mode_too(stroked_lattice_pdf, tmp_path):
-    """The user's call was to suppress in BOTH modes. `build_ir` routes
-    template through `_absolute_ops`, so this pins that the routing is not
-    special-cased back out.
-    Catches: gating suppression on `mode == "absolute"`."""
+    """Both policies suppress a lattice that is redrawn exactly.
+
+    Template uses broader ownership while absolute requires replacement,
+    but the distinction must not make either mode duplicate a perfect grid.
+    """
     from dockit.ingest import ingest
     ingest(stroked_lattice_pdf, tmp_path / "dp")
     pack = DocPack.open(tmp_path / "dp")
