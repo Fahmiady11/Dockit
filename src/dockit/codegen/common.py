@@ -88,10 +88,26 @@ def _absolute_ops(pack, n, entries) -> tuple[list[dict], list[str]]:
     emitted_text = any(op["op"] == "run" for op in built)
     skip_tables = emitted_text and not has_stub
     for entry in entries:
+        suspect = entry.get("suspect")
+        # The two reasons a table gets skipped are independent and both
+        # get their own warning when they apply, rather than one hiding
+        # the other -- a stream table can be BOTH stub-less (its content
+        # never gets excluded from prose; see ingest/__init__.py) AND
+        # flagged suspect, and a reader of the receipt needs to see the
+        # real reason (suspect), not just that the no-stub rule also
+        # happened to fire.
+        skip = False
         if skip_tables:
             warnings.append(
                 f"table {entry['id']}: text is already in the page text stream "
                 "(no table stub block); table skipped to avoid duplication")
+            skip = True
+        if suspect:
+            warnings.append(
+                f"table {entry['id']}: flagged suspect ({suspect}); table "
+                "skipped to avoid drawing a garbage grid over prose")
+            skip = True
+        if skip:
             continue
         table, table_warnings = ops.table_ops(pack, entry, rules)
         built.extend(table)

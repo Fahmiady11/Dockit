@@ -626,3 +626,50 @@ def test_a_page_with_no_runs_does_not_report_a_margin_difference():
     assert common._margin_drift_warnings(
         [_page(1, 595.28, 841.89, "P", 71.04), blank]) == []
     assert [w for w in _ir()["warnings"] if "derived left margin" in w] == []
+
+def test_a_suspect_table_is_skipped_in_template_mode(tight_ledger_pdf,
+                                                     tmp_path):
+    """tight_ledger is flagged low_token_reality by ingest. Its rows are
+    'valu'/'e'/'c'/'ol' fragments; drawing them as a grid puts garbage in the
+    generated document. It is a stream-strategy detection, so its words are
+    never excluded from the page's prose blocks and it never gets a table
+    stub either -- the older no-stub rule already suppresses its grid on
+    its own, which is exactly why the first assertion is not the one doing
+    the work here.
+    Catches: the second assertion is what a widened-but-silent predicate
+    would fail -- skipping the table without saying `suspect` anywhere
+    leaves a receipt reader unable to tell this case apart from an
+    ordinary no-stub skip."""
+    from dockit.ingest import ingest
+    from dockit.docpack import DocPack
+    ingest(tight_ledger_pdf, tmp_path / "dp")
+    ir = common.build_ir(DocPack.open(tmp_path / "dp"), mode="template")
+    kinds = [r.get("kind") for p in ir["pages"] for r in p.get("rows", [])]
+    assert kinds.count("table") == 0
+    assert any("suspect" in w for w in ir["warnings"])
+
+
+def test_a_suspect_table_is_skipped_in_absolute_mode(tight_ledger_pdf,
+                                                     tmp_path):
+    """The same rule must hold in the replica mode, which is the one --verify
+    measures.
+    Catches: wiring the check into only one of the two modes."""
+    from dockit.ingest import ingest
+    from dockit.docpack import DocPack
+    ingest(tight_ledger_pdf, tmp_path / "dp")
+    ir = common.build_ir(DocPack.open(tmp_path / "dp"), mode="absolute")
+    kinds = {o["op"] for p in ir["pages"] for o in p["ops"]}
+    assert "table" not in kinds
+
+
+def test_a_clean_table_is_still_emitted(table_pdf, tmp_path):
+    """The regression guard. table_pdf is lattice, never measured, never
+    flagged, and must still produce its grid.
+    Catches: a predicate that skips every table -- which would leave the
+    suite green while silently deleting all tables."""
+    from dockit.ingest import ingest
+    from dockit.docpack import DocPack
+    ingest(table_pdf, tmp_path / "dp")
+    ir = common.build_ir(DocPack.open(tmp_path / "dp"), mode="absolute")
+    kinds = [o["op"] for p in ir["pages"] for o in p["ops"]]
+    assert kinds.count("table") == 1
