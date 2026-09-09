@@ -412,13 +412,13 @@ def test_flow_mode_is_untouched_by_suppression(stroked_lattice_pdf, tmp_path):
     Stated as a test rather than assumed, because the suppression code sits
     in the function flow mode does NOT call.
     Catches: routing flow through `_absolute_ops` -- the "unify the modes"
-    refactor. Measured: that mutation turns page 1's op kinds into
-    ['box', 'image', 'rule', 'run', 'table'], so the equality below fails at
-    once. (An earlier draft of this docstring claimed it catches a filter
-    placed in `build_ir`. It does not: flow's stream carries only `text` and
-    `table` ops -- measured `['table', 'text']` on both reference documents --
-    so `rules` is empty, `consumed_rules` returns [], and neither assertion
-    can move. The test still earns its place as a frozen-output pin.)"""
+    refactor -- and it is the WARNING assertion that catches it, not the
+    op-kind one. Measured by running that mutation against this fixture:
+    the op kinds stay ['table'] either way, because absolute mode consumes
+    all 8 of its rules as cell borders and emits the same lone table op, so
+    only the leaked warning "table p0001_t01: 8 rules drawn as cell borders"
+    distinguishes them. Both assertions are kept; the second is the live
+    one here."""
     from dockit.ingest import ingest
     ingest(stroked_lattice_pdf, tmp_path / "dp")
     ir = common.build_ir(DocPack.open(tmp_path / "dp"), mode="flow")
