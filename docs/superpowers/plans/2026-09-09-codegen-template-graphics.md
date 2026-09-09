@@ -20,6 +20,17 @@
 - `flow` mode output is frozen and must stay **byte-identical**. `_flow_ops` and `emit.flow_page_ops` are not to be modified.
 - pdfplumber coordinates are top-down: `bbox = [x0, top, x1, bottom]`. There is no `y0`/`y1`.
 - Font size is always **points**, in both libraries, whatever unit the document was constructed with. Every other length in template mode is millimetres via `template.mm` (`round(pt * 25.4/72, 2)`).
+- **Never `git add tests/` or `git add -A`.** This working tree carries
+  another engineer's uncommitted `tests/test_convert_docx_layout.py`,
+  `tests/test_layout_ir.py` and `src/dockit/convert/*`. Stage the exact
+  files you changed, by name.
+- The `src/dockit/convert/` check is COMMIT-scoped, not working-tree
+  scoped: `git diff --stat <task-base> <task-head> -- src/dockit/convert/`
+  must print nothing. A bare `git diff` against that path is non-empty
+  for reasons no task in this plan causes, and must not be "cleaned up".
+- 21 failures in `tests/test_convert_docx_layout.py` are pre-existing and
+  out of scope: they also fail against the pre-change source extracted
+  from `80f759f`. Do not investigate or fix them.
 - Strict-assertion policy: assert equality rather than membership, assert exact counts, hand-derive every numeric expectation, and give every test a docstring naming a wrong implementation the assertion actually catches -- a claim that must be TRUE.
 
 ---
@@ -400,8 +411,14 @@ def test_flow_mode_is_untouched_by_suppression(stroked_lattice_pdf, tmp_path):
     """`_flow_ops` never emitted a rule, so its frozen output cannot move.
     Stated as a test rather than assumed, because the suppression code sits
     in the function flow mode does NOT call.
-    Catches: putting the filter in `build_ir` instead of `_absolute_ops`,
-    which would give flow mode a code path it never had."""
+    Catches: routing flow through `_absolute_ops` -- the "unify the modes"
+    refactor. Measured: that mutation turns page 1's op kinds into
+    ['box', 'image', 'rule', 'run', 'table'], so the equality below fails at
+    once. (An earlier draft of this docstring claimed it catches a filter
+    placed in `build_ir`. It does not: flow's stream carries only `text` and
+    `table` ops -- measured `['table', 'text']` on both reference documents --
+    so `rules` is empty, `consumed_rules` returns [], and neither assertion
+    can move. The test still earns its place as a frozen-output pin.)"""
     from dockit.ingest import ingest
     ingest(stroked_lattice_pdf, tmp_path / "dp")
     ir = common.build_ir(DocPack.open(tmp_path / "dp"), mode="flow")
@@ -468,7 +485,7 @@ def test_the_suppression_warning_is_singular_for_one_rule(tmp_path):
 
 - [ ] **Step 2: Run tests to verify they fail**
 
-Run: `/Users/muhammadfahmiadysusilo/Documents/Disk/Dev/Python/project-AI/.venv/bin/python -m pytest tests/test_codegen_ops.py -k "suppress or cell_borders or skipped_tables or never_suppressed or untouched_by" -v`
+Run: `/Users/muhammadfahmiadysusilo/Documents/Disk/Dev/Python/project-AI/.venv/bin/python -m pytest tests/test_codegen_ops.py -k "own_rules or suppress or skipped_tables or never_suppressed or untouched_by" -v`
 
 Expected: the suppression tests FAIL (rule ops still present, no warning); `test_boxes_are_never_suppressed`, `test_a_skipped_tables_rules_are_still_emitted` and `test_flow_mode_is_untouched_by_suppression` PASS already -- they are regression guards for behaviour that must not change.
 
@@ -579,7 +596,7 @@ Expected: no output.
 - [ ] **Step 7: Commit**
 
 ```bash
-git add src/dockit/codegen/common.py tests/
+git add src/dockit/codegen/common.py tests/test_codegen_ops.py
 git commit -m "fix: draw a table's own rules once, not twice
 
 50 of dp_tes page 1's 52 rules, and all 14 of dp_tes3 page 1's, are
@@ -975,7 +992,8 @@ Expected: no output.
 - [ ] **Step 9: Commit**
 
 ```bash
-git add src/dockit/codegen/template.py src/dockit/codegen/common.py src/dockit/cli.py tests/
+git add src/dockit/codegen/template.py src/dockit/codegen/common.py \
+  src/dockit/cli.py tests/test_codegen_template.py tests/test_cli.py
 git commit -m "feat: emit rules, boxes and images in template mode
 
 Template mode dropped every graphic and warned about it; on the reference
