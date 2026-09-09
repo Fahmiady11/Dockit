@@ -76,6 +76,15 @@ def build_ir(pack, *, pages=None, mode: str = "flow") -> dict:
 
 
 def _absolute_ops(pack, n, entries) -> tuple[list[dict], list[str]]:
+    """One page's placed ops, with each table's own rules drawn once.
+
+    A rule that some emitted table takes as a cell border is removed from
+    the stream: `emit.page_ops` would otherwise draw it as a `Line` and the
+    `Cell` border would draw it again. Absolute and template mode both
+    arrive here -- `build_ir` routes every non-`flow` mode through this
+    function -- so the two modes cannot disagree about who owns a rule.
+    `flow` never calls this and never emitted a rule.
+    """
     warnings: list[str] = []
     built: list[dict] = []
     for builder in (ops.graphic_ops, ops.run_ops, ops.image_ops):
@@ -87,6 +96,7 @@ def _absolute_ops(pack, n, entries) -> tuple[list[dict], list[str]]:
     has_stub = any(block.get("role") == "table" for block in pack.page_blocks(n))
     emitted_text = any(op["op"] == "run" for op in built)
     skip_tables = emitted_text and not has_stub
+    consumed: set[int] = set()
     for entry in entries:
         suspect = entry.get("suspect")
         # The two reasons a table gets skipped are independent and both
@@ -121,6 +131,24 @@ def _absolute_ops(pack, n, entries) -> tuple[list[dict], list[str]]:
         table, table_warnings = ops.table_ops(pack, entry, rules)
         built.extend(table)
         warnings.extend(table_warnings)
+        # Collected AFTER the skip checks, and per emitted table: a table
+        # nobody draws leaves its rules to be drawn as rules, or the lines
+        # disappear from the page entirely.
+        taken = ops.consumed_rules(pack.table_cells(entry["id"]), rules)
+        if taken:
+            consumed.update(taken)
+            warnings.append(
+                f"table {entry['id']}: {len(taken)} rule"
+                f"{'' if len(taken) == 1 else 's'} drawn as cell borders; "
+                "not emitted separately")
+
+    # By object identity, not by value: `graphic_ops` builds each rule dict
+    # once per page and hands those same objects to `table_ops`, while two
+    # rules on one page can be geometrically identical -- dropping by value
+    # would take a rule no table draws along with the one it does.
+    if consumed:
+        owned = {id(rules[index]) for index in consumed}
+        built = [op for op in built if id(op) not in owned]
 
     return geometry.order_ops(built), warnings
 

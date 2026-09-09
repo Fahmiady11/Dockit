@@ -790,3 +790,108 @@ def test_cell_edges_names_the_four_segments_in_ltrb_order():
         ("T", (40.0, 200.0, 140.0, 200.0)),
         ("R", (140.0, 200.0, 140.0, 220.0)),
         ("B", (40.0, 220.0, 140.0, 220.0)))
+
+
+def test_a_tables_own_rules_are_not_emitted_separately(stroked_lattice_pdf,
+                                                       tmp_path):
+    """The lattice must be drawn once. The fixture's 8 strokes are all
+    consumed as the 9 cells' 'LTRB' borders, so absolute mode emits zero
+    Line ops -- on `dp_tes` page 1 this is 50 of 52 rules, which the
+    template phase's final review recorded as F5 and left standing.
+    Catches: emitting both halves (8 rule ops survive), and suppressing so
+    hard the borders go too (borders would stop being 'LTRB')."""
+    from dockit.ingest import ingest
+    ingest(stroked_lattice_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    manifest = pack.manifest()
+    page_ops, warnings = common._absolute_ops(pack, 1, manifest["tables"])
+    assert [op["op"] for op in page_ops] == ["table"]
+    assert page_ops[0]["borders"] == [["LTRB", "LTRB", "LTRB"],
+                                      ["LTRB", "LTRB", "LTRB"],
+                                      ["LTRB", "LTRB", "LTRB"]]
+    assert warnings == ["table p0001_t01: 8 rules drawn as cell borders; "
+                        "not emitted separately"]
+
+
+def test_suppression_reaches_template_mode_too(stroked_lattice_pdf, tmp_path):
+    """The user's call was to suppress in BOTH modes. `build_ir` routes
+    template through `_absolute_ops`, so this pins that the routing is not
+    special-cased back out.
+    Catches: gating suppression on `mode == "absolute"`."""
+    from dockit.ingest import ingest
+    ingest(stroked_lattice_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    for mode in ("absolute", "template"):
+        ir = common.build_ir(pack, mode=mode)
+        kinds = [op["op"] for page in ir["pages"] for op in page["ops"]]
+        assert kinds == ["table"], mode
+
+
+def test_flow_mode_is_untouched_by_suppression(stroked_lattice_pdf, tmp_path):
+    """`_flow_ops` never emitted a rule, so its frozen output cannot move.
+    Stated as a test rather than assumed, because the suppression code sits
+    in the function flow mode does NOT call.
+    Catches: putting the filter in `build_ir` instead of `_absolute_ops`,
+    which would give flow mode a code path it never had."""
+    from dockit.ingest import ingest
+    ingest(stroked_lattice_pdf, tmp_path / "dp")
+    ir = common.build_ir(DocPack.open(tmp_path / "dp"), mode="flow")
+    assert [op["op"] for page in ir["pages"] for op in page["ops"]] == ["table"]
+    assert [w for w in ir["warnings"] if "cell borders" in w] == []
+
+
+def test_boxes_are_never_suppressed(table_pdf, tmp_path):
+    """The containment-regression guard. fpdf2 draws cell(border=1) as one
+    rect per cell, so this fixture's lattice arrives as 16 BOX ops while
+    the table's own borders come out all '' -- those boxes are the only
+    thing drawing the grid. A containment rule ("inside the table's bbox")
+    would delete all 16 and leave a table with no lines at all.
+    Catches: suppressing by bbox containment, and extending suppression
+    from rules to boxes."""
+    from dockit.ingest import ingest
+    ingest(table_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    manifest = pack.manifest()
+    page_ops, warnings = common._absolute_ops(pack, 1, manifest["tables"])
+    assert len([op for op in page_ops if op["op"] == "box"]) == 16
+    table = [op for op in page_ops if op["op"] == "table"][0]
+    assert table["borders"] == [["", "", "", ""], ["", "", "", ""],
+                                ["", "", "", ""], ["", "", "", ""]]
+    assert [w for w in warnings if "cell borders" in w] == []
+
+
+def test_a_skipped_tables_rules_are_still_emitted(tmp_path):
+    """A table flagged `low_token_reality` is not emitted, so nothing
+    redraws its edges -- suppressing its rules would delete lines that are
+    on the page and drawn by no one. Two rules along the single cell's top
+    and left, on a pack whose table is suspect.
+    Catches: collecting consumed rules before the skip check, or from
+    `entries` rather than from the tables actually emitted."""
+    rows = [["A"]]
+    pack, entry = _table_pack(tmp_path, rows,
+                              [[_cell(40.0, 200.0, 140.0, 220.0)]],
+                              name="skipped")
+    pack.write_page_graphics(1, {"rules": [
+        {"bbox": [40.0, 200.0, 140.0, 200.0], "width": 1.0, "dir": "h"},
+        {"bbox": [40.0, 200.0, 40.0, 220.0], "width": 1.0, "dir": "v"}],
+        "boxes": []})
+    entry["suspect"] = "low_token_reality"
+    page_ops, warnings = common._absolute_ops(pack, 1, [entry])
+    assert [op["op"] for op in page_ops] == ["rule", "rule"]
+    assert [w for w in warnings if "cell borders" in w] == []
+
+
+def test_the_suppression_warning_is_singular_for_one_rule(tmp_path):
+    """A receipt reading "1 rules" is the kind of thing the strict-
+    assertion policy exists to stop.
+    Catches: an unconditional plural."""
+    rows = [["A"]]
+    pack, entry = _table_pack(tmp_path, rows,
+                              [[_cell(40.0, 200.0, 140.0, 220.0)]],
+                              name="one_rule")
+    pack.write_page_graphics(1, {"rules": [
+        {"bbox": [40.0, 200.0, 140.0, 200.0], "width": 1.0, "dir": "h"}],
+        "boxes": []})
+    _, warnings = common._absolute_ops(pack, 1, [entry])
+    assert warnings == ["table p0001_t01: 1 rule drawn as cell borders; "
+                        "not emitted separately"]
