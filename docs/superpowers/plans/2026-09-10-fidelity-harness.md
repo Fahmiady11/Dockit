@@ -4,9 +4,9 @@
 
 **Goal:** Measure every document in the example corpus through the whole pipeline and gate the numbers against committed baselines, so fidelity stops being judged by eye.
 
-**Architecture:** Two layers that never mix. A pytest gate computes metrics and compares them one-sidedly against committed JSON baselines — improving is free, worsening fails. A separate script renders comparison sheets for a person, because there is no assertion for "looks right". Overflow is measured with `fpdf2`'s core-font metrics, which are byte-identical to FPDF 1.86's, so the gate needs no PHP at all.
+**Architecture:** Two layers that never mix. A pytest gate computes metrics and compares them one-sidedly against committed JSON baselines — improving is free, worsening fails. A separate script renders comparison sheets for a person, because there is no assertion for "looks right". Overflow is measured with `fpdf2`'s core-font metrics, which are byte-identical to PHP FPDF 1.9's, so the gate needs no PHP at all.
 
-**Tech Stack:** Python 3.14, pytest, `fpdf2` (already a test dependency); PHP 8.4 with TCPDF `^6.6` and FPDF 1.86, plus `pdftoppm`, for the parts that execute generated code.
+**Tech Stack:** Python 3.14, pytest, `fpdf2` (already a test dependency); PHP 8.4 with TCPDF `^6.6` and PHP FPDF 1.9, plus `pdftoppm`, for the parts that execute generated code.
 
 **Spec:** `docs/superpowers/specs/2026-09-10-fidelity-harness-design.md`
 
@@ -60,7 +60,7 @@ no ingest, no PHP and no temp directories.
 - Test: `tests/test_fidelity_metrics.py`
 
 **Interfaces:**
-- Consumes: `fpdf.FPDF` (the `fpdf2` package, already a test dependency). `FPDF(orientation="P", unit="pt", format=(w, h))`, then `set_font(family, style, size)` and `get_string_width(text)`. Its core-font metrics are identical to FPDF 1.86's — verified on six strings across times and helvetica, agreeing to 0.01pt.
+- Consumes: `fpdf.FPDF` (the `fpdf2` package, already a test dependency). `FPDF(orientation="P", unit="pt", format=(w, h))`, then `set_font(family, style, size)` and `get_string_width(text)`. Its core-font metrics are identical to PHP FPDF 1.9's — verified on six strings across times and helvetica, agreeing to 0.01pt.
 - Produces:
   - `metrics.overflow(ir) -> tuple[int, float]` — count of text items wider than their box, and total excess in points rounded to 2dp.
   - `metrics.row_overruns(ir) -> int` — table rows whose `tops[i] + heights[i]` exceeds `tops[i+1]`.
@@ -208,7 +208,7 @@ Create `tests/fidelity/metrics.py`:
 
 No I/O: hand a built IR in, get a dict of metrics out. That is what lets
 these be tested against hand-built ops, and it is why the pytest gate needs
-no PHP -- `fpdf2` carries the same core-font metrics FPDF 1.86 does
+no PHP -- `fpdf2` carries the same core-font metrics PHP FPDF 1.9 does
 (verified across times and helvetica, agreeing to 0.01pt), so string widths
 can be measured in-process.
 """
@@ -698,13 +698,19 @@ pinned versions, without committing either.
     "description": "PHP libraries the fidelity harness renders generated code against. Not shipped; not vendored into git.",
     "require": {
         "tecnickcom/tcpdf": "^6.6",
-        "setasign/fpdf": "^1.8"
+        "setasign/fpdf": "^1.9"
     },
     "config": {
         "vendor-dir": "vendor"
     }
 }
 ```
+
+**FPDF is pinned `^1.9`** because that is the version every measurement in
+this branch was taken against — the library reports `const VERSION = '1.9'`.
+It was referred to as "1.86" throughout earlier commits and spec text; that
+was wrong, and the constraint follows the verified library rather than the
+mistaken label.
 
 **The TCPDF pin is load-bearing.** Version 7.x is a rewrite over
 `tc-lib-pdf`: the generated code dies inside `new TCPDF(...)`, before a
