@@ -108,3 +108,63 @@ def resolve_align(row: dict, block_align: str,
     hugs_right = abs(column[1] - right_edge) <= EDGE_TOL
     clear_of_left = cell["x"] - column[0] > EDGE_TOL
     return "right" if hugs_right and clear_of_left else block_align
+
+
+def resolve_center(bboxes: list[list[float]], block_align: str,
+                   column: list[float] | None, page_center: float | None,
+                   tol: float) -> str:
+    """The block's alignment: unaltered, unless the PAGE (not the column)
+    proves it centred.
+
+    `infer_alignment` only ever tests a line against the COLUMN's own
+    margins, so it never fires on ijazah1: the body column is
+    `[71.04, 877.81]`, whose centre is ~474.4, while the physical page
+    centre is 467.76 -- a ~6.7pt disagreement that alone exceeds most
+    blocks' margin tolerance. That column/page split is the entire
+    regression this function exists to close, reproducing the two branches
+    the shared function had before `page_center` was removed from it.
+
+    Single line: centred only when it is inset from BOTH column edges --
+    otherwise a line flush with one edge is margin content, not a title --
+    and its own midpoint lands on the page centre.
+
+    Multiple lines: centred only when neither edge is constant (a constant
+    edge is left- or right-aligned prose, already correctly named) and the
+    lines' own midpoints agree with each other AND with the page centre --
+    two conditions, because an internally symmetric sidebar sitting away
+    from the page centre (ijazah1's DEKAN/REKTOR name-and-NIP pairs, each
+    flush to its own column edge) must not be promoted just for being
+    internally consistent.
+
+    `tol` is the caller's horizontal `ALIGN_TOL`, not this module's own
+    `EDGE_TOL` -- rows.py imports nothing from `convert`, so the caller
+    threads it through rather than this function guessing at a constant
+    that has to match the shared function's tolerance by construction.
+
+    Only ever called when `infer_alignment` said "left": a "right",
+    "center" or "justify" verdict was reached with evidence this function
+    is not in a position to second-guess.
+    """
+    if block_align != "left" or page_center is None or not bboxes:
+        return block_align
+
+    if len(bboxes) == 1:
+        if column is None:
+            return block_align
+        col_x0, col_x1 = column
+        line = bboxes[0]
+        is_inset = line[0] > col_x0 + tol and line[2] < col_x1 - tol
+        centred = abs((line[0] + line[2]) / 2 - page_center) <= tol
+        return "center" if is_inset and centred else block_align
+
+    lefts = [b[0] for b in bboxes]
+    rights = [b[2] for b in bboxes]
+    left_const = max(lefts) - min(lefts) <= tol
+    right_const = max(rights) - min(rights) <= tol
+    if left_const or right_const:
+        return block_align
+
+    centres = [(b[0] + b[2]) / 2 for b in bboxes]
+    shared_centre = max(centres) - min(centres) <= tol
+    on_page_centre = abs(sum(centres) / len(centres) - page_center) <= tol
+    return "center" if shared_centre and on_page_centre else block_align

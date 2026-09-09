@@ -26,7 +26,7 @@ runnable .php behind.
 
 from ..errors import DockitError
 from . import geometry, ops, rows
-from ..convert.docx_layout import infer_alignment, text_column
+from ..convert.docx_layout import ALIGN_TOL, infer_alignment, text_column
 from .fonts import map_font
 
 MODES = ("flow", "absolute", "template")
@@ -146,6 +146,15 @@ def _template_rows(pack, n, page_ops) -> list[dict]:
     rows those lines fall in. `infer_alignment` and `text_column` are
     imported from the docx converter unchanged -- one alignment rule for the
     whole project, and the Word path must stay untouched.
+
+    `infer_alignment` no longer takes `page_center`: it deliberately tests a
+    line only against its own COLUMN's margins, never the physical page.
+    On ijazah1 that column is `[71.04, 877.81]` -- centre ~474.4 -- while
+    the page itself centres at 467.76, a gap wide enough on its own to fail
+    every masthead block's margin check. Recovering a page-centred verdict
+    is therefore done locally, with `rows.resolve_center`, which only ever
+    promotes a block `infer_alignment` called "left"; a "center", "right"
+    or "justify" verdict is left exactly as returned.
     """
     runs = [op for op in page_ops if op["op"] == "run"]
     tables = [op for op in page_ops if op["op"] == "table"]
@@ -167,7 +176,9 @@ def _template_rows(pack, n, page_ops) -> list[dict]:
         for line in lines:
             lines_by_block.setdefault(line.get("block"), []).append(line["bbox"])
         align_by_block = {
-            block_id: infer_alignment(bboxes, column, page_center=page_center)
+            block_id: rows.resolve_center(
+                bboxes, infer_alignment(bboxes, column), column,
+                page_center, ALIGN_TOL)
             for block_id, bboxes in lines_by_block.items()}
 
         def _line_for(run):
