@@ -284,17 +284,57 @@ def _uniform_table(entry, rows) -> tuple[list[dict], list[str]]:
              "uniform widths"])
 
 
+def _cell_edges(cell) -> tuple[tuple[str, tuple[float, float, float, float]], ...]:
+    """A cell's four ("L"/"T"/"R"/"B", segment) pairs, in that order.
+
+    The single definition of a cell's edge geometry. `_cell_border` asks
+    which edges have a rule along them; `consumed_rules` asks which rules
+    lie along an edge. They must agree on the segments exactly -- a rule
+    suppressed without its edge being drawn is a line that vanishes from
+    the output -- so neither computes them itself.
+
+    Segments are `(ax, ay, bx, by)` in pdfplumber's top-down space, which
+    is what `_rule_covers` expects.
+    """
+    x, y, width, height = geometry.to_rect(cell["bbox"])
+    return (("L", (x, y, x, y + height)),
+            ("T", (x, y, x + width, y)),
+            ("R", (x + width, y, x + width, y + height)),
+            ("B", (x, y + height, x + width, y + height)))
+
+
 def _cell_border(cell, rules) -> str:
     """The subset of "LTRB" whose edges have a rule along them."""
-    x, y, width, height = geometry.to_rect(cell["bbox"])
-    edges = ""
-    for code, segment in (("L", (x, y, x, y + height)),
-                          ("T", (x, y, x + width, y)),
-                          ("R", (x + width, y, x + width, y + height)),
-                          ("B", (x, y + height, x + width, y + height))):
-        if any(_rule_covers(rule, segment) for rule in rules):
-            edges += code
-    return edges
+    return "".join(code for code, segment in _cell_edges(cell)
+                   if any(_rule_covers(rule, segment) for rule in rules))
+
+
+def consumed_rules(cells, rules: list[dict]) -> list[int]:
+    """Indices into `rules` of every rule drawn as one of `cells`' borders.
+
+    The inverse of `_cell_border`, over the same `_cell_edges` segments and
+    the same `_rule_covers` predicate, so a rule reported here is exactly a
+    rule some cell already draws. `common._absolute_ops` drops those from
+    the page's op stream: emitting them as `Line` calls as well draws the
+    lattice twice -- 50 of `dp_tes` page 1's 52 rules, and all 14 of
+    `dp_tes3` page 1's.
+
+    Indices, not the dicts: rule dicts are unhashable, and the caller
+    removes by object identity, for which an index into the list it already
+    holds is the direct answer.
+
+    `cells` is `pack.table_cells(...)`'s return value -- `None` when the
+    pack captured no cell geometry, and possibly holding `None` cells. Both
+    yield `[]`, which is correct rather than merely safe: without cell
+    geometry `table_ops` takes the `_uniform_table` path, which never
+    consults `rules`, so nothing it emits would redraw a suppressed rule.
+    """
+    if not cells:
+        return []
+    return sorted({index for row in cells for cell in row if cell
+                   for _code, segment in _cell_edges(cell)
+                   for index, rule in enumerate(rules)
+                   if _rule_covers(rule, segment)})
 
 
 def _rule_covers(rule, segment) -> bool:

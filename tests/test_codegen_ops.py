@@ -736,3 +736,57 @@ def test_the_stroked_lattice_fixture_gives_rules_and_bordered_cells(
     assert built[0]["widths"] == [120.0, 120.0, 120.0]
     assert built[0]["heights"] == [24.0, 24.0, 24.0]
     assert built[0]["tops"] == [100.0, 124.0, 148.0]
+
+
+def test_consumed_rules_reports_the_indices_of_rules_drawn_as_borders():
+    """Suppression needs the inverse of `_cell_border`: not which edges a
+    cell draws, but which rules those edges consumed. One cell at
+    (40, 200)-(140, 220) with a rule along its top and a rule 60pt below
+    it that touches nothing: index 0 is consumed, index 1 is not.
+    Catches: returning the rules themselves (unhashable dicts, and useless
+    for identity removal), and returning every rule handed in."""
+    cells = [[_cell(40.0, 200.0, 140.0, 220.0)]]
+    rules = [{"op": "rule", "x": 40.0, "y": 200.0, "w": 100.0, "h": 0.0,
+              "width": 1.0, "dir": "h"},
+             {"op": "rule", "x": 40.0, "y": 280.0, "w": 100.0, "h": 0.0,
+              "width": 1.0, "dir": "h"}]
+    assert ops.consumed_rules(cells, rules) == [0]
+
+
+def test_consumed_rules_reports_a_rule_shared_by_two_cells_once():
+    """The horizontal rule at y=220 is the bottom edge of the upper cell
+    AND the top edge of the lower one. It must be reported once, or the
+    warning count would say 3 rules for a 2-rule page.
+    Catches: collecting into a list instead of a set."""
+    cells = [[_cell(40.0, 200.0, 140.0, 220.0)],
+             [_cell(40.0, 220.0, 140.0, 240.0)]]
+    rules = [{"op": "rule", "x": 40.0, "y": 220.0, "w": 100.0, "h": 0.0,
+              "width": 1.0, "dir": "h"}]
+    assert ops.consumed_rules(cells, rules) == [0]
+
+
+def test_consumed_rules_is_empty_without_cell_geometry():
+    """`pack.table_cells` returns None for a pack with no captured cell
+    geometry, and `table_ops` then takes the `_uniform_table` path, which
+    never consults `rules` and so draws no borders from them. Consuming a
+    rule there would delete a line nothing redraws.
+    Catches: iterating None (TypeError), and reporting consumption on the
+    uniform fallback path."""
+    rules = [{"op": "rule", "x": 40.0, "y": 200.0, "w": 100.0, "h": 0.0,
+              "width": 1.0, "dir": "h"}]
+    assert ops.consumed_rules(None, rules) == []
+    assert ops.consumed_rules([], rules) == []
+    assert ops.consumed_rules([[None, None]], rules) == []
+
+
+def test_cell_edges_names_the_four_segments_in_ltrb_order():
+    """`_cell_border` builds its string by concatenating these codes, so
+    the order IS the output order -- 'LTRB', never 'TLBR'. Segments are
+    (ax, ay, bx, by) in pdfplumber's top-down space.
+    Catches: reordering the pairs, and emitting a bottom edge at `top`
+    instead of `top + height`."""
+    assert ops._cell_edges(_cell(40.0, 200.0, 140.0, 220.0)) == (
+        ("L", (40.0, 200.0, 40.0, 220.0)),
+        ("T", (40.0, 200.0, 140.0, 200.0)),
+        ("R", (140.0, 200.0, 140.0, 220.0)),
+        ("B", (40.0, 220.0, 140.0, 220.0)))
