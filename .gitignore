@@ -48,12 +48,12 @@ examples/samples/
 # remote, and the harness is designed so more of them arrive over time.
 # The harness reads from here and writes only NUMBERS to tests/baselines/ --
 # never document text.
-/example_input/
+# /example_input/
 
 # PHP libraries the fidelity harness renders against. composer.json and
 # composer.lock are committed so the versions are pinned and identical for
 # everyone; the ~10MB of third-party code and fonts is not.
-/vendor/
+# /vendor/
 
 # Visual output of bin/fidelity-report. Regenerated on demand, and it
 # renders real documents.
