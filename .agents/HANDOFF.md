@@ -1,0 +1,640 @@
+# HANDOFF — codegen template graphics + single-draw lattice
+
+Branch: `dockit-implementation` · HEAD `55a59f8` · tak ada perubahan kode yang belum di-commit
+Written: 2026-09-09. Repo: `/Users/muhammadfahmiadysusilo/Documents/Disk/Dev/Python/project-AI`
+
+Spec: `docs/superpowers/specs/2026-09-09-codegen-template-graphics-design.md`
+Plan: `docs/superpowers/plans/2026-09-09-codegen-template-graphics.md`
+Execution ledger (every ruling made, in order): `.superpowers/sdd/2026-09-09-codegen-template-graphics/progress.md`
+
+---
+
+## 1. Tujuan
+
+Dua cacat pada generator PHP `dockit codegen`:
+
+1. Mode `template` (generator mengalir) **membuang** setiap `rule`, `box` dan `image`. Di dokumen referensi itu berarti logo masthead, 2 rule masthead dan 2 box footer hilang dari PHP yang dihasilkan.
+2. Mode `absolute` (generator replika) menggambar lattice tabel **dua kali** — sekali sebagai `$pdf->Line(...)` dari rule vektor halaman, sekali lagi sebagai border `'LTRB'` per sel. Temuan F5 dari review fase sebelumnya.
+
+## 2. Requirement / acceptance criteria
+
+Dari spec §7. Status per hari ini:
+
+| # | Kriteria | Status |
+|---|---|---|
+| 1 | `Line`/`Rect`/`Image` dalam mm, sebelum baris pertama, di bawah komentar anchored | PASS |
+| 2 | Rule yang dikonsumsi diemit nol kali; border tetap menamai tepinya | PASS **setelah** fix uncommitted (lihat §8) |
+| 3 | Box tak pernah ditekan; 16 box `table_pdf` tetap tergambar | PASS |
+| 4 | Rule tabel yang dilewati tetap diemit | PASS |
+| 5 | `images/` disalin untuk mode template | PASS |
+| 6 | `DROPPED_KINDS`/`_dropped_op_warnings` hilang; tak ada receipt "dropped" | PASS |
+| 7 | Output `flow` byte-identical | PASS (6/6 file) |
+| 8 | Similarity `--verify` tidak turun | **BELUM** — 0.9433 → 0.9400 → 0.9424 setelah fix. Masih kurang 0.0009 |
+| 9 | Diff `src/dockit/convert/` kosong; 9 hash docx tak berubah | PASS (commit-scoped) |
+| 10 | Suite hijau kecuali kegagalan html pra-ada | **BELUM secara harfiah** — 21 kegagalan ada di `test_convert_docx_layout.py`, bukan html. Lihat §8 |
+
+## 3. Arsitektur yang relevan
+
+- Artefak sentral adalah **docpack**: direktori terindeks berisi `manifest.json` dan `pages/NNNN.{blocks,lines,graphics,images}.json` plus `tables/<id>.{csv,bbox.json}`.
+- Koordinat pdfplumber **top-down**: `bbox = [x0, top, x1, bottom]`. Tidak ada `y0`/`y1`. `geometry.to_rect(bbox)` mengembalikan `(x, y, width, height)`.
+- Tiga mode emit PHP:
+  - `flow` — **beku**, `MultiCell`, tanpa koordinat. Tak pernah mengemit rule. Kontrak byte-identical.
+  - `absolute` — replika, `SetXY`+`Cell`, satuan **points**. Mode yang diukur `--verify`.
+  - `template` — mengalir, satuan **mm**, tanpa `SetXY`/`SetX` sama sekali.
+- Ukuran font selalu **points** di FPDF/TCPDF apa pun satuan dokumen. Semua panjang lain di mode template adalah mm via `template.mm(pt) = round(pt * 25.4/72, 2)`.
+- `build_ir` merutekan **setiap mode non-`flow`** melalui `common._absolute_ops`, jadi absolute dan template tak bisa berbeda pendapat soal siapa pemilik sebuah rule.
+- `geometry.GRAPHIC_OPS == ("box", "rule")`. `order_ops` menyusun keduanya sebagai layer latar di depan op konten; **`image` TIDAK** di layer itu — ia disortir bersama `run`/`table` menurut `(y, x)`.
+- **Kunci pemahaman inti (dua geometri, bukan satu):** `ops._cell_border` membaca tepi **bbox sel** untuk memutuskan kode `'LTRB'` mana yang dibawa sel. Tapi `emit._table_lines` menggambar border itu di **grid** — kolom kiri di `x + sum(widths[:c])`, lebar `widths[c]`, baris di `tops[r]` setinggi `heights[r]` — di mana setiap width adalah **maksimum per kolom**. Kedua geometri itu bisa berbeda ratusan point.
+
+## 4. File yang diubah
+
+**Sudah di-commit** (11 commit, `80f759f..9df4748`):
+
+```
+src/dockit/codegen/ops.py        _cell_edges, _cell_border refactor, consumed_rules
+src/dockit/codegen/common.py     penekanan rule di _absolute_ops; hapus DROPPED_KINDS
+src/dockit/codegen/template.py   GRAPHIC_KINDS, GRAPHIC_HEADER, _graphic_lines
+src/dockit/cli.py                images/ juga disalin untuk mode template
+tests/fixtures.py                make_stroked_lattice_pdf
+tests/conftest.py                fixture stroked_lattice_pdf
+tests/test_codegen_ops.py        11 test baru
+tests/test_codegen_template.py   5 test baru, 2 test lama dibalik
+tests/test_cli.py                1 test lama dibalik
+docs/superpowers/specs/…         spec
+docs/superpowers/plans/…         plan + 3 perbaikan cacat plan
+```
+
+**Belum di-commit** (fix wave review akhir, 4 file, +178 / -28, sudah lolos verifikasi — lihat §9):
+
+```
+src/dockit/codegen/ops.py        +_grid(), +_emitted_borders(), consumed_rules
+                                 sekarang menekan terhadap segmen yang DISTROKE
+src/dockit/codegen/common.py     docstring _absolute_ops (10 baris, komentar saja)
+src/dockit/codegen/template.py   perbaiki 2 komentar palsu soal order_ops/image
+tests/test_codegen_ops.py        +2 test (64 baris)
+```
+
+**JANGAN SENTUH.** Modifikasi berikut di working tree adalah milik engineer lain dan bukan bagian dari task ini:
+`src/dockit/convert/{docx_layout,html,layout_ir}.py`, `tests/test_convert_docx_layout.py`, `tests/test_layout_ir.py`, `.codebase-memory/*`, `file_input/tes2.jpg`.
+
+## 5. Perubahan yang sudah selesai
+
+1. **Fixture lattice-stroke** (`201d14b`) — tak ada fixture lama yang punya grid dari rule: `fpdf2` menggambar `cell(border=1)` sebagai satu rect per sel, jadi lattice setiap fixture tabel masuk sebagai `box` dengan `borders` kosong. Fixture baru: 4 stroke horizontal (y=100/124/148/172) + 4 vertikal (x=60/180/300/420) → 8 rule, 0 box, 9 sel `'LTRB'`, `strategy: "lattice"`.
+2. **`consumed_rules`, kebalikan `_cell_border`** (`886b958`) — keduanya membaca `_cell_edges` yang sama supaya tak bisa berbeda pendapat soal segmen. Mengembalikan indeks (dict rule tak hashable, dan pemanggil membuang berdasarkan identitas objek).
+3. **Penekanan rule di absolute DAN template** (`6f2883c`, `36f3961`) — dibuang berdasarkan **identitas objek** (`id()`), bukan kesamaan nilai: dua rule di satu halaman bisa identik secara geometri. Dikumpulkan **setelah** kedua pemeriksaan skip dan hanya untuk tabel yang **benar-benar diemit**, plus guard `if not table: continue` untuk jalur ketiga (`table_ops` mengembalikan `([], [])` pada rows kosong).
+4. **Layer grafis berjangkar di template** (`9df4748`) — diemit setelah `AddPage()` sebelum baris pertama, dalam mm, di bawah komentar 6 baris yang menyatakan layer ini **tidak** mengalir. `DROPPED_KINDS`/`_dropped_op_warnings` dihapus. `cli.py` tak lagi mengecualikan mode template dari penyalinan `images/`.
+5. **Fix wave review akhir (belum di-commit)** — `_grid()` diekstrak dari `_measured_table` sebagai satu-satunya definisi geometri grid; `_emitted_borders(cells, rules)` menghasilkan segmen yang benar-benar distroke; `consumed_rules` menekan terhadap itu, bukan terhadap tepi bbox sel.
+
+## 6. Pekerjaan yang belum selesai
+
+1. **Commit fix wave.** Diff uncommitted (4 file, +178 / -28) sudah lolos semua verifikasi yang kujalankan (§9). Belum di-commit karena agent-nya kuhentikan di tengah langkah verifikasi.
+2. **Re-review terlingkup atas fix wave** — belum dijalankan. Prosesnya mensyaratkan satu re-review setelah satu fix wave.
+3. **Render ulang template setelah fix** — belum. Penting: setelah fix, 9 rule tambahan bertahan masuk ke layer berjangkar di `dp_tes`. Rule itu adalah lattice tabel yang *seharusnya* digambar tabel mengalir, jadi kini akan duduk berjangkar **di atasnya**. Reviewer meminta ini dicek sebelum ruling "layer tetap berjangkar" dinyatakan selesai.
+4. **Kriteria §7.8** masih belum terpenuhi: 0.9424 < 0.9433. Selisih 0.0009 belum ditelusuri.
+5. **Keputusan user atas §7.10** (lihat §8).
+6. Item minor yang sengaja ditunda: baris kosong ganda di `tests/conftest.py:224`; `SetFillColor` di `_graphic_lines` tak direstorasi (argumen sama dengan ruling `SetLineWidth`).
+
+## 7. Keputusan teknis + alasan
+
+| Keputusan | Alasan |
+|---|---|
+| Tekan rule di **absolute dan template**, bukan template saja | `build_ir` merutekan keduanya lewat `_absolute_ops`; memisahkan akan membuat kedua mode berbeda pendapat soal pemilik rule. User memilih ini ("Di kedua mode") |
+| Kepemilikan = **konsumsi**, bukan containment bbox | `fpdf2` menggambar `cell(border=1)` sebagai rect, jadi lattice fixture masuk sebagai `box` dengan `borders` kosong — box itu satu-satunya yang menggambar grid tersebut. Aturan containment akan menghapus semuanya dan menghasilkan tabel tanpa garis, tepat di korpus yang dipakai test |
+| **Box tak pernah** ditekan | Konsekuensi langsung dari baris di atas |
+| Buang berdasarkan **identitas objek** | `graphic_ops` membangun setiap dict rule sekali per halaman dan menyerahkan objek yang sama; dua rule bisa identik secara nilai |
+| Grafis **berjangkar**, tidak mengalir | `Line`/`Rect`/`Image` mengambil koordinat sendiri dan tak menyentuh kursor — **dibuktikan empiris** di FPDF 1.86 satuan mm: keempatnya meninggalkan kursor di (11.000, 8.000); hanya `Cell` yang menggerakkannya. Spec menyebut "membuat grafis mengalir" sebagai non-goal |
+| Endpoint rule dikonversi dari **jumlah dalam points** | `mm(x+w)` = 105.83 sedangkan `mm(x)+mm(w)` = 105.84. Mode absolute juga menjumlahkan dalam points |
+| Lebar garis dikonversi ke mm | Default FPDF sendiri 0.567pt = 0.2mm di dokumen mm; nilai tak terkonversi akan hampir 3× terlalu tebal |
+| Lebar garis terakhir **tidak** direstorasi | Layer berjalan sebelum baris mana pun, dan lebar terukur (0.20–0.21mm) berada dalam 0.01mm dari default mm FPDF. `emit._State` di absolute juga membiarkannya |
+| Tidak memperluas `_cell_border` agar mengonsumsi box | Itu perbaikan fidelitas terpisah dengan blast radius sendiri; non-goal spec |
+| Tidak membalik ke "gambar dari rule, buang border" | Membalik keputusan yang sudah disetujui user dan menyimpang dari idiom `Cell`-border di `example_report/fpdf`. Opsi ketiga (persempit predikat) tak butuh keputusan ulang |
+
+## 8. Error / blocker terakhir
+
+**Tidak ada blocker teknis.** Fix wave lolos semua verifikasi. Yang tertunda hanya commit, re-review dan render ulang.
+
+**Cacat Critical yang ditemukan review akhir, sudah diperbaiki di diff uncommitted.** `consumed_rules` menekan setiap rule yang jatuh di tepi **bbox sel**, tapi absolute mode tak menggambar tepi bbox sel. Akibatnya di `dp_tes` p1, dari 50 rule yang ditekan hanya 41 punya border pengganti; **9 hilang tanpa digambar apa pun**:
+
+```
+h x=501.73 y=351.50 w=53.86
+v x=308.98, 325.98, 481.89, 501.73, 555.59, 586.77   (y=338.74)
+v x=250.87, 528.66                                    (y=351.50)
+```
+
+`x=586.77` sepanjang 290.55pt adalah **tepi kanan tabel itu sendiri**. Ini kehilangan data fidelitas, bukan selisih piksel. `dp_tes3` p1 hilang 0 dari 14.
+
+Akar penyebabnya cacat **pra-ada** yang bukan bagian task ini: `_measured_table` menjumlahkan lebar kolom `dp_tes` p1 menjadi 881.58pt dari x=31.18, menempatkan tepi kanan tabel di 912.76pt pada halaman selebar 612.28pt (12 kolom, termasuk entri 172.91 dan 155.91 yang absurd). Receipt ingest sudah memperingatkan tabel itu dua tabel bersebelahan yang tergabung jadi satu deteksi. Jumlah 881.58pt yang sama muncul dari source pra-perubahan, jadi terverifikasi pra-ada.
+
+**Butuh keputusan user (jangan diasumsikan).** Spec §7.10 menyebut "suite hijau kecuali kegagalan html pra-ada". 21 kegagalan yang ada berada di `test_convert_docx_layout.py`, **bukan** html — jadi secara harfiah kriteria itu tak terpenuhi. Bukti bahwa itu bukan dari task ini bersifat struktural: error `AttributeError: module 'dockit.convert.docx_layout' has no attribute '_apply_page_geometry'` saat import; file test itu memanggil simbol tersebut 2×, `docx_layout.py` di working tree mendefinisikannya 0×, versi commit di HEAD 2× — jadi edit belum-di-commit engineer lain yang menghapusnya sementara test mereka masih memanggilnya. `git diff --name-only 80f759f HEAD` atas kedua path itu kosong. Melebarkan pengecualian dari "html" menjadi "pekerjaan `convert/` engineer lain yang belum di-commit" adalah wewenang user.
+
+**Jebakan lingkungan, penting.** `PYTHONPATH` **tidak** mengalahkan editable install venv ini di bawah pytest (`_editable_impl_dockit.pth` menang). Perbandingan sebelum/sesudah via `pytest` + `PYTHONPATH` **tidak valid**. Di bawah `python -m dockit`, `PYTHONPATH` menang, jadi isolasi lewat jalur itu sah. Pohon isolasi ada di `$SP/gate/iso/src` (working tree dengan hanya empat file task ini digulirkan kembali ke `80f759f`).
+
+**Jebakan mutation testing.** Edit dengan panjang byte sama dalam satu detik setelah edit sebelumnya bisa memakai `.pyc` basi dan melaporkan **false pass**. Pakai `PYTHONDONTWRITEBYTECODE=1` + bersihkan `__pycache__`, atau mutasi ke file modul baru.
+
+## 9. Test yang sudah dijalankan + hasil
+
+Dengan diff uncommitted terpasang:
+
+```
+pytest tests/test_codegen_{ops,fpdf,tcpdf,template,geometry,rows}.py
+  -> 179 passed, 1 skipped
+```
+
+Verifikasi controller (semua jalur biner absolut, tanpa `rtk`):
+
+| Pemeriksaan | Hasil |
+|---|---|
+| Rule bertahan per halaman | `dp_tes` p1 **11**, `dp_tes3` p1 **0**, `dp_tes3` p2 **16**, `dp_tes4` **0/0** |
+| Rule ditekan tanpa border pengganti | **VANISHED 0** di setiap halaman |
+| `flow` byte-identical | 6/6 IDENTICAL, `flow_gate_failures=0` |
+| `--verify` `tes` | **0.9424** (pra-branch 0.9433; 0.9400 sebelum fix ini) |
+| Hash isi-zip docx | 9/9 MATCH, terhadap pohon isolasi |
+| `php -l` | 18/18 bersih (3 dokumen × 3 mode × fpdf+tcpdf) |
+| `SetXY`/`SetX` di output template | 0 untuk ketiga dokumen |
+| `dp_tes4` semua mode | byte-IDENTICAL — kasus tanpa grafis benar-benar tak berubah |
+| Suite penuh (sebelum fix wave) | 21 failed, 882 passed, 2 skipped |
+| Properti `_cell_border` vs `consumed_rules` | 4000 konfigurasi acak, **0** ketidaksesuaian |
+| Kursor FPDF | `Line`/`Rect`/`Rect('DF')`/`Image` → kursor tetap (11.000, 8.000); hanya `Cell` bergerak |
+| Mutasi klaim docstring | mm→points tertangkap 4 dari 5 assertion; `mm(x)+mm(w)` mengemit 105.84 vs 105.83 yang di-assert |
+
+Test baru di diff uncommitted: `test_consumed_rules_spares_a_rule_no_emitted_border_lands_on`, `test_a_rule_no_border_lands_on_is_still_emitted_as_a_line`.
+
+## 10. Perintah berikutnya
+
+Semua dari root repo. `SP` adalah scratchpad sesi:
+
+```bash
+SP=/private/tmp/claude-501/-Users-muhammadfahmiadysusilo-Documents-Disk-Dev-Python-project-AI/ad20ffe7-d83f-425d-a499-cf7422d05b51/scratchpad
+PY=/Users/muhammadfahmiadysusilo/Documents/Disk/Dev/Python/project-AI/.venv/bin/python
+
+# 1. Baca diff uncommitted lebih dulu -- jangan commit tanpa melihatnya
+/usr/bin/git diff -- src/dockit/codegen/ tests/test_codegen_ops.py
+
+# 2. Verifikasi ulang (harus: 179 passed 1 skipped; VANISHED 0; 11/0/16/0/0)
+$PY -m pytest tests/test_codegen_ops.py tests/test_codegen_fpdf.py \
+  tests/test_codegen_tcpdf.py tests/test_codegen_template.py \
+  tests/test_codegen_geometry.py tests/test_codegen_rows.py -q
+
+# 3. Commit HANYA empat file itu, dinamai satu per satu.
+#    JANGAN `git add tests/` atau `git add -A`.
+/usr/bin/git add src/dockit/codegen/ops.py src/dockit/codegen/common.py \
+  src/dockit/codegen/template.py tests/test_codegen_ops.py
+/usr/bin/git commit   # pesan: suppress only rules an emitted border strokes
+
+# 4. Gate wajib setelah commit
+/usr/bin/git diff --stat 9df4748 HEAD -- src/dockit/convert/   # harus kosong
+
+# 5. Render ulang template dan PERIKSA MATA (pekerjaan tertunda §6.3)
+d="$SP/compare/postfix_template"; /bin/mkdir -p "$d"
+cp "$SP/fpdflib/fpdf.php" "$d/"; cp -r "$SP/fpdflib/font" "$d/"
+./bin/dockit codegen "$SP/dp_tes" --target fpdf --mode template \
+  --lib-path "$d/fpdf.php" -o "$d/report.php"
+(cd "$d" && /opt/homebrew/bin/php report.php)
+/opt/homebrew/bin/pdftoppm -png -r 100 -f 1 -l 1 "$d/output.pdf" "$SP/compare/postfix_tpl"
+# Bandingkan dengan $SP/compare/after_dp_tes_template-1.png:
+# 9 rule tabel yang pulih kini berjangkar DI ATAS tabel yang mengalir.
+
+# 6. Telusuri selisih 0.0009 similarity yang tersisa (§7.8)
+./bin/dockit codegen "$SP/dp_tes" --target fpdf --mode absolute \
+  --lib-path "$SP/gate/vf/fpdf.php" --source file_input/tes.pdf --verify \
+  -o "$SP/gate/vf/r.php"
+```
+
+## 11. Risiko / bagian yang harus diperiksa
+
+1. **Layer berjangkar sekarang berisi lattice tabel.** Risiko tertinggi. Sembilan rule yang pulih adalah garis grid tabel. Di mode template tabel itu *mengalir*, jadi rule berjangkar akan salah register terhadapnya. Jalankan §10 langkah 5 sebelum menganggap ini benar. Mungkin perlu: tekan rule milik tabel di template meski border-nya tak mencocok, sementara tetap mengemitnya di absolute — artinya kedua mode berbeda pendapat, tepat hal yang ruling "di kedua mode" hendak dihindari. Itu keputusan user.
+2. **Box footer template tidak lagi membingkai labelnya.** Kedua `Rect` berjangkar di 229mm/246mm hasil pengukuran sementara teks mengalir bergeser, jadi kotaknya memotong baris JUDUL SKRIPSI. Ini konsekuensi non-goal yang *terlihat*; reviewer menilai "beberapa milimeter keluar register, bukan halaman rusak", dan di mode absolute kedua kotak membingkai dengan benar. Sampaikan ke user dengan kata-kata itu, jangan sebagai catatan kaki.
+3. **Lebar kolom `dp_tes` overrun 326pt** (881.58pt dari x=31.18 pada halaman 612.28pt). Pra-ada, tak diperbaiki, dan penyebab akar seluruh cacat ini. Akar penyebabnya lagi: dua tabel bersebelahan tergabung jadi satu deteksi ingest, yang receipt-nya sudah peringatkan. Layak kerja tersendiri.
+4. **Kasus "tabel dilewati tetap menyimpan rule-nya" tak punya coverage dokumen nyata.** `dp_tes4` satu-satunya pack dengan tabel dilewati dan halamannya 0 rule. Kasus itu hanya bersandar pada test pack buatan tangan.
+5. **Baris tabel bertumpuk** di `dp_tes` (2/3, 12/13, 19/20, 25/26) dan **seluruh** baris tabel `dp_tes3` absolute menumpuk di satu y. Pra-ada, soal pitch baris, di luar lingkup.
+6. **Jangan pernah membuat git worktree.** Kebijakan user; commit langsung ke `dockit-implementation`.
+7. **Jangan pernah menyentuh `src/dockit/convert/`**, `README.md`, `tests/test_install.py`, `tests/test_convert_html_fidelity.py`.
+8. **Wrapper `rtk` sudah dua kali salah lapor** di repo ini — sekali "No tests collected" pada run suite penuh, sekali mencetak banner sukses di atas perbedaan `diff` yang nyata. Pakai jalur biner absolut untuk semua verifikasi.
+9. Tiga klaim "Catches:" palsu muncul selama branch ini, dua di antaranya dari instruksiku sendiri. Verifikasi setiap klaim dengan **menjalankan** mutasinya, jangan dengan membaca kode.
+
+
+---
+
+## 12. Pembaruan Codex — 2026-09-09
+
+Bagian ini menggantikan status dan Remaining yang lebih lama di atas.
+
+### Selesai
+
+- Absolute hanya menekan rule jika border yang benar-benar distroke
+  menutup source rule end-to-end pada axis yang sama.
+- Template menekan setiap rule yang dikenali sebagai edge tabel mengalir.
+- Render `dp_tes` template menekan 50 rule tabel dan menyisakan tepat
+  2 rule masthead.
+- Pipeline layout DOCX dipulihkan.
+- Ditambahkan alignment terhadap pusat halaman dan signature dua kolom
+  sebagai tabel Word 1x2 borderless.
+
+### Verifikasi
+
+- Codegen: 183 passed, 1 skipped.
+- Full suite: 909 passed, 2 skipped, 22 warnings.
+- Absolute verify similarity: 0.9433.
+- PHP lint dan git diff --check bersih.
+
+### Remaining
+
+- Tidak ada pekerjaan codegen/DOCX yang tersisa.
+- Perubahan HTML/layout IR dan berbagai artefak lain tetap belum di-commit
+  dan tidak dibuang.
+- Masalah pra tabel `dp_tes` dan box footer template template adalah pekerjaan
+  fidelitas terpisah.
+
+# Addendum untuk `.agents/HANDOFF.md` — 2026-09-09
+
+Lingkup audit terakhir hanya enam file berikut; perubahan lain di working tree
+tetap tidak disentuh:
+
+```
+src/dockit/convert/docx_layout.py
+src/dockit/convert/layout_ir.py
+src/dockit/convert/html.py
+tests/test_convert_docx_layout.py
+tests/test_layout_ir.py
+tests/test_convert_html_fidelity.py
+```
+
+## Hasil verifikasi
+
+```
+python -m pytest tests/test_convert_docx_layout.py tests/test_layout_ir.py \
+  tests/test_convert_html_fidelity.py -q
+  -> 253 passed, 22 warnings
+
+python -m compileall -q <keenam file di atas>
+  -> PASS
+
+git diff --check -- <keenam file di atas>
+  -> PASS
+```
+
+`ruff` tidak tersedia di virtualenv (`No module named ruff`), sehingga lint
+tersebut tidak dijalankan.
+
+## Temuan
+
+- `layout_ir._compatible_columns()` hanya dipanggil ketika active section dan
+  candidate row sama-sama tepat dua kolom. Pemakaian `zip()` di fungsi tersebut
+  karena itu tidak membuka mismatch panjang pada jalur produksi saat ini.
+- Perubahan DOCX, termasuk alignment terhadap pusat halaman dan signature grid
+  1x2 borderless, konsisten dengan test yang ada. Tidak ditemukan perbaikan
+  tambahan yang terbukti perlu pada audit ini.
+- Ada satu bug HTML yang belum tercakup test: tabel yang tercatat di manifest
+  tetapi tidak memiliki table-stub block dirender melalui fallback tanpa
+  `_layout_style(entry["bbox"])`. Dalam native absolute layout, tabel tersebut
+  jatuh ke posisi normal-flow/awal container dan dapat menimpa konten, walaupun
+  manifest sudah menyimpan bbox sumbernya.
+
+## Remaining untuk agent berikutnya
+
+1. Terapkan TDD untuk bug fallback tabel HTML:
+   - Tambah regression test di `tests/test_convert_html_fidelity.py` untuk tabel
+     manifest tanpa stub yang mempunyai `bbox`.
+   - Pastikan output `.table-wrap` memakai `position:absolute`, `left`, `top`,
+     `width`, dan `min-height` dari bbox manifest.
+   - Di fallback loop `html.to_html()`, berikan
+     `_layout_style(entry.get("bbox"))` ke `_table_html()`.
+2. Jalankan kembali tiga file test fokus di atas, `compileall`, dan scoped
+   `git diff --check`.
+3. Jangan membuang atau mengubah diff lain di working tree. Commit harus
+   menyebut file secara eksplisit; jangan gunakan `git add -A`.
+
+Perbaikan HTML tersebut belum diimplementasikan karena sesi berhenti saat
+menunggu persetujuan desain bounded. Permintaan user terbaru adalah memindahkan
+pekerjaan kembali ke Claude; item di atas adalah titik lanjutnya.
+
+---
+
+# Pembaruan Claude — 2026-09-09 (sesi lanjutan)
+
+Menggantikan **semua** status dan Remaining di atas, termasuk §12 dan
+addendum Codex. HEAD `55a59f8`.
+
+## Validasi HANDOFF terhadap kode
+
+Setiap klaim Codex kuverifikasi ulang sebelum menyentuh apa pun. Semua benar:
+
+| Klaim Codex | Hasil ukur |
+| --- | --- |
+| Codegen 183 passed, 1 skipped | **cocok** |
+| Absolute verify similarity 0.9433 | **cocok** — pulih penuh ke baseline pra-branch |
+| Template `dp_tes` sisakan tepat 2 rule masthead | **cocok** |
+| Pipeline layout DOCX dipulihkan | **cocok**, 21 kegagalan `test_convert_docx_layout.py` sudah hilang |
+| Bug fallback tabel HTML | **cocok**, dan kureproduksi di dokumen nyata sebelum memperbaiki |
+
+Tambahan yang kuukur sendiri, tidak diklaim Codex:
+
+- `flow` masih byte-identical, 6/6 file (`flow_gate_failures=0`).
+- Rule ops per halaman sekarang **berbeda antar mode**, hasil keputusan Codex:
+  `dp_tes` p1 absolute **17**, template **2**. `dp_tes3` p1 0/0, p2 16/16.
+  `dp_tes4` 0/0 di kedua mode.
+
+## Selesai di sesi ini
+
+Satu item, yaitu seluruh isi Remaining Codex: **bug fallback tabel HTML.**
+
+`html.to_html()` merender tabel dalam dua jalur. Jalur stub meneruskan
+`layout_style`; loop fallback di akhir halaman memanggil `_table_html` dengan
+tiga argumen saja, jadi `layout_style` tetap `""` bawaannya. Tabel
+berstrategi `stream` tidak pernah punya blok stub `role=="table"` — kata-katanya
+memang dibiarkan di aliran prosa (`ingest/__init__.py`) — jadi tabel itu selalu
+lewat jalur fallback, jatuh ke titik asal container pada layout absolut, dan
+bisa menimpa prosa yang justru masih memuat kata-katanya.
+
+Dibuktikan di docpack `ijazah1` **sebelum** perbaikan: `table-wrap`-nya hanya
+membawa gaya font, padahal manifest menyimpan
+`bbox [71.04, 53.58, 740.56, 572.18]`. Sesudah perbaikan ia mengemit
+`position:absolute;left:71.04pt;top:53.58pt;width:669.52pt;min-height:518.6pt`.
+
+## File yang diubah di sesi ini
+
+```
+src/dockit/convert/html.py            +8   loop fallback meneruskan
+                                           _layout_style(entry.get("bbox"))
+tests/test_convert_html_fidelity.py   +40  1 regression test
+```
+
+Commit: `55a59f8`. Dua file itu dinamai eksplisit saat staging.
+
+## Keputusan teknis
+
+- **Ambil bbox dari manifest, bukan dari blok pemilik.** Tabel tanpa stub
+  tidak punya blok pemilik; manifest adalah satu-satunya sumber posisi yang
+  ada. `_layout_style` sendiri sudah mengembalikan `""` bila bbox tidak ada,
+  jadi tabel tanpa bbox tetap jatuh ke normal flow seperti sebelumnya —
+  perbaikan ini aditif, bukan mengubah perilaku yang sudah benar.
+- **Meneruskan gaya, bukan menyusun ulang string.** Urutan gaya
+  (`font-*` lalu `position:*`) ditentukan `_table_html`, sehingga output
+  jalur fallback kini identik bentuknya dengan jalur stub.
+- **Menyentuh `convert/html.py` dan `test_convert_html_fidelity.py`**,
+  yang di sesi-sesi sebelumnya masuk daftar jangan-disentuh. Alasan
+  larangan itu sudah hilang: kerja engineer lain di `convert/` kini
+  ter-commit (`575969a`, `0653b9d`, `871addb`) dan tree bersih, Codex
+  menyerahkan item ini secara eksplisit, dan user memerintahkan melanjutkan
+  hanya bagian Remaining — yang isinya persis kedua file itu.
+
+## Test yang dijalankan + hasil
+
+```
+pytest <test baru>                                      -> 1 passed
+pytest test_convert_docx_layout + test_layout_ir
+       + test_convert_html_fidelity                      -> 254 passed
+pytest (full suite)                                      -> 910 passed, 2 skipped
+compileall src/dockit/convert/html.py + test file         -> PASS
+git diff --check -- <kedua file>                          -> PASS
+flow byte-identity, 3 docpack x fpdf/tcpdf                -> 6/6 IDENTICAL
+--verify absolute dp_tes                                  -> 0.9433
+```
+
+254 = 253 milik Codex + 1 test baru. 910 = 909 + 1.
+
+## Error / blocker terakhir
+
+Tidak ada. Suite penuh hijau, tanpa kegagalan tersisa — 21 kegagalan
+`test_convert_docx_layout.py` yang dulu tercatat di §8 sudah hilang begitu
+kerja `convert/` di-commit, jadi pertanyaan terbuka soal kriteria §7.10
+("suite hijau kecuali kegagalan html") **tidak lagi relevan**.
+
+## Remaining
+
+Tidak ada pekerjaan yang diserahkan. Yang tersisa adalah pekerjaan
+fidelitas terpisah, tidak diminta siapa pun, dan tidak diblokir apa pun:
+
+1. **Lebar kolom `dp_tes` overrun 326pt** — `_measured_table` menjumlahkan
+   lebar kolom jadi 881.58pt dari x=31.18, menempatkan tepi kanan tabel di
+   912.76pt pada halaman selebar 612.28pt. Akar penyebabnya dua tabel
+   bersebelahan tergabung jadi satu deteksi ingest, yang receipt-nya sudah
+   memperingatkan. Pra-ada, terverifikasi ada juga di source pra-branch.
+2. **Box footer template tidak membingkai labelnya** — kedua `Rect`
+   berjangkar di 229mm/246mm terukur sementara teks mengalir bergeser.
+   Konsekuensi non-goal spec yang *terlihat*; di mode absolute kedua kotak
+   membingkai dengan benar.
+3. **Baris tabel bertumpuk** di `dp_tes` (2/3, 12/13, 19/20, 25/26) dan
+   seluruh baris tabel `dp_tes3` absolute menumpuk di satu y. Soal pitch
+   baris.
+4. **Absolute dan template kini berbeda pendapat soal penekanan rule**
+   (17 vs 2 di `dp_tes` p1). Ini membalik ruling user "tekan di kedua mode",
+   dan Codex memilihnya untuk menyelesaikan masalah lattice-berjangkar. Jalan
+   keluarnya benar secara teknis; yang belum ada adalah konfirmasi user bahwa
+   divergensi mode itu memang yang diinginkan.
+5. **Ruff tidak terpasang** di virtualenv (`No module named ruff`), jadi lint
+   itu tak pernah bisa dijalankan sesi ini.
+
+## Risiko / bagian yang harus diperiksa
+
+- **Jangan pernah membuat git worktree.** Commit langsung ke
+  `dockit-implementation`.
+- **Jangan `git add tests/` atau `git add -A`.** Sebut nama file. Working tree
+  masih memuat `.codebase-memory/*` yang termodifikasi dan
+  `file_input/tes2.jpg` yang terhapus — bukan milik task mana pun, jangan
+  di-commit dan jangan dibuang.
+- **Wrapper `rtk` sudah dua kali salah lapor** di repo ini — sekali
+  "No tests collected" pada run suite penuh, sekali mencetak banner sukses di
+  atas perbedaan `diff` yang nyata. Pakai jalur biner absolut untuk verifikasi.
+- **`PYTHONPATH` tidak mengalahkan editable install venv ini di bawah pytest**
+  (`_editable_impl_dockit.pth` menang), jadi perbandingan sebelum/sesudah lewat
+  pytest + PYTHONPATH tidak valid. Di bawah `python -m dockit` ia menang.
+- **Mutation testing:** edit berpanjang-byte-sama dalam satu detik setelah edit
+  sebelumnya bisa memakai `.pyc` basi lalu melaporkan lolos padahal tidak.
+  Pakai `PYTHONDONTWRITEBYTECODE=1` dan bersihkan `__pycache__`.
+- **Tiga klaim "Catches:" palsu muncul selama branch ini**, dua di antaranya
+  dari instruksiku sendiri. Verifikasi tiap klaim dengan **menjalankan**
+  mutasinya, jangan dengan membaca kode.
+
+---
+
+# Pembaruan Claude — 2026-09-10 (fidelity harness)
+
+Menggantikan **semua** bagian status dan Remaining di atas, termasuk
+Pembaruan 2026-09-09. Bagian "standing constraints" di bawah kutipkan ulang
+karena masih berlaku; sisanya di atas adalah arsip.
+
+HEAD sebelum commit ini: `b47c41b`. Branch `dockit-implementation`.
+
+Spec: `docs/superpowers/specs/2026-09-10-fidelity-harness-design.md`
+Plan: `docs/superpowers/plans/2026-09-10-fidelity-harness.md`
+
+## 1. Apa yang ditambahkan
+
+Sebuah **instrumen**, bukan perbaikan. Rentang commit plan ini adalah
+`8a9d0b2..b47c41b`, dan `git diff --stat 8a9d0b2^ HEAD -- src/` **kosong**:
+plan ini mengukur perilaku dan tidak mengubah satu pun perilaku yang diukurnya.
+
+Dua lapis yang tidak pernah bercampur.
+
+**Lapis angka (gate, dijalankan pytest):**
+
+- `tests/fidelity/metrics.py` — lima metrik dihitung dari IR codegen yang sudah
+  dibangun, **tanpa I/O apa pun**: `overflow_cells`, `overflow_pt`,
+  `row_overruns`, `tables_past_page`, `unencodable_chars`. Lebar string diukur
+  in-process dengan metrik core-font `fpdf2`, yang sama dengan milik PHP FPDF
+  (dicek pada times dan helvetica, cocok sampai 0.01pt) — karena itu **gate ini
+  tidak butuh PHP sama sekali**. `TOLERANCE = 0.5` mengikuti `ops.BORDER_TOL`.
+- `tests/fidelity/pipeline.py` — separuh I/O-nya. `corpus()` mencari `*.pdf` di
+  `example_input/`, jatuh ke `file_input/` bila belum ada, dan mengurutkan
+  `tes4`, `tes3`, `tes` lebih dulu lalu sisanya alfabetis. **Menambah PDF ke
+  korpus tidak boleh menuntut edit file ini**, dan jumlah dokumen tidak ditulis
+  di mana pun — korpus memang bertambah selama plan ini dieksekusi. `run()`
+  meng-ingest satu PDF lalu mengukur IR **mode absolute**: itu jalur replika,
+  jalur yang geometrinya memang seharusnya cocok dengan sumber, jadi cacat
+  geometris muncul di sana tanpa diencerkan keputusan layout mengalir.
+- `tests/test_fidelity_harness.py` — gate-nya. **Satu arah**: setiap metrik
+  menghitung cacat, jadi lebih kecil lebih baik. Nilai **di bawah** baseline
+  adalah perbaikan → lolos dan **mencetak** apa yang membaik; nilai **di atas**
+  → gagal. Sengaja satu arah: korpus hari ini masih meluber banyak sel, dan
+  gagal pada luberan apa pun akan membuat suite merah sampai kerja font dan
+  wrapping selesai — itu mengubah gate menjadi daftar tugas.
+- `tests/baselines/<dokumen>.json` — **angka saja**. Ada test yang menegakkan
+  itu (`test_a_baseline_records_numbers_and_nothing_else`), karena
+  `example_input/` berisi transkrip mahasiswa asli dan repo ini punya remote
+  GitHub; metrik yang menyimpan cuplikan teks pelanggar akan meng-commit isi
+  dokumen. Ada pula test yang gagal bila ada dokumen korpus tanpa baseline.
+- `tests/test_fidelity_php.py` — memaku TCPDF `^6.6` dan FPDF `^1.9` lewat
+  `composer.json`/`composer.lock` yang di-commit; `vendor/` di-gitignore
+  (`.gitignore:56`), jadi ~10MB kode pihak ketiga tidak masuk repo tapi
+  versinya identik untuk semua orang.
+
+**Lapis mata (bukan test):**
+
+- `bin/fidelity-report` → `tests/fidelity/report.py`. **Sengaja bukan test.**
+  Tidak ada assertion untuk "kelihatan benar"; pemeriksaan visual yang
+  didandani jadi test entah tidak meng-assert apa pun, atau meng-assert piksel.
+  Merender **setiap halaman** setiap panel, ditumpuk dan disejajarkan baris
+  sehingga halaman N duduk pada tinggi yang sama di semua panel, dilabeli
+  jumlah halaman dari `pdfinfo`. Dipotong di `MAX_PAGES = 12` dan **mengatakan
+  demikian** di labelnya.
+
+## 2. Cara menyegarkan sebuah baseline
+
+Baseline **selalu di-commit oleh manusia**, tidak pernah ditulis ulang otomatis
+oleh test. Yang memberi tahu bahwa saatnya menyegarkan adalah baris `IMPROVED`
+yang dicetak gate. Penulisnya adalah skrip inline di plan
+(`docs/superpowers/plans/2026-09-10-fidelity-harness.md`, Task 3 Step 1):
+
+```bash
+cd /Users/muhammadfahmiadysusilo/Documents/Disk/Dev/Python/project-AI
+.venv/bin/python - <<'PY'
+import json, pathlib, tempfile, sys
+sys.path.insert(0, ".")
+from tests.fidelity import pipeline
+out = pathlib.Path("tests/baselines"); out.mkdir(parents=True, exist_ok=True)
+with tempfile.TemporaryDirectory() as tmp:
+    for pdf in pipeline.corpus():
+        result = pipeline.run(pdf, tmp)
+        path = out / f"{result['document']}.json"
+        path.write_text(json.dumps(result["metrics"], indent=2, sort_keys=True) + "\n")
+        print(path, result["metrics"])
+PY
+```
+
+Lalu **baca diff-nya** dan commit file baseline itu satu per satu, dengan nama.
+Angka yang turun tanpa ada yang memperbaikinya adalah alarm, bukan kabar baik.
+
+## 3. Pelajaran terpenting dari kerja ini
+
+Pada `tes6`, **tiga pembaca berturut-turut** — implementer, reviewer task, dan
+controller — masing-masing menyimpulkan dari lembar visual yang hanya memuat
+halaman 1 bahwa panel TCPDF mode template "membuang baris footer".
+
+**Ketiganya salah.** Kedua mode membawa 62 baris yang identik; template hanya
+memaginasi jadi 4 halaman melawan 2 halaman milik absolute. Angka menangkap apa
+yang tiga pembacaan cermat tidak tangkap.
+
+Itulah sebabnya gate-nya numerik dan lapis visual bukan test — dan sebabnya
+`report.py` sekarang merender setiap halaman. Lembar visual yang secara andal
+menghasilkan kesimpulan salah lebih buruk daripada tidak ada lembar sama sekali.
+
+## 4. Verifikasi yang dijalankan sesi ini
+
+Semua lewat jalur biner absolut, tanpa `rtk`.
+
+| Pemeriksaan | Hasil |
+|---|---|
+| `.venv/bin/python -m pytest -q` (suite penuh) | **952 passed, 2 skipped, 22 warnings**, 0 failed |
+| `pytest tests/test_fidelity_harness.py tests/test_fidelity_php.py` | 19 passed |
+| `git diff --stat 8a9d0b2^ HEAD -- src/` | **tanpa output** |
+| `git check-ignore -v example_input/.probe.pdf` | `.gitignore:51:/example_input/` |
+| `git check-ignore -v fidelity_report/.probe.png` | `.gitignore:60:/fidelity_report/` |
+| `git check-ignore -v vendor/` | `.gitignore:56:/vendor/` |
+| `git status --porcelain` (non-untracked) | hanya `.codebase-memory/*` termodifikasi dan `file_input/tes2.jpg` terhapus — keduanya pra-ada, bukan milik plan ini |
+
+952 = 910 milik sesi sebelumnya + test plan ini.
+
+## 5. Cacat yang harness ini CATAT tapi TIDAK perbaiki
+
+Semuanya sudah punya baseline, jadi tidak ada yang membuat suite merah; semuanya
+menunggu kerja tersendiri. Bukti tiap poin diverifikasi ulang hari ini.
+
+1. **Sebuah nilai sel diemit lalu tidak pernah tergambar.** Kehilangan konten
+   nyata, di `src/`. IPK milik `tes6`:
+   `$pdf->Cell(133.23, 11.33, '2,93', 'LTRB', 0, 'L')` muncul **tepat sekali**
+   di PHP absolute (dan `Cell(47.00, 4.00, '2,93', ...)` sekali di template),
+   sementara `pdftotext` menemukan `2,93` **nol kali** di kedua PDF hasil —
+   padahal label `Indeks Prestasi` ia temukan. Ini bukan selisih piksel.
+2. **Smart quote merusak FPDF saja.** `Nilai’s` keluar dari PDF hasil FPDF
+   sebagai `Nilaiâ€™`. TCPDF, `.docx` dan HTML mempertahankannya dengan benar —
+   dicek dengan `pdftotext` dan dengan membaca `word/document.xml`. Konsekuensi
+   untuk perbaikannya: **transliterasi apa pun harus dilingkupi ke jalur emit
+   FPDF dengan core font saja**, jangan pernah diterapkan ke keempat target.
+3. **Baris `require` FPDF milik generator tidak cocok dengan install composer.**
+   `src/dockit/codegen/fpdf.py:12` mengemit
+   `require_once __DIR__ . '/fpdf/fpdf.php';` sedangkan composer memasang di
+   `vendor/setasign/fpdf/fpdf.php`. Artinya PHP yang dihasilkan tidak jalan apa
+   adanya di pohon composer tanpa `--lib-path`.
+4. **Sel tabel tidak melakukan wrapping.** `Cell` memang tidak punya wrapping,
+   dan `MultiCell` akan merusak model `SetXY`-per-baris milik mode absolute.
+   Ini akar dari sebagian besar `overflow_cells`/`overflow_pt` di korpus.
+5. **`tes3` runtuh jadi dua baris tabel** untuk tabel setinggi 600pt —
+   **6803.24pt** luberan, cacat tunggal terbesar di korpus
+   (`tests/baselines/tes3.json`).
+
+## 6. Remaining (di luar kelima cacat di atas)
+
+1. **`file_input/*.pdf` yang baru TIDAK di-gitignore.** `example_input/`,
+   `fidelity_report/` dan `vendor/` sudah aman, tapi `corpus()` jatuh ke
+   `file_input/` selama `example_input/` belum ada, dan beberapa transkrip asli
+   sekarang duduk di sana sebagai **untracked tapi tidak diabaikan** — satu
+   `git add -A` dari ter-commit ke repo yang punya remote GitHub. Perbaikan yang
+   benar adalah memindahkan korpus ke `example_input/`; itu keputusan user.
+2. Cacat fidelitas warisan yang belum tersentuh dan tidak diblokir apa pun:
+   lebar kolom `dp_tes` overrun 326pt (dua tabel bersebelahan tergabung jadi
+   satu deteksi ingest); box footer template tidak membingkai labelnya;
+   baris tabel bertumpuk di `dp_tes` dan `dp_tes3`.
+3. **Absolute dan template berbeda pendapat soal penekanan rule** (17 vs 2 di
+   `dp_tes` p1). Masih menunggu konfirmasi user bahwa divergensi mode itu memang
+   yang diinginkan.
+4. **Ruff tetap tidak terpasang** di virtualenv (`No module named ruff`) —
+   diperiksa lagi hari ini. Lint itu belum pernah bisa dijalankan.
+
+## 7. Standing constraints (masih berlaku, jangan dihapus)
+
+- **Jangan pernah membuat git worktree.** Commit langsung ke
+  `dockit-implementation`.
+- **Jangan `git add -A`, `git add .`, atau `git add tests/`.** Sebut nama file
+  satu per satu. Working tree masih memuat `.codebase-memory/*` termodifikasi
+  dan `file_input/tes2.jpg` terhapus — bukan milik task mana pun, jangan
+  di-commit dan jangan dipulihkan.
+- **Jangan menyentuh `src/`** dalam kerja harness. **Jangan pernah mengedit**
+  `README.md` dan `tests/test_install.py`.
+- **`example_input/` dan `fidelity_report/` di-gitignore** dan berisi (atau
+  merender) transkrip mahasiswa asli. Repo ini punya remote GitHub. Baseline
+  menyimpan angka saja.
+- **Wrapper `rtk` sudah dua kali salah lapor** di repo ini — sekali "No tests
+  collected" pada suite penuh, sekali mencetak banner sukses di atas perbedaan
+  `diff` yang nyata. Pakai jalur biner absolut untuk semua verifikasi. `cat`
+  juga pernah memotong pembacaan diam-diam di sini; pakai `/usr/bin/sed -n`
+  atau Python untuk baca byte-exact.
+- **`PYTHONPATH` tidak mengalahkan editable install venv ini di bawah pytest**
+  (`_editable_impl_dockit.pth` menang), jadi perbandingan sebelum/sesudah lewat
+  pytest + PYTHONPATH tidak valid. Di bawah `python -m dockit` ia menang.
+- **Mutation testing:** edit berpanjang-byte-sama dalam satu detik setelah edit
+  sebelumnya bisa memakai `.pyc` basi lalu melaporkan lolos padahal tidak. Pakai
+  `PYTHONDONTWRITEBYTECODE=1` dan bersihkan `__pycache__`.
+- **Verifikasi tiap klaim dengan menjalankannya, bukan dengan membaca kode.**
+  Tiga klaim "Catches:" palsu muncul selama branch ini. Dan lihat §3: tiga
+  pembacaan cermat atas satu gambar sama-sama salah.
