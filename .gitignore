@@ -41,3 +41,11 @@ examples/samples/
 # remote. Keep both lines.
 /example dokumen/
 /example_dokumen/
+
+# Documents dropped in for the fidelity harness to run against. Same reason
+# as the two entries above, and listed BEFORE the directory exists rather
+# than after: these are real student transcripts, this repo has a GitHub
+# remote, and the harness is designed so more of them arrive over time.
+# The harness reads from here and writes only NUMBERS to tests/baselines/ --
+# never document text.
+/example_input/
