@@ -131,9 +131,17 @@ def _absolute_ops(pack, n, entries) -> tuple[list[dict], list[str]]:
         table, table_warnings = ops.table_ops(pack, entry, rules)
         built.extend(table)
         warnings.extend(table_warnings)
+        if not table:
+            continue
         # Collected AFTER the skip checks, and per emitted table: a table
         # nobody draws leaves its rules to be drawn as rules, or the lines
         # disappear from the page entirely.
+        #
+        # The guard above keys on an emitted table op, not on the skip
+        # flags, because there is a THIRD non-emission path they do not
+        # cover: `ops.table_ops` returns ([], []) when `table_rows` is
+        # empty or all-blank. Do not replace it with `if skip: continue`
+        # -- that reads as redundant and is not.
         taken = ops.consumed_rules(pack.table_cells(entry["id"]), rules)
         if taken:
             consumed.update(taken)

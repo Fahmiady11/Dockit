@@ -831,8 +831,14 @@ def test_flow_mode_is_untouched_by_suppression(stroked_lattice_pdf, tmp_path):
     """`_flow_ops` never emitted a rule, so its frozen output cannot move.
     Stated as a test rather than assumed, because the suppression code sits
     in the function flow mode does NOT call.
-    Catches: putting the filter in `build_ir` instead of `_absolute_ops`,
-    which would give flow mode a code path it never had."""
+    Catches: routing flow through `_absolute_ops` -- the "unify the modes"
+    refactor -- via the WARNINGS assertion. Measured: on this fixture
+    absolute mode also yields exactly ['table'], so the op-kind assertion
+    does not move under that mutation; what moves is the suppression
+    receipt, which leaks into `ir["warnings"]` as "8 rules drawn as cell
+    borders". A filter placed in `build_ir` instead of `_absolute_ops`
+    would find `rules == []` here -- flow's stream carries only `text` and
+    `table` ops -- and is therefore NOT what this test pins."""
     from dockit.ingest import ingest
     ingest(stroked_lattice_pdf, tmp_path / "dp")
     ir = common.build_ir(DocPack.open(tmp_path / "dp"), mode="flow")
@@ -895,3 +901,21 @@ def test_the_suppression_warning_is_singular_for_one_rule(tmp_path):
     _, warnings = common._absolute_ops(pack, 1, [entry])
     assert warnings == ["table p0001_t01: 1 rule drawn as cell borders; "
                         "not emitted separately"]
+
+
+def test_a_table_with_no_rows_does_not_consume_its_rules(tmp_path):
+    """`ops.table_ops` returns ([], []) for empty or all-blank
+    `table_rows` -- a third non-emission path neither skip check covers.
+    Nothing then redraws the lattice, so its rules must survive as rules.
+    Catches: keying the suppression guard on the skip flags rather than on
+    an emitted table op, which drops both rules and emits no ops at all."""
+    pack, entry = _table_pack(tmp_path, [[]],
+                              [[_cell(40.0, 200.0, 140.0, 220.0)]],
+                              name="no_rows")
+    pack.write_page_graphics(1, {"rules": [
+        {"bbox": [40.0, 200.0, 140.0, 200.0], "width": 1.0, "dir": "h"},
+        {"bbox": [40.0, 200.0, 40.0, 220.0], "width": 1.0, "dir": "v"}],
+        "boxes": []})
+    page_ops, warnings = common._absolute_ops(pack, 1, [entry])
+    assert [op["op"] for op in page_ops] == ["rule", "rule"]
+    assert [w for w in warnings if "cell borders" in w] == []
