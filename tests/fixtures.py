@@ -1476,6 +1476,46 @@ def make_ruled_page_pdf(path) -> Path:
     return _finish(pdf, path)
 
 
+def make_stroked_lattice_pdf(path) -> Path:
+    """A 3x3 table whose grid is drawn as real LINE STROKES.
+
+    Exists because every other table fixture draws its lattice through
+    `cell(border=1)`, which fpdf2 emits as one rect per cell -- so ingest
+    records boxes, `_cell_border` (which inspects rules only) consumes
+    nothing, and the table op's `borders` come out empty. That shape
+    cannot exercise rule suppression at all.
+
+    The real documents are the other way round: `dp_tes` page 1 carries 52
+    rules of which 50 are cell borders. This fixture reproduces that shape
+    at a size whose numbers can be checked by hand -- 4 horizontal strokes
+    and 4 vertical, one per grid line, drawn whole rather than fragmented
+    (`make_ruled_page_pdf` is the fixture that exercises merge_collinear).
+
+    Text is placed with `set_xy` + `cell` INSIDE the grid so pdfplumber's
+    lattice strategy finds a cell for each of the 9 positions; the words
+    are then excluded from the prose stream, leaving the page a single
+    `role == "table"` block and no `run` ops.
+    """
+    pdf = _new_pdf()
+    pdf.add_page()
+    pdf.set_font("helvetica", "", 10)
+    pdf.set_line_width(0.6)
+    xs = (60.0, 180.0, 300.0, 420.0)
+    ys = (100.0, 124.0, 148.0, 172.0)
+    for y in ys:
+        pdf.line(xs[0], y, xs[-1], y)
+    for x in xs:
+        pdf.line(x, ys[0], x, ys[-1])
+    data = [["Kode", "Nama", "Nilai"],
+            ["A1", "Satu", "90"],
+            ["A2", "Dua", "85"]]
+    for r, row in enumerate(data):
+        for c, value in enumerate(row):
+            pdf.set_xy(xs[c] + 4, ys[r] + 6)
+            pdf.cell(0, 12, value)
+    return _finish(pdf, path)
+
+
 def make_annot_image_pdf(path) -> Path:
     """An image reachable ONLY through an annotation appearance stream.
 

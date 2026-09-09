@@ -223,6 +223,11 @@ def ruled_page_pdf(tmp_path):
 
 
 @pytest.fixture
+def stroked_lattice_pdf(tmp_path):
+    return fixtures.make_stroked_lattice_pdf(tmp_path / "stroked_lattice.pdf")
+
+
+@pytest.fixture
 def annot_image_pdf(tmp_path):
     return fixtures.make_annot_image_pdf(tmp_path / "annot_image.pdf")
 

@@ -697,3 +697,42 @@ def test_build_ir_absolute_emits_a_table_on_a_page_with_no_text(tmp_path):
     assert "table" in kinds
     assert not any("table skipped to avoid duplication" in warning
                   for warning in ir["warnings"])
+
+
+def test_the_stroked_lattice_fixture_gives_rules_and_bordered_cells(
+        stroked_lattice_pdf, tmp_path):
+    """The suppression tests need a lattice made of RULES, and no other
+    fixture has one: fpdf2's `cell(border=1)` emits rects, so `table_pdf`
+    yields 16 box ops and a table whose `borders` are all ''. This pins
+    the fixture's own measurements -- 4 horizontal strokes at y=100, 124,
+    148, 172 and 4 vertical at x=60, 180, 300, 420, giving 8 rules and 9
+    cells that each name all four edges.
+    Catches: a fixture whose grid ingest reads as boxes (borders all ''),
+    or whose strokes merge into fewer than 8 rules."""
+    from dockit.ingest import ingest
+    ingest(stroked_lattice_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    entry = pack.manifest()["tables"][0]
+    assert entry["strategy"] == "lattice"
+    assert pack.table_rows(entry["id"]) == [["Kode", "Nama", "Nilai"],
+                                            ["A1", "Satu", "90"],
+                                            ["A2", "Dua", "85"]]
+
+    graphics, _ = ops.graphic_ops(pack, 1)
+    rules = [op for op in graphics if op["op"] == "rule"]
+    assert len(rules) == 8
+    assert len([op for op in graphics if op["op"] == "box"]) == 0
+    assert sorted((op["dir"], op["x"], op["y"]) for op in rules) == [
+        ("h", 60.0, 100.0), ("h", 60.0, 124.0),
+        ("h", 60.0, 148.0), ("h", 60.0, 172.0),
+        ("v", 60.0, 100.0), ("v", 180.0, 100.0),
+        ("v", 300.0, 100.0), ("v", 420.0, 100.0)]
+
+    built, warnings = ops.table_ops(pack, entry, rules)
+    assert warnings == []
+    assert built[0]["borders"] == [["LTRB", "LTRB", "LTRB"],
+                                   ["LTRB", "LTRB", "LTRB"],
+                                   ["LTRB", "LTRB", "LTRB"]]
+    assert built[0]["widths"] == [120.0, 120.0, 120.0]
+    assert built[0]["heights"] == [24.0, 24.0, 24.0]
+    assert built[0]["tops"] == [100.0, 124.0, 148.0]
