@@ -538,7 +538,7 @@ Extend the function's own docstring -- it has none today, so add one above `warn
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `/Users/muhammadfahmiadysusilo/Documents/Disk/Dev/Python/project-AI/.venv/bin/python -m pytest tests/test_codegen_ops.py tests/test_codegen_emit.py tests/test_codegen_template.py -q`
+Run: `/Users/muhammadfahmiadysusilo/Documents/Disk/Dev/Python/project-AI/.venv/bin/python -m pytest tests/test_codegen_ops.py tests/test_codegen_fpdf.py tests/test_codegen_tcpdf.py tests/test_codegen_template.py -q`
 
 Expected: the six new tests pass. **Some pre-existing absolute-mode tests that count `Line` calls or op kinds are expected to fail here** -- the spec accounts for this in §4 ("absolute mode output changes"). For each failure: re-derive the expected number by hand from the fixture's geometry, update the expectation, and note in the commit message which test moved and from what to what. Do not delete a failing assertion.
 
@@ -932,7 +932,7 @@ with:
 
 - [ ] **Step 6: Run tests to verify they pass**
 
-Run: `/Users/muhammadfahmiadysusilo/Documents/Disk/Dev/Python/project-AI/.venv/bin/python -m pytest tests/test_codegen_template.py tests/test_cli.py tests/test_codegen_ops.py tests/test_codegen_emit.py -q`
+Run: `/Users/muhammadfahmiadysusilo/Documents/Disk/Dev/Python/project-AI/.venv/bin/python -m pytest tests/test_codegen_template.py tests/test_cli.py tests/test_codegen_ops.py tests/test_codegen_fpdf.py tests/test_codegen_tcpdf.py -q`
 
 Expected: all pass.
 
