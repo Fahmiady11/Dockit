@@ -41,6 +41,8 @@ from .layout_ir import build_page_layout
 # real centred title's two margins on the reference document agree to
 # within 2pt, while a left-aligned block's disagree by hundreds.
 ALIGN_TOL = 6.0
+PAIRED_GRID_GAP_MIN_PT = 48.0
+PAIRED_CELL_INSET_PT = 12.0
 
 # The bottom margin this target will ask for, at most. See the margin
 # block in `to_docx_layout` for why this one is a ceiling rather than a
@@ -126,7 +128,8 @@ def text_column(blocks: list[dict]) -> list[float] | None:
 
 def infer_alignment(line_bboxes: list[list[float]],
                     column: list[float] | None,
-                    tol: float = ALIGN_TOL) -> str:
+                    tol: float = ALIGN_TOL,
+                    *, page_center: float | None = None) -> str:
     """"left" | "center" | "right" | "justify" for one block's lines.
 
     Order matters, and it is not the obvious one. A SINGLE line satisfies
@@ -158,8 +161,16 @@ def infer_alignment(line_bboxes: list[list[float]],
             if all(abs(b[0] - col_x0) <= tol and abs(b[2] - col_x1) <= tol
                    for b in body):
                 return "justify"
-        if all(abs((b[0] - col_x0) - (col_x1 - b[2])) <= tol
-               for b in line_bboxes):
+        centred_in_column = all(
+            abs((b[0] - col_x0) - (col_x1 - b[2])) <= tol
+            for b in line_bboxes
+        )
+        centred_on_page = (
+            page_center is not None
+            and all(abs((b[0] + b[2]) / 2.0 - page_center) <= tol
+                    for b in line_bboxes)
+        )
+        if centred_in_column or centred_on_page:
             return "center"
 
     if len(line_bboxes) >= 2 and right_const and not left_const:
@@ -1012,7 +1023,8 @@ def cell_spans(cells: list[list[dict | None]],
 
 
 def _emit_paragraph(document, block: dict, lines: list[dict],
-                    column: list[float] | None, prev_block: dict | None):
+                    column: list[float] | None, prev_block: dict | None,
+                    *, page_center: float | None = None):
     """One block -> one real Word paragraph carrying inferred properties."""
     from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.shared import Pt
@@ -1022,7 +1034,7 @@ def _emit_paragraph(document, block: dict, lines: list[dict],
     paragraph = document.add_paragraph()
     bboxes = [line["bbox"] for line in lines]
 
-    alignment = infer_alignment(bboxes, column)
+    alignment = infer_alignment(bboxes, column, page_center=page_center)
     paragraph.alignment = {
         "left": WD_ALIGN_PARAGRAPH.LEFT,
         "center": WD_ALIGN_PARAGRAPH.CENTER,
@@ -1943,6 +1955,7 @@ def _render_ir_column(
     decorations: dict[str, dict],
     render_bounds: tuple[float, float],
     flow_top: float,
+    page_center: float,
 ) -> None:
     """Render one IR column through the existing native Word emitters."""
     prev_block = {"bbox": [render_bounds[0], flow_top, render_bounds[1], flow_top]}
@@ -1989,11 +2002,101 @@ def _render_ir_column(
             continue
 
         paragraph = _emit_paragraph(
-            document, block, lines, column_bounds, prev_block
+            document, block, lines, column_bounds, prev_block,
+            page_center=page_center,
         )
         _apply_decorations(paragraph, decorations.get(source_id, {}))
         prev_block = block
         prev_emitted_table = False
+
+
+def _paired_grid_columns(layout_section, page_height: float):
+    """Return two label/detail columns for a footer-style paired grid.
+
+    A short signature block is not prose in newspaper columns: its two
+    vertically separated rows need to stay together so the labels and names
+    share baselines.  Keep the gate geometric and conservative: exactly two
+    paragraph items per column, aligned row pairs, a substantial blank signing
+    area, and placement in the lower half of the page.
+    """
+    columns = layout_section.columns
+    if len(columns) != 2 or any(len(column.items) != 2 for column in columns):
+        return None
+    if any(item.kind != "paragraph" for column in columns for item in column.items):
+        return None
+
+    ordered = [tuple(sorted(column.items, key=lambda item: item.bbox[1]))
+               for column in columns]
+    labels = [column[0] for column in ordered]
+    details = [column[1] for column in ordered]
+    if min(label.bbox[1] for label in labels) <= page_height / 2.0:
+        return None
+    if (max(label.bbox[1] for label in labels)
+            - min(label.bbox[1] for label in labels) > ALIGN_TOL):
+        return None
+    if (max(detail.bbox[1] for detail in details)
+            - min(detail.bbox[1] for detail in details) > ALIGN_TOL):
+        return None
+    gaps = [detail.bbox[1] - label.bbox[3]
+            for label, detail in zip(labels, details)]
+    if min(gaps) < PAIRED_GRID_GAP_MIN_PT:
+        return None
+    return tuple(ordered)
+
+
+def _emit_paired_grid(document, columns, *, left: float, right: float,
+                      flow_top: float, page_center: float,
+                      decorations: dict[str, dict]) -> None:
+    """Render two label/detail columns as one borderless, fixed Word row."""
+    from docx.oxml import OxmlElement
+    from docx.shared import Pt
+
+    table = document.add_table(rows=1, cols=2)
+    table.autofit = False
+    half = max(1.0, (right - left) / 2.0)
+    _set_grid_widths(table, [half, half])
+    _set_table_indent(table, 0.0)
+
+    row = table.rows[0]
+    row._tr.get_or_add_trPr().append(OxmlElement("w:cantSplit"))
+    common_label_top = min(column[0].bbox[1] for column in columns)
+    label_gap = max(0.0, common_label_top - flow_top)
+
+    for index, (label, detail) in enumerate(columns):
+        cell = row.cells[index]
+        # A new cell owns one empty paragraph.  Remove it before adding the
+        # two source paragraphs or ``cell.text`` gains a leading newline.
+        empty = cell.paragraphs[0]
+        empty._element.getparent().remove(empty._element)
+
+        cell_left = left + index * half
+        bounds = [cell_left + PAIRED_CELL_INSET_PT,
+                  cell_left + half - PAIRED_CELL_INSET_PT]
+        label_block = label.payload["block"]
+        label_lines = list(label.payload.get("lines", ()))
+        label_paragraph = _emit_paragraph(
+            cell, label_block, label_lines, bounds,
+            {"bbox": [bounds[0], label_block["bbox"][1],
+                      bounds[1], label_block["bbox"][1]]},
+            page_center=page_center,
+        )
+        label_paragraph.paragraph_format.space_before = Pt(label_gap)
+        _apply_decorations(
+            label_paragraph,
+            decorations.get(label.payload.get("source_block_id",
+                                               label_block.get("id")), {}),
+        )
+
+        detail_block = detail.payload["block"]
+        detail_paragraph = _emit_paragraph(
+            cell, detail_block, list(detail.payload.get("lines", ())),
+            bounds, label_block, page_center=page_center,
+        )
+        _apply_decorations(
+            detail_paragraph,
+            decorations.get(detail.payload.get("source_block_id",
+                                                detail_block.get("id")), {}),
+        )
 
 
 def to_docx_layout(pack, out) -> Path:
@@ -2160,13 +2263,41 @@ def to_docx_layout(pack, out) -> Path:
         for message in layout_warnings:
             warnings.warn(message, stacklevel=2)
 
+        paired_columns = {
+            section_index: _paired_grid_columns(layout_section, height)
+            for section_index, layout_section in enumerate(layout.sections)
+        }
+        paired_bottoms = [
+            max(item.bbox[3] for column_items in columns for item in column_items)
+            for columns in paired_columns.values() if columns is not None
+        ]
+        if paired_bottoms and height - max(paired_bottoms) < PAIRED_GRID_GAP_MIN_PT:
+            page_bottom_margin = 0.0
+            margins = (left_margin, right_margin, top_margin, page_bottom_margin)
+
         for section_index, layout_section in enumerate(layout.sections):
-            word_section = (
-                page_section if section_index == 0
-                else document.add_section(WD_SECTION.CONTINUOUS)
+            paired = paired_columns[section_index]
+            reuse_previous_one_column = (
+                paired is not None
+                and section_index > 0
+                and len(layout.sections[section_index - 1].columns) == 1
             )
+            if section_index == 0:
+                word_section = page_section
+            elif reuse_previous_one_column:
+                word_section = document.sections[-1]
+            else:
+                word_section = document.add_section(WD_SECTION.CONTINUOUS)
             _apply_page_geometry(word_section, width, height, margins)
-            if len(layout_section.columns) == 2:
+            available_right = width - right_margin
+            if paired is not None:
+                _set_word_columns(
+                    word_section,
+                    (max(1.0, available_right - left_margin),),
+                    0.0,
+                )
+                render_bounds = [(left_margin, available_right)]
+            elif len(layout_section.columns) == 2:
                 # Word starts at the page margin. Extend the outer columns
                 # to those margins while retaining the measured gutter.
                 render_bounds = [
@@ -2176,7 +2307,6 @@ def to_docx_layout(pack, out) -> Path:
                 widths = tuple(right - left for left, right in render_bounds)
                 _set_word_columns(word_section, widths, layout_section.gutter)
             else:
-                available_right = width - right_margin
                 _set_word_columns(
                     word_section,
                     (max(1.0, available_right - left_margin),),
@@ -2189,6 +2319,25 @@ def to_docx_layout(pack, out) -> Path:
                 if section_index == 0
                 else layout.sections[section_index - 1].bbox[3]
             )
+
+            if paired is not None:
+                paired_top = min(column_items[0].bbox[1]
+                                 for column_items in paired)
+                paired_gap = max(0.0, paired_top - flow_top)
+                paired_flow_top = flow_top
+                if paired_gap >= PAIRED_GRID_GAP_MIN_PT:
+                    _emit_table_separator(document, paired_gap)
+                    paired_flow_top = paired_top
+                _emit_paired_grid(
+                    document,
+                    paired,
+                    left=left_margin,
+                    right=available_right,
+                    flow_top=paired_flow_top,
+                    page_center=width / 2.0,
+                    decorations=decorations,
+                )
+                continue
 
             for column_index, layout_column in enumerate(layout_section.columns):
                 if column_index:
@@ -2203,6 +2352,7 @@ def to_docx_layout(pack, out) -> Path:
                     decorations,
                     render_bounds[column_index],
                     flow_top,
+                    width / 2.0,
                 )
 
         for record in page_images:

@@ -129,6 +129,26 @@ def test_centred_multi_line_block_is_centred():
     assert dl.infer_alignment(lines, column) == "center"
 
 
+def test_consistently_centred_multiline_block_survives_asymmetric_page_content():
+    column = [71.04, 877.81]
+    lines = [[190.45, 237.02, 744.95, 249.98],
+             [319.06, 251.42, 616.34, 264.38],
+             [240.52, 265.82, 694.88, 278.78]]
+
+    assert dl.infer_alignment(
+        lines, column, page_center=935.52 / 2.0) == "center"
+
+
+def test_stable_multiline_centre_away_from_page_centre_stays_left():
+    column = [50.0, 550.0]
+    lines = [[80.0, 20.0, 280.0, 35.0],
+             [100.0, 35.0, 260.0, 50.0],
+             [120.0, 50.0, 240.0, 65.0]]
+
+    assert dl.infer_alignment(
+        lines, column, page_center=300.0) == "left"
+
+
 def test_no_lines_is_left():
     assert dl.infer_alignment([], [60.0, 540.0]) == "left"
 
@@ -3366,6 +3386,179 @@ def test_one_two_one_layout_uses_continuous_sections_and_native_columns(tmp_path
     assert [br.get(qn("w:type")) for br in breaks].count("column") == 1
 
 
+def test_short_paired_columns_use_one_unsplittable_borderless_table(tmp_path):
+    from docx.oxml.ns import qn
+
+    boxes = [
+        (240.52, 399.50, 694.86, 431.66),
+        (71.04, 455.18, 126.15, 470.30),
+        (676.56, 456.62, 740.56, 471.74),
+        (71.04, 539.42, 306.37, 571.58),
+        (676.56, 540.86, 877.81, 572.78),
+    ]
+    texts = ["closing text", "DEKAN", "REKTOR", "dean name\nNIP 1",
+             "rector name\nNIP 2"]
+    blocks = [_fidelity_block(f"b{i}", box, text)
+              for i, (box, text) in enumerate(zip(boxes, texts))]
+    lines = [_fidelity_line(block["id"], block["bbox"], block["text"])
+             for block in blocks]
+    pack = _manual_fidelity_pack(
+        tmp_path,
+        [{"n": 1, "width": 935.52, "height": 609.60,
+          "blocks": blocks, "lines": lines}],
+    )
+
+    document = Document(str(dl.to_docx_layout(pack, tmp_path / "signatures.docx")))
+
+    assert len(document.sections) == 1
+    assert len(document.tables) == 1
+    table = document.tables[0]
+    assert len(table.rows) == 1
+    assert [cell.text for cell in table.rows[0].cells] == [
+        "DEKAN\ndean name\nNIP 1", "REKTOR\nrector name\nNIP 2"]
+    widths = [column.w.pt for column in table._tbl.tblGrid.gridCol_lst]
+    assert widths[0] == pytest.approx(widths[1], abs=0.05)
+    assert table._tbl.tblPr.find(qn("w:tblBorders")) is None
+    assert not table._tbl.xpath(".//w:tcBorders")
+    assert table.rows[0]._tr.trPr.find(qn("w:cantSplit")) is not None
+    label_spaces = [cell.paragraphs[0].paragraph_format.space_before.pt or 0.0
+                    for cell in table.rows[0].cells]
+    detail_spaces = [cell.paragraphs[1].paragraph_format.space_before.pt or 0.0
+                     for cell in table.rows[0].cells]
+    assert label_spaces[0] == pytest.approx(label_spaces[1], abs=0.05)
+    assert detail_spaces[0] == pytest.approx(detail_spaces[1], abs=0.05)
+    right_detail_indent = table.rows[0].cells[1].paragraphs[1].paragraph_format.left_indent
+    raw_right_indent = 676.56 - (71.04 + (877.81 - 71.04) / 2.0)
+    assert right_detail_indent.pt == pytest.approx(
+        raw_right_indent - 12.0, abs=0.05)
+    assert not document.element.body.xpath(".//w:br[@w:type='column']")
+    assert [paragraph.text for paragraph in document.paragraphs] == ["closing text"]
+    assert document.sections[0].bottom_margin.pt == pytest.approx(0.0, abs=0.05)
+
+
+def test_two_column_prose_with_two_paragraphs_each_stays_native_columns(tmp_path):
+    from docx.oxml.ns import qn
+
+    boxes = [
+        (10, 90, 85, 105),
+        (115, 90, 190, 105),
+        (10, 140, 85, 155),
+        (115, 140, 190, 155),
+    ]
+    blocks = [_fidelity_block(f"b{i}", box, f"paragraph {i}")
+              for i, box in enumerate(boxes)]
+    lines = [_fidelity_line(block["id"], block["bbox"], block["text"])
+             for block in blocks]
+    pack = _manual_fidelity_pack(
+        tmp_path,
+        [{"n": 1, "width": 200, "height": 180,
+          "blocks": blocks, "lines": lines}],
+    )
+
+    document = Document(str(dl.to_docx_layout(pack, tmp_path / "prose.docx")))
+
+    assert not document.tables
+    cols = document.sections[0]._sectPr.xpath("./w:cols")[0]
+    assert cols.get(qn("w:num")) == "2"
+
+
+def test_signature_only_page_keeps_source_page_geometry_and_one_column(tmp_path):
+    from docx.oxml.ns import qn
+
+    boxes = [
+        (71.04, 455.18, 126.15, 470.30),
+        (676.56, 456.62, 740.56, 471.74),
+        (71.04, 539.42, 306.37, 571.58),
+        (676.56, 540.86, 877.81, 572.78),
+    ]
+    texts = ["DEKAN", "REKTOR", "dean name\nNIP 1", "rector name\nNIP 2"]
+    blocks = [_fidelity_block(f"b{i}", box, text)
+              for i, (box, text) in enumerate(zip(boxes, texts))]
+    lines = [_fidelity_line(block["id"], block["bbox"], block["text"])
+             for block in blocks]
+    pack = _manual_fidelity_pack(
+        tmp_path,
+        [{"n": 1, "width": 935.52, "height": 609.60,
+          "blocks": blocks, "lines": lines}],
+    )
+
+    document = Document(str(dl.to_docx_layout(
+        pack, tmp_path / "signature-only.docx")))
+
+    section = document.sections[0]
+    assert section.page_width.pt == pytest.approx(935.52, abs=0.05)
+    assert section.page_height.pt == pytest.approx(609.60, abs=0.05)
+    assert section.left_margin.pt == pytest.approx(71.04, abs=0.05)
+    assert section.right_margin.pt == pytest.approx(57.71, abs=0.05)
+    assert section.top_margin.pt == pytest.approx(455.18, abs=0.05)
+    assert section._sectPr.xpath("./w:cols")[0].get(qn("w:num")) == "1"
+
+
+def test_paired_grid_after_native_columns_starts_one_column_section(tmp_path):
+    from docx.enum.section import WD_SECTION
+    from docx.oxml.ns import qn
+
+    boxes = [
+        (200, 100, 400, 130),
+        (500, 100, 650, 130),
+        (71.04, 455.18, 126.15, 470.30),
+        (676.56, 456.62, 740.56, 471.74),
+        (71.04, 539.42, 306.37, 571.58),
+        (676.56, 540.86, 877.81, 572.78),
+    ]
+    texts = ["left body", "right body", "DEKAN", "REKTOR",
+             "dean name\nNIP 1", "rector name\nNIP 2"]
+    blocks = [_fidelity_block(f"b{i}", box, text)
+              for i, (box, text) in enumerate(zip(boxes, texts))]
+    lines = [_fidelity_line(block["id"], block["bbox"], block["text"])
+             for block in blocks]
+    pack = _manual_fidelity_pack(
+        tmp_path,
+        [{"n": 1, "width": 935.52, "height": 609.60,
+          "blocks": blocks, "lines": lines}],
+    )
+
+    document = Document(str(dl.to_docx_layout(
+        pack, tmp_path / "columns-then-signature.docx")))
+
+    assert len(document.tables) == 1
+    assert len(document.sections) == 2
+    assert document.sections[1].start_type == WD_SECTION.CONTINUOUS
+    assert [section._sectPr.xpath("./w:cols")[0].get(qn("w:num"))
+            for section in document.sections] == ["2", "1"]
+
+
+def test_paired_grid_keeps_normal_bottom_margin_when_page_has_room(tmp_path):
+    boxes = [
+        (240, 250, 695, 270),
+        (70, 320, 125, 335),
+        (675, 320, 740, 335),
+        (70, 400, 305, 430),
+        (675, 400, 875, 430),
+    ]
+    texts = ["closing text", "DEKAN", "REKTOR", "dean name\nNIP 1",
+             "rector name\nNIP 2"]
+    blocks = [_fidelity_block(f"b{i}", box, text)
+              for i, (box, text) in enumerate(zip(boxes, texts))]
+    lines = [_fidelity_line(block["id"], block["bbox"], block["text"])
+             for block in blocks]
+    pack = _manual_fidelity_pack(
+        tmp_path,
+        [{"n": 1, "width": 935.52, "height": 609.60,
+          "blocks": blocks, "lines": lines}],
+    )
+
+    document = Document(str(dl.to_docx_layout(
+        pack, tmp_path / "signature-with-room.docx")))
+
+    assert len(document.tables) == 1
+    assert document.sections[0].bottom_margin.pt == pytest.approx(20.0, abs=0.05)
+    assert [paragraph.text for paragraph in document.paragraphs] == [
+        "closing text", ""]
+    assert document.paragraphs[-1].paragraph_format.line_spacing.pt == pytest.approx(
+        50.0, abs=0.05)
+
+
 def test_inset_columns_use_margin_anchored_widths_and_matching_paragraph_indents(tmp_path):
     from docx.oxml.ns import qn
 
@@ -3530,6 +3723,41 @@ def test_single_column_alignment_uses_word_text_area_not_content_extent(tmp_path
 
     from docx.enum.text import WD_ALIGN_PARAGRAPH
     assert paragraph.alignment == WD_ALIGN_PARAGRAPH.LEFT
+
+
+def test_single_line_page_centred_text_is_editably_centred_without_indent(tmp_path):
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+
+    boxes = [
+        (380.43, 175.82, 558.64, 190.94),
+        (71.04, 210.00, 306.37, 225.12),
+        (240.52, 399.50, 694.86, 431.66),
+        (71.04, 455.18, 126.15, 470.30),
+        (676.56, 456.62, 740.56, 471.74),
+        (71.04, 539.42, 306.37, 571.58),
+        (676.56, 540.86, 877.81, 572.78),
+    ]
+    texts = ["Dengan ini menyatakan bahwa", "left anchored", "closing text",
+             "DEKAN", "REKTOR", "dean name", "rector name"]
+    blocks = [_fidelity_block(f"b{i}", box, text)
+              for i, (box, text) in enumerate(zip(boxes, texts))]
+    lines = [_fidelity_line(block["id"], block["bbox"], block["text"])
+             for block in blocks]
+    pack = _manual_fidelity_pack(
+        tmp_path,
+        [{"n": 1, "width": 935.52, "height": 609.60,
+          "blocks": blocks, "lines": lines}],
+    )
+
+    document = Document(str(dl.to_docx_layout(pack, tmp_path / "centred.docx")))
+
+    centred = next(p for p in document.paragraphs
+                   if p.text == "Dengan ini menyatakan bahwa")
+    anchored = next(p for p in document.paragraphs if p.text == "left anchored")
+    assert centred.alignment == WD_ALIGN_PARAGRAPH.CENTER
+    assert centred.paragraph_format.left_indent is None
+    assert centred.paragraph_format.right_indent is None
+    assert anchored.alignment == WD_ALIGN_PARAGRAPH.LEFT
 
 
 def test_right_column_key_value_table_is_indented_from_column_origin(tmp_path):
