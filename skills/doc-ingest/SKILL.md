@@ -30,7 +30,7 @@ The manifest's `pages_index` gives you, per page: `chars`, `est_tokens`,
 `id`, `page`, `row_count`, `cols`, `header`, `strategy` (`lattice` or
 `stream`), `confidence`, `continues` (the `id` of a table it carries on from,
 or `null`), `adjacent` (the `id` of the table immediately to its LEFT on the
-same page, or `null`), `suspect` (e.g. `"duplicate_header"`, or absent), and
+same page, or `null`), `suspect` (e.g. `"duplicate_header"`, `"low_token_reality"`, or absent), and
 `font` / `header_font` — one font dict each for the table's body and its
 header row, in the same six-key shape as a block's `font` (`name`, `size`,
 `family`, `bold`, `italic`, `color`). These are two SCALAR values per table,
@@ -190,8 +190,11 @@ existing text layer is being trusted instead of being re-read). See
 `kind` is `digital`, `scanned`, or `mixed`. When warnings name low-confidence
 pages, treat text from those pages as unreliable and check the page image (if
 rendered) before quoting it. A warning naming a table as having a
-`duplicate_header` means that table is probably two tables merged side by
-side — read the page directly rather than trusting its rows and columns.
+`duplicate_header` or `low_token_reality` flag means that table's structure is
+unreliable — read the page directly rather than trusting its rows and columns.
+When converting to other formats with `dockit convert --to docx` or `dockit codegen`,
+a table flagged `low_token_reality` is skipped entirely to avoid drawing a grid
+over prose; a `duplicate_header` table is still drawn (its content may still be useful).
 
 ## When it goes wrong
 

@@ -50,6 +50,16 @@ transcript set next to each other) that got merged into one detected table.
 Treat its rows as unreliable and read the page directly rather than indexing
 into columns by position.
 
+A `stream`-detected table where fewer than 90% of its cell tokens are actual
+words on the page is still written, but flagged `"suspect": "low_token_reality"`
+with a warning. This is the signature of a whitespace-aligned grid laid over
+body prose: the heuristic found aligned text but cut through words to infer
+columns, so the rows are fragments rather than data. The measurement applies to
+`stream` tables only—a `lattice` table's text is removed from the page during
+ruled-line extraction, so the same measurement would read near zero for a
+perfectly good ruled table and flag every one of them. Treat a flagged `stream`
+table as unreliable and read the page directly.
+
 ## What to do when a borderless table is missed entirely
 
 If a table you can see in the rendered page doesn't appear in `tables[]` at
