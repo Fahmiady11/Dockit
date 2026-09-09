@@ -457,3 +457,43 @@ def test_block_without_geometry_uses_normal_document_flow(tmp_path):
 
     assert '<div class="block" style="font-family:' in markup
     assert "<p>No geometry</p>" in markup
+
+
+def test_a_manifest_table_without_a_stub_is_still_placed_from_its_bbox(tmp_path):
+    """A stream-strategy table gets no `role == "table"` stub block -- its
+    words stay in the prose stream by design (ingest/__init__.py) -- so
+    `to_html` renders it through the end-of-page fallback loop rather than
+    in block order. That loop dropped the layout style, while the stub path
+    kept it, so in the absolute layout the table fell to the container
+    origin and could overprint the prose. The manifest carries the bbox
+    either way, and both paths must use it.
+
+    bbox [20, 30, 180, 110] -> left 20, top 30, width 160, min-height 80.
+
+    Catches: calling `_table_html(entry, rows, cells)` in the fallback loop
+    without the fourth argument, which leaves `layout_style` at its ""
+    default and emits a `table-wrap` carrying font styles only."""
+    pack = _html_pack(
+        tmp_path,
+        [_block("b1", "body", "Prose above the table", (20, 10, 180, 24))],
+        tables=[{
+            "id": "t1",
+            "page": 1,
+            "bbox": [20, 30, 180, 110],
+            "header": ["Code", "Description"],
+            "rows": [["Code", "Description"], ["A", "Long value"]],
+            "cells": None,
+            "font": {
+                "family": "Garamond", "size": 7.0,
+                "bold": False, "italic": False, "color": "#000000",
+            },
+        }],
+    )
+
+    markup = convert.to_html(pack, tmp_path / "out.html").read_text()
+
+    assert markup.count('<div class="table-wrap"') == 1
+    assert ('<div class="table-wrap" '
+            'style="font-family:&quot;Garamond&quot;;font-size:7pt;'
+            'color:#000000;position:absolute;left:20pt;top:30pt;'
+            'width:160pt;min-height:80pt">') in markup

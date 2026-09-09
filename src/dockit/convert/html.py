@@ -417,10 +417,18 @@ def to_html(pack, out, *, embed_images: bool = False) -> Path:
         for entry in tables_by_page.get(page["n"], []):
             if entry["id"] in emitted_tables:
                 continue
+            # A table with no stub block never entered the loop above, so
+            # its position has to come from the manifest entry rather than
+            # from an owning block's bbox. Without it the absolute layout
+            # drops the table at the container origin, on top of the prose
+            # that still holds its words -- a stream table's text is not
+            # excluded from the page (see ingest/__init__.py), which is
+            # exactly why it has no stub.
             parts.append(_table_html(
                 entry,
                 pack.table_rows(entry["id"]),
                 pack.table_cells(entry["id"]),
+                _layout_style(entry.get("bbox")),
             ))
         parts.append("</div>")
         parts.append("</section>")
