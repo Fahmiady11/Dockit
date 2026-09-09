@@ -2,5 +2,6 @@
   "overflow_cells": 11,
   "overflow_pt": 6803.24,
   "row_overruns": 0,
-  "tables_past_page": 0
+  "tables_past_page": 0,
+  "unencodable_chars": 0
 }

@@ -114,15 +114,48 @@ def test_tables_past_page_counts_a_grid_wider_than_its_sheet():
     assert metrics.tables_past_page(_ir([op])) == 1
 
 
-def test_collect_returns_all_four_keys():
+def test_unencodable_text_is_counted_and_left_out_of_the_overflow():
+    """`example_input/tes7.pdf` carries a curly apostrophe (U+2019), and
+    asking fpdf2 for its width raises FPDFUnicodeEncodingException -- the
+    core fonts, FPDF's and TCPDF's alike, are Latin-1. That is a real
+    fidelity defect: the generated PHP emits the character and the PDF
+    comes out wrong. So it is counted rather than skipped, and its width
+    -- which cannot be measured -- contributes nothing to the overflow.
+    The run is 31.18pt wide, narrow enough that an ASCII string of the
+    same length would overflow it.
+
+    Catches: measuring the item anyway, which raises instead of returning
+    a number; and dropping it silently, which would leave
+    unencodable_chars at 0 and hide the defect entirely."""
+    run = {"op": "run", "x": 40.0, "y": 100.0, "w": 31.18, "h": 10.0,
+           "text": "Universitas\u2019s Faculty", "family": "helvetica",
+           "style": "", "size": 8.0, "color": "#000000", "align": "L"}
+    assert metrics.unencodable_chars(_ir([run])) == 1
+    assert metrics.overflow(_ir([run])) == (0, 0.0)
+
+def test_unencodable_chars_is_zero_for_all_ascii_text():
+    """The negative half. Text a core font can carry must not be reported,
+    or every document scores a defect on every item and the metric gates
+    nothing.
+
+    Catches: an inverted encodability test, and counting every item rather
+    than only the ones that fail to encode."""
+    run = {"op": "run", "x": 40.0, "y": 100.0, "w": 31.18, "h": 10.0,
+           "text": "Nilai x SKS", "family": "helvetica", "style": "",
+           "size": 8.0, "color": "#000000", "align": "L"}
+    assert metrics.unencodable_chars(_ir([run])) == 0
+
+def test_collect_returns_all_five_keys():
     """The baseline's shape is this dict, so a renamed or missing key
     breaks every comparison silently.
 
-    Catches: returning a tuple, or omitting a metric that happens to be
-    zero on the document being measured."""
+    Catches: returning a tuple; omitting a metric that happens to be zero
+    on the document being measured; and adding the fifth metric to
+    `collect` under a name the baselines do not use."""
     run = {"op": "run", "x": 40.0, "y": 100.0, "w": 31.18, "h": 10.0,
            "text": "Nilai x SKS", "family": "helvetica", "style": "",
            "size": 8.0, "color": "#000000", "align": "L"}
     assert metrics.collect(_ir([run])) == {
         "overflow_cells": 1, "overflow_pt": 8.83,
-        "row_overruns": 0, "tables_past_page": 0}
+        "row_overruns": 0, "tables_past_page": 0,
+        "unencodable_chars": 0}

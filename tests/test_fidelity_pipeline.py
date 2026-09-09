@@ -54,6 +54,7 @@ def test_run_reports_metrics_for_a_real_document(tmp_path, table_pdf):
     result = pipeline.run(table_pdf, tmp_path)
     assert result["document"] == table_pdf.stem
     assert set(result["metrics"]) == {
-        "overflow_cells", "overflow_pt", "row_overruns", "tables_past_page"}
+        "overflow_cells", "overflow_pt", "row_overruns", "tables_past_page",
+        "unencodable_chars"}
     assert result["metrics"]["row_overruns"] == 0
     assert result["metrics"]["tables_past_page"] == 0

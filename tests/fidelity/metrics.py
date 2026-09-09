@@ -14,6 +14,21 @@ from fpdf import FPDF
 # tolerance `ops.BORDER_TOL` uses, for the same reason.
 TOLERANCE = 0.5
 
+def _encodable(text: str) -> bool:
+    """Whether a core font can carry `text` at all.
+
+    fpdf2's core fonts -- and FPDF/TCPDF's, which is what the generated PHP
+    uses -- are Latin-1. Asking `get_string_width` for a string outside
+    that raises, so this is tried by encoding rather than by guessing at a
+    character class: `latin-1` is exactly the range fpdf2 itself checks,
+    and it needs no font table.
+    """
+    try:
+        text.encode("latin-1")
+    except UnicodeEncodeError:
+        return False
+    return True
+
 
 def _measured(ir):
     """Yield `(text, family, style, size, box_width)` for every drawn item.
@@ -40,12 +55,17 @@ def _measured(ir):
 
 
 def overflow(ir) -> tuple[int, float]:
-    """`(count, total excess in points)` over every item wider than its box."""
+    """`(count, total excess in points)` over every item wider than its box.
+
+    An item the core font cannot encode is left out: its width is genuinely
+    unmeasurable, so counting it here would be a guess. It is not lost --
+    `unencodable_chars` counts it as the separate defect it is.
+    """
     pdf = FPDF(orientation="P", unit="pt", format=(612.28, 943.94))
     pdf.add_page()
     count, total = 0, 0.0
     for text, family, style, size, box in _measured(ir):
-        if not text:
+        if not text or not _encodable(text):
             continue
         pdf.set_font(family, style, size)
         width = pdf.get_string_width(text)
@@ -84,9 +104,21 @@ def tables_past_page(ir) -> int:
     return count
 
 
+def unencodable_chars(ir) -> int:
+    """Drawn items holding a character the core font cannot encode.
+
+    A defect in its own right: the generated PHP emits that text and
+    FPDF/TCPDF render mojibake or refuse it. Items are counted, not
+    characters, to match how `overflow_cells` counts -- one damaged item is
+    one defect however many curly quotes it holds.
+    """
+    return sum(1 for text, *_ in _measured(ir)
+               if text and not _encodable(text))
+
 def collect(ir) -> dict:
     """Every metric, in the shape a baseline file stores."""
     cells, points = overflow(ir)
     return {"overflow_cells": cells, "overflow_pt": points,
             "row_overruns": row_overruns(ir),
-            "tables_past_page": tables_past_page(ir)}
+            "tables_past_page": tables_past_page(ir),
+            "unencodable_chars": unencodable_chars(ir)}
