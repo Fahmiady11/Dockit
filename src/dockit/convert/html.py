@@ -2,44 +2,339 @@
 
 import base64
 import html
+import shutil
 from pathlib import Path
 
 from ..docpack import table_with_header
+from ..errors import DockitError
 
 _CSS = """
-:root { color-scheme: light dark; }
-body { margin: 0 auto; max-width: 46rem; padding: 2rem 1rem;
-       font: 16px/1.6 system-ui, sans-serif; }
-h1, h2 { line-height: 1.25; }
-table { border-collapse: collapse; width: 100%; margin: 1rem 0;
-        display: block; overflow-x: auto; }
-th, td { border: 1px solid currentColor; padding: .35rem .5rem; text-align: left; }
-figure { margin: 1.5rem 0; }
-img { max-width: 100%; }
-.page { border-top: 1px dashed currentColor; margin-top: 2rem; padding-top: 1rem; }
-.page:first-of-type { border-top: 0; }
+:root { color-scheme: light; background: #e9e5dc; }
+body { margin: 0; padding: 2rem 1rem; overflow-x: auto; color: #111;
+       font: 11pt/1.15 Georgia, serif; }
+.page { box-sizing: border-box; width: var(--page-width);
+        height: var(--page-height); margin: 0 auto 2rem; padding: 0;
+        position: relative; overflow: hidden; background: #fff;
+        box-shadow: 0 1rem 3rem #302b221f; }
+.page-content.native-layout { position: absolute; inset: 0; }
+.block { margin: 0; }
+.block h2, .block p { margin: 0; font: inherit; }
+.align-center { text-align: center; }
+.table-wrap { margin: 0; overflow: hidden; }
+table { border-collapse: collapse; table-layout: fixed; width: 100%; height: 100%; }
+th, td { border: 1px solid #222; padding: 0 2pt; line-height: 1;
+         text-align: left;
+         vertical-align: top; }
+figure { margin: 0; text-align: center; }
+img { display: block; max-width: 100%; height: auto; }
+.graphic { position: absolute; display: block; box-sizing: border-box;
+           pointer-events: none; }
+.graphic.rule { background: #111; }
+.graphic.box { border-style: solid; border-color: #111; }
+@media (max-width: 640px) {
+  body { padding: 0; background: #e9e5dc; }
+  .page { margin: 0 0 1rem; box-shadow: none; }
+}
+@media print {
+  :root, body { background: #fff; }
+  body { padding: 0; }
+  .page { width: var(--page-width); height: var(--page-height); margin: 0;
+          box-shadow: none; break-after: page; }
+  .page:last-child { break-after: auto; }
+}
 """
 
 
-def _table_html(entry, rows) -> str:
+def _text_html(value) -> str:
+    return html.escape(str(value)).replace("\n", "<br>")
+
+
+def _number(value: float) -> str:
+    return f"{float(value):g}"
+
+
+def _safe_family(value) -> str | None:
+    family = str(value or "").strip()
+    if not family or any(not (char.isalnum() or char in " _-")
+                         for char in family):
+        return None
+    return family
+
+
+def _safe_color(value) -> str | None:
+    color = str(value or "")
+    if (len(color) == 7 and color.startswith("#")
+            and all(char in "0123456789abcdefABCDEF" for char in color[1:])):
+        return color.lower()
+    return None
+
+
+def _safe_asset(pack, path: Path) -> Path | None:
+    if not path.exists() and not path.is_symlink():
+        return None
+    root = pack.root.resolve()
+    resolved = path.resolve()
+    if path.is_symlink() or not resolved.is_relative_to(root):
+        raise DockitError(
+            "DAMAGED",
+            f"unsafe asset path in docpack: {path}",
+            "re-ingest the source into a clean docpack",
+        )
+    if not resolved.is_file():
+        return None
+    return resolved
+
+
+def _asset_src(pack, path: Path, folder: str, embed: bool) -> str | None:
+    path = _safe_asset(pack, path)
+    if path is None:
+        return None
+    if not embed:
+        return f"{folder}/{html.escape(path.name, quote=True)}"
+    data = base64.b64encode(path.read_bytes()).decode("ascii")
+    mime = ("image/jpeg"
+            if path.suffix.lower() in {".jpg", ".jpeg"}
+            else "image/png")
+    return f"data:{mime};base64,{data}"
+
+
+def _copy_asset(pack, out: Path, source: Path) -> None:
+    source_dir = pack.root / "images"
+    destination_dir = out.parent / "images"
+    if source_dir.is_symlink():
+        raise DockitError(
+            "DAMAGED",
+            f"unsafe asset directory in docpack: {source_dir}",
+            "re-ingest the source into a clean docpack",
+        )
+    if destination_dir.is_symlink():
+        raise DockitError(
+            "BAD_INPUT",
+            f"unsafe asset destination: {destination_dir}",
+            "remove the symlink or choose another output directory",
+        )
+    safe_source = _safe_asset(pack, source)
+    if safe_source is None:
+        return
+    destination_dir.mkdir(parents=True, exist_ok=True)
+    destination = destination_dir / source.name
+    if destination.is_symlink():
+        raise DockitError(
+            "BAD_INPUT",
+            f"unsafe asset destination: {destination}",
+            "remove the symlink or choose another output directory",
+        )
+    if safe_source != destination.resolve():
+        shutil.copyfile(safe_source, destination)
+
+
+def _font_style(font: dict | None) -> str:
+    font = font or {}
+    styles = []
+    family = _safe_family(font.get("family") or font.get("name"))
+    if family:
+        styles.append(f'font-family:"{family}"')
+    size = font.get("size")
+    if isinstance(size, (int, float)) and size > 0:
+        styles.append(f"font-size:{_number(size)}pt")
+    if font.get("bold") is True:
+        styles.append("font-weight:700")
+    if font.get("italic") is True:
+        styles.append("font-style:italic")
+    color = _safe_color(font.get("color"))
+    if color:
+        styles.append(f"color:{color}")
+    return ";".join(styles)
+
+
+def _layout_style(bbox) -> str:
+    if not bbox:
+        return ""
+    left, top, right, bottom = map(float, bbox)
+    width = max(0.0, right - left)
+    height = max(0.0, bottom - top)
+    return (f"position:absolute;left:{_number(left)}pt;top:{_number(top)}pt;"
+            f"width:{_number(width)}pt;min-height:{_number(height)}pt")
+
+
+def _block_presentation(
+    block: dict,
+    page_width: float,
+    layout_style: str,
+) -> tuple[str, str]:
+    styles = [style for style in (
+        _font_style(block.get("font")), layout_style) if style]
+
+    classes = ["block"]
+    bbox = block.get("bbox")
+    if bbox and page_width > 0:
+        center = (float(bbox[0]) + float(bbox[2])) / 2.0
+        tolerance = max(4.0, page_width * 0.01)
+        if abs(center - page_width / 2.0) <= tolerance:
+            classes.append("align-center")
+    return " ".join(classes), ";".join(styles)
+
+
+def _column_widths(cells, column_count: int) -> list[float]:
+    edges = sorted({float(x)
+                    for row in (cells or [])
+                    for cell in row if cell and cell.get("bbox")
+                    for x in (cell["bbox"][0], cell["bbox"][2])})
+    if len(edges) != column_count + 1:
+        return []
+    total = edges[-1] - edges[0]
+    if total <= 0:
+        return []
+    return [(right - left) / total * 100.0
+            for left, right in zip(edges, edges[1:])]
+
+
+def _table_html(entry, rows, cells=None, layout_style: str = "") -> str:
     # The header comes from the manifest entry, never blindly from rows[0]:
     # a continuation table's CSV is entirely data rows.
     header, body = table_with_header(entry, rows)
     if not header and not body:
         return ""
-    head = "".join(f"<th>{html.escape(c)}</th>" for c in header)
+    column_count = max([len(header), *(len(row) for row in body)])
+    widths = _column_widths(cells, column_count)
+    colgroup = ""
+    if widths:
+        columns = "".join(
+            f'<col style="width:{_number(width)}%">' for width in widths)
+        colgroup = f"<colgroup>{columns}</colgroup>"
+    head = "".join(f"<th>{_text_html(c)}</th>" for c in header)
+    head_style = html.escape(_font_style(entry.get("header_font")), quote=True)
     body_html = "".join(
-        "<tr>" + "".join(f"<td>{html.escape(c)}</td>" for c in row) + "</tr>"
+        "<tr>" + "".join(f"<td>{_text_html(c)}</td>" for c in row) + "</tr>"
         for row in body)
-    return (f"<table><thead><tr>{head}</tr></thead>"
-            f"<tbody>{body_html}</tbody></table>")
+    styles = [style for style in (
+        _font_style(entry.get("font")), layout_style) if style]
+    table_style = html.escape(";".join(styles), quote=True)
+    return (f'<div class="table-wrap" style="{table_style}"><table>{colgroup}'
+            f'<thead style="{head_style}"><tr>{head}</tr></thead>'
+            f"<tbody>{body_html}</tbody></table></div>")
+
+
+def _image_html(
+    pack,
+    record: dict,
+    embed_images: bool,
+    layout_style: str = "",
+    out: Path | None = None,
+) -> str:
+    name = Path(record["name"]).name
+    image_path = pack.root / "images" / name
+    if not image_path.is_file():
+        return ""
+    if embed_images:
+        src = _asset_src(pack, image_path, "images", True)
+    else:
+        if out is not None:
+            _copy_asset(pack, out, image_path)
+        src = _asset_src(pack, image_path, "images", False)
+    if src is None:
+        return ""
+    bbox = record.get("bbox")
+    size = ""
+    if bbox:
+        width = max(0.0, float(bbox[2]) - float(bbox[0]))
+        height = max(0.0, float(bbox[3]) - float(bbox[1]))
+        size = f' style="width:{_number(width)}pt;height:{_number(height)}pt"'
+    alt = html.escape(image_path.stem, quote=True)
+    figure_style = (f' style="{html.escape(layout_style, quote=True)}"'
+                    if layout_style else "")
+    return (f'<figure class="image"{figure_style}><img src="{src}" alt="{alt}"'
+            f"{size}></figure>")
+
+
+def _is_full_page_image(record: dict, page_width: float, page_height: float) -> bool:
+    bbox = record.get("bbox")
+    if not bbox or page_width <= 0 or page_height <= 0:
+        return False
+    left, top, right, bottom = map(float, bbox)
+    covered_width = max(0.0, min(right, page_width) - max(left, 0.0))
+    covered_height = max(0.0, min(bottom, page_height) - max(top, 0.0))
+    return (covered_width / page_width >= 0.9
+            and covered_height / page_height >= 0.9)
+
+
+def _unique_image_records(records: list[dict]) -> list[dict]:
+    unique = []
+    seen = set()
+    for record in records:
+        key = (Path(record["name"]).name, tuple(record.get("bbox") or ()))
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(record)
+    return unique
+
+
+def _graphics_html(graphics: dict) -> list[str]:
+    markup = []
+    rules_markup = []
+    for rule in graphics.get("rules", []):
+        bbox = rule.get("bbox")
+        if not bbox:
+            continue
+        left, top, right, bottom = map(float, bbox)
+        direction = rule.get("dir")
+        if direction not in {"h", "v"}:
+            direction = "h" if abs(right - left) >= abs(bottom - top) else "v"
+        measured = (abs(bottom - top) if direction == "h"
+                    else abs(right - left))
+        recorded = float(rule.get("width") or 0.0)
+        thickness = max(0.1, recorded or measured or 0.5)
+        if direction == "h":
+            left_pos = min(left, right)
+            top_pos = (top + bottom) / 2.0 - thickness / 2.0
+            width = abs(right - left)
+            height = thickness
+            css_class = "horizontal"
+        else:
+            left_pos = (left + right) / 2.0 - thickness / 2.0
+            top_pos = min(top, bottom)
+            width = thickness
+            height = abs(bottom - top)
+            css_class = "vertical"
+        style = (f"left:{_number(left_pos)}pt;top:{_number(top_pos)}pt;"
+                 f"width:{_number(width)}pt;height:{_number(height)}pt")
+        rules_markup.append(
+            f'<span class="graphic rule {css_class}" aria-hidden="true" '
+            f'style="{style}"></span>')
+
+    for box in graphics.get("boxes", []):
+        bbox = box.get("bbox")
+        stroke = bool(box.get("stroke"))
+        fill = _safe_color(box.get("fill"))
+        if not bbox or (not stroke and not fill):
+            continue
+        left, top, right, bottom = map(float, bbox)
+        border_width = max(0.1, float(box.get("width") or 0.5))
+        style = (
+            f"left:{_number(min(left, right))}pt;top:{_number(min(top, bottom))}pt;"
+            f"width:{_number(abs(right - left))}pt;"
+            f"height:{_number(abs(bottom - top))}pt;"
+        )
+        style += (f"border-width:{_number(border_width)}pt"
+                  if stroke else "border:none")
+        if fill:
+            style += f";background:{fill}"
+        markup.append(
+            f'<span class="graphic box" aria-hidden="true" '
+            f'style="{style}"></span>')
+    return markup + rules_markup
 
 
 def to_html(pack, out, *, embed_images: bool = False) -> Path:
     manifest = pack.manifest()
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
     tables_by_page: dict[int, list[dict]] = {}
+    tables_by_id: dict[str, dict] = {}
     for entry in manifest.get("tables", []):
         tables_by_page.setdefault(entry["page"], []).append(entry)
+        tables_by_id[entry["id"]] = entry
 
     parts = ["<!doctype html>", '<html lang="en"><head><meta charset="utf-8">',
              '<meta name="viewport" content="width=device-width,initial-scale=1">',
@@ -47,30 +342,89 @@ def to_html(pack, out, *, embed_images: bool = False) -> Path:
              f"<style>{_CSS}</style></head><body>"]
 
     for page in manifest["pages_index"]:
-        parts.append(f'<section class="page" id="page-{page["n"]}">')
-        for block in pack.page_blocks(page["n"]):
+        page_width = float(page.get("width") or 612.0)
+        page_height = float(page.get("height") or 792.0)
+        image_records = _unique_image_records(
+            list(pack.page_images(page["n"])))
+        scanned = (page.get("ocr_conf") is not None
+                   or manifest.get("kind") == "scanned")
+        page_style = (f"--page-width:{_number(page_width)}pt;"
+                      f"--page-height:{_number(page_height)}pt")
+        parts.append(
+            f'<section class="page" id="page-{page["n"]}" '
+            f'style="{page_style}">')
+        parts.append('<div class="page-content native-layout">')
+        parts.extend(_graphics_html(pack.page_graphics(page["n"])))
+        emitted_tables: set[str] = set()
+        blocks = pack.page_blocks(page["n"])
+        recorded_names = {Path(record["name"]).name for record in image_records}
+        if scanned:
+            image_records = [
+                record for record in image_records
+                if not _is_full_page_image(record, page_width, page_height)
+            ]
+        image_records.extend(
+            {"name": image.name, "bbox": None}
+            for image in sorted(
+                (pack.root / "images").glob(f"p{page['n']:04d}_*"))
+            if image.name not in recorded_names
+        )
+        elements = [
+            (float((block.get("bbox") or [0, float("inf")])[1]),
+             order, "block", block)
+            for order, block in enumerate(blocks)
+        ]
+        elements.extend(
+            (float(record["bbox"][1]) if record.get("bbox") else float("inf"),
+             len(blocks) + order, "image", record)
+            for order, record in enumerate(image_records)
+        )
+        for top, _, kind, payload in sorted(elements):
+            bbox = payload.get("bbox")
+            layout_style = _layout_style(bbox)
+            if kind == "image":
+                markup = _image_html(
+                    pack, payload, embed_images, layout_style, out)
+                if markup:
+                    parts.append(markup)
+                continue
+            block = payload
             if block["role"] == "table":
                 # Ingest-internal placeholder text (see
                 # ingest/roles.py:make_table_stub_block) -- the real table
-                # is rendered separately below from the manifest/CSV data.
+                # is rendered here from the manifest/CSV data so following
+                # content stays after it in source order.
+                table_id = block.get("table_id")
+                entry = tables_by_id.get(table_id)
+                if entry is not None:
+                    parts.append(_table_html(
+                        entry,
+                        pack.table_rows(entry["id"]),
+                        pack.table_cells(entry["id"]),
+                        layout_style,
+                    ))
+                    emitted_tables.add(entry["id"])
                 continue
-            text = html.escape(block["text"])
+            text = _text_html(block["text"])
+            classes, style = _block_presentation(
+                block, page_width, layout_style)
+            open_block = (f'<div class="{classes}"'
+                          f' style="{html.escape(style, quote=True)}">')
             if block["role"] == "heading":
-                parts.append(f"<h2>{text}</h2>")
+                parts.append(f"{open_block}<h2>{text}</h2></div>")
             elif block["text"].strip():
-                parts.append("<p>" + text.replace("\n", "<br>") + "</p>")
+                parts.append(f"{open_block}<p>{text}</p></div>")
         for entry in tables_by_page.get(page["n"], []):
-            parts.append(_table_html(entry, pack.table_rows(entry["id"])))
-        for image in sorted((pack.root / "images").glob(f"p{page['n']:04d}_*")):
-            if embed_images:
-                data = base64.b64encode(image.read_bytes()).decode("ascii")
-                src = f"data:image/png;base64,{data}"
-            else:
-                src = f"images/{image.name}"
-            parts.append(f'<figure><img src="{src}" alt="{html.escape(image.stem)}"></figure>')
+            if entry["id"] in emitted_tables:
+                continue
+            parts.append(_table_html(
+                entry,
+                pack.table_rows(entry["id"]),
+                pack.table_cells(entry["id"]),
+            ))
+        parts.append("</div>")
         parts.append("</section>")
 
     parts.append("</body></html>")
-    out = Path(out)
     out.write_text("\n".join(parts), encoding="utf-8")
     return out

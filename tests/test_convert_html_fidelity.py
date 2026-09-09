@@ -1,0 +1,459 @@
+import pytest
+
+from dockit import convert
+from dockit.docpack import DocPack
+from dockit.errors import DockitError
+
+
+def _html_pack(tmp_path, blocks, *, tables=(), images=(), graphics=None,
+               width=200.0, height=300.0, ocr_conf=None):
+    pack = DocPack.create(tmp_path / "html-dp")
+    pack.write_page(1, "", blocks)
+    pack.write_page_graphics(
+        1, graphics or {"rules": [], "boxes": []})
+    table_index = []
+    for table in tables:
+        pack.write_table(table["id"], table["rows"])
+        if table.get("cells") is not None:
+            pack.write_table_cells(table["id"], table["cells"])
+        table_index.append({k: v for k, v in table.items()
+                            if k not in {"rows", "cells"}})
+    if images:
+        pack.write_page_images(1, list(images))
+        for image in images:
+            pack.write_image(image["name"], b"test-image")
+    pack.write_manifest(pack.build_manifest(
+        source="fixture.pdf",
+        sha256="fixture",
+        kind="scanned" if ocr_conf is not None else "digital",
+        ocr=({"engine": "tesseract", "lang": "eng"}
+             if ocr_conf is not None else None),
+        toc=[],
+        pages=[{
+            "n": 1,
+            "chars": 0,
+            "est_tokens": 0,
+            "tables": len(table_index),
+            "images": len(images),
+            "heading": None,
+            "ocr_conf": ocr_conf,
+            "width": width,
+            "height": height,
+        }],
+        tables=table_index,
+    ))
+    return pack
+
+
+def _block(block_id, role, text, bbox, **extra):
+    return {
+        "id": block_id,
+        "page": 1,
+        "role": role,
+        "text": text,
+        "bbox": list(bbox),
+        "font": {
+            "name": "Garamond",
+            "family": "Garamond",
+            "size": 11.0,
+            "bold": False,
+            "italic": False,
+            "color": "#000000",
+        },
+        **extra,
+    }
+
+
+def test_table_is_emitted_at_its_source_stub_not_after_following_text(tmp_path):
+    blocks = [
+        _block("b1", "body", "before", (10, 10, 190, 30)),
+        _block("b2", "table", "[table t1]", (10, 40, 190, 90),
+               table_id="t1"),
+        _block("b3", "body", "after", (10, 100, 190, 120)),
+    ]
+    pack = _html_pack(
+        tmp_path,
+        blocks,
+        tables=[{
+            "id": "t1",
+            "page": 1,
+            "header": ["Column"],
+            "rows": [["Column"], ["value"]],
+        }],
+    )
+
+    markup = convert.to_html(pack, tmp_path / "out.html").read_text()
+
+    assert (markup.index("<p>before</p>")
+            < markup.index("<table>")
+            < markup.index("<p>after</p>"))
+
+
+def test_table_cell_line_breaks_are_preserved(tmp_path):
+    blocks = [
+        _block("b1", "table", "[table t1]", (10, 40, 190, 90),
+               table_id="t1"),
+    ]
+    pack = _html_pack(
+        tmp_path,
+        blocks,
+        tables=[{
+            "id": "t1",
+            "page": 1,
+            "header": ["Column"],
+            "rows": [["Column"], ["first line\nsecond line"]],
+        }],
+    )
+
+    markup = convert.to_html(pack, tmp_path / "out.html").read_text()
+
+    assert "<td>first line<br>second line</td>" in markup
+
+
+def test_page_and_block_visual_metadata_become_safe_css(tmp_path):
+    heading = _block("b1", "heading", "Centred title", (50, 20, 150, 40))
+    heading["font"] = {
+        "name": "Garamond-BoldItalic",
+        "family": "Garamond",
+        "size": 14.0,
+        "bold": True,
+        "italic": True,
+        "color": "#123456",
+    }
+    pack = _html_pack(tmp_path, [heading], width=200.0, height=300.0)
+
+    markup = convert.to_html(pack, tmp_path / "out.html").read_text()
+
+    assert ('<section class="page" id="page-1" '
+            'style="--page-width:200pt;--page-height:300pt">') in markup
+    assert ('<div class="block align-center" '
+            'style="font-family:&quot;Garamond&quot;;font-size:14pt;'
+            'font-weight:700;font-style:italic;color:#123456;'
+            'position:absolute;left:50pt;top:20pt;width:100pt;'
+            'min-height:20pt">'
+            '<h2>Centred title</h2></div>') in markup
+
+
+def test_table_uses_measured_column_widths_and_fonts(tmp_path):
+    blocks = [
+        _block("b1", "table", "[table t1]", (10, 40, 190, 90),
+               table_id="t1"),
+    ]
+    cells = [[
+        {"bbox": [10, 40, 55, 55]},
+        {"bbox": [55, 40, 190, 55]},
+    ], [
+        {"bbox": [10, 55, 55, 90]},
+        {"bbox": [55, 55, 190, 90]},
+    ]]
+    pack = _html_pack(
+        tmp_path,
+        blocks,
+        tables=[{
+            "id": "t1",
+            "page": 1,
+            "bbox": [10, 40, 190, 90],
+            "header": ["Code", "Description"],
+            "rows": [["Code", "Description"], ["A", "Long value"]],
+            "cells": cells,
+            "font": {
+                "family": "Garamond", "size": 7.0,
+                "bold": False, "italic": False, "color": "#000000",
+            },
+            "header_font": {
+                "family": "Garamond", "size": 9.0,
+                "bold": True, "italic": False, "color": "#000000",
+            },
+        }],
+    )
+
+    markup = convert.to_html(pack, tmp_path / "out.html").read_text()
+
+    assert ('<div class="table-wrap" '
+            'style="font-family:&quot;Garamond&quot;;font-size:7pt;'
+            'color:#000000;position:absolute;left:10pt;top:40pt;'
+            'width:180pt;min-height:50pt">') in markup
+    assert '<col style="width:25%"><col style="width:75%">' in markup
+    assert ('<thead style="font-family:&quot;Garamond&quot;;font-size:9pt;'
+            'font-weight:700;color:#000000">') in markup
+
+
+def test_image_uses_its_bbox_size_and_source_order(tmp_path):
+    heading = _block("b1", "heading", "Heading", (50, 80, 150, 100))
+    pack = _html_pack(
+        tmp_path,
+        [heading],
+        images=[{
+            "name": "p0001_i01.png",
+            "bbox": [80, 10, 120, 50],
+            "src": "content",
+        }],
+    )
+
+    markup = convert.to_html(pack, tmp_path / "out.html").read_text()
+
+    image = ('<figure class="image" '
+             'style="position:absolute;left:80pt;top:10pt;width:40pt;'
+             'min-height:40pt">'
+             '<img src="images/p0001_i01.png" '
+             'alt="p0001_i01" style="width:40pt;height:40pt"></figure>')
+    assert image in markup
+    assert markup.index(image) < markup.index("<h2>Heading</h2>")
+
+
+def test_linked_image_is_copied_next_to_html_output(tmp_path):
+    pack = _html_pack(
+        tmp_path,
+        [],
+        images=[{
+            "name": "p0001_i01.png",
+            "bbox": [80, 10, 120, 50],
+            "src": "content",
+        }],
+    )
+
+    out = convert.to_html(pack, tmp_path / "out.html")
+
+    copied = out.parent / "images" / "p0001_i01.png"
+    assert copied.read_bytes() == b"test-image"
+
+
+def test_scanned_page_does_not_use_full_page_image_as_a_visual_layer(tmp_path):
+    body = _block("b1", "body", "Recovered OCR text", (10, 20, 190, 40))
+    pack = _html_pack(
+        tmp_path,
+        [body],
+        images=[{
+            "name": "p0001_i01.png",
+            "bbox": [0, 0, 200, 300],
+            "src": "content",
+        }],
+        ocr_conf=0.72,
+    )
+
+    markup = convert.to_html(pack, tmp_path / "out.html").read_text()
+
+    assert "Recovered OCR text" in markup
+    assert "page-render" not in markup
+    assert 'src="images/p0001_i01.png"' not in markup
+    assert not (tmp_path / "images" / "p0001_i01.png").exists()
+    assert '<div class="page-content native-layout">' in markup
+
+
+def test_rendered_page_is_never_embedded_in_native_html(tmp_path):
+    body = _block("b1", "body", "Searchable text", (10, 20, 190, 40))
+    pack = _html_pack(tmp_path, [body])
+    (pack.root / "render" / "0001.png").write_bytes(b"rendered-page")
+
+    markup = convert.to_html(
+        pack, tmp_path / "out.html", embed_images=True).read_text()
+
+    assert "page-render" not in markup
+    assert "cmVuZGVyZWQtcGFnZQ==" not in markup
+    assert '<div class="page-content native-layout">' in markup
+    assert "Searchable text" in markup
+
+
+def test_linked_page_render_is_not_copied_next_to_html(tmp_path):
+    pack = _html_pack(tmp_path, [])
+    (pack.root / "render" / "0001.png").write_bytes(b"rendered-page")
+
+    out = convert.to_html(pack, tmp_path / "site" / "out.html")
+
+    markup = out.read_text()
+    assert "render/0001.png" not in markup
+    assert not (out.parent / "render" / "0001.png").exists()
+
+
+def test_page_keeps_visible_native_layout(tmp_path):
+    body = _block("b1", "body", "Visible fallback", (10, 20, 190, 40))
+    pack = _html_pack(tmp_path, [body])
+
+    markup = convert.to_html(pack, tmp_path / "out.html").read_text()
+
+    assert "page-render" not in markup
+    assert '<div class="page-content native-layout">' in markup
+    assert "Visible fallback" in markup
+
+
+def test_unused_page_render_symlink_is_ignored(tmp_path):
+    pack = _html_pack(tmp_path, [])
+    secret = tmp_path / "secret.txt"
+    secret.write_text("must-not-leak")
+    (pack.root / "render" / "0001.png").symlink_to(secret)
+
+    markup = convert.to_html(
+        pack, tmp_path / "out.html", embed_images=True).read_text()
+
+    assert "must-not-leak" not in markup
+
+
+def test_linked_assets_reject_a_symlinked_output_directory(tmp_path):
+    pack = _html_pack(tmp_path, [], images=[{
+        "name": "p0001_i01.png",
+        "bbox": [80, 10, 120, 50],
+        "src": "content",
+    }])
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "images").symlink_to(outside, target_is_directory=True)
+
+    with pytest.raises(DockitError, match="unsafe asset destination"):
+        convert.to_html(pack, site / "out.html")
+
+
+def test_duplicate_image_records_are_emitted_once(tmp_path):
+    image = {
+        "name": "p0001_i01.png",
+        "bbox": [80, 10, 120, 50],
+        "src": "content",
+    }
+    pack = _html_pack(tmp_path, [], images=[image, image])
+
+    markup = convert.to_html(pack, tmp_path / "out.html").read_text()
+
+    assert markup.count("<img ") == 1
+
+
+def test_page_render_does_not_suppress_real_orphan_images(tmp_path):
+    pack = _html_pack(tmp_path, [])
+    (pack.root / "render" / "0001.png").write_bytes(b"rendered-page")
+    pack.write_image("p0001_orphan.png", b"orphan")
+
+    markup = convert.to_html(pack, tmp_path / "out.html").read_text()
+
+    assert "render/0001.png" not in markup
+    assert markup.count("<img ") == 1
+    assert 'src="images/p0001_orphan.png"' in markup
+
+
+def test_tall_half_width_scan_is_not_mistaken_for_a_full_page(tmp_path):
+    body = _block("b1", "body", "Visible OCR fallback", (10, 20, 190, 40))
+    pack = _html_pack(
+        tmp_path,
+        [body],
+        images=[{
+            "name": "p0001_i01.png",
+            "bbox": [0, -150, 100, 450],
+            "src": "content",
+        }],
+        ocr_conf=0.72,
+    )
+
+    markup = convert.to_html(pack, tmp_path / "out.html").read_text()
+
+    assert "page-render" not in markup
+    assert '<div class="page-content native-layout">' in markup
+
+
+def test_blocks_use_absolute_pdf_coordinates(tmp_path):
+    blocks = [
+        _block("b1", "body", "first", (20, 10, 180, 30)),
+        _block("b2", "body", "second", (40, 80, 160, 100)),
+    ]
+    pack = _html_pack(tmp_path, blocks, width=200.0, height=300.0)
+
+    markup = convert.to_html(pack, tmp_path / "out.html").read_text()
+
+    assert "position:absolute;left:20pt;top:10pt;width:160pt;min-height:20pt" in markup
+    assert "position:absolute;left:40pt;top:80pt;width:120pt;min-height:20pt" in markup
+
+
+def test_page_uses_fixed_source_dimensions(tmp_path):
+    pack = _html_pack(tmp_path, [])
+
+    markup = convert.to_html(pack, tmp_path / "out.html").read_text()
+
+    assert "height: var(--page-height)" in markup
+    assert "overflow: hidden; background: #fff" in markup
+
+
+def test_source_rules_and_boxes_are_rebuilt_as_native_css(tmp_path):
+    pack = _html_pack(
+        tmp_path,
+        [_block("b1", "body", "inside", (20, 60, 180, 80))],
+        graphics={
+            "rules": [
+                {"bbox": [10, 40, 190, 40], "width": 0.5, "dir": "h"},
+                {"bbox": [30, 20, 30, 100], "width": 1.0, "dir": "v"},
+            ],
+            "boxes": [{
+                "bbox": [15, 50, 185, 90],
+                "width": 0.75,
+                "stroke": True,
+                "fill": None,
+            }],
+        },
+    )
+
+    markup = convert.to_html(pack, tmp_path / "out.html").read_text()
+
+    assert ('class="graphic rule horizontal" aria-hidden="true" '
+            'style="left:10pt;top:39.75pt;width:180pt;height:0.5pt"') in markup
+    assert ('class="graphic rule vertical" aria-hidden="true" '
+            'style="left:29.5pt;top:20pt;width:1pt;height:80pt"') in markup
+    assert ('class="graphic box" aria-hidden="true" '
+            'style="left:15pt;top:50pt;width:170pt;height:40pt;'
+            'border-width:0.75pt"') in markup
+    assert (markup.index('class="graphic box"')
+            < markup.index('class="graphic rule horizontal"'))
+
+
+def test_zero_width_rule_uses_cross_axis_bbox_thickness(tmp_path):
+    pack = _html_pack(tmp_path, [], graphics={
+        "rules": [{
+            "bbox": [10, 40, 190, 41.42],
+            "width": 0.0,
+            "dir": "h",
+        }],
+        "boxes": [],
+    })
+
+    markup = convert.to_html(pack, tmp_path / "out.html").read_text()
+
+    assert ('style="left:10pt;top:40pt;width:180pt;height:1.42pt"'
+            in markup)
+
+
+def test_boxes_preserve_fill_and_stroke_semantics(tmp_path):
+    pack = _html_pack(tmp_path, [], graphics={
+        "rules": [],
+        "boxes": [
+            {"bbox": [10, 10, 50, 30], "width": 0.5,
+             "stroke": True, "fill": "#eeeeee"},
+            {"bbox": [10, 40, 50, 60], "width": 0.0,
+             "stroke": False, "fill": "#ff0000"},
+            {"bbox": [10, 70, 50, 90], "width": 0.0,
+             "stroke": False, "fill": None},
+        ],
+    })
+
+    markup = convert.to_html(pack, tmp_path / "out.html").read_text()
+
+    assert "border-width:0.5pt;background:#eeeeee" in markup
+    assert "border:none;background:#ff0000" in markup
+    assert markup.count('class="graphic box"') == 2
+
+
+def test_source_geometry_is_not_shifted_by_synthetic_spacing(tmp_path):
+    pack = _html_pack(tmp_path, [])
+
+    markup = convert.to_html(pack, tmp_path / "out.html").read_text()
+
+    assert "margin: 0 auto 2rem; padding: 0;" in markup
+    assert ".block { margin: 0; }" in markup
+    assert ".table-wrap { margin: 0; overflow: hidden; }" in markup
+    assert "figure { margin: 0; text-align: center; }" in markup
+
+
+def test_block_without_geometry_uses_normal_document_flow(tmp_path):
+    block = _block("b1", "body", "No geometry", (0, 0, 0, 0))
+    block["bbox"] = None
+    pack = _html_pack(tmp_path, [block])
+
+    markup = convert.to_html(pack, tmp_path / "out.html").read_text()
+
+    assert '<div class="block" style="font-family:' in markup
+    assert "<p>No geometry</p>" in markup
