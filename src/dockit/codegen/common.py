@@ -96,13 +96,22 @@ def _absolute_ops(pack, n, entries) -> tuple[list[dict], list[str]]:
         # flagged suspect, and a reader of the receipt needs to see the
         # real reason (suspect), not just that the no-stub rule also
         # happened to fire.
+        #
+        # Only `low_token_reality` justifies withholding the grid: it
+        # means the cells are not page words at all (see
+        # ingest/tables.py). `duplicate_header` is a different, milder
+        # claim -- "this may be two tables merged into one" -- and the
+        # table is still real, ruled content that a reader can go check;
+        # gating on any truthy `suspect` would delete it. Named
+        # explicitly (rather than "any suspect") so a third reason added
+        # later does not silently start suppressing tables too.
         skip = False
         if skip_tables:
             warnings.append(
                 f"table {entry['id']}: text is already in the page text stream "
                 "(no table stub block); table skipped to avoid duplication")
             skip = True
-        if suspect:
+        if suspect == "low_token_reality":
             warnings.append(
                 f"table {entry['id']}: flagged suspect ({suspect}); table "
                 "skipped to avoid drawing a garbage grid over prose")

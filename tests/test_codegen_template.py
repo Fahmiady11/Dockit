@@ -673,3 +673,50 @@ def test_a_clean_table_is_still_emitted(table_pdf, tmp_path):
     ir = common.build_ir(DocPack.open(tmp_path / "dp"), mode="absolute")
     kinds = [o["op"] for p in ir["pages"] for o in p["ops"]]
     assert kinds.count("table") == 1
+
+
+def test_a_duplicate_header_table_is_still_emitted(tmp_path):
+    """`duplicate_header` (tables.py) fires on a LATTICE table whose header
+    row repeats a non-empty column name -- e.g. two side-by-side sub-tables
+    printed as one with no ruled boundary between them. That is advisory
+    ("go check the page"), not evidence the cells are garbage: the table
+    is still real, ruled content, and its own warning already tells the
+    reader what to verify. Only `low_token_reality` -- cells that are not
+    page words at all -- justifies withholding the grid.
+
+    A hand-built docpack is used (DocPack.create, mirroring
+    tests/test_codegen_ops.py's `_pack_with_table`) rather than a fixture
+    PDF: merged_header_table_pdf ingests as a plain lattice hit with no
+    `suspect` at all, and no fixture in this project produces a lattice
+    table that also carries duplicate_header.
+
+    Catches: gating the codegen skip on any truthy `suspect` rather than
+    specifically `low_token_reality`, which would delete this real, ruled
+    table from the generated PHP. Verified by temporarily widening the
+    predicate back to `if suspect:` -- this test then fails because
+    `kinds.count("table")` drops to 0."""
+    from dockit.docpack import DocPack
+    pack = DocPack.create(tmp_path / "dp")
+    stub = {"id": "p0001_b01", "page": 1, "bbox": [40.0, 200.0, 300.0, 214.0],
+            "role": "table", "order": 0,
+            "text": "[table p0001_t01 -- see tables/p0001_t01.csv]",
+            "font": {"name": "", "size": 0.0, "family": None,
+                      "bold": None, "italic": None, "color": None}}
+    rows = [["No", "Mata Kuliah", "SKS", "Nilai", "No", "Mata Kuliah"],
+            ["1", "Kalkulus", "3", "A", "7", "Fisika"]]
+    pack.write_page(1, "", [stub])
+    pack.write_table("p0001_t01", rows)
+    entry = {"id": "p0001_t01", "page": 1, "row_count": len(rows),
+             "cols": len(rows[0]), "header": rows[0], "strategy": "lattice",
+             "confidence": 0.9, "bbox": [40.0, 200.0, 300.0, 260.0],
+             "continues": None, "adjacent": None,
+             "suspect": "duplicate_header"}
+    pack.write_manifest(pack.build_manifest(
+        source="x", sha256="y", kind="digital", ocr=None, toc=[],
+        pages=[{"n": 1, "chars": 1, "est_tokens": 1, "tables": 1, "images": 0,
+                "heading": None, "ocr_conf": None,
+                "width": 595.28, "height": 841.89}],
+        tables=[entry]))
+    ir = common.build_ir(pack, mode="absolute")
+    kinds = [o["op"] for p in ir["pages"] for o in p["ops"]]
+    assert kinds.count("table") == 1
