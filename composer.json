@@ -1,0 +1,10 @@
+{
+    "description": "PHP libraries the fidelity harness renders generated code against. Not shipped; not vendored into git.",
+    "require": {
+        "tecnickcom/tcpdf": "^6.6",
+        "setasign/fpdf": "^1.9"
+    },
+    "config": {
+        "vendor-dir": "vendor"
+    }
+}

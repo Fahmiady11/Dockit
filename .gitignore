@@ -49,3 +49,8 @@ examples/samples/
 # The harness reads from here and writes only NUMBERS to tests/baselines/ --
 # never document text.
 /example_input/
+
+# PHP libraries the fidelity harness renders against. composer.json and
+# composer.lock are committed so the versions are pinned and identical for
+# everyone; the ~10MB of third-party code and fonts is not.
+/vendor/
