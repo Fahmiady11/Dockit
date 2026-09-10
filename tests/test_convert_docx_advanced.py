@@ -622,3 +622,87 @@ def test_apply_font_survives_a_hand_edited_non_string_colour():
         _apply_font(run, {"family": "Helvetica", "color": bad})
         assert run.font.name == "Helvetica"   # the rest still applied
         assert run.font.color.rgb is None     # the bad colour was skipped
+
+
+def _write_prose_and_table_pack(root, *, blocks, entry_extra, rows):
+    """One page: whatever `blocks` says plus one table entry.
+    `_entry`'s defaults (`strategy="lattice"`) are overridden through
+    `entry_extra`.
+    """
+    pack = DocPack.create(root)
+    pack.write_page(1, "", blocks)
+    pack.write_table("p0001_t01", rows)
+    entry = _entry("p0001_t01", 1, rows[0], row_count=len(rows), **entry_extra)
+    pack.write_manifest(pack.build_manifest(
+        source="synthetic.pdf", sha256="0" * 64, kind="digital", ocr=False,
+        toc=[], tables=[entry],
+        pages=[{"n": 1, "width": 595.0, "height": 842.0, "est_tokens": 0}]))
+    return DocPack.open(root)
+
+
+def _prose_block(text):
+    return {"id": "p0001_b01", "page": 1, "bbox": [40.0, 40.0, 300.0, 60.0],
+            "role": "body", "order": 0, "text": text,
+            "font": {"name": "Times", "size": 12.0, "family": "Times",
+                      "bold": False, "italic": False, "color": "#000000"}}
+
+
+def _table_stub_block():
+    return {"id": "p0001_b01", "page": 1, "bbox": [40.0, 40.0, 300.0, 60.0],
+            "role": "table", "order": 0,
+            "text": "[table p0001_t01 -- see tables/p0001_t01.csv]",
+            "font": {"name": "", "size": 0.0, "family": None,
+                      "bold": None, "italic": None, "color": None}}
+
+
+def test_a_low_token_reality_table_is_skipped_not_garbled(tmp_path):
+    """The `tes4`/ijazah1 defect, isolated: a STREAM-strategy table
+    flagged `low_token_reality` means its own cells are not page words
+    at all (see ingest/tables.py) -- on the real document this rendered
+    "DEKAN" as six columns reading "DEK A N", confirmed directly against
+    the table's own CSV. `to_docx` had no gate at all for this flag
+    (codegen/common.py already did, for the same reason), so it drew
+    the garbage grid unconditionally.
+
+    A real table-stub block is present here (so the OTHER, independent
+    gate -- no-stub-means-already-in-prose -- stays quiet), isolating
+    `suspect` as the only reason this table gets skipped.
+
+    Catches: rendering the table regardless of `suspect`, which would
+    still produce a `DEK A N`-shaped Word table here."""
+    pack = _write_prose_and_table_pack(
+        tmp_path / "dp", blocks=[_table_stub_block()],
+        entry_extra={"strategy": "stream", "suspect": "low_token_reality"},
+        rows=[["DEK A N", "", "", "", "", "REKTOR"]])
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        out = docx_mod.to_docx(pack, tmp_path / "o.docx")
+    document = Document(str(out))
+    assert document.tables == []
+    assert "DEK A N" not in [p.text for p in document.paragraphs]
+    assert any("low_token_reality" in str(w.message) for w in record)
+
+
+def test_a_stub_less_table_is_skipped_to_avoid_duplicating_its_own_text(
+        tmp_path):
+    """A table with no stub block means ingest never excluded its text
+    from prose (see ingest/__init__.py) -- rendering both the prose
+    block AND the table duplicates the same words on the page. This is
+    the SECOND, independent reason `tes4`/ijazah1's table needed
+    skipping (`codegen/common.py`'s `skip_tables`), checked here even
+    without a `suspect` flag.
+
+    Catches: rendering the table because it lacks `suspect`, ignoring
+    that its text is already an ordinary paragraph on the same page."""
+    pack = _write_prose_and_table_pack(
+        tmp_path / "dp", blocks=[_prose_block("Some real prose here")],
+        entry_extra={"strategy": "stream"},
+        rows=[["Some", "real", "prose", "here"]])
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        out = docx_mod.to_docx(pack, tmp_path / "o.docx")
+    document = Document(str(out))
+    assert document.tables == []
+    assert "Some real prose here" in [p.text for p in document.paragraphs]
+    assert any("already in the page text stream" in str(w.message)
+               for w in record)

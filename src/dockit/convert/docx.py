@@ -295,7 +295,10 @@ def to_docx(pack, out) -> Path:
             if width > height:
                 section.orientation = WD_ORIENT.LANDSCAPE
 
-        for block in pack.page_blocks(page["n"]):
+        page_blocks = pack.page_blocks(page["n"])
+        has_stub = any(block["role"] == "table" for block in page_blocks)
+        emitted_text = False
+        for block in page_blocks:
             if block["role"] == "table":
                 # Ingest-internal placeholder text (see
                 # ingest/roles.py:make_table_stub_block) -- the real table
@@ -308,6 +311,7 @@ def to_docx(pack, out) -> Path:
                 paragraph = document.add_paragraph(block["text"])
             else:
                 continue
+            emitted_text = True
             # Applying an explicit face over add_heading's style is
             # deliberate: the source document's own heading font is a
             # measurement, and Word resolves a direct run property over a
@@ -315,11 +319,45 @@ def to_docx(pack, out) -> Path:
             for run in paragraph.runs:
                 _apply_font(run, block.get("font"))
 
+        # Same policy as codegen/common.py's identically-reasoned gate,
+        # ported here rather than shared because the two converters read
+        # a table's rows into entirely different shapes (ops vs. Word
+        # table cells): a STREAM-strategy table's content is never
+        # excluded from prose the way a real, ruled table's is (no stub
+        # block is synthesized for it -- see ingest/__init__.py), so if
+        # this page already emitted the text as ordinary paragraphs,
+        # rendering the table too duplicates it; and `low_token_reality`
+        # means the table's own cells are not page words at all (see
+        # ingest/tables.py) -- rendering it draws a garbage grid over
+        # prose that already carries the real text, e.g. "DEKAN" split
+        # into 6 columns as "DEK A N" on `tes4`/ijazah1, confirmed
+        # directly against the table's own CSV. `duplicate_header` is a
+        # different, milder claim ("this may be two tables merged into
+        # one") about a table that is still real, ruled content, so it
+        # does NOT gate here -- named explicitly rather than "any
+        # suspect" so a future third reason does not silently start
+        # suppressing tables too.
+        skip_tables = emitted_text and not has_stub
+
         for entry in tables_by_page.get(page["n"], []):
             header, rows = _resolve_group(pack, continuations_by_parent,
                                           adjacent_next, entry, consumed)
             all_rows = ([header] + rows) if header else rows
             if not all_rows:
+                continue
+            if skip_tables:
+                warnings.warn(
+                    f"docpack table {entry['id']}: text is already in the "
+                    "page text stream (no table stub block); table skipped "
+                    "to avoid duplication",
+                    stacklevel=2)
+                continue
+            if entry.get("suspect") == "low_token_reality":
+                warnings.warn(
+                    f"docpack table {entry['id']}: flagged suspect "
+                    "(low_token_reality); table skipped to avoid drawing a "
+                    "garbage grid over prose",
+                    stacklevel=2)
                 continue
             # Widest row, not all_rows[0]: a ragged row set (see _fit) would
             # otherwise have its overflow cells silently dropped.
