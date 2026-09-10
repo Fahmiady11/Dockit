@@ -13,7 +13,8 @@ def _baseline(document):
     path = BASELINES / f"{document}.json"
     if not path.is_file():
         pytest.skip(f"no committed baseline for {document}; "
-                    "run the baseline writer and review the result")
+                    "write one (see HANDOFF for the inline writer script) "
+                    "and commit it after review")
     return json.loads(path.read_text())
 
 

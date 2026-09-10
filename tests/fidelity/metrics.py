@@ -2,7 +2,7 @@
 
 No I/O: hand a built IR in, get a dict of metrics out. That is what lets
 these be tested against hand-built ops, and it is why the pytest gate needs
-no PHP -- `fpdf2` carries the same core-font metrics FPDF 1.86 does
+no PHP -- `fpdf2` carries the same core-font metrics FPDF 1.9 does
 (verified across times and helvetica, agreeing to 0.01pt), so string widths
 can be measured in-process.
 """

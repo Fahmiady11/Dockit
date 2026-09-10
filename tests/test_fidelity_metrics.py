@@ -92,8 +92,10 @@ def test_row_overruns_is_zero_when_every_row_meets_the_next():
     """Rows that exactly meet must not count: 200 + 20 == 220 is a shared
     edge, not an overlap.
 
-    Catches: a `>=` comparison, which would report every well-formed
-    table as overrunning."""
+    Catches: the tolerance epsilon being subtracted instead of added
+    (220.0 > 220.0 - 0.01 is True), which would flag an exact-match edge
+    as overrunning. A `>=` swap alone is not caught here -- the +0.01
+    tolerance absorbs it (220.0 >= 220.01 is still False)."""
     op = _table_op(rows=[["A"], ["B"]], widths=[60.0],
                    tops=[200.0, 220.0], heights=[20.0, 25.0],
                    fonts=[[["times", "", 8.0]], [["times", "", 8.0]]],

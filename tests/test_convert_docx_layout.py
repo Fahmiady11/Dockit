@@ -17,7 +17,7 @@ def _reference_pdf():
     from pathlib import Path
 
     root = Path(__file__).resolve().parent.parent
-    for directory in ("example_input"):
+    for directory in ("example_input",):
         candidate = root / directory / "tes.pdf"
         if candidate.is_file():
             return candidate
