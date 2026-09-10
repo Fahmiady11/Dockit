@@ -1321,3 +1321,110 @@ aslinya" di docx-layout, curigai dulu: apa ada TEMPAT KEEMPAT yang
 nulis paragraph_format tapi lupa `line_spacing_value`? Grep
 `fmt.line_spacing\|paragraph_format` buat mastiin gak ada titik lain
 yang kelewat.
+
+---
+
+# Pembaruan Claude — 2026-09-10 (kerapian & akurasi docx-layout, `tes2`)
+
+User: hasilnya "sangat jauh dari PDF aslinya" — dan ini **bukan soal
+data, tapi kerapian dan akurasi**. Lalu dipertegas: *"harus punya
+akurasi presisi tinggi, tapi jangan mengorbankan layout template yang
+sudah rapi."*
+
+Metode: render sumber dan output berdampingan pakai LibreOffice, lalu
+kerjakan selisihnya satu per satu. **Tiap klaim diukur, bukan
+dikira-kira** — dua "fix" yang kedengarannya masuk akal justru
+terbantah oleh pengukuran dan DIBATALKAN (lihat bagian akhir).
+
+## Selesai — commit `4fadccb` (4 cacat, semua terverifikasi)
+
+1. **`ingest/fonts.py` — token `-It` tak dikenali.** Adobe menyingkat
+   Italic jadi "It"; `example_input/tes2.pdf` memang menanam
+   `AAAAAE+SourceSansPro-It`. Karena tak ada di `_STYLE_WORDS`, sufiksnya
+   ikut jadi **FAMILY** — nama font yang tak ada di sistem manapun,
+   persis kegagalan yang `strip_subset_prefix` cegah, cuma bergeser satu
+   tanda hubung — dan flag italic-nya hilang juga. Ditambahkan singkatan
+   untuk tiap weight, dibaca dengan `endswith("it")` yang aman justru
+   karena tokennya sudah lolos daftar tertutup.
+
+2. **`_emit_table` — `row_heights` dihitung, tak pernah dipakai.**
+   Tinggi baris jadi ikut isi saja, sehingga tabel bergaris yang di
+   sumber seragam jadi **ragged**: baris yang kodenya muat satu baris
+   tingginya separuh tetangganya (`tes2` baris 4/7/9/11). Sekarang
+   dipasang sebagai `AT_LEAST` — lantai, bukan tutup; `EXACTLY` justru
+   yang memotong isi diam-diam dan sudah dilarang
+   `test_row_heights_are_not_forced_exact`.
+
+3. **`_emit_kv_table` — kolom value dipatok selebar teksnya sendiri.**
+   Begitu font pengganti sedikit lebih lebar dari subset yang ditanam
+   (kasus normal), langsung wrap. Di `tes2` "Mr. Joel Denesik PhD, SP"
+   dan "Eleanoraberg, 02 April 1993" jadi dua baris masing-masing.
+   Sumber tak memasang batas itu — value di sana teks bebas. Kolom value
+   tanpa box kini memanjang ke tepi kanan kolom teks; **cabang ber-BOX
+   tetap pakai tepi box sendiri**, karena itu batas yang sumber gambar.
+
+   Ini persis titik "jangan korbankan yang sudah rapi": kolom **label
+   dan titik-dua tetap dipatok presisi** (keduanya yang menempatkan
+   titik dua — perataan yang user minta), hanya batas kanan value yang
+   dilonggarkan. `test_two_blocks_sharing_a_colon_column_emit_the_same_colon_x`
+   lolos tanpa diubah.
+
+4. **`_add_column_break` — paragraf pemecah kolom makan satu baris.**
+   `w:br w:type="column"` membelah paragrafnya sendiri; sisanya yang
+   kosong membuka kolom baru dan, pada default Word, menuntut 1.15 baris
+   + 10pt di **puncak** tiap kolom kanan. Dua tabel `tes2` yang di
+   sumber sejajar (sama-sama y=327.9 di IR) ternyata berjarak 16.9pt.
+
+**Terukur:** `tes2` 4 → 3 halaman (sisa satu halaman cuma footer 1pt
+"Powered by TCPDF" milik sumber sendiri); kedua value kembali satu
+baris; tinggi baris seragam; jarak puncak dua tabel 9.4pt lawan 5pt di
+sumber (sebelumnya 16.9pt ke arah yang salah). **`tes4` dicek ulang,
+tetap 2 halaman** — layout yang sudah rapi tidak dikorbankan.
+Suite 967 → 973.
+
+## DIBATALKAN — dua hipotesis yang pengukurannya membantah
+
+Repo ini punya riwayat tujuh klaim "Catches:" palsu. Dua kandidat fix
+di sesi ini kedengaran benar, sudah ditulis lengkap dengan test, lalu
+**dibatalkan karena buktinya tidak mendukung**:
+
+- **Menol-kan paragraf pembawa `sectPr`.** `add_section()` memang
+  meninggalkan paragraf kosong tanpa override spacing (~24pt default),
+  dan lompatan `tes7` kebetulan +23.8pt — cocok sekali. Setelah
+  dipasang: posisi `Rektor` **identik sampai digit terakhir**
+  (485.472937 sebelum dan sesudah). LibreOffice rupanya sudah
+  meruntuhkan paragraf itu. No-op → dibatalkan.
+- **Memecah blok yang "bersebelahan".** Dua baris yang tumpang tindih
+  vertikal tapi terpisah total horizontal memang bukan satu paragraf
+  (di `tes7`: tanggal rata-kanan x 570.86-719.70 digabung dengan
+  `${fotomhs}` x 294.61-351.99). Aturannya benar secara prinsip, tapi
+  setelah dipasang drift `Rektor` malah **memburuk** (+23.8 → +28.6)
+  dan jumlah halaman tak berubah → dibatalkan.
+
+## Sisa, dengan akar yang sudah dipastikan (bukan tebakan)
+
+1. **Font `SourceSansPro` tak terpasang di mesin ini**, jadi LibreOffice
+   jatuh ke serif. Ini yang paling kelihatan mencolok di perbandingan,
+   dan juga akar wrap-nya label "Nomor Pokok Perguruan Tinggi": lebar
+   kolom label = posisi titik dua, satu-satunya batas yang **tidak
+   boleh** dilonggarkan tanpa merusak perataan. Konsekuensi jujur dari
+   font yang tak tersedia, bukan cacat geometri.
+2. **`tes7` — model kolom hanya kenal spanning/kiri/kanan.**
+   `${fotomhs}` (x 294.61-351.99) berada di baris visual yang sama
+   dengan `Rektor` (x 141.94) dan `Wakil Rektor` (x 611.22), yaitu
+   sebagai kolom **tengah**. Model 3-arah `_mixed_column_groups` tak
+   punya tempat untuk itu, jadi ia diperlakukan spanning dan dipancarkan
+   **sebelum** baris tanda tangan. Ini batas arsitektur, bukan bug kecil.
+3. **Kotak foto (`tes2`, box `[476.22, 192.76, 561.26, 306.14]`)
+   dibuang** dengan warning "matched no block" — dekorasi di konverter
+   ini menempel ke blok, dan kotak ini tak memuat teks apa pun.
+   Menggambarnya butuh penempatan absolut/floating, sedangkan konverter
+   ini sengaja dibangun di atas *native Word flow* (`_emit_image` pun
+   inline). **Itu keputusan arsitektur — perlu persetujuan dulu**, dan
+   justru kandidat teraman untuk "presisi tanpa mengorbankan layout",
+   karena bentuk ber-anchor tidak menyentuh aliran sama sekali.
+4. **Halaman lebih di korpus** (sumber vs docx-layout): `tes` 1/1 OK,
+   `tes4` 2/2 OK, `tes2` 2/3, `tes3` 2/3, `tes5` 2/3, `tes6` 2/4,
+   `tes7` 2/3. Halaman lebihnya: `tes2` watermark 1pt saja, `tes3` dan
+   `tes7` kosong, `tes6` cuma footer "Halaman/Page: 2/2", **`tes5` isi
+   sungguhan** — itu yang paling layak digarap berikutnya.
