@@ -1187,3 +1187,95 @@ Commit `cbafbf2`. Suite penuh: **962 passed, 0 failed, 1 skipped**
 (naik dari 959).
 
 Gak ada lagi item "butuh keputusan user" tersisa dari temuan sesi ini.
+
+---
+
+# Pembaruan Claude — 2026-09-10 (2 bug docx baru dari user + libreoffice terpasang)
+
+User laporan langsung: `example_input/tes4.pdf` (ijazah1) convert ke
+Word — dulu 1 halaman rapi, sekarang ttd (DEKAN/REKTOR) pindah ke
+halaman 2, dan ada 1 spasi nyempil di tabel. **Dua bug beda, dua fix
+terpisah.** Keduanya PRA-ADA (bukan dari fix sesi ini — dicek: diff
+`textlayer.py`/`docx_exact.py` byte-identical untuk `tes4` sebelum-
+sesudah fix `tes7`).
+
+## Instrumen baru: `libreoffice-writer` terpasang (sudo, atas persetujuan user)
+
+Sebelumnya "libreoffice/soffice tak terpasang" dicatat 2× sesi lalu.
+Sekarang ada — bisa `soffice --headless --convert-to pdf out.docx`
+buat verifikasi RENDER BENERAN docx (halaman, posisi), bukan cuma
+nebak dari struktur XML/hitungan tinggi baris. **Pakai ini tiap kali
+menyelidiki bug docx pagination/layout** — analisis dari XML doang
+sempat kasih hipotesis salah sebelum verifikasi render.
+
+## Fix 1 — `docx_layout.py`: line spacing salah unit (`auto` vs `exact`)
+
+Akar: `infer_spacing()` menghitung rasio `pitch/font_size` dari posisi
+asli sumber, tapi kode nge-assign rasio itu LANGSUNG ke
+`paragraph_format.line_spacing` — python-docx nulis ini sebagai
+`w:lineRule="auto"`, yang artinya Word/LibreOffice ngali rasio itu ke
+METRIK NATURAL FONT (ascent+descent+leading, biasanya 10-20% LEBIH
+BESAR dari ukuran font nominal), BUKAN ke ukuran font itu sendiri.
+Efeknya: setiap paragraf jadi lebih tinggi dari pitch asli yang
+diukur, ngumpul makin lama makin banyak sampai ttd kedorong ke halaman
+2 — padahal semua bbox asli sebenarnya muat 1 halaman.
+
+Dibuktikan langsung: hand-patch XML docx yang di-generate (ganti
+`lineRule="auto"` jadi `"exact"` dengan nilai poin setara) lalu render
+ulang pake LibreOffice — jumlah halaman turun dari 3 ke 2 (cocok sama
+source: 1 halaman isi + 1 halaman kosong asli), ttd balik ke halaman
+1.
+
+Fix: `line_spacing_value(ratio, font_size)` baru — `Pt(ratio *
+font_size)` (python-docx nulis ini sebagai `lineRule="exact"`, poin
+literal, tanpa scaling font) kalau font_size ada; rasio mentah kalau
+enggak (fallback sama kayak `infer_spacing` sendiri). Dipasang di 2
+titik: paragraf biasa DAN spacing sel tabel key/value (yang komentar
+lamanya sendiri udah nyatakan niat "row lands at 14.15pt" — niat itu
+sekarang beneran tercapai, bukan cuma diklaim).
+
+Verified: docx-layout `tes4` sekarang 2 halaman di LibreOffice, ttd di
+halaman 1. Test lama `test_the_biodata_rows_take_the_sources_own_line_pitch`
+diupdate assert nilai exact-points + `lineRule="exact"`. +2 test baru
+buat `line_spacing_value`. Commit `69e1574`. Suite: 964 passed.
+
+## Fix 2 — `docx.py` (`to_docx`, target `docx` biasa): tabel stream jelek gak di-skip
+
+Akar BEDA dari fix 1, dan beda lagi dari bug ingest `tes7` sesi
+sebelumnya. Sel "DEKAN" muncul sebagai "DEK A N" (spasi nyempil di
+tengah kata) — dicek langsung ke `tables/p0001_t01.csv`: **string itu
+udah ada di situ**, artinya ini salah deteksi tabel di INGEST (strategi
+"stream" salah baca prosa satu halaman penuh jadi grid 20 baris x 6
+kolom — ingest SENDIRI udah warning ini sejak awal: "low token reality
+(0.58)... grid cut through words"), bukan sesuatu yang `to_docx`
+ciptakan.
+
+`codegen/common.py` udah punya KEBIJAKAN PERSIS yang dibutuhkan
+(dipakai jalur codegen ops): skip tabel kalau `suspect ==
+"low_token_reality"`, DAN independen skip kalau halaman itu udah
+nge-emit teks yang sama sebagai prosa biasa tanpa ada stub-block tabel
+(artinya ingest gak pernah ngecualiin teks itu dari page text stream —
+beda dari tabel lattice asli yang teksnya memang dikecualikan).
+`to_docx` gak punya kedua gate ini sama sekali — render tabel tanpa
+syarat, hasilnya grid rusak SEKALIGUS duplikat teks yang udah kepajang
+sebagai paragraf biasa.
+
+Fix: port kebijakan yang sama (kode terpisah, bukan reuse — dua
+converter baca baris tabel ke bentuk yang beda total) ke `to_docx`.
+Verified: tabel `tes4` sekarang di-skip dengan warning, "DEKAN"/"Dr
+MARLINA MUSTAFA..."/"REKTOR"/"Dr. NUR IHSAN HL..." semua tetap muncul
+sebagai paragraf biasa yang memang sudah benar (tanpa duplikat, tanpa
+"DEK A N"). +2 test baru, verified gagal di kode lama pake `git
+stash`. Commit `7b2d78f`. Suite: 966 passed.
+
+## Yang BELUM dicek sesi ini
+
+- `docx-exact` untuk `tes4` — sudah oke dari awal (gak nunjukkin "DEK A
+  N" waktu diperiksa; kemungkinan jalur kodenya beda dari CSV tabel
+  mentah). Belum di-verifikasi render LibreOffice-nya secara eksplisit.
+- Dokumen lain (`tes`..`tes3`, `tes5`..`tes7`) belum di-render ulang
+  pake LibreOffice buat cek pagination — cuma `tes4` yang dilaporkan
+  user dan diverifikasi detail. Kalau ada dokumen lain dengan tabel
+  `suspect: low_token_reality` + tanpa stub, kemungkinan sama-sama
+  kena fix 2 (positif) dan mungkin juga overflow-pagination serupa
+  fix 1 (perlu dicek per-dokumen kalau user laporkan lagi).
