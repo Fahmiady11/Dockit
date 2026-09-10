@@ -1204,6 +1204,48 @@ def test_a_covered_position_advances_the_cursor_without_drawing(tmp_path):
         row_one.index("'E'")
 
 
+def _footer_span_pack(tmp_path):
+    """A 4-column table whose footer row spans its first two columns with
+    a label, then has two ordinary, uncovered cells after it -- the exact
+    shape of `Sub Total`/`Jumlah` on the reference document: 4
+    columns, 60pt each (240pt printed), row 0 all ordinary, row 1 a
+    2-column label plus two real cells.
+    """
+    rows = [["A", "B", "C", "D"], ["Sub Total", "", "131", "384"]]
+    cells = [[_cell(40.0, 200.0, 100.0, 220.0),
+              _cell(100.0, 200.0, 160.0, 220.0),
+              _cell(160.0, 200.0, 220.0, 220.0),
+              _cell(220.0, 200.0, 280.0, 220.0)],
+             [_cell(40.0, 220.0, 160.0, 245.0),
+              None,
+              _cell(160.0, 220.0, 220.0, 245.0),
+              _cell(220.0, 220.0, 280.0, 245.0)]]
+    return _table_pack(tmp_path, rows, cells, name="footer_span")
+
+
+def test_a_same_row_colspan_does_not_double_count_the_columns_it_covers(
+        tmp_path):
+    """The defect on the reference document: `Sub Total` spans columns 0
+    and 1 (120pt), so its own `Cell` already accounts for both. The old
+    code additionally stepped the covered column 1 with its own 60pt
+    filler `Cell` -- double-counting it -- which pushed every cell after
+    the span (columns 2 and 3, `131` and `384`) 60pt further right than
+    their true position, and on the real document past the page's right
+    edge entirely, where they were never drawn.
+
+    Catches: stepping a position covered by a SAME-ROW colspan as if it
+    were covered by a rowspan from above -- the total row width comes out
+    300pt instead of the correct 240pt."""
+    from dockit.codegen import fpdf as fpdf_gen
+    pack, entry = _footer_span_pack(tmp_path)
+    php = fpdf_gen.generate(common.build_ir(pack, mode="absolute"))
+    assert "$pdf->Cell(120.0, 25.0, 'Sub Total'," in php
+    assert "$pdf->Cell(60.0, 25.0, '131'," in php
+    assert "$pdf->Cell(60.0, 25.0, '384'," in php
+    footer = php[php.index("'Sub Total'"):]
+    assert "$pdf->Cell(60.0, 25.0, '', 0, 0, 'L');" not in footer
+
+
 def test_a_known_serif_maps_to_times_not_helvetica():
     """Garamond is a serif and helvetica is not, so the old fallback was
     wrong twice over: the letterforms, and the width. Helvetica is the

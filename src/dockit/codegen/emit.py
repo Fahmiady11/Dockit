@@ -162,16 +162,24 @@ def _table_lines(op, state) -> list[str]:
     for index, row in enumerate(op["rows"]):
         height = heights[index]
         lines.append(f"$pdf->SetXY({op['x']}, {tops[index]});")
+        covered_until = 0
         for column, cell in enumerate(row):
+            if column < covered_until:
+                # Covered by a colspan earlier in THIS row: that cell's
+                # own width already accounted for this column, so nothing
+                # steps the cursor over it a second time.
+                continue
             colspan, rowspan = (spans[index][column] if spans else (1, 1))
             if not colspan:
-                # A position another cell covers. The page has no text and
-                # no border here, but `Cell` is what advances the cursor,
-                # so the column still has to be stepped over or every cell
-                # after it in this row lands a column too far left.
+                # A position a rowspan from an EARLIER row covers. The
+                # page has no text and no border here, but `Cell` is what
+                # advances the cursor, so the column still has to be
+                # stepped over or every cell after it in this row lands a
+                # column too far left.
                 lines.append(f"$pdf->Cell({widths[column]}, {height}, "
                              "'', 0, 0, 'L');")
                 continue
+            covered_until = column + colspan
             width = round(sum(widths[column:column + colspan]), 2)
             last = min(index + rowspan - 1, len(tops) - 1)
             cell_height = round(tops[last] + heights[last] - tops[index], 2)

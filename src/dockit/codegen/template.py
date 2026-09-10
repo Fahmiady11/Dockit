@@ -276,16 +276,28 @@ def _table_lines(row: dict, font: _Font,
         if pad:
             out.append(f"$pdf->Cell({_num(pad)}, {height}, '', "
                        "$border, 0, 'L');")
+        covered_until = 0
         for column, text in enumerate(cells):
             last = column == len(cells) - 1
+            if column < covered_until:
+                # Covered by a colspan earlier in THIS row: that cell's
+                # own width already accounted for this column, so nothing
+                # steps the cursor over it a second time. If it was the
+                # row's last column, though, the covering cell's own
+                # `Cell` did not carry `ln=1` (it was not itself last), so
+                # this position still owes the row its line break.
+                if last:
+                    out.append(f"$pdf->Cell(0, {height}, '', 0, 1, 'L');")
+                continue
             colspan, rowspan = (spans[index][column] if spans else (1, 1))
             if not colspan:
-                # Covered by another cell: no text, no border, but the
-                # column still has to be stepped over -- see
-                # emit._table_lines for the same reasoning.
+                # Covered by a rowspan from an EARLIER row: no text, no
+                # border, but the column still has to be stepped over --
+                # see emit._table_lines for the same reasoning.
                 out.append(f"$pdf->Cell({_num(mm(op['widths'][column]))}, "
                            f"{height}, '', 0, {1 if last else 0}, 'L');")
                 continue
+            covered_until = column + colspan
             # Summed in POINTS before conversion, like every other length
             # here: mm(120) is 42.33 while mm(60) + mm(60) is 42.34.
             width = _num(mm(sum(op["widths"][column:column + colspan])))

@@ -811,3 +811,32 @@ def test_a_spanning_grid_cell_is_drawn_at_its_full_extent_in_mm(tmp_path):
     php = template.generate(common.build_ir(pack, mode="template"))
     assert "$pdf->Cell(42.33, 7.06, 'wide'," in php
     assert "$pdf->Cell(21.17, 15.87, 'B'," in php
+
+
+def test_a_same_row_colspan_does_not_double_count_the_columns_it_covers(
+        tmp_path):
+    """Same defect as emit._table_lines (see test_codegen_ops.py's test of
+    the same name), flowing side: `Sub Total` spans columns 0-1, and the
+    old code additionally stepped the covered column 1 with its own
+    filler `Cell`, pushing `131`/`384` one column further right than their
+    true position -- on `tes6`'s real footer rows, far enough to run past
+    the page's right edge and never be drawn at all.
+
+    The covering cell (column 0, colspan 2) is not itself the row's last
+    column, so it emits `ln=0`; the line break that would have come from
+    column 1 must still happen even though column 1 is now skipped
+    outright rather than drawn.
+
+    Catches: stepping a same-row-colspan-covered position as if a rowspan
+    from above covered it, and dropping the row's line break along with
+    the stepper that used to carry it."""
+    import sys
+    sys.path.insert(0, "tests")
+    from test_codegen_ops import _footer_span_pack
+    pack, _entry = _footer_span_pack(tmp_path)
+    php = template.generate(common.build_ir(pack, mode="template"))
+    assert "$pdf->Cell(42.33, 8.82, 'Sub Total'," in php
+    assert "$pdf->Cell(21.17, 8.82, '131'," in php
+    assert "$pdf->Cell(21.17, 8.82, '384', 0, 1, 'L');" in php
+    footer = php[php.index("'Sub Total'"):]
+    assert "$pdf->Cell(21.17, 8.82, '', 0, 0, 'L');" not in footer
