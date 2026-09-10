@@ -36,6 +36,63 @@ def test_build_grid_separates_non_overlapping_regions():
     assert by_name["left"]["col_range"][1] <= by_name["right"]["col_range"][0]
 
 
+def test_resolve_vertical_overlaps_trims_non_adjacent_regions_too():
+    """The `tes7` crash, isolated: a wide "spanning" region (its text
+    merges two source lines via an embedded newline, so its bbox is the
+    union of both) vertically AND horizontally overlaps a column region
+    that sits several positions LATER in reading order, with unrelated
+    regions from another column in between. The original version of this
+    function only ever compared a region to the very next one in the
+    list, so this overlap survived all the way to `_apply_grid`, which
+    raised `docx-exact: grid cell claimed by more than one region`.
+
+    Catches: reverting to comparing only consecutive regions, which
+    leaves `region[0]` and `region[3]` here overlapping."""
+    regions = [
+        {"bbox": [0, 0, 100, 20], "name": "spanning"},
+        {"bbox": [0, 30, 20, 40], "name": "left_unrelated_1"},
+        {"bbox": [0, 40, 20, 50], "name": "left_unrelated_2"},
+        {"bbox": [60, 15, 90, 25], "name": "right_column"},
+    ]
+    resolved = docx_exact._resolve_vertical_overlaps(regions)
+    by_name = {r["name"]: r for r in resolved}
+    spanning_bottom = by_name["spanning"]["bbox"][3]
+    assert spanning_bottom <= by_name["right_column"]["bbox"][1]
+    # The two, in-between, non-overlapping regions must be untouched.
+    assert by_name["left_unrelated_1"]["bbox"] == [0, 30, 20, 40]
+    assert by_name["left_unrelated_2"]["bbox"] == [0, 40, 20, 50]
+
+
+def test_resolve_vertical_overlaps_still_trims_the_adjacent_hairline_case():
+    """The original, narrower case this function was built for: a small
+    header line's bbox pokes a fraction of a point past the very next
+    line's nominal top. Must still work after generalising to check every
+    following region, not just the next one."""
+    regions = [
+        {"bbox": [0, 100, 200, 112.77], "name": "header"},
+        {"bbox": [0, 112.18, 200, 130], "name": "title"},
+    ]
+    resolved = docx_exact._resolve_vertical_overlaps(regions)
+    by_name = {r["name"]: r for r in resolved}
+    assert by_name["header"]["bbox"] == [0, 100, 200, 112.18]
+    assert by_name["title"]["bbox"] == [0, 112.18, 200, 130]
+
+
+def test_resolve_vertical_overlaps_leaves_side_by_side_content_alone():
+    """Two regions that vertically overlap but never share horizontal
+    space (genuinely side by side, e.g. two columns on the same row) must
+    not be trimmed just because one happens to come later in the list."""
+    regions = [
+        {"bbox": [0, 0, 40, 20], "name": "left"},
+        {"bbox": [0, 25, 40, 35], "name": "unrelated"},
+        {"bbox": [60, 5, 100, 15], "name": "right"},
+    ]
+    resolved = docx_exact._resolve_vertical_overlaps(regions)
+    by_name = {r["name"]: r for r in resolved}
+    assert by_name["left"]["bbox"] == [0, 0, 40, 20]
+    assert by_name["right"]["bbox"] == [60, 5, 100, 15]
+
+
 def test_build_grid_region_spanning_multiple_cells():
     """A wide region whose span crosses boundaries introduced by OTHER
     regions (in a different row) must cover every grid column it visually

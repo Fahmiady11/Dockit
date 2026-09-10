@@ -251,31 +251,52 @@ def _table_regions(pack, block: dict) -> list[dict]:
 
 
 def _resolve_vertical_overlaps(regions: list[dict]) -> list[dict]:
-    """Trim away hairline vertical overlaps between consecutive regions.
+    """Trim away vertical overlaps between any two regions that share
+    horizontal space, not only ones adjacent in reading order.
 
     `pack.page_blocks` returns blocks in top-to-bottom reading order (see
-    roles.finalize_block_order), so two regions adjacent in this list are
-    adjacent on the page. A small header line sitting directly above a much
-    larger title commonly produces bboxes whose extracted line-height
-    (font ascent/descent) pokes a fraction of a point past the next line's
-    nominal top -- e.g. one line ending at y=112.77 and the next starting at
-    y=112.18, a real overlap seen on an actual document, not a rounding
-    artifact. Left alone, build_grid hands back overlapping row ranges for
-    two distinct regions, which _apply_grid treats as an unrecoverable
-    invariant violation. Trim the EARLIER region's bottom edge down to the
-    following region's top whenever both extents overlap; side-by-side
-    content (no horizontal overlap) is left untouched.
+    roles.finalize_block_order), which is why the ORIGINAL version of this
+    only compared consecutive regions: a small header line sitting
+    directly above a much larger title commonly produces bboxes whose
+    extracted line-height (font ascent/descent) pokes a fraction of a
+    point past the next line's nominal top -- e.g. one line ending at
+    y=112.77 and the next starting at y=112.18, a real overlap seen on an
+    actual document, not a rounding artifact.
+
+    Consecutive-only stopped being enough once a page's reading order can
+    interleave columns (`_mixed_column_groups`'s spanning/left/right
+    split, `roles.finalize_block_order`'s column-major ordering): a wide
+    "spanning" block -- one whose text merges two source lines with an
+    embedded newline, so its bbox is the union of both -- can vertically
+    overlap a LEFT/RIGHT column block that sits many positions later in
+    the list, with unrelated blocks from OTHER columns in between. On
+    `tes7`, block 25 ("${university_city}, ${tglijasah}\n${fotomhs}",
+    y 449.42-470.54, spanning almost the full page width) overlaps block
+    29 ("Wakil Rektor", y 463.1-475.1) four list positions later; nothing
+    adjacent to either ever overlaps. Left alone, build_grid hands back
+    overlapping row/col ranges for two distinct regions, which
+    _apply_grid treats as an unrecoverable invariant violation -- exactly
+    the crash this document produced before this fix.
+
+    Every EARLIER region is checked against every region that follows it
+    (not just the next one); its bottom edge is trimmed down to the
+    lowest top edge among all following regions it overlaps, both
+    vertically and horizontally. Side-by-side content (no horizontal
+    overlap) is left untouched, same as before.
     """
     resolved = [dict(r) for r in regions]
-    for i in range(len(resolved) - 1):
-        a, b = resolved[i], resolved[i + 1]
+    for i, a in enumerate(resolved):
         ax0, atop, ax1, abottom = a["bbox"]
-        bx0, btop, bx1, bbottom = b["bbox"]
-        if abottom <= btop or btop <= atop:
-            continue
-        if ax1 <= bx0 or bx1 <= ax0:
-            continue
-        a["bbox"] = [ax0, atop, ax1, btop]
+        limit = abottom
+        for b in resolved[i + 1:]:
+            bx0, btop, bx1, bbottom = b["bbox"]
+            if limit <= btop or btop <= atop:
+                continue
+            if ax1 <= bx0 or bx1 <= ax0:
+                continue
+            limit = btop
+        if limit < abottom:
+            a["bbox"] = [ax0, atop, ax1, limit]
     return resolved
 
 
