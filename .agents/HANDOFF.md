@@ -1428,3 +1428,89 @@ di sesi ini kedengaran benar, sudah ditulis lengkap dengan test, lalu
    `tes7` 2/3. Halaman lebihnya: `tes2` watermark 1pt saja, `tes3` dan
    `tes7` kosong, `tes6` cuma footer "Halaman/Page: 2/2", **`tes5` isi
    sungguhan** — itu yang paling layak digarap berikutnya.
+
+---
+
+# Pembaruan Claude — 2026-09-10 (adu ukur dua target Word: "tata letak harus sama persis")
+
+User: *"Kalau masalah font tidak masalah, yang paling penting adalah
+tata letak harus sama persis."*
+
+## Pengukuran pokok (bukan kesan mata)
+
+Metrik: 73-74 **jangkar distingtif** di halaman 1 `example_input/tes2.pdf`
+— kata alfabetis >=5 huruf, unik di sumber DAN unik di output. (Kata
+pendek/angka mencocok ke kemunculan yang salah di antara dua tabel
+bersebelahan; itu yang sempat membuat pembacaan awal jauh lebih buruk
+dari kenyataan. Jangan pakai metrik kata-apa-saja.)
+
+| target | mean abs dy | dy atas → bawah | halaman benar |
+| --- | --- | --- | --- |
+| docx-layout | 26.7pt | **+4.1 → +35.9 (menumpuk)** | 2/7 dokumen |
+| docx-exact | **4.6pt** | -3.3 → -6.3 (konstan) | **7/7 dokumen** |
+
+Ini perbedaan arsitektur yang muncul sebagai angka: **model flow
+menumpuk error tiap elemen ke bawah halaman; grid absolut tidak.**
+Untuk "sama persis", docx-exact bisa sampai ke sana, docx-layout secara
+struktural tidak bisa.
+
+## Selesai — commit `a48b310`
+
+`docx_exact` sama sekali tak menulis `tblCellMar`, jadi margin sel
+bawaan Word (108 dxa = 5.4pt) berlaku di **setiap** sel. Di target ini
+tiap sel adalah sel POSISI, jadi margin itu bukan sekadar menyempitkan
+sel — ia **menggeser** teksnya. Ironinya docstring
+`docx_layout._zero_cell_margins` sudah menyebut ini "THE measured root
+cause of the grid converter's text loss" dan menunjuk docx-exact
+sebagai tempat pengukurannya, tapi perbaikannya cuma mendarat di
+docx_layout.
+
+Terukur sesudah: median dx +6.2 → **+2.3**, mean |dx| 17.1 → 11.1,
+mean |dy| 5.0 → 4.6, jangkar yang tepat <=5pt di KEDUA sumbu 7/73 →
+**15/73**. Suite 974 passed.
+
+## Cacat serius yang TERBUKTI di docx-exact: teks hilang diam-diam
+
+"TRANSKRIP AKADEMIK" ter-render hanya sebagai "TRANSKRIP"; "Nomor :
+617/Faperta/AGI/Ad/2021" hanya "Nomor :". **Teksnya ADA di dalam
+.docx** (dicek: 19 sel memuat "TRANSKRIP AKADEMIK") — hilang saat
+render. Sebabnya: font pengganti lebih lebar → teks membungkus jadi 2
+baris → `WD_ROW_HEIGHT_RULE.EXACTLY` memotong baris kedua. Persis
+bahaya yang docstring `test_row_heights_are_not_forced_exact` di
+docx_layout peringatkan, dan docx_exact justru memakainya.
+
+**Tiga lever di dalam model tabel sudah diuji satu per satu (patch XML
++ render ulang LibreOffice), hasilnya buntu:**
+
+| lever | teks selamat? | halaman |
+| --- | --- | --- |
+| `hRule="exact"` (sekarang) | **TIDAK** (hilang diam-diam) | 2 = benar |
+| `hRule="atLeast"` | ya | **4** (rusak) |
+| `<w:noWrap/>` (posisi skema benar, 1047 sel) | tidak | 2 |
+| line spacing exact per ukuran font | tidak | 2 |
+
+Jadi di dalam grid tabel, "tata letak persis" dan "teks utuh" tidak
+bisa dua-duanya begitu font pengganti lebih lebar.
+
+## Keputusan yang perlu diambil user
+
+Satu-satunya mekanisme yang memberi keduanya adalah **bingkai teks
+ber-anchor pada koordinat absolut** (satu frame per blok, mengambang di
+luar aliran). Frame tidak memotong seperti sel tabel dan tidak
+menggeser tetangganya, jadi:
+- tata letak persis, karena tiap blok dipaku pada (x, y) sumbernya;
+- font pengganti yang lebih lebar hanya meluber di dalam framenya
+  sendiri, tidak memindahkan apa pun;
+- kotak foto `tes2` (`[476.22, 192.76, 561.26, 306.14]`, sekarang
+  dibuang dengan warning "matched no block") ikut bisa digambar dengan
+  mekanisme yang sama.
+
+Itu kemampuan baru, bukan perbaikan bug — **belum dikerjakan, menunggu
+persetujuan**. Kedua target sekarang dibangun di atas mekanisme lain
+(docx-layout: native flow; docx-exact: satu grid tabel raksasa), jadi
+ini menambah target/mode ketiga atau mengganti mesin docx-exact.
+
+**Sementara itu, rekomendasi pemakaian: `--to docx-exact`**, bukan
+`docx-layout` — 7/7 halaman benar dan dy 4.6pt lawan 26.7pt — dengan
+catatan keras bahwa ia bisa memotong teks yang fontnya melebar, dan
+pemotongan itu belum bersuara di receipt.
