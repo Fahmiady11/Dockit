@@ -1158,5 +1158,32 @@ sekarang JADI reachable), bukan sesuatu yang fix ingest-ku CIPTAKAN
 secara keliru. Perbaikan yang benar ada di `_page_regions`/grid-building
 `docx_exact.py`, modul beda dari yang disentuh sesi ini, butuh desain
 sendiri (kapan sebuah blok "spanning" boleh punya bbox yang menumpuk
-kolom lain). **Butuh keputusan user**: digarap sekarang atau dicatat
-sebagai debt.
+kolom lain).
+
+## Selesai juga: fix `docx_exact.py` (user minta digarap sekarang)
+
+`_resolve_vertical_overlaps` cuma bandingin region yang BERDAMPINGAN
+di reading-order (list index bersebelahan) — asumsi ini valid selama
+gak ada halaman yang reading-order-nya nyilang kolom. Begitu split
+kolom `tes7` dibenerin, block "spanning" (25) dan block kolom kanan
+"Wakil Rektor" (29) numpuk tapi TERPISAH 4 posisi di list (ada block
+kolom kiri "Rektor"/"Rector" di antaranya) — gak pernah dicek sama
+sekali karena bukan pasangan bersebelahan.
+
+**Fix:** generalisasi jadi cek SEMUA region-sesudahnya (bukan cuma
+satu berikutnya), trim bottom-edge region lebih awal ke top-edge
+TERKECIL di antara semua region-sesudahnya yang tumpang tindih
+horizontal+vertikal. Kasus hairline lama (region bersebelahan) tetap
+jalan — ada test sendiri.
+
+3 test baru di `tests/test_convert_docx_exact.py`, langsung ke
+`_resolve_vertical_overlaps` (non-adjacent overlap, hairline adjacent
+lama, side-by-side yang gak boleh ke-trim). Verified gagal di kode
+lama (`20 <= 15` assertion, dicek manual pakai `git stash`), lolos
+sesudah fix.
+
+Verified: `docx-exact` sukses untuk ke-7 dokumen (termasuk `tes7`).
+Commit `cbafbf2`. Suite penuh: **962 passed, 0 failed, 1 skipped**
+(naik dari 959).
+
+Gak ada lagi item "butuh keputusan user" tersisa dari temuan sesi ini.
