@@ -77,6 +77,46 @@ def test_native_column_break_is_owned_by_the_returned_paragraph():
     assert breaks[0].get(qn("w:type")) == "column"
 
 
+def test_side_by_side_tables_are_nested_in_one_two_cell_parent_table(
+        side_by_side_tables_pdf, tmp_path):
+    """Two tables printed beside each other are PARALLEL content, not
+    prose flowing down one column and up the next. Native Word columns
+    model the second thing, and modelling the first with them is what
+    let the two drift apart: on `tes2` they share a top edge in the
+    source (both y=327.9 in the IR) and rendered 16.9pt apart, because
+    each column's height is negotiated independently by the renderer.
+
+    A one-row, two-cell borderless parent table pins them instead --
+    neither side can move relative to the other, whatever the reader
+    substitutes for the font. The mechanism is not new here:
+    `_emit_paired_grid` has always built exactly this for signature
+    blocks, including rendering into a `_Cell` where the emitters expect
+    a document. This generalises the same shape to the side-by-side
+    TABLE case.
+
+    Catches: falling back to `_set_word_columns` plus a column break for
+    this section, which leaves the two tables as siblings in the body
+    rather than nested one per cell."""
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(side_by_side_tables_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    document = Document(str(out))
+
+    parents = [table for table in document.tables
+               if len(table.rows) == 1 and len(table.columns) == 2
+               and all(cell.tables for cell in table.rows[0].cells)]
+    assert len(parents) == 1, (
+        f"expected one 2-cell parent holding the pair, found {len(parents)}")
+    parent = parents[0]
+    for index, cell in enumerate(parent.rows[0].cells):
+        assert len(cell.tables) == 1, (
+            f"cell {index} holds {len(cell.tables)} nested tables, expected 1")
+    # The parent is a positioning frame, so it must not draw itself.
+    assert parent.style is None or "Grid" not in (parent.style.name or "")
+
+
 def test_the_column_break_paragraph_takes_no_vertical_space():
     """A `w:br w:type="column"` splits its own paragraph: everything
     before it stays in the old column, and the REMAINDER -- here an empty

@@ -2152,6 +2152,83 @@ def _paired_grid_columns(layout_section, page_height: float):
     return tuple(ordered)
 
 
+def _parallel_table_columns(layout_section):
+    """The two columns of a side-by-side TABLE section, or None.
+
+    Two tables printed beside each other are PARALLEL content: neither
+    continues the other, and the reader must never reflow one into the
+    other. Native Word columns model the opposite thing -- prose running
+    down one column and up the next -- and using them here is what let
+    the pair drift: each column's height is negotiated independently, so
+    on `tes2` two tables sharing a top edge in the source (both y=327.9
+    in the IR) rendered 16.9pt apart.
+
+    Deliberately narrow, in the same spirit as `_paired_grid_columns`:
+    exactly two columns, every item in both of them a table. Prose in
+    two columns is left on the native-column path, where flowing between
+    columns is the correct behaviour and is what its own tests pin.
+    """
+    columns = layout_section.columns
+    if len(columns) != 2:
+        return None
+    if not all(column.items for column in columns):
+        return None
+    if any(item.kind != "table" for column in columns for item in column.items):
+        return None
+    return columns
+
+
+def _emit_parallel_tables(document, pack, columns, border_rules, *,
+                          left: float, right: float, gutter: float) -> None:
+    """Render two parallel columns into one borderless 1x2 parent table.
+
+    The parent is a positioning frame, not content: no style (so Word
+    draws no borders), zeroed cell margins, fixed grid. Its two cells
+    cannot move relative to each other, which is the whole point --
+    whatever the reader substitutes for the font, the right-hand table
+    still starts level with the left-hand one.
+
+    Rendering INTO a `_Cell` rather than the document is not new: it is
+    what `_emit_paired_grid` has always done for signature blocks. A
+    `_Cell` offers the same `add_paragraph`/`add_table` the emitters
+    use, so they need no change; the one thing a fresh cell needs is its
+    own empty paragraph removed first, or the nested table arrives
+    behind a blank line.
+    """
+    from docx.oxml import OxmlElement
+
+    table = document.add_table(rows=1, cols=2)
+    table.autofit = False
+    _zero_cell_margins(table)
+    span = max(1.0, right - left)
+    # The boundary goes at the SECOND column's own left edge, not the
+    # first's right edge: the gutter between them belongs to cell one.
+    # Put it at the first column's edge instead and the right-hand cell
+    # starts one gutter early, which on `tes2` placed that whole table
+    # 14.8pt left of source against a measured 15.6pt gutter.
+    # `_emit_table` writes no table indent of its own, so the cell
+    # boundary IS where its nested table starts.
+    first = max(1.0, columns[1].bbox[0] - left)
+    _set_grid_widths(table, [first, max(1.0, span - first)])
+    _set_table_indent(table, 0.0)
+    row = table.rows[0]
+    row._tr.get_or_add_trPr().append(OxmlElement("w:cantSplit"))
+
+    # A nested table indents from its own CELL's left edge, so the bounds
+    # handed down must be the cell's, not the source column's: the cell
+    # boundary is `left + first`, and the source column's own inset from
+    # it is what `_set_table_indent` then recovers.
+    edges = [(left, left + first), (left + first, right)]
+    for index, layout_column in enumerate(columns):
+        cell = row.cells[index]
+        empty = cell.paragraphs[0]
+        empty._element.getparent().remove(empty._element)
+        _render_ir_column(
+            cell, pack, layout_column, border_rules, {}, {}, {},
+            edges[index], layout_column.bbox[1], (left + right) / 2.0,
+        )
+
+
 def _emit_paired_grid(document, columns, *, left: float, right: float,
                       flow_top: float, page_center: float,
                       decorations: dict[str, dict]) -> None:
@@ -2385,8 +2462,10 @@ def to_docx_layout(pack, out) -> Path:
 
         for section_index, layout_section in enumerate(layout.sections):
             paired = paired_columns[section_index]
+            parallel = (None if paired is not None
+                        else _parallel_table_columns(layout_section))
             reuse_previous_one_column = (
-                paired is not None
+                (paired is not None or parallel is not None)
                 and section_index > 0
                 and len(layout.sections[section_index - 1].columns) == 1
             )
@@ -2399,6 +2478,16 @@ def to_docx_layout(pack, out) -> Path:
             _apply_page_geometry(word_section, width, height, margins)
             available_right = width - right_margin
             if paired is not None:
+                _set_word_columns(
+                    word_section,
+                    (max(1.0, available_right - left_margin),),
+                    0.0,
+                )
+                render_bounds = [(left_margin, available_right)]
+            elif parallel is not None:
+                # A parallel pair goes in ONE parent-table cell each, so
+                # the section itself stays single-column -- see
+                # `_parallel_table_columns`.
                 _set_word_columns(
                     word_section,
                     (max(1.0, available_right - left_margin),),
@@ -2444,6 +2533,17 @@ def to_docx_layout(pack, out) -> Path:
                     flow_top=paired_flow_top,
                     page_center=width / 2.0,
                     decorations=decorations,
+                )
+                continue
+
+            if parallel is not None:
+                gap = max(0.0, layout_section.bbox[1] - flow_top)
+                if gap > 0:
+                    _emit_table_separator(document, gap)
+                _emit_parallel_tables(
+                    document, pack, parallel, border_rules,
+                    left=left_margin, right=available_right,
+                    gutter=layout_section.gutter,
                 )
                 continue
 
