@@ -66,12 +66,66 @@ MIN_GAP_SPREAD = 2.0     # points; floor under a page's gap-MAD
 MIN_GAPS_FOR_SPREAD = 4
 GAP_FALLBACK_HEIGHT_FACTOR = 1.3
 
+# How much wider than a candidate page-wide gutter a line's own local gap
+# there may be before that line stops counting as evidence about the
+# gutter (see _gutter_is_key_value_artifact). 2x comfortably separates a
+# tight, row-matching gap (tes7's label/colon rows: gap 40.4pt against a
+# 40pt band, ratio ~1.0) from one that is merely a narrow slice of a much
+# bigger blank region (tes7's signature row: gap 433.9pt, ratio ~10.8).
+GAP_TIGHTNESS_FACTOR = 2.0
+
 
 def _is_key_value_gap(left: dict, right: dict) -> bool:
     return (
         str(left.get("text", "")).rstrip().endswith(":")
         or str(right.get("text", "")).lstrip().startswith(":")
     )
+
+
+def _gutter_is_key_value_artifact(gutter: tuple[int, int],
+                                   lines: list[list[dict]]) -> bool:
+    """True when a page-wide empty band is just every row's own
+    `label` -> `:` gap lining up, not a real second column.
+
+    `_columns`'s page-wide scan only looks for an empty vertical band; it
+    has no notion of what flanks one. A form whose labels are all
+    left-aligned (so every colon sits at the same x) leaves a genuinely
+    empty band between the labels and their colons -- on `tes7`, x
+    217-257, page-wide, well past `GUTTER_MIN_WIDTH`. `_columns` then
+    took that as THE column split, so "Nomor Induk Mahasiswa" landed in
+    one group and its own ": ${nim}" in another, which is not a second
+    column at all: the real second column (the next label/value pair
+    over, far to the right) got merged into whichever group held the
+    first column's values.
+
+    A gutter is dismissed as this artifact only when EVERY line that
+    actually straddles it TIGHTLY is a `_is_key_value_gap`. "Tightly"
+    matters on `tes7`: its signature line ("Rektor ... Wakil Rektor")
+    also has words on both sides of x 217-257, but the words actually
+    adjacent there (`Rektor` ending at 177, `Wakil` starting at 611) are
+    434pt apart -- this narrow band is a small slice of ONE big blank
+    region, not a boundary the row itself observes, so it says nothing
+    about whether 217-257 is a real column edge. A line only counts as
+    evidence when its own local gap is close to the candidate band's own
+    width (`GAP_TIGHTNESS_FACTOR`); a real, unrelated second column
+    flanking the band at THAT width is still a genuine split, and the
+    check must not fire on a page that never has a line straddling the
+    band at all (nothing to learn from, so nothing to dismiss)."""
+    start, end = gutter
+    width = end - start
+    saw_crossing = False
+    for line in lines:
+        left = [word for word in line if word["x1"] <= start]
+        right = [word for word in line if word["x0"] >= end]
+        if not left or not right:
+            continue
+        gap = right[0]["x0"] - left[-1]["x1"]
+        if gap > width * GAP_TIGHTNESS_FACTOR:
+            continue
+        saw_crossing = True
+        if not _is_key_value_gap(left[-1], right[0]):
+            return False
+    return saw_crossing
 
 
 def _mixed_column_groups(words, page_width: float) -> list[list[dict]] | None:
@@ -167,6 +221,10 @@ def _columns(words, page_width: float) -> list[list[dict]]:
                 gutters.append((run_start, x))
             run_start = None
     inner = [g for g in gutters if g[0] > page_width * 0.2 and g[1] < page_width * 0.8]
+    if inner:
+        lines = _lines(words)
+        inner = [g for g in inner
+                 if not _gutter_is_key_value_artifact(g, lines)]
     if not inner:
         return _mixed_column_groups(words, page_width) or [words]
     split_at = max(inner, key=lambda g: g[1] - g[0])[0]

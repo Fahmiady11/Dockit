@@ -79,6 +79,76 @@ def test_mixed_column_page_preserves_spanning_and_column_blocks(
     )
 
 
+def _word(x0, x1, top, text, bottom=None):
+    return {"x0": x0, "x1": x1, "top": top,
+            "bottom": bottom if bottom is not None else top + 10, "text": text}
+
+
+def test_a_gutter_explained_by_every_row_s_own_colon_is_dismissed():
+    """The `tes7` defect, isolated: every row's label ends at x=90 and its
+    colon starts at x=110 (labels are left-aligned so every colon lines
+    up), leaving a page-wide empty band there that `_columns`'s naive
+    whole-page scan would otherwise take for THE column split -- tearing
+    a label away from its own value while gluing it to the NEXT label
+    over. `_gutter_is_key_value_artifact` is what stops that: every row
+    straddling the band is a label/colon pair, so it is dismissed.
+
+    Catches: not checking every row (checking only the first would miss
+    a later row that breaks the pattern)."""
+    lines = [
+        [_word(10, 90, 100, "Label1"), _word(110, 115, 100, ":"),
+         _word(118, 160, 100, "Val1")],
+        [_word(10, 90, 115, "Label2"), _word(110, 115, 115, ":"),
+         _word(118, 160, 115, "Val2")],
+    ]
+    assert textlayer._gutter_is_key_value_artifact((90, 110), lines)
+
+
+def test_a_tight_real_split_at_the_same_band_is_not_dismissed():
+    """A row with a genuine, unrelated second column at the SAME width as
+    the candidate band (not a colon relationship) means the band is a
+    real column edge for that row, so the whole gutter must survive.
+
+    Catches: dismissing on majority vote among crossings rather than
+    requiring every one to be a colon pair."""
+    lines = [
+        [_word(10, 90, 100, "Label1"), _word(110, 115, 100, ":"),
+         _word(118, 160, 100, "Val1")],
+        [_word(10, 90, 300, "LeftReal"), _word(110, 160, 300, "RightReal")],
+    ]
+    assert not textlayer._gutter_is_key_value_artifact((90, 110), lines)
+
+
+def test_a_wide_gap_that_merely_contains_the_band_does_not_count():
+    """`tes7`'s signature line ("Rektor ... Wakil Rektor") also has words
+    on both sides of the label/colon band, but 434pt apart -- the band is
+    a small slice of one big blank region that row doesn't itself observe
+    as a boundary, so it must not read as a real column vote. Without the
+    tightness check this line would look identical to
+    test_a_tight_real_split_at_the_same_band_is_not_dismissed and wrongly
+    keep the artifact gutter alive.
+
+    Catches: comparing only whether words exist on both sides of the
+    band, ignoring how far apart they actually are."""
+    lines = [
+        [_word(10, 90, 100, "Label1"), _word(110, 115, 100, ":"),
+         _word(118, 160, 100, "Val1")],
+        [_word(10, 90, 115, "Label2"), _word(110, 115, 115, ":"),
+         _word(118, 160, 115, "Val2")],
+        [_word(10, 50, 300, "Left"), _word(300, 340, 300, "Right")],
+    ]
+    assert textlayer._gutter_is_key_value_artifact((90, 110), lines)
+
+
+def test_a_band_no_row_straddles_is_not_dismissed():
+    """Nothing to learn from a page where no line even reaches across the
+    candidate band -- it must not be dismissed on silence.
+
+    Catches: treating an empty `saw_crossing` as `True` by default."""
+    lines = [[_word(200, 300, 100, "Somewhere")]]
+    assert not textlayer._gutter_is_key_value_artifact((90, 110), lines)
+
+
 def test_key_value_rows_stay_intact_when_real_columns_establish_gutter(
         centered_key_value_pdf, tmp_path):
     ingest(centered_key_value_pdf, tmp_path / "dp")
