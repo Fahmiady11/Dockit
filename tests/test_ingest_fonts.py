@@ -29,6 +29,16 @@ def test_strip_subset_prefix(raw, expected):
     ("Arial,Bold", "Arial", "Bold"),
     ("Arial-BoldMT", "Arial", "BoldMT"),
     ("Calibri-Italic", "Calibri", "Italic"),
+    # Adobe's abbreviated slant token, "It" rather than "Italic" -- the
+    # spelling every Source family ships with, and the one
+    # `example_input/tes2.pdf` actually embeds
+    # ("AAAAAE+SourceSansPro-It"). Left unrecognised, the whole
+    # "SourceSansPro-It" became the FAMILY, naming a font no system has
+    # anywhere -- the very failure `strip_subset_prefix` exists to
+    # prevent, reintroduced one dash further along.
+    ("AAAAAE+SourceSansPro-It", "SourceSansPro", "It"),
+    ("SourceSansPro-BoldIt", "SourceSansPro", "BoldIt"),
+    ("SourceSerifPro-SemiboldIt", "SourceSerifPro", "SemiboldIt"),
     # An unrecognised suffix is NOT a style: keep the whole name as family,
     # or a font genuinely called "Foo-Condensed" loses half its identity.
     ("Foo-Condensed", "Foo-Condensed", ""),
@@ -36,6 +46,18 @@ def test_strip_subset_prefix(raw, expected):
 ])
 def test_split_style(raw, family, style):
     assert fonts.split_style(raw) == (family, style)
+
+
+def test_describe_reads_the_abbreviated_slant_token_as_italic():
+    """`-It` must set `italic`, not just split cleanly. The two halves are
+    independent: `split_style` deciding "It" is a style token is what
+    saves the FAMILY, and the slant test on that token is what saves the
+    ITALIC flag -- on `tes2` both were wrong at once, so the italic run
+    reached Word as upright text in a font called "SourceSansPro-It"."""
+    assert fonts.describe("AAAAAE+SourceSansPro-It") == {
+        "family": "SourceSansPro", "bold": False, "italic": True}
+    assert fonts.describe("SourceSansPro-BoldIt") == {
+        "family": "SourceSansPro", "bold": True, "italic": True}
 
 
 def test_describe_reports_family_weight_and_slant():

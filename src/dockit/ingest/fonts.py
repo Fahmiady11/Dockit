@@ -26,6 +26,16 @@ _STYLE_WORDS = frozenset({
     "light", "lightitalic", "medium", "mediumitalic",
     "semibold", "semibolditalic", "demibold",
     "black", "blackitalic", "heavy",
+    # Adobe abbreviates Italic to "It" -- the spelling every Source
+    # family ships with, and the one `example_input/tes2.pdf` embeds
+    # ("AAAAAE+SourceSansPro-It"). Unlisted, the abbreviation is not a
+    # style token at all, so the whole "SourceSansPro-It" survives as
+    # the FAMILY: a font name no system resolves, silently substituted
+    # by Word -- exactly what `strip_subset_prefix` exists to prevent,
+    # one dash further along. One entry per weight already above, since
+    # the abbreviation composes the same way the full word does.
+    "it", "boldit", "lightit", "mediumit",
+    "semiboldit", "demiboldit", "blackit", "heavyit",
 })
 
 # Trailing foundry initials seen on real names: Arial-BoldMT,
@@ -69,7 +79,15 @@ def describe(name: str) -> dict:
     return {
         "family": family,
         "bold": "bold" in name.lower(),
-        "italic": "italic" in token or "oblique" in token,
+        # `endswith("it")` covers Adobe's abbreviation without loosening
+        # the test into a substring search: `token` has already been
+        # matched against `_STYLE_WORDS`, and no non-slanted member of
+        # that set ends in "it" (regular, roman, book, normal, bold,
+        # light, medium, semibold, demibold, black, heavy). A raw
+        # substring test would be wrong here -- it is the closed list
+        # that makes the suffix safe to read.
+        "italic": ("italic" in token or "oblique" in token
+                   or token.endswith("it")),
     }
 
 

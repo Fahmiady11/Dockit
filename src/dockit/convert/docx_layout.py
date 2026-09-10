@@ -1386,7 +1386,7 @@ def _emit_table_separator(document, gap_pt: float) -> None:
 
 
 def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
-    from docx.enum.table import WD_ALIGN_VERTICAL
+    from docx.enum.table import WD_ALIGN_VERTICAL, WD_ROW_HEIGHT_RULE
     from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.shared import Pt
     from docx.table import _Cell
@@ -1432,6 +1432,25 @@ def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
         detail = message.removeprefix("docx-layout: ")
         warnings.warn(f"docx-layout: table {table_id!r}: {detail}",
                       stacklevel=2)
+
+    # `row_heights` has always measured these and nothing ever used the
+    # answer, so a row's height came from its own content alone. On a
+    # ruled table whose source rows are all one height, that renders
+    # ragged: a row whose code fits one line comes out half the height
+    # of the row above it, whose code wrapped to two (`tes2` rows
+    # 4/7/9/11 against their neighbours).
+    #
+    # `AT_LEAST`, never `EXACTLY`: a floor lifts a short row up to the
+    # source's own height without capping a tall one, and capping is
+    # what silently clips overflow -- the failure
+    # `test_row_heights_are_not_forced_exact` pins. A row taller than
+    # its source measurement (a substituted font that runs wider, so a
+    # cell wraps where the source did not) still grows rather than
+    # losing a line.
+    for row, height in zip(table.rows, row_heights(cells[:n_rows])):
+        if height > 0:
+            row.height = Pt(height)
+            row.height_rule = WD_ROW_HEIGHT_RULE.AT_LEAST
 
     # Two spans claiming the same grid position: `cell_spans`' own
     # invariant is `covered ∩ holds_cell == ∅` -- it does NOT forbid two
@@ -1644,7 +1663,8 @@ def _kv_rows(lines: list[dict]) -> list[tuple[dict, list[dict]]]:
 
 
 def _emit_kv_table(document, block: dict, lines: list[dict], colon_x: float,
-                   box: dict | None, column_origin_pt: float) -> None:
+                   box: dict | None, column_origin_pt: float,
+                   column_right_pt: float | None = None) -> None:
     """One key/value block -> one three-column table.
 
     No `prev_block` parameter, deliberately. `_emit_paragraph` takes one to
@@ -1698,6 +1718,22 @@ def _emit_kv_table(document, block: dict, lines: list[dict], colon_x: float,
 
     left = box["bbox"][0] if box else min(l["bbox"][0] for l in lines)
     right = box["bbox"][2] if box else max(l["bbox"][2] for l in lines)
+    # Without a box, the measured `right` is just where the LONGEST value
+    # happens to end -- and a value column sized to exactly its own text
+    # wraps the moment the text is one point wider than measured, which
+    # is the normal case: a PDF's fonts are embedded subsets, so the
+    # reader substitutes, and a substitute is rarely the same width. On
+    # `tes2` that turned "Mr. Joel Denesik PhD, SP" into two lines and
+    # "Eleanoraberg, 02 April 1993" into two more, growing the block
+    # enough to push the table below it onto another page.
+    #
+    # The source imposes no such limit: a value there is free text with
+    # the rest of the line available to it. Extending to the column's own
+    # right edge says exactly that, and costs nothing visually -- the
+    # table is borderless and the extra width is empty. A BOX is a real
+    # limit the source draws, so that branch keeps its own edge.
+    if box is None and column_right_pt is not None:
+        right = max(right, column_right_pt)
     value_x = min((x for x in (line_value_x(k) for k, _ in rows)
                    if x is not None), default=colon_x)
 
@@ -1968,11 +2004,31 @@ def _set_word_columns(section, widths, gutter: float) -> None:
 
 
 def _add_column_break(document):
-    """Add and return a paragraph containing a native Word column break."""
+    """Add and return a paragraph containing a native Word column break.
+
+    Zero-height, deliberately. A `w:br w:type="column"` splits the
+    paragraph that carries it: what precedes it stays in the old column,
+    and the REMAINDER -- here nothing at all -- opens the new one. At
+    Word's document defaults (`w:after="200"`, `w:line="276"`) that empty
+    remainder still claims a full 1.15x line plus 10pt at the TOP of the
+    new column, so every right-hand column began about one row below its
+    left-hand neighbour. On `tes2` the two side-by-side transcript tables
+    share a top edge in the source (both y=327.9 in the IR) and rendered
+    16.9pt apart.
+
+    `Pt(1)` rather than `Pt(0)`: a zero line height is not a value Word
+    honours, and the exact rule is what stops the line growing back with
+    whatever font the reader substitutes.
+    """
     from docx.enum.text import WD_BREAK
+    from docx.shared import Pt
 
     paragraph = document.add_paragraph()
     paragraph.add_run().add_break(WD_BREAK.COLUMN)
+    fmt = paragraph.paragraph_format
+    fmt.space_before = Pt(0)
+    fmt.space_after = Pt(0)
+    fmt.line_spacing = Pt(1)
     return paragraph
 
 
@@ -2047,6 +2103,7 @@ def _render_ir_column(
                 kv_by_block[source_id]["x"],
                 kv_box_by_block.get(source_id),
                 render_bounds[0],
+                render_bounds[1],
             )
             prev_block = block
             prev_emitted_table = True

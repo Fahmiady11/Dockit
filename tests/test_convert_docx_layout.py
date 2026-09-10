@@ -77,6 +77,30 @@ def test_native_column_break_is_owned_by_the_returned_paragraph():
     assert breaks[0].get(qn("w:type")) == "column"
 
 
+def test_the_column_break_paragraph_takes_no_vertical_space():
+    """A `w:br w:type="column"` splits its own paragraph: everything
+    before it stays in the old column, and the REMAINDER -- here an empty
+    line -- opens the new one. Left at Word's document defaults that
+    remainder is a full 1.15x line plus 10pt of `space_after`, so every
+    right-hand column started roughly one row lower than its left-hand
+    neighbour. Measured on `tes2`, whose two side-by-side transcript
+    tables share a top edge in the source (both at y=327.9 in the IR) but
+    came out 16.9pt apart in the render.
+
+    Catches: dropping any of the three -- an unzeroed `space_after`, an
+    unzeroed `space_before`, or an "auto" line rule that scales with the
+    font instead of pinning the line to a single point."""
+    from docx import Document
+    from docx.enum.text import WD_LINE_SPACING
+
+    document = Document()
+    fmt = dl._add_column_break(document).paragraph_format
+    assert fmt.space_before.pt == 0
+    assert fmt.space_after.pt == 0
+    assert fmt.line_spacing_rule == WD_LINE_SPACING.EXACTLY
+    assert fmt.line_spacing.pt <= 1.0
+
+
 def _blocks(*specs):
     return [{"role": role, "bbox": bbox} for role, bbox in specs]
 
@@ -1367,6 +1391,37 @@ def test_row_heights_are_not_forced_exact(table_pdf, tmp_path):
     with __import__("zipfile").ZipFile(out) as zf:
         xml = zf.read("word/document.xml").decode()
     assert 'w:hRule="exact"' not in xml
+
+
+def test_row_heights_take_the_sources_own_measured_height_as_a_floor(
+        table_pdf, tmp_path):
+    """`row_heights` measured every row from the source's own cell
+    geometry and then nothing used the answer, so a row's height came
+    from its content alone. On a ruled table whose rows are all the same
+    height in the source, that renders RAGGED: a row whose code fits one
+    line comes out half the height of the row above it, whose code
+    wrapped to two. Seen on `tes2`, where rows 4/7/9/11 (short course
+    codes) visibly collapsed against their neighbours.
+
+    `atLeast`, never `exact` -- the floor makes a short row match the
+    source without capping a tall one, which is the clipping
+    `test_row_heights_are_not_forced_exact` exists to forbid. Both
+    properties are asserted together here so a later change cannot buy
+    one by giving up the other."""
+    from docx.enum.table import WD_ROW_HEIGHT_RULE
+
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(table_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    doc = Document(str(out))
+    table = doc.tables[0]
+    for index, row in enumerate(table.rows):
+        assert row.height is not None, f"row {index} has no height floor"
+        assert row.height_rule == WD_ROW_HEIGHT_RULE.AT_LEAST, (
+            f"row {index} rule is {row.height_rule}, expected AT_LEAST")
+        assert row.height.pt > 0
 
 
 def test_ordinary_table_cells_get_exact_line_spacing_not_words_auto_default(
@@ -2849,6 +2904,20 @@ def test_the_unboxed_biodata_table_takes_its_own_measured_column_widths(
     from literals chosen by hand: a hand-picked expectation would drift
     from whatever the fixture actually produces and pin nothing real, the
     same trap `centred_table_pdf` fell into for vertical alignment.
+
+    The LABEL and COLON columns are pinned exactly -- together they are
+    what puts the colon where the source puts it, which is the alignment
+    the user asked for and the thing this test exists to protect.
+
+    The VALUE column is pinned as a FLOOR, not an equality. Its measured
+    width is only where the longest value happened to end; the source
+    imposes no right-hand limit on a value at all. Reproducing that end
+    as a hard cell width made the column wrap the moment a substituted
+    font ran one point wider than the embedded subset it replaced --
+    which is the normal case, and on `tes2` pushed a whole table onto
+    another page. `_emit_kv_table` therefore extends an unboxed value
+    column to the text column's own right edge; it must still never come
+    out NARROWER than the text it was measured around.
     """
     from dockit.convert import run
     from dockit.convert.docx_layout import colon_columns, kv_column_of, line_value_x
@@ -2890,10 +2959,14 @@ def test_the_unboxed_biodata_table_takes_its_own_measured_column_widths(
     table = doc.tables[0]
     assert len(table.rows) == 7, "expected biodata's own 7-row table first"
     actual = [int(c.w) / 12700.0 for c in table._tbl.tblGrid.gridCol_lst]
-    for index, (got, want) in enumerate(zip(actual, expected)):
+    for index in (0, 1):
+        got, want = actual[index], expected[index]
         assert abs(got - want) <= 0.1, (
             f"column {index}: {got}pt against measured {want}pt "
             f"(all columns: {actual} vs {expected})")
+    assert actual[2] >= expected[2] - 0.1, (
+        f"value column {actual[2]}pt is narrower than the {expected[2]}pt "
+        f"of text it was measured around (all columns: {actual})")
 
 
 def test_two_blocks_sharing_a_colon_column_emit_the_same_colon_x(key_value_pdf,
