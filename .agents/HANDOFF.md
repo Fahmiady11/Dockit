@@ -902,3 +902,98 @@ Commit: `ee82313`, 4 file disebut eksplisit satu per satu.
 Suite penuh sekarang **953 passed, 0 failed, 1 skipped** — hijau total.
 Turun dari 28 gagal di awal sesi ini (`_reference_pdf` bug + php-curl +
 docpack `ijazah1` hilang, ketiganya sekarang selesai).
+
+---
+
+# Pembaruan Claude — 2026-09-10 (koreksi corpus fpdf/tcpdf)
+
+User minta: convert semua `example_input/*.pdf` ke fpdf dan tcpdf pakai
+`dockit codegen`, lalu koreksi hasilnya. Dikerjakan penuh: 7 dokumen x 2
+target x 3 mode = 42 file PHP, semua di-`php -l` (bersih), semua
+di-render jadi PDF (semua sukses), lalu dicek konten hilang: setiap
+string non-kosong di IR absolute-mode dibandingkan ke `pdftotext` hasil
+render (metrik `text_not_rendered` yang disebut §7 sesi sebelumnya tapi
+belum pernah diimplementasikan — dipakai ad-hoc di sini, tidak disimpan
+sebagai kode permanen).
+
+## Bug ketemu dan diperbaiki
+
+**Same-row colspan menggandakan lebar kolom yang sudah dicover.**
+`emit._table_lines` (absolute) dan `template._table_lines` (flowing)
+sama-sama: setiap posisi grid yang `spans[i][c] == [0, 0]` (dicover cell
+lain) selalu diemit sebagai filler `Cell` kosong untuk "menggeser
+kursor" — dengan asumsi implisit posisi tercover HANYA berarti rowspan
+lanjutan dari baris di atas. Tapi kolom juga bisa tercover karena
+COLSPAN yang dimulai lebih awal di baris yang SAMA — di situ, `Cell`
+milik sel pencover sudah menjumlahkan lebar kolom itu (`sum(widths[c:c+colspan])`),
+jadi filler tambahan menggandakan lebarnya dan mendorong semua sel
+sungguhan sesudahnya satu kolom lebih ke kanan.
+
+Ditemukan di `tes6` (fpdf DAN tcpdf): baris footer "Sub Total" nge-span
+3 kolom label; 2 filler tercover-ganda yang dikirim sesudahnya
+mendorong kolom `131`/`384` keluar dari tepi kanan halaman — sama
+persis dengan cacat "nilai sel diemit tapi tak pernah tergambar" yang
+sesi 2026-09-10 sebelumnya catat tapi tidak perbaiki (§6.1 lama, `2,93`
+IPK). **Sekarang fixed dan diverifikasi visual**: crop render
+sebelum/sesudah nunjukkin angka-angka itu sekarang tercetak di kolom
+yang benar.
+
+Fix: lacak `covered_until` per baris — posisi tercover oleh colspan
+yang lagi berjalan DI BARIS YANG SAMA di-skip total (tak ada `Cell`
+sama sekali, lebarnya sudah dihitung sel pencover); posisi tercover
+oleh rowspan dari baris DI ATAS tetap dapat filler seperti sebelumnya.
+`template.py` punya kerutan tambahan: kalau posisi yang di-skip itu
+kolom terakhir baris, sel pencovernya sendiri bukan kolom terakhir jadi
+`ln`-nya bukan 1 — jalur skip sekarang mengemit `Cell(0, h, '', 0, 1, 'L')`
+kosong supaya baris tetap pindah baris.
+
+Regression test ditambah di `tests/test_codegen_ops.py`
+(`test_a_same_row_colspan_does_not_double_count_the_columns_it_covers`)
+dan `tests/test_codegen_template.py` (nama sama) — keduanya gagal di
+kode lama, lolos setelah fix. Commit `4fb7147`.
+
+## Yang DIPERIKSA tapi BUKAN bug baru (pre-existing, sudah didokumentasikan)
+
+Sisa string "hilang" di pengecekan corpus, semua diverifikasi manual,
+BUKAN bagian dari bug di atas:
+
+- **`tes`/`tes2`: nama mata kuliah panjang "hilang"** — bukan hilang,
+  cuma overflow visual: `Cell` tak wrapping (limitasi lama §6 sesi
+  sebelumnya), jadi teks panjang menimpa kolom sebelahnya dan bikin
+  `pdftotext -layout` menyelipkan angka kolom tetangga ke tengah string
+  saat rekonstruksi kolom. Diverifikasi: teksnya ADA di render
+  (`pdftotext` biasa nemu, cuma urutannya kacau di mode `-layout`).
+- **`tes3`: blob besar angka/nilai gabungan "hilang"** — akibat cacat
+  ingest pra-ada (dua tabel bersebelahan tergabung jadi satu deteksi,
+  sudah diperingatkan warning ingest-nya sendiri). Bukan cacat codegen.
+- **`tes7` fpdf (bukan tcpdf): satu baris pakai smart quote (’) hilang**
+  — cacat smart-quote FPDF-only yang sudah didokumentasikan (§6.2 sesi
+  sebelumnya). Butuh keputusan user soal scope transliterasi sebelum
+  disentuh, belum disentuh sesi ini.
+
+## Verifikasi
+
+```
+php -l               42/42 bersih
+render                42/42 sukses
+text-presence check   tes6: 3 missing -> 0 missing (fpdf & tcpdf)
+                       semua dok lain: sama seperti sebelum fix (lihat
+                       daftar "bukan bug baru" di atas)
+--verify similarity    tak berubah dibanding sebelum fix (metrik
+                       whole-page tak sensitif ke 3 angka kecil)
+full suite             955 passed, 0 failed, 1 skipped (naik dari 953,
+                       +2 test regresi baru)
+```
+
+## Remaining (di luar scope sesi ini, butuh keputusan/kerja terpisah)
+
+1. Sel tabel tak wrapping (`Cell` vs `MultiCell`) — akan butuh
+   rombak model SetXY-per-baris mode absolute, pekerjaan besar
+   tersendiri.
+2. Smart-quote hanya rusak di FPDF — butuh keputusan user soal scope
+   transliterasi sebelum dikerjakan.
+3. Tabel bersebelahan tergabung jadi satu deteksi ingest (`tes3`,
+   `dp_tes`/`tes4` lama) — cacat ingest, bukan codegen.
+4. File nyasar di root repo (`ijazah1.docx`, `report.docpack/`,
+   `tes2.php`, `tes3.docx`, `testing.docx`, `testing.php`, `testing/`)
+   — punya user sendiri, sengaja tidak disentuh/dihapus sesi ini.
