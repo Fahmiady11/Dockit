@@ -64,3 +64,9 @@ examples/samples/
 # Visual output of bin/fidelity-report. Regenerated on demand, and it
 # renders real documents.
 /fidelity_report/
+
+# Manual visual-review scratch: every example_input/ document run through
+# `dockit codegen` for both targets and all 3 modes, plus the rendered
+# PDF, for eyeballing. Regenerated on demand, and it renders real
+# documents -- same reason as the two entries above.
+/codegen_review/
