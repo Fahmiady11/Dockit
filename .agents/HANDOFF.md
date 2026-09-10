@@ -1279,3 +1279,45 @@ stash`. Commit `7b2d78f`. Suite: 966 passed.
   `suspect: low_token_reality` + tanpa stub, kemungkinan sama-sama
   kena fix 2 (positif) dan mungkin juga overflow-pagination serupa
   fix 1 (perlu dicek per-dokumen kalau user laporkan lagi).
+
+## Fix 3 — `docx_layout.py`: `_emit_table` (KETIGA kalinya bug yang sama)
+
+User cek `tes2.pdf` abis fix 1/2, bilang "sangat jauh dari PDF aslinya"
+— docx-layout-nya 4 halaman (source 2), tabel transkrip nyisa 2 baris
+numpahin ke halaman kosong.
+
+Akar: SAMA PERSIS kayak fix 1, di tempat KETIGA. `_emit_table` (jalur
+tabel data biasa — lattice/stream, BUKAN paragraf, BUKAN tabel
+key/value) nge-zero `space_before`/`space_after` tapi **gak pernah
+nyentuh `line_spacing` sama sekali** — jadi tiap sel tabel pake default
+Word (`lineRule="auto"` 1.15x metrik font), lebih parah dari 2 bug
+sebelumnya (yang PALING TIDAK masih ngukur dari pitch sumber, cuma
+salah unit-nya).
+
+Fix: panggil `line_spacing_value(infer_spacing(...), size)` yang sama
+di titik ketiga ini. Jebakan pertama: `record["lines"]` di tabel itu
+`list[list[float]]` (bbox mentah), BUKAN list-of-dict kayak di
+`_emit_paragraph` — sempet crash `TypeError: list indices must be
+integers or slices, not str` karena nyoba `line["bbox"]`. Dibenerin
+jadi pass `lines` langsung (persis kayak `cell_alignment` 2 baris di
+bawahnya, yang sudah menerima bentuk yang sama).
+
+Verified render LibreOffice: 4 halaman → 3. Semua 49 baris SEKARANG
+jatuh di halaman sumber yang benar (1 dan 2), dicek baris-per-baris gak
+ada yang ilang/ketuker. Sisa 1 halaman: watermark "Powered by TCPDF"
+1pt bawaan generator PDF (posisi y=933-934 di halaman setinggi
+935.4pt, PERSIS di ujung bawah sumber) numpahin sendirian — kosmetik,
+nyaris gak keliatan, TIDAK disentuh.
+
+1 test baru, verified gagal di kode lama (`lineRule is None`) pake
+`git stash`. Commit `b31d5e1`. Suite: **967 passed, 0 failed, 1
+skipped**.
+
+**Pola yang sekarang jelas kelihatan**: 3 titik yang masing-masing
+independen nulis `line_spacing`/gak nulis sama sekali, dan
+ke-3-tiganya salah dengan cara berbeda (2 salah unit, 1 gak diisi
+sama sekali). Kalau user laporkan dokumen lain masih "jauh dari PDF
+aslinya" di docx-layout, curigai dulu: apa ada TEMPAT KEEMPAT yang
+nulis paragraph_format tapi lupa `line_spacing_value`? Grep
+`fmt.line_spacing\|paragraph_format` buat mastiin gak ada titik lain
+yang kelewat.
