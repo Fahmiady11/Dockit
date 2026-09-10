@@ -1,11 +1,11 @@
 {
     "schema_version": 2,
-    "commit": "3ce64934d689d67ac410e31cb0f73a899fd1e8fb",
-    "indexed_at": "2026-09-07T23:20:15Z",
-    "project": "Users-muhammadfahmiadysusilo-Documents-Disk-Dev-Python-project-AI",
-    "nodes": 19894,
-    "edges": 68424,
-    "original_size": 78249984,
-    "compressed_size": 7696641,
+    "commit": "5964aac5e4430bd1294a05e7bcda86ba82422457",
+    "indexed_at": "2026-09-08T22:49:05Z",
+    "project": "dockit",
+    "nodes": 20158,
+    "edges": 78517,
+    "original_size": 43909120,
+    "compressed_size": 6191357,
     "compression_level": 3
 }
