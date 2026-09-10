@@ -1085,3 +1085,78 @@ dibiarkan sebagai technical debt tercatat.
 baru, gitignored sama seperti sebelumnya. Belum di-review visual
 (butuh render docx yang tak bisa dilakukan di mesin ini — `libreoffice`/
 `soffice` tak terpasang; html belum di-screenshot).
+
+---
+
+# Pembaruan Claude — 2026-09-10 (fix temuan ingest text-merge)
+
+User minta perbaiki bug yang dicatat di atas (§ "Temuan BARU"). Selesai.
+
+## Akar masalah, presis
+
+`_columns()` di `src/dockit/ingest/textlayer.py` scan SELURUH halaman
+cari pita vertikal kosong (`occupied` array) buat nentuin split kolom
+global. Di `tes7`, semua label baris kunci:nilai rata kiri, jadi titik
+duanya semua sejajar di x yang sama — nyisain pita kosong SELEBAR
+HALAMAN antara akhir label dan mulainya titik dua (x 217-257). `_columns`
+salah kira pita ini SEBAGAI batas kolom (bukan gap kolom:nilai lokal per
+baris), padahal batas kolom yang BENAR (antara `${nim}` dan label
+berikutnya "Nomor SK & Tanggal Yudisium") ada jauh di kanan (x
+291-448) dan gak pernah kedeteksi karena `_mixed_column_groups`
+(jalur yang PUNYA logic pengecualian titik-dua per-baris) cuma
+dipanggil sebagai FALLBACK — dan gak pernah nyampe situ karena
+`_columns` udah keburu nemu "kandidat" gutter (yang salah) duluan.
+
+## Fix
+
+`_gutter_is_key_value_artifact(gutter, lines)` — gutter kandidat cuma
+dibuang (dianggap artifact label:titik-dua) kalau SEMUA baris yang
+BENERAN nyebrang RAPAT di gutter itu (gap lokal baris ≈ lebar gutter,
+`GAP_TIGHTNESS_FACTOR=2.0`) memang pasangan label:titik-dua. Cek
+ketat ini perlu karena baris signature `tes7` ("Rektor ... Wakil
+Rektor") JUGA punya kata di kedua sisi pita yang sama — tapi jaraknya
+434pt (cuma numpang lewat di gap raksasa, bukan makna beneran soal
+pita itu) — tanpa cek ini, baris signature akan keliatan sama kayak
+kolom asli dan gutter artifact tetap dipertahankan.
+
+Verified langsung ke `blocks.json` hasil ingest ulang `tes7.pdf`:
+"Nomor Induk Mahasiswa : ${nim}" sekarang block sendiri (bbox
+108-299), gak lagi nyatu sama "Nomor SK & Tanggal Yudisium : ...".
+Dikonfirmasi visual juga — crop render fpdf sebelum/sesudah nunjukkin
+label sekarang nempel value-nya sendiri, bukan value tetangga.
+
+4 unit test baru di `tests/test_ingest_digital.py`, langsung ke fungsi
+`_gutter_is_key_value_artifact` (word-dict buatan tangan, gak butuh
+render PDF): kv-only → dismiss, kv-only+signature-row-lebar → tetap
+dismiss (bukti fix tightness), real-tight-split → JANGAN dismiss,
+gak-ada-yang-nyebrang → JANGAN dismiss. Semua gagal di kode lama,
+lolos sesudah fix. Commit `c27eac1`.
+
+Suite penuh: **959 passed, 0 failed, 1 skipped** (naik dari 955).
+
+## Temuan BARU (side effect) — BELUM diperbaiki, modul beda
+
+Setelah fix di atas, `docx-exact` convert `tes7` CRASH:
+```
+AssertionError: docx-exact: grid cell (row=45, col=45) claimed by more
+than one region -- internal invariant violation
+```
+
+**Dicek: isolated ke `tes7` doang** — 6 dokumen lain (`tes`..`tes6`)
+docx-exact tetap sukses (diverifikasi ulang satu-satu setelah fix).
+
+**Akar (ditelusuri, belum diperbaiki):** blok `${university_city},
+${tglijasah}\n${fotomhs}` (bbox lebar penuh 294-719, gabungan 2 baris
+lewat `\n`, hasil klasifikasi "spanning" oleh `_mixed_column_groups`)
+bbox-nya TUMPANG TINDIH vertikal sama blok kolom "Wakil Rektor"
+(611-678). Sebelum fix ingest sesi ini, split kolom yang salah
+"kebetulan" gak pernah menghasilkan kombinasi bbox yang tumpang tindih
+persis begini — jadi ini cacat LATEN pra-ada di `docx_exact.py`
+(komentarnya sendiri bilang "highest-risk, most novel logic in the
+whole feature" dan "not reachable via any current real code path" —
+sekarang JADI reachable), bukan sesuatu yang fix ingest-ku CIPTAKAN
+secara keliru. Perbaikan yang benar ada di `_page_regions`/grid-building
+`docx_exact.py`, modul beda dari yang disentuh sesi ini, butuh desain
+sendiri (kapan sebuah blok "spanning" boleh punya bbox yang menumpuk
+kolom lain). **Butuh keputusan user**: digarap sekarang atau dicatat
+sebagai debt.
