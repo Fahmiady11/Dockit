@@ -1514,3 +1514,91 @@ ini menambah target/mode ketiga atau mengganti mesin docx-exact.
 `docx-layout` — 7/7 halaman benar dan dy 4.6pt lawan 26.7pt — dengan
 catatan keras bahwa ia bisa memotong teks yang fontnya melebar, dan
 pemotongan itu belum bersuara di receipt.
+
+---
+
+# Pembaruan Claude — 2026-09-11 (tabel induk: teknik yang user usulkan)
+
+User memilih tetap di `docx-layout` dan mengusulkan tekniknya sendiri:
+tabel induk 2 kolom dengan tabel bersarang di tiap kolom (opsi A), atau
+satu tabel dengan border tengah disembunyikan (opsi B).
+
+**Dipakai opsi A.** Opsi B ditolak dengan alasan terukur: menyatukan
+dua sisi jadi satu tabel memaksa keduanya berbagi baris — persis yang
+dilakukan konverter `docx` biasa (`_resolve_group`, memasangkan baris
+per indeks) dan yang membuat sisi lebih pendek harus diganjal kosong.
+Opsi A membiarkan tiap sisi punya struktur barisnya sendiri.
+
+Ternyata **mekanismenya sudah ada di repo**: `_emit_paired_grid` sudah
+membangun bentuk itu untuk blok tanda tangan, termasuk merender ke
+dalam `_Cell` di tempat emitter mengharapkan document. Jadi tak satu
+pun emitter diubah — yang ditambah hanya gerbang dan wadahnya.
+
+Pola ini sekarang dipakai **tiga kali**: `_emit_paired_grid` (tanda
+tangan), `_emit_parallel_tables` (tabel sejajar), `_emit_column_beside_box`
+(bingkai kosong di samping alur).
+
+## Empat perbaikan, semuanya terukur di `tes2`
+
+1. **`_emit_parallel_tables` (`f2b6437`)** — dua tabel sejajar kini
+   dipaku dalam satu baris induk, tak bisa lagi saling menggeser.
+   Dua detail yang diukur, bukan dikira: batas sel diletakkan di tepi
+   kiri kolom KEDUA (gutter milik sel satu — salah tempat membuat tabel
+   kanan mulai 14.8pt terlalu kiri, persis gutter 15.6pt), dan tiap sel
+   menyerahkan tepinya sendiri sebagai render bounds karena tabel
+   bersarang meng-indent dari selnya.
+   Gerbang sengaja sempit: tepat 2 kolom, semua isinya tabel. Prosa dua
+   kolom tetap di native column — di sana mengalir antar kolom memang
+   benar, dan dua test lama yang menguncinya lolos tanpa disentuh.
+
+2. **Garis masthead (`3c1bddb`)** — gagal DUA kali sekaligus:
+   (a) seluruh pass underline berada di dalam `if column is not None`,
+   padahal `tes2` p1 cuma punya 1 blok body sehingga `text_column`
+   menjawab None (benar — satu blok tak bisa menetapkan kolom). Hanya
+   uji lebar-KOLOM yang butuh kolom; uji lebar-BLOK tidak.
+   (b) rentang diukur hanya terhadap kolom (0.8 × 554 = 443pt) padahal
+   judul tengah membawa garis selebar DIRINYA (221pt di bawah judul
+   224pt). Sekarang lolos juga bila selebar bloknya sendiri DAN berada
+   di dalam rentang horizontal blok itu — containment yang menjaga
+   aturan kedua tetap jujur.
+   Plus `UNDERLINE_MAX_OVERLAP` 2pt: garisnya 0.08pt DI ATAS dasar
+   blok, karena bbox blok adalah rentang teks yang memuat ruang
+   descender yang tak dipakai glif.
+
+3. **Vertical align (`e9203ce`)** — 130 dari 132 sel keluar sebagai
+   `vAlign="bottom"`. Sebabnya ambang di bawah bias pengukurannya
+   sendiri: `above`/`below` diukur ke kotak TINTA yang tak mencapai
+   ascent/descent, jadi teks yang di tengah selalu terbaca agak bawah.
+   Ke-44 baris data melaporkan angka identik 8.37 atas lawan 6.31 bawah
+   pada 8pt — beda 2.06pt = 0.257em — sedangkan ambangnya 0.25em.
+   Dinaikkan ke **3/8 em**, dibatasi dua sisi: harus melewati bias
+   0.257em, harus jauh di bawah 1.83em yang dibaca teks yang benar-benar
+   rata bawah di sel yang sama. 3/8 dipilih karena **eksak di biner** —
+   uji batas menanyakan selisih TEPAT `font_size × fraksi`, dan dengan
+   pecahan non-diadik pertanyaan itu tak bisa diajukan tanpa
+   aritmetikanya melenceng dari batas yang sedang diuji (0.35 gagal
+   persis karena itu).
+   Hasil: 132/132 sel `center`. **Catatan: cacat ini baru KELIHATAN
+   setelah lantai tinggi baris ditambahkan** — sebelumnya baris memeluk
+   isinya sehingga tak ada ruang untuk melorot.
+
+4. **Kotak foto (`097f23d`)** — kini digambar, bukan dibuang. Receipt
+   `tes2` dari "0 rule(s) and 1 box(es) matched no block" menjadi
+   **tanpa warning sama sekali**. Fixture baru
+   `make_photo_placeholder_box_pdf` mereproduksi bentuknya (satu blok
+   body, satu box tak menempel).
+
+Suite: 975 → **981 passed**, 0 failed, 1 skipped.
+
+## Sisa yang diketahui
+
+- **Label "Nomor Pokok Perguruan Tinggi" masih membungkus.** Lebar
+  kolom label = posisi titik dua; melonggarkannya merusak perataan
+  titik dua yang justru diminta user. Konsekuensi font pengganti yang
+  lebih lebar, bukan cacat geometri.
+- **Jumlah halaman `tes2` masih 3 lawan 2.** Halaman ketiga hanya
+  memuat watermark 1pt "Powered by TCPDF" milik sumber sendiri.
+- **`docx-exact` masih lebih akurat vertikal** (mean |dy| 4.6pt tanpa
+  drift, 7/7 halaman benar) tetapi **memotong teks diam-diam** saat
+  font pengganti melebar — lihat catatan sesi sebelumnya; tiga lever di
+  dalam model tabel sudah diuji dan buntu.
