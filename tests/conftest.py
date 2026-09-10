@@ -244,6 +244,12 @@ def boxed_heading_pdf(tmp_path):
 
 
 @pytest.fixture
+def photo_placeholder_box_pdf(tmp_path):
+    return fixtures.make_photo_placeholder_box_pdf(
+        tmp_path / "photo_placeholder_box.pdf")
+
+
+@pytest.fixture
 def masthead_image_pdf(tmp_path):
     return fixtures.make_masthead_image_pdf(tmp_path / "masthead_image.pdf")
 

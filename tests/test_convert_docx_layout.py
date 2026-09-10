@@ -117,6 +117,43 @@ def test_side_by_side_tables_are_nested_in_one_two_cell_parent_table(
     assert parent.style is None or "Grid" not in (parent.style.name or "")
 
 
+def test_an_empty_box_beside_the_text_is_drawn_not_discarded(
+        photo_placeholder_box_pdf, tmp_path):
+    """`tes2` carries a photo placeholder at
+    `[476.22, 192.76, 561.26, 306.14]`: a stroked rectangle with no text
+    in it at all. Decorations attach to blocks, so a box enclosing none
+    had nothing to attach to and was dropped with "matched no block" --
+    the user reported it as the missing picture frame.
+
+    It also sits clear of the text column, so no position in the flow
+    can hold it: rendered in sequence it would land BELOW the text it
+    belongs beside. It needs the same container the side-by-side tables
+    got -- one row, two cells -- with the flow in the left cell and the
+    frame in the right.
+
+    Catches: dropping the box (the pre-fix state), and drawing it in
+    sequence, which would leave the text and the frame in one column
+    instead of two."""
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(photo_placeholder_box_pdf, tmp_path / "dp")
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        out = run(DocPack.open(tmp_path / "dp"), "docx-layout",
+                  tmp_path / "o.docx")
+    assert not any("matched no block" in str(w.message) for w in record), (
+        [str(w.message) for w in record])
+
+    document = Document(str(out))
+    parents = [table for table in document.tables
+               if len(table.rows) == 1 and len(table.columns) == 2]
+    assert parents, "no two-cell container was emitted for the box"
+    frame_cells = [cell for table in parents for cell in table.rows[0].cells
+                   if cell.tables and not cell.tables[0].rows[0].cells[0].text]
+    assert frame_cells, "no empty framed cell holds the box"
+
+
 def test_the_column_break_paragraph_takes_no_vertical_space():
     """A `w:br w:type="column"` splits its own paragraph: everything
     before it stays in the old column, and the REMAINDER -- here an empty

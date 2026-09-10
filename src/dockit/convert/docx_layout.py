@@ -2207,6 +2207,87 @@ def _paired_grid_columns(layout_section, page_height: float):
     return tuple(ordered)
 
 
+def _box_beside_section(boxes, layout_section):
+    """`(index, box)` for a stroked box standing beside this section.
+
+    A box that encloses no block never reaches `classify_decorations`'
+    output -- decorations attach to blocks, and this one has none. The
+    photo placeholder on `tes2` is exactly that: a rectangle at
+    `[476.22, 192.76, 561.26, 306.14]` with nothing inside it, dropped
+    with "matched no block".
+
+    It cannot be drawn anywhere in the flow either. It sits clear of the
+    text column, so emitting it in sequence would put it BELOW the text
+    it belongs beside rather than next to it.
+
+    Qualifying is deliberately strict: the box must start to the RIGHT
+    of everything in the section and overlap it vertically, which is
+    what makes "beside" true rather than merely "elsewhere on the page".
+    """
+    for index, box in enumerate(boxes):
+        if not box.get("stroke"):
+            continue
+        bx0, btop, _bx1, bbottom = box["bbox"]
+        sx0, stop, sx1, sbottom = layout_section.bbox
+        if bx0 < sx1:
+            continue
+        if bbottom <= stop or btop >= sbottom:
+            continue
+        return index, box
+    return None
+
+
+def _emit_column_beside_box(document, pack, layout_column, border_rules,
+                            kv_by_block, kv_box_by_block, decorations, box, *,
+                            left: float, right: float, flow_top: float,
+                            page_center: float) -> None:
+    """One column of flow and one empty frame, side by side in one row.
+
+    Same container as `_emit_parallel_tables`, for the same reason: two
+    things that must stay beside each other cannot be two entries in a
+    flow. The frame is a nested one-cell table carrying the source box's
+    own stroke, pushed down inside its cell by the gap the source leaves
+    above it.
+    """
+    from docx.enum.table import WD_ROW_HEIGHT_RULE
+    from docx.oxml import OxmlElement
+    from docx.shared import Pt
+
+    bx0, btop, bx1, bbottom = box["bbox"]
+    table = document.add_table(rows=1, cols=2)
+    table.autofit = False
+    _zero_cell_margins(table)
+    first = max(1.0, bx0 - left)
+    _set_grid_widths(table, [first, max(1.0, right - left - first)])
+    _set_table_indent(table, 0.0)
+    row = table.rows[0]
+    row._tr.get_or_add_trPr().append(OxmlElement("w:cantSplit"))
+
+    flow_cell, frame_cell = row.cells
+    for cell in (flow_cell, frame_cell):
+        empty = cell.paragraphs[0]
+        empty._element.getparent().remove(empty._element)
+
+    _render_ir_column(
+        flow_cell, pack, layout_column, border_rules, kv_by_block,
+        kv_box_by_block, decorations, (left, bx0), flow_top, page_center,
+    )
+
+    gap = max(0.0, btop - flow_top)
+    if gap > 0:
+        _emit_table_separator(frame_cell, gap)
+    frame = frame_cell.add_table(rows=1, cols=1)
+    frame.autofit = False
+    _zero_cell_margins(frame)
+    _set_grid_widths(frame, [max(1.0, bx1 - bx0)])
+    width = float(box.get("width") or 0.0)
+    _set_cell_borders(frame.rows[0].cells[0],
+                      {side: width for side in ("top", "bottom",
+                                                 "start", "end")})
+    frame.rows[0].height = Pt(max(1.0, bbottom - btop))
+    frame.rows[0].height_rule = WD_ROW_HEIGHT_RULE.AT_LEAST
+
+
 def _parallel_table_columns(layout_section):
     """The two columns of a side-by-side TABLE section, or None.
 
@@ -2474,8 +2555,19 @@ def to_docx_layout(pack, out) -> Path:
                            if i not in consumed_boxes
                            and i not in kv_box_indices]
 
+        # A stroked box standing BESIDE the flow is drawn by
+        # `_emit_column_beside_box`, not attached to a block, so it must
+        # not also be reported as unattached. Held back from
+        # `classify_decorations` rather than filtered out of its warning
+        # afterwards: the count it reports should be of boxes nothing
+        # draws at all.
+        leftover_boxes = [b for b in unconsumed_boxes
+                          if b.get("stroke")
+                          and not any(_encloses(b["bbox"], k["bbox"])
+                                      for k in blocks)]
         decorations, deco_warnings = classify_decorations(
-            blocks, unconsumed_rules, unconsumed_boxes, column)
+            blocks, unconsumed_rules,
+            [b for b in unconsumed_boxes if b not in leftover_boxes], column)
         for message in deco_warnings:
             warnings.warn(message, stacklevel=2)
 
@@ -2519,6 +2611,9 @@ def to_docx_layout(pack, out) -> Path:
             paired = paired_columns[section_index]
             parallel = (None if paired is not None
                         else _parallel_table_columns(layout_section))
+            beside = (None if paired is not None or parallel is not None
+                      or len(layout_section.columns) != 1
+                      else _box_beside_section(leftover_boxes, layout_section))
             reuse_previous_one_column = (
                 (paired is not None or parallel is not None)
                 and section_index > 0
@@ -2588,6 +2683,16 @@ def to_docx_layout(pack, out) -> Path:
                     flow_top=paired_flow_top,
                     page_center=width / 2.0,
                     decorations=decorations,
+                )
+                continue
+
+            if beside is not None:
+                _, box = beside
+                _emit_column_beside_box(
+                    document, pack, layout_section.columns[0], border_rules,
+                    kv_by_block, kv_box_by_block, decorations, box,
+                    left=left_margin, right=available_right,
+                    flow_top=flow_top, page_center=width / 2.0,
                 )
                 continue
 

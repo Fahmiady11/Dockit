@@ -1720,6 +1720,34 @@ def make_boxed_heading_pdf(path) -> Path:
     return _finish(pdf, path)
 
 
+def make_photo_placeholder_box_pdf(path) -> Path:
+    """Key/value text on the left, an EMPTY stroked rectangle to its
+    right -- the photo placeholder shape `example_input/tes2.pdf`
+    carries at `[476.22, 192.76, 561.26, 306.14]`.
+
+    The box encloses no text at all, which is exactly why the converter
+    used to drop it: decorations attach to blocks, and this one has no
+    block to attach to. It also sits clear of the text column, so it
+    cannot be rendered anywhere in the flow without a container that
+    holds the two side by side.
+    """
+    pdf = _new_pdf()
+    pdf.add_page()
+    pdf.set_font("helvetica", "", 11)
+    for index, (label, value) in enumerate((("Name", "Alice"),
+                                             ("Role", "Engineer"),
+                                             ("Team", "Platform"))):
+        pdf.set_xy(40, 120 + index * 20)
+        pdf.cell(120, 14, label)
+        pdf.set_xy(170, 120 + index * 20)
+        pdf.cell(10, 14, ":")
+        pdf.set_xy(200, 120 + index * 20)
+        pdf.cell(120, 14, value)
+    pdf.set_line_width(0.6)
+    pdf.rect(420, 115, 90, 110)
+    return _finish(pdf, path)
+
+
 def make_masthead_image_pdf(path) -> Path:
     """A logo-style image sitting well above the page's first text block --
     the shape C3 exists to fix.
