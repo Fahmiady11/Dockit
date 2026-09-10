@@ -1535,6 +1535,18 @@ def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
             fmt.space_after = Pt(0)
             lines = record.get("lines") or []
             size = (record.get("font") or {}).get("size")
+            # Left unset before this fix, which meant every cell in every
+            # ordinary data table (unlike _emit_paragraph and
+            # _emit_kv_table, which both already measured this) rendered
+            # at Word's own document-default line spacing --
+            # `w:lineRule="auto"` at 1.15x the FONT's own natural
+            # single-line metric, not the source's measured pitch at all.
+            # That is taller than either of the other two paths' pre-fix
+            # bugs, and on `tes2` was enough to spill this table's last
+            # two rows onto an otherwise-empty extra page. Same fix, same
+            # reasoning as `line_spacing_value`'s docstring.
+            fmt.line_spacing = line_spacing_value(
+                infer_spacing(lines, size), size)
             paragraph.alignment = getattr(
                 WD_ALIGN_PARAGRAPH,
                 _CELL_H_ALIGN[cell_alignment(lines, record["bbox"])])

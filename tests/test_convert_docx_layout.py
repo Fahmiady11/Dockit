@@ -1369,6 +1369,42 @@ def test_row_heights_are_not_forced_exact(table_pdf, tmp_path):
     assert 'w:hRule="exact"' not in xml
 
 
+def test_ordinary_table_cells_get_exact_line_spacing_not_words_auto_default(
+        table_pdf, tmp_path):
+    """The `tes2` defect: `_emit_table` zeroed `space_before`/
+    `space_after` on every cell but never touched `line_spacing` at all
+    -- unlike `_emit_paragraph` and `_emit_kv_table` (both already fixed
+    for the same underlying bug, see `line_spacing_value`'s docstring),
+    which left every cell at Word's own document-default
+    `lineRule="auto"` 1.15x -- worse than either of the other two paths'
+    pre-fix bugs, since it isn't even derived from the source's own
+    measured pitch. On the real document (49 data rows across a 2-page
+    transcript) this alone was enough to spill the table's last rows
+    onto an otherwise-empty extra page.
+
+    Catches: leaving `line_spacing` unset, which writes no line-rule
+    override at all and falls through to the document default."""
+    from docx.oxml.ns import qn
+
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(table_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    doc = Document(str(out))
+    table = doc.tables[0]
+    checked = 0
+    for row in table.rows:
+        for cell in row.cells:
+            spacing = cell.paragraphs[0]._p.pPr.find(qn("w:spacing"))
+            assert spacing is not None, "cell has no <w:spacing> at all"
+            assert spacing.get(qn("w:lineRule")) == "exact", (
+                f"lineRule is {spacing.get(qn('w:lineRule'))!r}, "
+                "expected 'exact'")
+            checked += 1
+    assert checked > 0
+
+
 def test_cell_borders_are_drawn_from_the_source_rules(table_pdf, tmp_path):
     """The one place this target must beat its reference: vertical
     separators derived from vector data, not guessed from structure.
