@@ -2713,6 +2713,65 @@ def test_the_colon_x_comes_from_the_word_at_the_colons_index():
     assert line_colon_x(line) == 114.92
 
 
+def test_a_colon_glued_to_its_value_is_still_the_label_colon():
+    """`tes2` page 2, verbatim: extraction emits "Keterangan :A : Coba
+    (4) ..." -- the label's colon and the value's first word arrive as
+    ONE token, ":A", because the 2.93pt between them did not become a
+    space. Testing `token == ":"` skipped it and took the NEXT bare
+    colon, the one INSIDE the value at x=135.70, so this line reported a
+    colon column 13.8pt away from "Judul Skripsi"'s. In the source both
+    labels' colons sit at exactly 121.890118, which is the alignment the
+    user asked for.
+
+    A glued token's x0 IS the colon's x0, so nothing is estimated here.
+
+    Catches: matching the bare token only."""
+    from dockit.convert.docx_layout import line_colon_x
+
+    line = _line(("Keterangan :A : Coba (4)",
+                  [[36.85, 90.45], [121.89, 133.48], [135.70, 138.44],
+                   [140.66, 164.59], [166.81, 178.94]]))
+    assert line_colon_x(line) == 121.89
+
+
+def test_a_glued_colon_reports_no_value_x_rather_than_guessing_one():
+    """The value's own x is NOT recoverable from a glued token: ":A"
+    carries one x0, the colon's. Answering with it would put the value
+    column on top of the colon, and answering with the token's x1 would
+    put it past the value's first character.
+
+    None is the honest answer, and it costs nothing:
+    `_emit_kv_table` takes the MINIMUM value x over the block's rows, so
+    one row declining still leaves the column set by the rows that can
+    measure it."""
+    from dockit.convert.docx_layout import line_value_x
+
+    glued = _line(("Keterangan :A : Coba",
+                   [[36.85, 90.45], [121.89, 133.48], [135.70, 138.44],
+                    [140.66, 164.59]]))
+    assert line_value_x(glued) is None
+
+    spaced = _line(("Judul Skripsi : Efektivitas",
+                    [[36.85, 62.94], [65.16, 96.37], [121.89, 124.63],
+                     [127.56, 177.86]]))
+    assert line_value_x(spaced) == 127.56
+
+
+def test_split_at_colon_moves_a_glued_remainder_to_the_value():
+    """The colon is emitted as its own column, so a value glued to it
+    must still reach the value side -- dropping the remainder would lose
+    the "A" out of "A : Coba (4)" entirely."""
+    from dockit.convert.docx_layout import split_at_colon
+
+    line = _line(("Keterangan :A : Coba",
+                  [[36.85, 90.45], [121.89, 133.48], [135.70, 138.44],
+                   [140.66, 164.59]]))
+    label, value, colon_font = split_at_colon(line)
+    assert "".join(part["text"] for part in label).strip() == "Keterangan"
+    assert "".join(part["text"] for part in value).strip() == "A : Coba"
+    assert colon_font is not None
+
+
 def test_a_colon_inside_the_value_does_not_move_the_column():
     """Only the FIRST colon counts. A value containing one -- a time, a
     ratio -- must not be mistaken for the column."""

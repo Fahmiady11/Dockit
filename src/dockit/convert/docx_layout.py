@@ -316,6 +316,26 @@ def _tokens_with_x(line: dict):
             yield token, float(pair[0]), float(pair[1]), font
 
 
+def _label_colon(token: str) -> str | None:
+    """The value glued to a label's colon, "" if none, or None if this
+    token is not a label colon at all.
+
+    Extraction only inserts a space between two words when the gap
+    between them is wide enough, so a colon and the value beside it can
+    arrive as ONE token. `tes2` page 2 reads "Keterangan :A : Coba (4)":
+    2.93pt was not enough, so ":" and "A" fused. Matching the bare token
+    then skipped the LABEL's colon and took the one inside the value
+    13.8pt further along, which is what stopped that line sharing a
+    colon column with "Judul Skripsi" -- both sit at exactly 121.890118
+    in the source.
+
+    Only a LEADING colon counts, which is what keeps `line_colon_x`'s
+    promise that a value containing one -- a time, a ratio -- cannot
+    move the column: "09:30" does not start with a colon.
+    """
+    return token[1:] if token.startswith(":") else None
+
+
 def line_colon_x(line: dict) -> float | None:
     """The x0 of the first ``":"`` token of `line`, or None.
 
@@ -333,7 +353,7 @@ def line_colon_x(line: dict) -> float | None:
     """
     labelled = False
     for token, x0, _x1, _font in _tokens_with_x(line):
-        if token == ":":
+        if _label_colon(token) is not None:
             return x0 if labelled else None
         if token:
             labelled = True
@@ -347,7 +367,16 @@ def line_value_x(line: dict) -> float | None:
     for token, x0, _x1, _font in _tokens_with_x(line):
         if seen_colon and token:
             return x0
-        if token == ":":
+        glued = _label_colon(token)
+        if glued is not None:
+            # A glued token carries ONE x0, the colon's. The value's own
+            # x is simply not in the record, and neither the colon's x0
+            # (on top of the colon) nor the token's x1 (past the value's
+            # first character) is it. `_emit_kv_table` takes the minimum
+            # over the block's rows, so declining here still leaves the
+            # column set by the rows that can measure it.
+            if glued:
+                return None
             seen_colon = True
     return None
 
@@ -382,12 +411,18 @@ def split_at_colon(line: dict):
             continue
         taken: list[str] = []
         for token in tokens:
-            if token == ":" and colon_font is None and (label or taken):
+            glued = _label_colon(token)
+            if glued is not None and colon_font is None and (label or taken):
                 if taken:
                     side.append({"text": " ".join(taken), "font": font})
                     taken = []
                 colon_font = font
                 side = value
+                # Whatever was fused onto the colon is the start of the
+                # value, and it is the only copy of those characters --
+                # dropping it would lose the "A" out of "A : Coba (4)".
+                if glued:
+                    taken.append(glued)
                 continue
             taken.append(token)
         if taken:
