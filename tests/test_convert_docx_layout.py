@@ -703,6 +703,60 @@ def test_a_short_rule_under_a_heading_is_not_an_underline():
     assert "b1" not in deco
 
 
+def test_a_rule_as_wide_as_a_centred_heading_is_its_underline():
+    """`tes2`'s masthead: "TRANSKRIP AKADEMIK" is centred at
+    x 192.71-416.75 and carries a rule at x 195.59-416.69 -- its own
+    width, not the text column's. The span gate measured only against
+    the COLUMN (0.8 x 554pt = 443pt here), so a 221pt rule was thrown
+    away with "matched no block" and the masthead rendered with no line
+    under it at all.
+
+    A rule spanning most of the block directly above it, and sitting
+    inside that block's own horizontal extent, is that block's
+    underline whatever the column is doing.
+
+    Catches: measuring the span against the column alone (the pre-fix
+    state), and dropping the containment test, which would let a rule
+    of the right length under an unrelated block claim it."""
+    blocks = [_blk("b1", "heading", [192.71, 102.46, 416.75, 126.46])]
+    rules = [_h(195.59, 126.38, 416.69)]
+    deco, warnings = dl.classify_decorations(blocks, rules, [], [19.84, 574.02])
+    assert deco["b1"]["underline"] == 0.57
+    assert warnings == []
+
+
+def test_a_heading_underline_survives_a_page_with_no_text_column():
+    """`tes2` page 1 holds one body block, two headings and two tables,
+    so `text_column` answers None -- correctly, since one block cannot
+    establish a column. But the whole underline pass sat inside
+    `if column is not None`, so on that page NO rule was ever considered
+    and the masthead rule was reported as "matched no block".
+
+    A rule measured against the width of the block ABOVE it needs no
+    column at all. Only the column-width test does, and that one simply
+    does not apply here.
+
+    Catches: gating the underline pass on the column (the pre-fix
+    state), which drops every underline on any page with fewer than two
+    body blocks."""
+    blocks = [_blk("b1", "heading", [192.71, 102.46, 416.75, 126.46])]
+    rules = [_h(195.59, 126.38, 416.69)]
+    deco, warnings = dl.classify_decorations(blocks, rules, [], None)
+    assert deco["b1"]["underline"] == 0.57
+    assert warnings == []
+
+
+def test_a_block_wide_rule_somewhere_else_horizontally_is_not_an_underline():
+    """The containment half of the rule above. A rule long enough to
+    pass the block-width test but drawn well to the SIDE of that block
+    is not its underline -- without the test it would be adopted purely
+    because it happened to end up near in y."""
+    blocks = [_blk("b1", "heading", [60.0, 100.0, 200.0, 118.0])]
+    rules = [_h(360.0, 124.0, 500.0)]
+    deco, _ = dl.classify_decorations(blocks, rules, [], [60.0, 540.0])
+    assert "b1" not in deco
+
+
 def test_a_rule_under_a_body_block_becomes_its_underline():
     """The masthead rule of the reference transcript sits below the
     ADDRESS line, which ingest classifies as `body`, not `heading`.

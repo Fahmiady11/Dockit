@@ -772,6 +772,15 @@ def table_consumed_box_indices(cell_bboxes: list[list[float]],
 # else on the page, not to that block.
 UNDERLINE_MAX_GAP = 12.0
 
+# How far ABOVE a block's bottom edge an underline may still sit. A
+# block's bbox bottom is a text extent, so it carries descender space
+# the glyphs may not use, and a rule drawn tight under the baseline can
+# land marginally inside it: `tes2`'s masthead rule is 0.08pt above the
+# bottom of "TRANSKRIP AKADEMIK". Requiring a non-negative gap dropped
+# it, and the masthead rendered with no line at all. Small enough that
+# a rule genuinely THROUGH a block's text still fails.
+UNDERLINE_MAX_OVERLAP = 2.0
+
 # An underline runs the width of the text column, near enough. A short rule
 # at the same height is a table edge or a form field, not an underline.
 SPAN_FRACTION = 0.8
@@ -828,49 +837,72 @@ def classify_decorations(blocks: list[dict], rules: list[dict],
     # further down means a second decoration the paragraph cannot carry.
     underline_y: dict[str, float] = {}
 
-    if column is not None:
-        span_min = (column[1] - column[0]) * SPAN_FRACTION
-        for index, rule in enumerate(rules):
-            if rule["dir"] != "h":
-                continue
-            rx0, rtop, rx1, _ = rule["bbox"]
-            if rx1 - rx0 < span_min:
-                continue
-            # The NEAREST block above the rule, not the first one in
-            # document order. With `body` now underlinable there are many
-            # more candidates than when only headings qualified, and two
-            # blocks can easily both end within UNDERLINE_MAX_GAP of one
-            # rule -- taking whichever came first in the list would then
-            # hang the rule off the wrong paragraph.
-            candidates = [b for b in blocks
-                          if b.get("role") in UNDERLINABLE_ROLES
-                          and 0 <= rtop - b["bbox"][3] <= UNDERLINE_MAX_GAP]
-            if not candidates:
-                continue
-            block = min(candidates, key=lambda b: rtop - b["bbox"][3])
-            block_id = block["id"]
-            width = float(rule.get("width") or 0.0)
-            if block_id in decorations and "underline" in decorations[block_id]:
-                existing = decorations[block_id]["underline"]
-                separation = abs(rtop - underline_y[block_id])
-                if DOUBLE_RULE_MIN_GAP <= separation <= DOUBLE_RULE_MAX_GAP:
-                    # Two strokes this close are one double rule. Drawn,
-                    # so neither discarded nor left over -- the receipt
-                    # must stay silent about a rule that IS rendered.
-                    decorations[block_id]["underline_double"] = True
-                    if width > existing:
-                        decorations[block_id]["underline"] = width
-                else:
-                    # Genuinely separate decorations, and a paragraph has
-                    # only one bottom border: keep the thicker, and say so.
-                    if width > existing:
-                        decorations[block_id]["underline"] = width
-                        underline_y[block_id] = rtop
-                    discarded_rules += 1
+    # NOT gated on `column`. Only the column-width test below needs one,
+    # and a rule measured against the block ABOVE it needs none: `tes2`
+    # page 1 has a single body block, so `text_column` correctly answers
+    # None, and gating the whole pass on it meant no rule on that page
+    # was ever considered -- its masthead rule was reported as "matched
+    # no block" and the letterhead rendered with no line.
+    span_min = (None if column is None
+                else (column[1] - column[0]) * SPAN_FRACTION)
+    for index, rule in enumerate(rules):
+        if rule["dir"] != "h":
+            continue
+        rx0, rtop, rx1, _ = rule["bbox"]
+        # The NEAREST block above the rule, not the first one in
+        # document order. With `body` now underlinable there are many
+        # more candidates than when only headings qualified, and two
+        # blocks can easily both end within UNDERLINE_MAX_GAP of one
+        # rule -- taking whichever came first in the list would then
+        # hang the rule off the wrong paragraph.
+        candidates = [b for b in blocks
+                      if b.get("role") in UNDERLINABLE_ROLES
+                      and -UNDERLINE_MAX_OVERLAP
+                      <= rtop - b["bbox"][3] <= UNDERLINE_MAX_GAP]
+        if not candidates:
+            continue
+        block = min(candidates, key=lambda b: rtop - b["bbox"][3])
+        # Full column width, OR most of the width of the block it
+        # sits under. A centred heading carries a rule its OWN
+        # width, not the column's: `tes2`'s masthead is 224pt of
+        # heading over a 221pt rule inside a 554pt column, so the
+        # column test alone (443pt) discarded it and the masthead
+        # rendered with no line at all. Containment is what keeps
+        # the second test honest -- a rule of the right LENGTH drawn
+        # off to one side is not this block's underline, it only
+        # happens to be near it in y.
+        bx0, _btop, bx1, _bbottom = block["bbox"]
+        spans_block = (
+            rx1 - rx0 >= (bx1 - bx0) * SPAN_FRACTION
+            and rx0 >= bx0 - UNDERLINE_MAX_GAP
+            and rx1 <= bx1 + UNDERLINE_MAX_GAP
+        )
+        spans_column = span_min is not None and rx1 - rx0 >= span_min
+        if not spans_column and not spans_block:
+            continue
+        block_id = block["id"]
+        width = float(rule.get("width") or 0.0)
+        if block_id in decorations and "underline" in decorations[block_id]:
+            existing = decorations[block_id]["underline"]
+            separation = abs(rtop - underline_y[block_id])
+            if DOUBLE_RULE_MIN_GAP <= separation <= DOUBLE_RULE_MAX_GAP:
+                # Two strokes this close are one double rule. Drawn,
+                # so neither discarded nor left over -- the receipt
+                # must stay silent about a rule that IS rendered.
+                decorations[block_id]["underline_double"] = True
+                if width > existing:
+                    decorations[block_id]["underline"] = width
             else:
-                decorations.setdefault(block_id, {})["underline"] = width
-                underline_y[block_id] = rtop
-            used_rules.add(index)
+                # Genuinely separate decorations, and a paragraph has
+                # only one bottom border: keep the thicker, and say so.
+                if width > existing:
+                    decorations[block_id]["underline"] = width
+                    underline_y[block_id] = rtop
+                discarded_rules += 1
+        else:
+            decorations.setdefault(block_id, {})["underline"] = width
+            underline_y[block_id] = rtop
+        used_rules.add(index)
 
     for index, box in enumerate(boxes):
         if not box.get("stroke"):
