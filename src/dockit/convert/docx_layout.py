@@ -77,7 +77,30 @@ CELL_ALIGN_TOL = 1.0
 # the header and 1.75pt in the body, which absorbs the header's `Nilai`
 # cell (2.4pt above against 1.3pt below, on plainly centred text) in both
 # bands.
-CELL_VALIGN_FRACTION = 0.25
+#
+# Raised from 0.25 to 0.375 against `tes2`, where a quarter turned out to
+# sit BELOW the measurement's own systematic bias. `above` and `below`
+# are measured to the line's INK box, which does not reach the font's
+# ascent or descent, so centred text reads as sitting low by a fixed
+# amount rather than by nothing. Every one of that table's 44 data rows
+# reports the same 8.37pt above against 6.31pt below at 8pt -- a
+# difference of 2.06pt, 0.257em -- on text the source plainly centres.
+# At 0.25 the whole table came out `vAlign="bottom"` (130 cells of 132),
+# which only became visible once rows carried a height floor and had
+# slack to sag into.
+#
+# Bounded on both sides, not tuned to one document: it must exceed the
+# 0.257em bias the ink box introduces, and stay far below the 1.83em
+# that genuinely bottom-aligned text reads in these same cells (14.68pt
+# of slack over an 8pt line). 0.375 sits an order of magnitude clear of
+# the upper bound.
+#
+# 3/8 rather than a rounder 0.35 because it is exactly representable in
+# binary: the boundary test asks whether a difference of EXACTLY
+# `font_size * CELL_VALIGN_FRACTION` still reads "center", and with a
+# non-dyadic fraction that question cannot be posed without the
+# arithmetic drifting off the boundary it is trying to sit on.
+CELL_VALIGN_FRACTION = 0.375
 
 
 def bottom_margin(page_height: float, content_bottom: float) -> float:

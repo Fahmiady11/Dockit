@@ -441,11 +441,43 @@ def test_text_in_the_upper_half_of_a_tall_cell_is_top_aligned():
 
 def test_vertical_tolerance_boundary_is_inclusive():
     """A margin difference of EXACTLY `font_size * CELL_VALIGN_FRACTION`
-    must still read "center" -- the comparison is `<=`, not `<`. At
-    font_size=9.0 the tolerance is 2.25pt; above=5.0, below=2.75,
-    difference exactly 2.25."""
-    lines = [[140.0, 205.0, 160.0, 217.25]]
-    assert dl.cell_vertical(lines, _cell_box(), 9.0) == "center"
+    must still read "center" -- the comparison is `<=`, not `<`.
+    Derived from the constant rather than written out, so the boundary
+    stays the real one if the constant is ever retuned again."""
+    box = _cell_box()
+    tolerance = 9.0 * dl.CELL_VALIGN_FRACTION
+    above, below = 5.0, 5.0 - tolerance
+    lines = [[140.0, box[1] + above, 160.0, box[3] - below]]
+    assert dl.cell_vertical(lines, box, 9.0) == "center"
+
+
+def test_centred_lattice_text_is_not_read_as_bottom_aligned():
+    """`tes2`'s data rows, verbatim: an 8pt line at y 358.96-366.96
+    inside a ruled cell at y 350.59-373.27 -- 8.37pt above against
+    6.31pt below, the same on every one of the table's 44 rows, on text
+    the source plainly centres.
+
+    That 2.06pt difference is 0.257em, which is what the INK box costs:
+    it does not reach the font's ascent or descent, so centred text
+    always reads as sitting a little low. A quarter-em tolerance sat
+    BELOW that bias, so all 132 cells came out `vAlign="bottom"` -- and
+    once rows gained a height floor they had slack to sag into, which
+    is what made the whole table look bottom-heavy.
+
+    Catches: a tolerance at or under the ink box's own bias."""
+    cell = [19.84, 350.59, 39.69, 373.27]
+    lines = [[27.78, 358.96, 31.75, 366.96]]
+    assert dl.cell_vertical(lines, cell, 8.0) == "center"
+
+
+def test_genuinely_bottom_aligned_text_still_reads_bottom():
+    """The other side of the widened tolerance. Text actually sitting on
+    a cell's bottom edge reads 1.83em of difference in these same
+    cells -- an order of magnitude past the bias the tolerance now
+    absorbs -- and must not be swept into "center" with it."""
+    cell = [19.84, 350.59, 39.69, 373.27]
+    lines = [[27.78, 365.27, 31.75, 373.27]]
+    assert dl.cell_vertical(lines, cell, 8.0) == "bottom"
 
 
 def test_cell_vertical_reduces_over_every_line_not_just_the_first():
