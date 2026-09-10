@@ -5,6 +5,26 @@ import pytest
 from dockit.convert import docx_layout as dl
 
 
+def _reference_pdf():
+    """`tes.pdf`, wherever the corpus currently keeps it.
+
+    The document moved from `file_input/` to `example_input/` when the
+    corpus was reorganised, and three tests here named the old directory
+    outright and started failing with NOT_FOUND. Resolved rather than
+    hardcoded, in the same preference order `tests/fidelity/pipeline.py`
+    uses, so the next move costs nothing.
+    """
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    for directory in ("example_input"):
+        candidate = root / directory / "tes.pdf"
+        if candidate.is_file():
+            return candidate
+    raise AssertionError(
+        "tes.pdf is in neither example_input")
+
+
 def test_apply_page_geometry_repeats_size_and_margins():
     import pytest
     from docx import Document
@@ -1068,7 +1088,7 @@ def test_the_reference_tables_fit_inside_the_text_column(tmp_path):
     from dockit.convert import run
     from dockit.docpack import DocPack
 
-    ingest(Path("file_input/tes.pdf"), tmp_path / "dp")
+    ingest(_reference_pdf(), tmp_path / "dp")
     out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
     doc = Document(str(out))
     section = doc.sections[0]
@@ -1092,7 +1112,7 @@ def test_the_two_halves_of_the_transcript_table_are_equal(tmp_path):
     from dockit.convert import run
     from dockit.docpack import DocPack
 
-    ingest(Path("file_input/tes.pdf"), tmp_path / "dp")
+    ingest(_reference_pdf(), tmp_path / "dp")
     out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
     doc = Document(str(out))
     wide = [t for t in doc.tables if len(t.columns) == 12]
@@ -2994,8 +3014,7 @@ def test_the_reference_document_recognises_all_three_key_value_regions(tmp_path)
     from dockit.convert import run
     from dockit.docpack import DocPack
 
-    reference_pdf = (Path(__file__).resolve().parent.parent
-                     / "file_input" / "tes.pdf")
+    reference_pdf = _reference_pdf()
     ingest(reference_pdf, tmp_path / "dp")
     out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
     doc = Document(str(out))
