@@ -847,3 +847,55 @@ Gerbangnya tidak pernah menulis sendiri.
 - **TCPDF harus `^6.6`.** 7.x penulisan ulang di atas `tc-lib-pdf`; kode
   hasil mati di konstruktornya pada `helvetica.json` yang hilang.
 - `ruff` tidak terpasang di virtualenv.
+
+---
+
+# Pembaruan Claude — 2026-09-10 (mesin baru, tiga syarat merge)
+
+Sesi ini jalan di mesin Linux (`/var/www/project-ai`), bukan mac tempat
+bagian di atas ditulis. HEAD sebelum commit: `0ae5ab3`.
+
+## Selesai
+
+Tiga syarat merge di §4 (bagian "penutup sesi" di atas), semua diverifikasi
+dengan menjalankan sebelum ditulis ulang:
+
+1. `tests/fidelity/metrics.py:5` — "FPDF 1.86" → "FPDF 1.9".
+2. `tests/test_fidelity_harness.py` skip message — tak lagi menyebut
+   "baseline writer" yang tak ada; menunjuk ke skrip inline di §2 dokumen ini.
+3. `tests/test_fidelity_metrics.py::test_row_overruns_is_zero_when_every_row_meets_the_next` —
+   docstring "Catches: `>=`" terbukti salah (`220.0 >= 220.01` tetap False,
+   tak ketangkep). Ditulis ulang menyebut mutasi yang benar-benar ketangkep:
+   epsilon dibalik tanda (`- 0.01` bukannya `+ 0.01`).
+
+Bonus, ditemukan saat re-run suite di mesin ini: `_reference_pdf()` di
+`tests/test_convert_docx_layout.py` punya `for directory in ("example_input")`
+— itu string, bukan tuple (kurang koma), jadi loop jalan per-karakter dan
+`tes.pdf` tak pernah ketemu. Diperbaiki jadi `("example_input",)`. Ini
+memperbaiki 3 dari test_convert_docx_layout yang gagal.
+
+Commit: `ee82313`, 4 file disebut eksplisit satu per satu.
+
+## Ditemukan, BELUM diperbaiki — butuh keputusan/aksi user
+
+1. **Docpack `ijazah1` tidak ada di mesin ini.** 22 test di
+   `tests/test_codegen_template.py` + 1 di `tests/test_codegen_rows.py` + 1
+   di `tests/test_cli.py` (`test_codegen_template_mode_writes_flowing_php`)
+   memanggil `DocPack.open("ijazah1")` langsung dari root repo — bukan
+   fixture, bukan di-generate test, dan namanya tak match pola gitignore
+   manapun. Docpack itu berarti scratch buatan-tangan yang cuma pernah ada
+   di mesin mac lama, tak ikut pindah saat korpus dipindah ke
+   `example_input/` (`0860013`). Sumber PDF/DOCX aslinya tak diketahui —
+   HANDOFF menyebut bbox halaman 1 `[71.04, 53.58, 740.56, 572.18]` dan blok
+   DEKAN/REKTOR tapi tak pernah mencatat dari file mana `ijazah1` di-ingest.
+   **Perlu user**: sumber dokumennya, atau `dockit ingest <file> -o ijazah1`
+   dijalankan ulang secara manual di root repo.
+2. **`tests/test_fidelity_php.py::test_tcpdf_constructs_under_the_installed_version`
+   gagal** — bukan bug kode: `php-curl` tak terpasang di mesin ini
+   (`Undefined constant "CURLOPT_CONNECTTIMEOUT"`). Environment gap, install
+   ekstensi curl PHP untuk memperbaiki.
+
+25 gagal total sekarang: 24 dari item 1 (docpack hilang) + 1 dari item 2
+(curl). Turun dari 28 sebelum fix `_reference_pdf` sesi ini (yang
+membereskan 3 kegagalan `test_convert_docx_layout.py`). Sisa 25 murni
+environment, bukan bug kode.
