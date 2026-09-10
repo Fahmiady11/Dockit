@@ -313,6 +313,40 @@ def _page_regions(pack, page_no: int) -> list[dict]:
 # --- Word table construction (docx-side, needs python-docx) ---------------
 
 
+def _zero_cell_margins(table) -> None:
+    """Set every side of `tblCellMar` to zero.
+
+    Word's `TableNormal` carries 108 dxa -- 5.4pt -- of left and right
+    cell margin. `convert/docx_layout._zero_cell_margins` calls that
+    "THE measured root cause of the grid converter's text loss" and
+    names THIS converter as where it was measured, but the fix only
+    landed there; here every cell is a POSITIONING cell, so the margin
+    does not merely narrow a cell, it displaces the text inside it.
+    Measured against `example_input/tes2.pdf`: a median horizontal
+    error of +6.2pt across 73 distinctive word anchors, against a
+    vertical error already near-constant at -6 -- the grid was placing
+    rows correctly and pushing every column right by one cell margin.
+
+    Written here rather than imported from `docx_layout`: that module
+    pulls in the whole native-flow converter, and this one is meant to
+    stand on `build_grid` alone. Same insertion rule, for the same
+    schema reason -- `CT_TblPrBase`'s sequence is `... tblLayout,
+    tblCellMar, tblLook ...`, and `document.add_table()` plus
+    `table.autofit = False` have already written `tblW`, `tblLook` and
+    `tblLayout`, so a plain append would land it last.
+    """
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    margins = OxmlElement("w:tblCellMar")
+    for side in ("top", "start", "bottom", "end"):
+        element = OxmlElement(f"w:{side}")
+        element.set(qn("w:w"), "0")
+        element.set(qn("w:type"), "dxa")
+        margins.append(element)
+    table._tbl.tblPr.insert_element_before(margins, "w:tblLook")
+
+
 def _apply_grid(document, grid: dict) -> None:
     from docx.enum.table import WD_ROW_HEIGHT_RULE
     from docx.shared import Pt
@@ -330,6 +364,7 @@ def _apply_grid(document, grid: dict) -> None:
     # used deliberately below for the stream-fallback NESTED table, matching
     # to_docx's existing bordered-table convention for genuine tabular data.
     table.autofit = False
+    _zero_cell_margins(table)
 
     # Build the row list ONCE and index into it from here on, rather than
     # `table.cell(r, c)` or repeated `table.rows[r]` lookups. python-docx's

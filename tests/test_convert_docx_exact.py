@@ -36,6 +36,42 @@ def test_build_grid_separates_non_overlapping_regions():
     assert by_name["left"]["col_range"][1] <= by_name["right"]["col_range"][0]
 
 
+def test_the_positioning_grid_zeroes_its_cell_margins(text_pdf, tmp_path):
+    """Word's `TableNormal` carries 108 dxa -- 5.4pt -- of left and right
+    cell margin. docx_layout's own `_zero_cell_margins` docstring calls
+    that "THE measured root cause of the grid converter's text loss" and
+    names THIS converter as where it was measured, but the fix only ever
+    landed there: docx-exact emitted no `tblCellMar` at all.
+
+    Every cell in this target is a positioning cell, so the margin is not
+    merely lost width -- it displaces the text it holds. Measured against
+    `example_input/tes2.pdf`: the median horizontal error over 73
+    distinctive word anchors was +6.2pt, against a vertical error that
+    was already a near-constant -6, i.e. the grid was placing rows
+    correctly and pushing every column right by about one cell margin.
+
+    Catches: emitting no `tblCellMar` (the pre-fix state), and setting
+    only the side margins while leaving top/bottom to shift rows."""
+    from docx.oxml.ns import qn
+
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(text_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-exact", tmp_path / "o.docx")
+    document = Document(str(out))
+    assert document.tables, "docx-exact always emits a positioning grid"
+    for index, table in enumerate(document.tables):
+        margins = table._tbl.tblPr.find(qn("w:tblCellMar"))
+        assert margins is not None, f"table {index} has no tblCellMar"
+        for side in ("top", "start", "bottom", "end"):
+            element = margins.find(qn(f"w:{side}"))
+            assert element is not None, f"table {index}: no {side} margin"
+            assert element.get(qn("w:w")) == "0", (
+                f"table {index}: {side} margin is "
+                f"{element.get(qn('w:w'))}, expected 0")
+
+
 def test_resolve_vertical_overlaps_trims_non_adjacent_regions_too():
     """The `tes7` crash, isolated: a wide "spanning" region (its text
     merges two source lines via an embedded newline, so its bbox is the
