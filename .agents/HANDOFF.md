@@ -638,3 +638,212 @@ menunggu kerja tersendiri. Bukti tiap poin diverifikasi ulang hari ini.
 - **Verifikasi tiap klaim dengan menjalankannya, bukan dengan membaca kode.**
   Tiga klaim "Catches:" palsu muncul selama branch ini. Dan lihat §3: tiga
   pembacaan cermat atas satu gambar sama-sama salah.
+
+---
+
+# Pembaruan Claude — 2026-09-10 (penutup sesi)
+
+Menggantikan status dan Remaining di bagian mana pun di atas. HEAD `998cec3`.
+Suite: **952 passed, 2 skipped, 0 failed.**
+
+## 1. Yang berubah setelah bagian sebelumnya ditulis
+
+Tiga commit, dua di antaranya bukan milikku:
+
+| commit | oleh | isi |
+| --- | --- | --- |
+| `0860013` "add vendor" | **user** | mengomentari `/example_input/` dan `/vendor/` di .gitignore; men-track ketujuh PDF korpus dan 345 file vendor; memindahkan `file_input/tes*.pdf` ke `example_input/` |
+| `4dbcdc9` "update mcp" | user | artefak codebase-memory |
+| `998cec3` | Claude | memperbaiki 3 test yang putus akibat perpindahan itu |
+
+**`0860013` disengaja** — user meng-commit korpus dan `vendor/` supaya bisa
+berpindah laptop. Sudah ter-push ke `origin/dockit-implementation`. Aku
+sempat menaikkannya sebagai isu data pribadi; user menyatakan itu
+keputusannya. **Jangan menaikkannya lagi, dan jangan menyentuh riwayat git.**
+
+Konsekuensi yang HARUS diketahui agen berikutnya, karena membuat sebagian
+dokumen di atas tidak lagi benar:
+
+- `/example_input/` dan `/vendor/` **tidak lagi diabaikan**. Klaim
+  sebaliknya di bagian-bagian sebelumnya sudah basi.
+- `example_input/` berisi **tujuh** dokumen korpus, semuanya tracked.
+- **`file_input/` sudah tidak ada sama sekali** — bukan sekadar berkurang.
+  Seluruh isinya pindah ke `example_input/`, dan `git ls-files file_input`
+  kosong. Fallback ke `file_input/` di `pipeline.corpus()` dan
+  `_reference_pdf()` karena itu kini jalur mati, dipertahankan hanya supaya
+  pemindahan berikutnya tak memutus apa pun. Jangan menuliskan path korpus
+  secara harfiah — pakai
+  `tests/fidelity/pipeline.corpus()` atau pola `_reference_pdf()` di
+  `tests/test_convert_docx_layout.py`, yang mencoba `example_input/` lalu
+  `file_input/`.
+
+## 2. Fidelity harness — selesai dan hijau
+
+Enam task, 11 commit (`b9656a0..2cc0e50`), semuanya lolos review per-task.
+
+```
+tests/fidelity/metrics.py      5 metrik dari IR, tanpa I/O
+tests/fidelity/pipeline.py     corpus() + run()
+tests/fidelity/report.py       lapis visual (bukan test)
+tests/test_fidelity_metrics.py
+tests/test_fidelity_pipeline.py
+tests/test_fidelity_harness.py gerbang baseline satu arah
+tests/test_fidelity_php.py     pin TCPDF ^6.6, FPDF ^1.9
+tests/baselines/*.json         7 baseline, angka saja
+bin/fidelity-report            skrip visual
+composer.json / composer.lock  tcpdf 6.11.4, fpdf 1.9.0
+```
+
+Metrik: `overflow_cells`, `overflow_pt`, `row_overruns`, `tables_past_page`,
+`unencodable_chars`. Dihitung dengan `fpdf2` — metrik core font-nya sama
+dengan PHP FPDF, jadi gerbangnya **tak butuh PHP**. Terbukti dua kali: enam
+string cocok sampai 0.01pt, dan dua implementasi independen (PHP
+`GetStringWidth` atas PHP hasil parse vs Python atas IR) sepakat sampai
+perseratus point di enam angka.
+
+Gerbangnya **satu arah**: di bawah baseline = membaik, lolos, dilaporkan; di
+atas = gagal. Baseline disegarkan manusia lewat commit.
+
+## 3. Baseline saat ini
+
+| dok | overflow_cells | overflow_pt | unencodable |
+| --- | --- | --- | --- |
+| tes | 16 | 236.38 | 0 |
+| tes2 | 82 | 1073.05 | 0 |
+| tes3 | 11 | 6803.24 | 0 |
+| tes4 | 19 | 270.11 | 0 |
+| tes5 | 41 | 306.33 | 0 |
+| tes6 | 0 | 0.0 | 0 |
+| tes7 | 11 | 47.74 | 1 |
+
+`row_overruns` dan `tables_past_page` nol di ketujuhnya.
+
+## 4. TIGA syarat merge yang belum dikerjakan
+
+Review akhir menilai sebelas commit itu layak merge **setelah** ini:
+
+1. **`tests/fidelity/metrics.py:5` masih menulis "FPDF 1.86".** Label itu
+   sudah kucabut (pustakanya `const VERSION = '1.9'`), spec dan plan sudah
+   diperbaiki, composer di-pin `^1.9`. File yang angkanya justru bergantung
+   pada identifikasi itu terlewat. Ganti jadi 1.9.
+2. **Klaim "Catches:" palsu KETUJUH** di
+   `test_row_overruns_is_zero_when_every_row_meets_the_next`
+   (`tests/test_fidelity_metrics.py`). Docstring-nya mengklaim menangkap
+   perbandingan `>=`; tidak. Toleransi `+ 0.01` menyerapnya —
+   `220.0 >= 220.01` itu False. Klaimnya baru benar kalau epsilon ikut
+   dibuang. Tulis ulang menyebut mutasi yang benar-benar gagal.
+3. **Pesan skip di `tests/test_fidelity_harness.py:15` menyebut "baseline
+   writer" yang tidak ada di repo.** Klaim palsu, sekaligus separuh mekanis
+   kriteria spec §10.4.
+
+## 5. Tiga janji spec yang tidak terpenuhi tanpa pernah dinyatakan gugur
+
+- **§10.4** — dokumen baru harus menulis baseline-nya sendiri untuk ditinjau
+  orang. Tak ada penulis baseline yang dicommit. Akibatnya empat baseline
+  (`tes2`, `tes5`, `tes6`, `tes7`) kutulis tangan, dan **aku menjadi penulis
+  sekaligus peninjau**. Review akhir menolak alasanku, dengan benar. Yang
+  paling telak: `tes6` kuberi baseline nol-semua dan kusebut "dokumen
+  pertama yang bersih sempurna" — padahal justru dokumen itu yang punya
+  cacat kehilangan konten (lihat §6.1). Kalimat itu terbaca sebagai temuan
+  tentang dokumennya; sebenarnya temuan tentang instrumennya.
+- **§10.5** — lembar visual harus disertai crop zoom tiap wilayah yang
+  ditandai metrik. Tidak ada crop; hanya `sheet.png`. Digugurkan diam-diam.
+- **§10.6** — `php`/`pdftoppm` hilang harus skip dengan alasan.
+  `tests/test_fidelity_php.py:37` menjaga terhadap `vendor/autoload.php`,
+  bukan terhadap `php`. Dengan vendor ada tapi php tiada, ia
+  `FileNotFoundError`, bukan skip. Lapis report-nya sudah benar.
+
+## 6. Cacat yang harness CATAT tapi TIDAK perbaiki
+
+Semua terukur, semua di `src/`, semua di luar lingkup plan harness.
+
+1. **Nilai sel diemit tapi tak pernah tergambar.** `tes6` IPK:
+   `$pdf->Cell(133.23, 11.33, '2,93', 'LTRB', 0, 'L')` muncul 1× di PHP
+   hasil untuk absolute DAN template; `pdftotext` menemukan `2,93` **0×** di
+   kedua PDF, padahal label "Indeks Prestasi" ketemu. Kehilangan konten
+   nyata. **Baseline `tes6` hijau nol-semua, jadi gerbangnya tidak
+   meneriakkan ini** — lihat §7.
+2. **Petik pintar merusak FPDF saja.** `Nilai’s` keluar dari PDF FPDF
+   sebagai `Nilaiâ€™`; TCPDF, `.docx`, dan HTML **semuanya benar**
+   (diverifikasi dengan `pdftotext` dan membaca `word/document.xml`).
+   User meminta konversi di keempat target; pengukuran bilang itu akan
+   merusak tiga demi memperbaiki satu. **Transliterasi harus dilingkupi ke
+   jalur emit FPDF dengan core font saja.** Penyempitan ini belum
+   dikonfirmasi user — tanyakan sebelum mengerjakan.
+3. **`DEFAULT_REQUIRE` FPDF tak cocok instalasi composer.**
+   `src/dockit/codegen/fpdf.py:12` mengemit
+   `require_once __DIR__ . '/fpdf/fpdf.php'`; composer memasang di
+   `vendor/setasign/fpdf/fpdf.php`. Kode hasil tak jalan langsung.
+4. **Sel tabel tak membungkus teks.** `Cell` tak punya wrapping; `MultiCell`
+   akan merusak model `SetXY`-per-baris mode absolute.
+5. **`tes3` runtuh jadi 2 baris** untuk tabel setinggi 600pt — 6803.24pt,
+   cacat tunggal terbesar di korpus.
+
+## 7. Batas struktural harness yang harus diketahui
+
+Gerbangnya membaca **IR**, tak pernah membuka PDF hasil. Jadi seluruh tahap
+IR→PHP→PDF tak terlihat olehnya secara konstruksi. Itu sebabnya cacat §6.1
+lolos: `2,93` ada di dalam halaman, di dalam kotaknya, bisa dikodekan —
+setiap metrik yang bisa dihitung dari IR meloloskannya. Spec §1 menjanjikan
+"seluruh pipeline"; §6 mengukur input ke codegen.
+
+Metrik termurah yang jujur untuk menutupnya: **`text_not_rendered`** —
+normalisasi tiap string non-kosong di IR absolute, `pdftotext` PDF absolute
+yang dihasilkan, hitung string IR yang nol kemunculan. Butuh `php` +
+`pdftoppm`, jadi masuk tier PHP-dependent yang plan-nya sudah pisahkan.
+Menyimpan **hitungannya** boleh; menyimpan **stringnya** tidak — itu isi
+transkrip.
+
+## 8. Pelajaran yang paling mahal dibayar sesi ini
+
+**Tujuh klaim "Catches:" terbukti palsu**, hampir semuanya tulisanku sendiri
+di plan. Tak satu pun ketahuan dengan membaca; semuanya ketahuan dengan
+**menjalankan mutasinya**. Yang ketujuh bahkan lolos dari implementer dan
+reviewer yang sudah menjalankan mutasi, karena epsilon `+ 0.01` tak pernah
+masuk himpunan mutasi siapa pun.
+
+**Dan tiga pembaca berturut-turut salah membaca gambar yang sama.**
+Implementer melaporkan panel TCPDF template `tes6` "membuang baris footer";
+reviewer mengonfirmasi; aku setuju. Ketiganya salah — kedua mode membawa 62
+baris identik dan template hanya berpaginasi jadi 4 halaman lawan 2. Angka
+yang mengoreksi tiga pembacaan cermat. Itulah alasan gerbangnya numerik dan
+lapis visualnya bukan test.
+
+Aturan praktisnya: **verifikasi klaim dengan menjalankan mutasinya**, pakai
+`PYTHONDONTWRITEBYTECODE=1` dan bersihkan `__pycache__` di antaranya —
+edit berpanjang-byte-sama dalam satu detik bisa memakai `.pyc` basi dan
+melaporkan lolos palsu.
+
+## 9. Perintah berikutnya
+
+```bash
+PY=/Users/muhammadfahmiadysusilo/Documents/Disk/Dev/Python/project-AI/.venv/bin/python
+
+$PY -m pytest -q                          # harus 952 passed, 2 skipped
+./bin/fidelity-report                     # lembar visual, beberapa menit
+$PY -m pytest tests/test_fidelity_harness.py -q   # gerbangnya saja
+```
+
+Menyegarkan baseline setelah perbaikan yang membaikkan angka: jalankan
+gerbangnya, baca baris `IMPROVED ...` yang tercetak, lalu **manusia** yang
+menulis nilai barunya ke `tests/baselines/<dok>.json` dan meng-commitnya.
+Gerbangnya tidak pernah menulis sendiri.
+
+## 10. Standing constraints (jangan dihapus)
+
+- **Jangan pernah membuat git worktree.** Commit langsung ke
+  `dockit-implementation`.
+- **Jangan pernah `git add -A`, `git add .`, atau `git add tests/`.** Sebut
+  nama file.
+- **Jangan menyentuh riwayat git.** Commit `0860013` disengaja user.
+- **Jangan edit** `README.md`, `tests/test_install.py`.
+- **Wrapper `rtk` sudah dua kali salah lapor** — sekali "No tests collected"
+  pada suite penuh, sekali mencetak banner sukses di atas perbedaan `diff`
+  nyata. Dan `cat` pernah memotong file secara diam-diam di sini. Pakai
+  jalur biner absolut, dan `/usr/bin/sed -n` atau Python untuk baca byte-exact.
+- **`PYTHONPATH` tidak mengalahkan editable install venv ini di bawah
+  pytest** (`_editable_impl_dockit.pth` menang). Di bawah `python -m dockit`
+  ia menang.
+- **TCPDF harus `^6.6`.** 7.x penulisan ulang di atas `tc-lib-pdf`; kode
+  hasil mati di konstruktornya pada `helvetica.json` yang hilang.
+- `ruff` tidak terpasang di virtualenv.
