@@ -878,18 +878,13 @@ Commit: `ee82313`, 4 file disebut eksplisit satu per satu.
 
 ## Ditemukan, BELUM diperbaiki — butuh keputusan/aksi user
 
-1. **Docpack `ijazah1` tidak ada di mesin ini.** 22 test di
-   `tests/test_codegen_template.py` + 1 di `tests/test_codegen_rows.py` + 1
-   di `tests/test_cli.py` (`test_codegen_template_mode_writes_flowing_php`)
-   memanggil `DocPack.open("ijazah1")` langsung dari root repo — bukan
-   fixture, bukan di-generate test, dan namanya tak match pola gitignore
-   manapun. Docpack itu berarti scratch buatan-tangan yang cuma pernah ada
-   di mesin mac lama, tak ikut pindah saat korpus dipindah ke
-   `example_input/` (`0860013`). Sumber PDF/DOCX aslinya tak diketahui —
-   HANDOFF menyebut bbox halaman 1 `[71.04, 53.58, 740.56, 572.18]` dan blok
-   DEKAN/REKTOR tapi tak pernah mencatat dari file mana `ijazah1` di-ingest.
-   **Perlu user**: sumber dokumennya, atau `dockit ingest <file> -o ijazah1`
-   dijalankan ulang secara manual di root repo.
+1. ~~Docpack `ijazah1` tidak ada di mesin ini~~ — **selesai**. User
+   konfirmasi sumbernya `example_input/tes4.pdf` (sudah tracked). Rebuild:
+   `./bin/dockit ingest example_input/tes4.pdf -o ijazah1` di root repo —
+   2 halaman, cocok 100% dengan semua ekspektasi hardcoded (23 runs->20
+   rows, bbox, dst). Ditambahkan `/ijazah1/` ke `.gitignore` (pola sama
+   dengan `/tes[0-9]*/`) supaya scratch ini tak jadi landmine `git add -A`.
+   Kalau hilang lagi di mesin lain, jalankan ulang perintah ingest di atas.
 2. ~~`tests/test_fidelity_php.py::test_tcpdf_constructs_under_the_installed_version`
    gagal~~ — **selesai**, `php8.5-curl` diinstall user. Jebakan: `apt-get
    install php8.5-curl` awalnya menarik seluruh famili `php8.5-*` ke build
@@ -904,5 +899,6 @@ Commit: `ee82313`, 4 file disebut eksplisit satu per satu.
    php8.5-readline=8.5.4-0ubuntu1.2`. Verified: `php -v` balik, `php -m`
    punya `curl`, `tests/test_fidelity_php.py` 3 passed.
 
-24 gagal tersisa, semuanya item 1 (docpack `ijazah1` hilang). Turun dari 28
-sebelum sesi ini (fix `_reference_pdf` + fix php-curl).
+Suite penuh sekarang **953 passed, 0 failed, 1 skipped** — hijau total.
+Turun dari 28 gagal di awal sesi ini (`_reference_pdf` bug + php-curl +
+docpack `ijazah1` hilang, ketiganya sekarang selesai).
