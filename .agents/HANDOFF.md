@@ -890,12 +890,19 @@ Commit: `ee82313`, 4 file disebut eksplisit satu per satu.
    DEKAN/REKTOR tapi tak pernah mencatat dari file mana `ijazah1` di-ingest.
    **Perlu user**: sumber dokumennya, atau `dockit ingest <file> -o ijazah1`
    dijalankan ulang secara manual di root repo.
-2. **`tests/test_fidelity_php.py::test_tcpdf_constructs_under_the_installed_version`
-   gagal** — bukan bug kode: `php-curl` tak terpasang di mesin ini
-   (`Undefined constant "CURLOPT_CONNECTTIMEOUT"`). Environment gap, install
-   ekstensi curl PHP untuk memperbaiki.
+2. ~~`tests/test_fidelity_php.py::test_tcpdf_constructs_under_the_installed_version`
+   gagal~~ — **selesai**, `php8.5-curl` diinstall user. Jebakan: `apt-get
+   install php8.5-curl` awalnya menarik seluruh famili `php8.5-*` ke build
+   PPA `ondrej/php` (8.5.10-sury.org) yang depends `libxml2` — nama paket
+   itu sudah tergantikan `libxml2-16` di distro mesin ini (Ubuntu
+   "resolute"), jadi `php8.5-cli` gagal terpasang dan **binary `php` sempat
+   hilang total** dari sistem. Fix: pin seluruh famili ke versi arsip Ubuntu
+   yang konsisten:
+   `sudo apt-get install -y --allow-downgrades php8.5-cli=8.5.4-0ubuntu1.2
+   php8.5-common=8.5.4-0ubuntu1.2 php8.5-curl=8.5.4-0ubuntu1.2
+   php8.5-gd=8.5.4-0ubuntu1.2 php8.5-mbstring=8.5.4-0ubuntu1.2
+   php8.5-readline=8.5.4-0ubuntu1.2`. Verified: `php -v` balik, `php -m`
+   punya `curl`, `tests/test_fidelity_php.py` 3 passed.
 
-25 gagal total sekarang: 24 dari item 1 (docpack hilang) + 1 dari item 2
-(curl). Turun dari 28 sebelum fix `_reference_pdf` sesi ini (yang
-membereskan 3 kegagalan `test_convert_docx_layout.py`). Sisa 25 murni
-environment, bukan bug kode.
+24 gagal tersisa, semuanya item 1 (docpack `ijazah1` hilang). Turun dari 28
+sebelum sesi ini (fix `_reference_pdf` + fix php-curl).
