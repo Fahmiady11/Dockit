@@ -1,43 +1,140 @@
 # Dockit
 
-`dockit` is a local toolkit for reading, extracting, converting, and
-manipulating PDFs and scanned documents. It provides a command-line interface
-and five Agent Skills designed to keep large documents out of an agent's
-context until specific pages, tables, or fields are needed.
+Dockit is a local, command-line toolkit for reading, extracting, converting,
+reconstructing, and manipulating PDF or scanned documents. It is designed for
+AI agents and automation workflows that need useful document content without
+loading an entire large document into the model context.
 
-The central artifact is a **docpack**: an indexed directory containing a small
-manifest plus page-level text, layout, image, and table data. Processing runs
-locally after dependencies are installed.
+Dockit turns a source document into a **docpack**: a small indexed directory
+containing a manifest plus page-level text, layout, image, and table data. An
+agent can inspect the manifest first, search for relevant content, and retrieve
+only the required pages or tables. After the dependencies are installed,
+document processing stays on the local machine.
+
+## Why Dockit Exists
+
+PDFs are difficult for coding agents to use efficiently. A PDF may contain a
+digital text layer, scanned pages, complex tables, images, or a mixture of all
+four. Reading the whole file also wastes context tokens when only one field or
+a few pages are needed.
+
+Dockit provides one consistent workflow for:
+
+- indexing digital PDFs and scans;
+- applying OCR only when it is needed;
+- searching and retrieving bounded document content;
+- extracting structured fields with reusable schemas;
+- converting documents to Word, HTML, JSON, or searchable PDF;
+- generating editable TCPDF or FPDF PHP source; and
+- splitting, merging, inserting, compressing, rasterizing, or comparing PDFs.
+
+## What Dockit Works Well With
+
+Dockit can be used directly by a person, from a shell script, or by an AI
+coding agent.
+
+- **AI agents with Agent Skills:** the included skills describe safe,
+  token-efficient workflows for ingesting, extracting, converting, generating
+  code, and operating on PDFs. The installer uses the `.claude/skills` and
+  `.agents/skills` conventions used by tools such as Claude Code, Cursor,
+  Codex, GitHub Copilot, and Gemini CLI.
+- **CLI automation and CI jobs:** every command returns a single-line JSON
+  receipt on stdout, making results easy to parse from scripts.
+- **Tesseract:** supplies OCR for scanned pages and supports language packs
+  such as English (`eng`) and Indonesian (`ind`).
+- **Poppler:** supplies page rasterization through `pdftoppm` and optional text
+  selectability checks through `pdftotext`.
+- **TCPDF and FPDF projects:** Dockit can generate PHP source that reconstructs
+  selected document pages. A local library path can be supplied for execution
+  and verification.
+
+Dockit intentionally avoids AGPL dependencies. It does not use PyMuPDF or
+Ghostscript.
 
 ## Requirements
 
-- Python 3.14
-- [`uv`](https://docs.astral.sh/uv/)
-- Optional system tools for OCR, rasterization, and PHP verification:
-  Tesseract, Poppler (`pdftoppm` and `pdftotext`), and PHP
+Required:
 
-## Setup
+- Python 3.14 or newer
+- [`uv`](https://docs.astral.sh/uv/)
+
+Installed by `uv`:
+
+- `pypdf`, `pdfplumber`, `pikepdf`, Pillow, `pytesseract`, `python-docx`,
+  `fpdf2`, and `python-dateutil`
+
+Optional system programs enable specific features:
+
+| Program | Used for |
+| --- | --- |
+| Tesseract | OCR and automatic deskewing |
+| Poppler `pdftoppm` | PDF page rasterization, visual comparison, and OCR input |
+| Poppler `pdftotext` | Checking whether text remains selectable after compression |
+| PHP CLI | Executing and verifying generated TCPDF or FPDF source |
+| TCPDF or FPDF | Runtime library for generated PHP source |
+
+Run `./bin/dockit doctor` after setup to see which backends are available and
+how to install anything missing.
+
+## Installation
+
+From the repository root:
 
 ```bash
 ./setup.sh
-./bin/dockit doctor
 ```
 
-`setup.sh` installs `uv` when necessary, creates the virtual environment,
-and syncs Python dependencies. Initial setup may require network access.
-`doctor` reports missing optional backends and prints installation guidance
-for each one.
+`setup.sh` has no command-line options. It installs `uv` if necessary, creates
+or updates `.venv`, installs the Python dependencies and development extras,
+then runs `dockit doctor`. The first setup may require internet access.
 
-To expose the bundled Agent Skills to compatible coding agents:
+After setup, use the repository wrapper:
+
+```bash
+./bin/dockit --help
+```
+
+The wrapper always runs Dockit with the repository's `.venv`. The package also
+defines a `dockit` console entry point when installed as a Python package.
+
+### Install the Agent Skills
+
+To expose the five bundled skills to compatible agents:
 
 ```bash
 ./install.sh
 ```
 
-Use `./install.sh --dry-run` to inspect the target paths first. Run
-`./install.sh --help` for project-local installation, replacement, and
-uninstallation options. Restart the agent after installation so it can
-rediscover the skills.
+By default, this creates symlinks under both `~/.claude/skills` and
+`~/.agents/skills`. Restart the agent afterward so it can discover them.
+
+```text
+usage: install.sh [--project] [--target DIR] [--home DIR]
+                  [--dry-run] [--force] [--uninstall]
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--project` | Install into the current project instead of the user home directory. |
+| `--target DIR` | Use `DIR` as the project base. This is used together with `--project`. |
+| `--home DIR` | Use `DIR` instead of the current home directory for a user-level installation. |
+| `--dry-run` | Print the links that would be created or removed without changing files. |
+| `--force` | Replace an existing non-symlink skill directory. Use carefully because the existing directory is removed. |
+| `--uninstall` | Remove Dockit skill symlinks. Non-symlink directories are left untouched. |
+| `-h`, `--help` | Print the installer usage. |
+
+Examples:
+
+```bash
+# Preview a normal user-level installation.
+./install.sh --dry-run
+
+# Install skills inside another project.
+./install.sh --project --target /path/to/project
+
+# Remove the user-level Dockit skill links.
+./install.sh --uninstall
+```
 
 ## Quick Start
 
@@ -47,7 +144,7 @@ Create a docpack once:
 ./bin/dockit ingest report.pdf -o report.docpack
 ```
 
-Inspect the manifest, then retrieve only the content you need:
+Read the small manifest and retrieve only what you need:
 
 ```bash
 ./bin/dockit outline report.docpack
@@ -56,147 +153,639 @@ Inspect the manifest, then retrieve only the content you need:
 ./bin/dockit table report.docpack p0003_t01 --format md
 ```
 
-Convert the indexed document:
+Convert the indexed document to an editable Word file:
 
 ```bash
 ./bin/dockit convert report.docpack --to docx-layout -o report.docx
 ```
 
-Every command emits one JSON receipt on stdout. Retrieval output is bounded by
-`--max-tokens`, which defaults to 1500.
+The normal flow is:
 
-## Working With Docpacks
+```text
+PDF or image -> ingest -> docpack -> retrieve / extract / convert / codegen
+```
 
-Read `docpack/manifest.json` first. It describes page count, document type,
-table locations, estimated token usage, OCR status, and warnings without
+Commands under PDF Operations work directly on PDF files and do not require a
+docpack.
+
+## Understanding a Docpack
+
+A docpack is a directory, not a single file. Its important contents include:
+
+```text
+report.docpack/
+├── manifest.json       # document summary and index
+├── text.txt            # complete search source; do not read directly
+├── pages/              # bounded page text and layout records
+├── tables/             # detected tables and metadata
+└── images/             # extracted or rendered images when available
+```
+
+Always start with `manifest.json`. It reports the source, page count, document
+kind, OCR status, table locations, token estimates, and warnings without
 loading the document body.
 
-Do not read `docpack/text.txt` directly. It contains the complete document
-and exists only as the on-disk search source for `dockit grep`. Use these
-bounded commands instead:
+Do **not** read `text.txt` directly. It contains the entire document and exists
+as the on-disk search source for `dockit grep`. Use `outline`, `grep`, `slice`,
+and `table` to keep returned content bounded.
 
-| Command | Purpose |
-| --- | --- |
-| `outline` | Show detected headings and document structure. |
-| `grep` | Find text and return short contextual snippets. |
-| `slice` | Return selected pages. |
-| `table` | Return one detected table as Markdown or CSV. |
+## Common Argument Formats
 
-For scans, `ingest` uses OCR automatically when no usable text layer exists:
+### Page selections
 
-```bash
-./bin/dockit ingest scan.pdf -o scan.docpack --ocr auto --lang eng+ind
+Options named `--pages` accept one-based page numbers, inclusive ranges, or a
+comma-separated mixture:
+
+```text
+1
+1-5
+1-5,9,12-14
 ```
 
-Use `--ocr force` to OCR every selected page or `--ocr never` to disable
-OCR.
+If `--pages` is omitted, every page is processed. Duplicate page numbers are
+removed and the final selection is sorted. Numbers outside the document are
+ignored; the command fails if the selection matches no page.
 
-## Conversion Targets
+### Global token limit
+
+```text
+dockit [--max-tokens N] <command> ...
+```
+
+`--max-tokens` limits content returned by `outline`, `grep`, `slice`, and
+`table`. The default is `1500`. Because it is a global option, it must appear
+**before** the subcommand:
 
 ```bash
-./bin/dockit convert <docpack> --to <target> -o <output>
+./bin/dockit --max-tokens 800 grep report.docpack "revenue"
 ```
+
+The option limits returned content, not the size of files written to disk.
+
+## Command Overview
+
+| Command | Input | Result |
+| --- | --- | --- |
+| `doctor` | Local environment | Backend availability report |
+| `ingest` | PDF or image | Docpack |
+| `outline` | Docpack | Detected headings |
+| `grep` | Docpack and pattern | Matching text snippets |
+| `slice` | Docpack | Selected page content |
+| `table` | Docpack and table ID | One table as Markdown or CSV |
+| `schema-new` | Representative docpack | Draft extraction schema |
+| `fields` | Docpack and schema | Resolved fields JSON |
+| `fields-learn` | Schema and confirmed strategy | Updated schema |
+| `convert` | Docpack | DOCX, HTML, JSON, or searchable PDF |
+| `codegen` | Docpack | TCPDF or FPDF PHP source |
+| `rasterize` | PDF | PNG or JPEG page images |
+| `compress` | PDF | Smaller PDF |
+| `split` | PDF | Multiple PDF parts |
+| `insert` | Two PDFs | PDF with inserted pages |
+| `merge` | One or more PDFs | Concatenated PDF |
+| `compare` | Two PDFs | JSON diff report and optional comparison images |
+
+## Complete Command Reference
+
+### `doctor`
+
+Checks installed Python packages and optional system programs.
+
+```text
+dockit doctor
+```
+
+It has no command-specific parameters.
+
+```bash
+./bin/dockit doctor
+```
+
+Missing optional backends are returned as warnings with installation hints.
+
+### `ingest`
+
+Creates a docpack from a PDF or image. OCR is automatically used for pages
+without a usable text layer.
+
+```text
+dockit ingest SRC -o OUT [--ocr {auto,force,never}] [--lang LANG]
+              [--pages PAGES] [--preprocess STEPS] [--render]
+              [--password PASSWORD]
+```
+
+| Parameter | Required | Default | Meaning |
+| --- | --- | --- | --- |
+| `SRC` | Yes | — | Source PDF or image path. |
+| `-o`, `--out OUT` | Yes | — | Output docpack directory. |
+| `--ocr auto` | No | `auto` | OCR only pages detected as scanned. |
+| `--ocr force` | No | — | OCR every selected page, including pages with a text layer. |
+| `--ocr never` | No | — | Disable OCR; fails if a selected page has no text layer. |
+| `--lang LANG` | No | `eng` | Tesseract language code or combination, such as `ind` or `eng+ind`. Required language data must be installed. |
+| `--pages PAGES` | No | All pages | One-based page selection such as `1-5,9`. |
+| `--preprocess STEPS` | No | Automatic `deskew` during OCR | Comma-separated OCR preprocessing steps: `deskew`, `denoise`, `contrast`, `grayscale`. Steps run in the supplied order. |
+| `--render` | No | Off | Store rendered page images in the docpack. |
+| `--password PASSWORD` | No | None | Password for an encrypted input PDF. |
+
+Examples:
+
+```bash
+# A normal digital or mixed PDF.
+./bin/dockit ingest report.pdf -o report.docpack
+
+# An Indonesian and English scan with cleanup.
+./bin/dockit ingest scan.pdf -o scan.docpack \
+  --ocr force \
+  --lang eng+ind \
+  --preprocess deskew,denoise,contrast \
+  --render
+
+# Only index selected pages from a protected PDF.
+./bin/dockit ingest protected.pdf -o selected.docpack \
+  --pages 1-4,9 \
+  --password "your-password"
+```
+
+### `outline`
+
+Returns detected headings and their page numbers without returning full page
+text.
+
+```text
+dockit outline DOCPACK
+```
+
+| Parameter | Required | Meaning |
+| --- | --- | --- |
+| `DOCPACK` | Yes | Path to an existing docpack. |
+
+```bash
+./bin/dockit outline report.docpack
+```
+
+Use the global `--max-tokens` option before `outline` when a document has a
+large outline.
+
+### `grep`
+
+Searches docpack text and returns short matching snippets.
+
+```text
+dockit grep DOCPACK PATTERN [--context N]
+            [--ignore-case | --no-ignore-case]
+```
+
+| Parameter | Required | Default | Meaning |
+| --- | --- | --- | --- |
+| `DOCPACK` | Yes | — | Path to an existing docpack. |
+| `PATTERN` | Yes | — | Text pattern to find. Quote patterns containing spaces. |
+| `--context N` | No | `1` | Number of surrounding context lines returned for each match. |
+| `--ignore-case` | No | On | Match without letter-case sensitivity. |
+| `--no-ignore-case` | No | — | Make matching case-sensitive. |
+
+Examples:
+
+```bash
+./bin/dockit grep report.docpack "total revenue" --context 2
+./bin/dockit grep report.docpack "ACME Ltd" --no-ignore-case
+./bin/dockit --max-tokens 800 grep report.docpack "risk"
+```
+
+If the receipt reports `truncated: true`, narrow the pattern or raise the
+global token limit.
+
+### `slice`
+
+Returns text from selected docpack pages.
+
+```text
+dockit slice DOCPACK --pages PAGES
+```
+
+| Parameter | Required | Meaning |
+| --- | --- | --- |
+| `DOCPACK` | Yes | Path to an existing docpack. |
+| `--pages PAGES` | Yes | One-based page selection such as `3-5,9`. |
+
+```bash
+./bin/dockit --max-tokens 2000 slice report.docpack --pages 3-5
+```
+
+### `table`
+
+Returns one detected table. Find table IDs in `manifest.json` or in relevant
+page metadata.
+
+```text
+dockit table DOCPACK TABLE_ID [--format {md,csv}]
+```
+
+| Parameter | Required | Default | Meaning |
+| --- | --- | --- | --- |
+| `DOCPACK` | Yes | — | Path to an existing docpack. |
+| `TABLE_ID` | Yes | — | Table identifier such as `p0003_t01`. |
+| `--format md` | No | `md` | Return a Markdown table. |
+| `--format csv` | No | — | Return CSV text. |
+
+```bash
+./bin/dockit table report.docpack p0003_t01 --format md
+./bin/dockit --max-tokens 3000 table report.docpack p0003_t01 --format csv
+```
+
+The receipt warns when a table is suspected to be malformed, continues from
+another page, or forms one printed table with an adjacent table.
+
+### `schema-new`
+
+Creates a draft field-extraction schema from a representative docpack. Review
+and tighten the generated patterns before relying on it.
+
+```text
+dockit schema-new FROM_DOCPACK -o OUT [--name NAME]
+```
+
+| Parameter | Required | Default | Meaning |
+| --- | --- | --- | --- |
+| `FROM_DOCPACK` | Yes | — | Representative docpack used to scaffold the schema. |
+| `-o`, `--out OUT` | Yes | — | Output schema JSON path. |
+| `--name NAME` | No | `draft` | Human-readable schema name. |
+
+```bash
+./bin/dockit schema-new invoice.docpack \
+  -o schemas/acme-invoice.json \
+  --name acme-invoice
+```
+
+Bundled starting schemas are available under `schemas/` for generic
+documents, invoices, receipts, and ID cards.
+
+### `fields`
+
+Resolves a schema against a docpack and writes resolved values, confidence,
+source evidence, and unresolved field information as JSON.
+
+```text
+dockit fields DOCPACK --schema SCHEMA [-o OUT] [--threshold NUMBER]
+```
+
+| Parameter | Required | Default | Meaning |
+| --- | --- | --- | --- |
+| `DOCPACK` | Yes | — | Docpack to extract from. |
+| `--schema SCHEMA` | Yes | — | Extraction schema JSON path. |
+| `-o`, `--out OUT` | No | `DOCPACK/fields.json` | Output result path. |
+| `--threshold NUMBER` | No | `0.6` | Minimum strategy confidence accepted as resolved. Higher values are stricter. |
+
+```bash
+./bin/dockit fields invoice.docpack \
+  --schema schemas/invoice.json \
+  --threshold 0.7 \
+  -o invoice-fields.json
+```
+
+For unresolved fields, Dockit writes bounded evidence slices so an agent can
+inspect only the relevant source content.
+
+### `fields-learn`
+
+Appends a confirmed extraction strategy to an existing schema.
+
+```text
+dockit fields-learn --schema SCHEMA --field FIELD
+                    --strategy JSON_OBJECT --sample SAMPLE
+```
+
+| Parameter | Required | Meaning |
+| --- | --- | --- |
+| `--schema SCHEMA` | Yes | Schema JSON file to update in place. |
+| `--field FIELD` | Yes | Field name that receives the strategy. |
+| `--strategy JSON_OBJECT` | Yes | Strategy encoded as a JSON object. Shell quoting is required. |
+| `--sample SAMPLE` | Yes | Confirmed sample value associated with the strategy. |
+
+```bash
+./bin/dockit fields-learn \
+  --schema schemas/acme-invoice.json \
+  --field tax_id \
+  --strategy '{"anchor":"Tax ID","dir":"right"}' \
+  --sample "12.345.678.9-012.345"
+
+./bin/dockit fields invoice.docpack \
+  --schema schemas/acme-invoice.json
+```
+
+### `convert`
+
+Converts a docpack to another document format.
+
+```text
+dockit convert DOCPACK --to TARGET -o OUT [--embed-images]
+               [--schema SCHEMA] [--source SOURCE] [--lang LANG]
+```
+
+| Parameter | Required | Default | Meaning |
+| --- | --- | --- | --- |
+| `DOCPACK` | Yes | — | Source docpack. |
+| `--to TARGET` | Yes | — | One of `docx`, `docx-exact`, `docx-layout`, `html`, `json`, `pdf-searchable`. |
+| `-o`, `--out OUT` | Yes | — | Output file path. |
+| `--embed-images` | No | Off | Embed images in HTML instead of writing linked assets. Relevant to the `html` target. |
+| `--schema SCHEMA` | No | None | Resolve this field schema when producing `json`; the result becomes structured field output. |
+| `--source SOURCE` | Conditional | None | Original PDF. Required for `pdf-searchable`. |
+| `--lang LANG` | No | `eng` | Tesseract language for `pdf-searchable`, such as `ind` or `eng+ind`. |
+
+Conversion targets:
 
 | Target | Best suited for |
 | --- | --- |
-| `docx` | Semantic Word output with headings and detected tables. It can merge linked continuation and side-by-side tables. |
-| `docx-layout` | Editable Microsoft Word output that reconstructs paragraphs, alignment, columns, borders, and spacing as native Word layout. Best for digital PDFs that will be edited. |
+| `docx` | Semantic Word output with headings and detected tables. Linked continuation and side-by-side tables can be merged. |
+| `docx-layout` | Editable Word output that reconstructs paragraphs, alignment, columns, borders, and spacing using native Word layout. Best for digital PDFs that will be edited. |
 | `docx-exact` | Position-oriented Word output built on a page grid. Best when visual placement matters more than easy reflow. |
-| `html` | Semantic HTML. Add `--embed-images` for a self-contained file. |
+| `html` | Semantic HTML. Use `--embed-images` for a self-contained file. |
 | `json` | Canonical document structure, or resolved fields when `--schema` is supplied. |
-| `pdf-searchable` | Source PDF with a searchable OCR text layer. Requires `--source <original.pdf>`. |
+| `pdf-searchable` | Original scanned PDF plus a searchable OCR text layer. Requires `--source`. |
 
-`docx-layout` requires geometry from a current docpack and works best with
-digital PDFs. Scanned pages use a controlled single-column fallback because
-OCR does not provide the same per-line geometry.
-
-Example searchable-PDF conversion:
+Examples:
 
 ```bash
-./bin/dockit convert scan.docpack \
-  --to pdf-searchable \
+./bin/dockit convert report.docpack --to docx -o report.docx
+./bin/dockit convert report.docpack --to docx-layout -o editable-report.docx
+./bin/dockit convert report.docpack --to html --embed-images -o report.html
+./bin/dockit convert invoice.docpack --to json \
+  --schema schemas/invoice.json \
+  -o invoice.json
+./bin/dockit convert scan.docpack --to pdf-searchable \
   --source scan.pdf \
   --lang eng+ind \
   -o scan-searchable.pdf
 ```
 
-## Structured Field Extraction
+`docx-layout` works best with current docpacks made from digital PDFs. Scanned
+pages use a controlled single-column fallback because OCR does not provide the
+same line geometry.
 
-Create a schema from a representative docpack, refine its strategies, and
-resolve fields without parsing the entire document manually:
+### `codegen`
 
-```bash
-./bin/dockit schema-new invoice.docpack -o invoice.schema.json
-./bin/dockit fields invoice.docpack \
-  --schema invoice.schema.json \
-  -o invoice.fields.json
+Generates runnable TCPDF or FPDF PHP source from selected docpack pages.
+
+```text
+dockit codegen DOCPACK --target {tcpdf,fpdf}
+               [--mode {flow,absolute,template}] [--fields SCHEMA]
+               -o OUT [--pages PAGES] [--lib-path PATH]
+               [--verify] [--source SOURCE]
 ```
 
-Unresolved fields include bounded source slices so an agent can investigate
-only the relevant evidence. `fields-learn` can append a confirmed strategy
-to the schema for subsequent documents.
+| Parameter | Required | Default | Meaning |
+| --- | --- | --- | --- |
+| `DOCPACK` | Yes | — | Source docpack. |
+| `--target tcpdf` | One target required | — | Generate PHP for TCPDF. |
+| `--target fpdf` | One target required | — | Generate PHP for FPDF. |
+| `--mode flow` | No | `flow` | Simpler top-to-bottom output that is easier to modify. |
+| `--mode absolute` | No | — | Coordinate-oriented output that prioritizes visual fidelity. |
+| `--mode template` | No | — | Flowing PHP with resolved field placeholders for reusable document templates. |
+| `--fields SCHEMA` | No | None | Field schema JSON used to bind placeholders. Valid only with `--mode template`. |
+| `-o`, `--out OUT` | Yes | — | Generated `.php` file. |
+| `--pages PAGES` | No | All pages | One-based page selection such as `1-3,7`. |
+| `--lib-path PATH` | No | Auto-discovery | Local TCPDF or FPDF installation used by generated code and verification. |
+| `--verify` | No | Off | Execute the generated PHP and compare its render with the source PDF. Requires PHP and the matching PHP PDF library. |
+| `--source SOURCE` | No | Source recorded in manifest | Source PDF used by `--verify`. |
 
-## TCPDF And FPDF Code Generation
-
-Generate runnable PHP that reconstructs selected docpack pages:
+Examples:
 
 ```bash
+# High-fidelity TCPDF output for selected pages.
 ./bin/dockit codegen report.docpack \
   --target tcpdf \
   --mode absolute \
+  --pages 1-2 \
+  -o report.php
+
+# A reusable FPDF template with resolved fields.
+./bin/dockit codegen invoice.docpack \
+  --target fpdf \
+  --mode template \
+  --fields schemas/invoice.json \
+  -o invoice-template.php
+
+# Generate and compare the result with an explicit source.
+./bin/dockit codegen report.docpack \
+  --target tcpdf \
+  --mode absolute \
+  --lib-path /path/to/tcpdf \
+  --verify \
+  --source report.pdf \
   -o report.php
 ```
 
-Supported targets are `tcpdf` and `fpdf`:
-
-- `absolute` prioritizes source coordinates and visual fidelity.
-- `flow` produces simpler top-to-bottom PHP that is easier to modify.
-- `--verify` executes the generated PHP and compares its render with the
-  source.
-- `--lib-path` points to a local TCPDF or FPDF installation when verification
-  cannot discover one automatically.
-
-The generated source is PHP for the TCPDF or FPDF libraries. The Python
-`fpdf2` dependency is used internally for fixtures and PDF assembly; it is
-not the runtime for generated PHP.
+If generated PHP references images, Dockit copies the docpack image directory
+next to the PHP file. The Python `fpdf2` package is used internally; generated
+FPDF source requires the PHP FPDF library.
 
 ## PDF Operations
 
-Operations that work directly on PDFs do not require a docpack:
+The following commands work directly with PDFs. A docpack is not required.
 
-```bash
-./bin/dockit rasterize input.pdf -o pages --dpi 150
-./bin/dockit compare expected.pdf actual.pdf -o comparison --mode text+visual
-./bin/dockit compress input.pdf -o compressed.pdf --target ebook
-./bin/dockit split input.pdf -o parts --every 10
-./bin/dockit merge part-1.pdf part-2.pdf -o combined.pdf
-./bin/dockit insert base.pdf --file appendix.pdf --at 3 -o final.pdf
+### `rasterize`
+
+Renders selected PDF pages as images.
+
+```text
+dockit rasterize SRC -o OUT [--dpi DPI] [--pages PAGES]
+                 [--format {png,jpeg}]
 ```
 
-Use `./bin/dockit <command> --help` for complete options and accepted page
-range syntax.
+| Parameter | Required | Default | Meaning |
+| --- | --- | --- | --- |
+| `SRC` | Yes | — | Input PDF. |
+| `-o`, `--out OUT` | Yes | — | Output directory. |
+| `--dpi DPI` | No | `200` | Positive render resolution. Use a higher value for OCR or fine details. |
+| `--pages PAGES` | No | All pages | One-based page selection. |
+| `--format png` | No | `png` | Write PNG images. |
+| `--format jpeg` | No | — | Write JPEG images. |
 
-## Agent Skills
+```bash
+./bin/dockit rasterize report.pdf -o rendered-pages \
+  --dpi 300 \
+  --pages 1-3 \
+  --format png
+```
+
+### `compress`
+
+Compresses PDF streams and downsamples oversized images while preserving the
+PDF text layer when possible.
+
+```text
+dockit compress SRC -o OUT [--target {screen,ebook,prepress}]
+```
+
+| Parameter | Required | Default | Meaning |
+| --- | --- | --- | --- |
+| `SRC` | Yes | — | Input PDF. |
+| `-o`, `--out OUT` | Yes | — | Output PDF. |
+| `--target screen` | No | `screen` | Downsample oversized images toward 72 DPI; smallest and most aggressive. |
+| `--target ebook` | No | — | Downsample toward 150 DPI; balanced size and quality. |
+| `--target prepress` | No | — | Downsample toward 300 DPI; highest image quality. |
+
+```bash
+./bin/dockit compress report.pdf -o report-small.pdf --target ebook
+```
+
+When `pdftotext` is available, the receipt reports whether text selectability
+appears to have been preserved.
+
+### `split`
+
+Splits one PDF using exactly one of four modes.
+
+```text
+dockit split SRC -o OUT_DIR
+             (--ranges RANGES | --every N | --at-bookmarks | --at-blank)
+```
+
+| Parameter | Required | Meaning |
+| --- | --- | --- |
+| `SRC` | Yes | Input PDF. |
+| `-o`, `--out OUT_DIR` | Yes | Directory for `part-001.pdf`, `part-002.pdf`, and so on. |
+| `--ranges RANGES` | One split mode | Make one output for each comma-separated range or page, such as `1-3,4-6,9`. |
+| `--every N` | One split mode | Make a new output after every `N` pages. |
+| `--at-bookmarks` | One split mode | Start parts at top-level PDF bookmark destinations. Fails if the PDF has no bookmarks. |
+| `--at-blank` | One split mode | Treat text-empty pages as boundaries and exclude those blank pages from outputs. |
+
+Examples:
+
+```bash
+./bin/dockit split report.pdf -o chapters --ranges 1-3,4-8,9
+./bin/dockit split report.pdf -o batches --every 10
+./bin/dockit split manual.pdf -o chapters --at-bookmarks
+./bin/dockit split scanned-batches.pdf -o batches --at-blank
+```
+
+`--at-blank` detects blank pages from extractable text. For image-only scans,
+use explicit ranges if blank-page boundaries are not represented by the text
+layer.
+
+### `insert`
+
+Inserts every page from one PDF into another PDF.
+
+```text
+dockit insert BASE --file FILE --at PAGE -o OUT
+```
+
+| Parameter | Required | Meaning |
+| --- | --- | --- |
+| `BASE` | Yes | PDF that receives the inserted pages. |
+| `--file FILE` | Yes | PDF whose pages will be inserted. |
+| `--at PAGE` | Yes | One-based output position for the first inserted page. Use `1` to prepend or `BASE_PAGE_COUNT + 1` to append. |
+| `-o`, `--out OUT` | Yes | Output PDF. |
+
+```bash
+./bin/dockit insert report.pdf \
+  --file appendix.pdf \
+  --at 4 \
+  -o report-with-appendix.pdf
+```
+
+### `merge`
+
+Concatenates one or more PDFs in the supplied order.
+
+```text
+dockit merge SOURCE [SOURCE ...] -o OUT
+```
+
+| Parameter | Required | Meaning |
+| --- | --- | --- |
+| `SOURCE [SOURCE ...]` | Yes | One or more input PDFs, in output order. |
+| `-o`, `--out OUT` | Yes | Combined PDF. |
+
+```bash
+./bin/dockit merge cover.pdf report.pdf appendix.pdf -o complete-report.pdf
+```
+
+### `compare`
+
+Compares two PDFs page by page and writes `report.json`. Visual modes also
+write side-by-side images for changed pages when rasterization is available.
+
+```text
+dockit compare A B -o OUT_DIR [--mode {text,visual,text+visual}]
+```
+
+| Parameter | Required | Default | Meaning |
+| --- | --- | --- | --- |
+| `A` | Yes | — | First PDF. |
+| `B` | Yes | — | Second PDF. |
+| `-o`, `--out OUT_DIR` | Yes | — | Directory for `report.json` and comparison images. |
+| `--mode text` | No | — | Compare extracted page text. |
+| `--mode visual` | No | — | Compare rendered page images. |
+| `--mode text+visual` | No | `text+visual` | Perform both comparisons. |
+
+```bash
+./bin/dockit compare expected.pdf actual.pdf \
+  -o comparison \
+  --mode text+visual
+```
+
+The JSON report contains the complete changed-page list and per-page details.
+The stdout receipt contains summary metadata and may sample the changed-page
+list for very large files.
+
+## JSON Receipts and Errors
+
+Every command prints exactly one JSON object on stdout. This makes Dockit safe
+to call from an agent or automation script without parsing prose.
+
+A successful receipt follows this general shape:
+
+```json
+{"ok":true,"cmd":"ingest","out":["report.docpack"],"stats":{"pages":12},"next":"read report.docpack/manifest.json"}
+```
+
+Depending on the command, a receipt can contain:
+
+| Key | Meaning |
+| --- | --- |
+| `ok` | Whether the command succeeded. |
+| `cmd` | Command that produced the receipt. |
+| `out` | Files or directories written. |
+| `stats` | Command-specific counts and metadata. |
+| `warnings` | Non-fatal issues that require attention. |
+| `content` | Bounded retrieval content. |
+| `next` | Suggested next action. |
+| `error` | Error code and message on failure. |
+| `hint` | Suggested repair for an error. |
+
+Example failure:
+
+```json
+{"ok":false,"cmd":"slice","error":{"code":"BAD_INPUT","message":"page selection '99' matches no page"},"hint":"document has 12 pages"}
+```
+
+Treat warnings as part of the public result. A command can return `ok: true`
+and still report OCR confidence, table quality, font fallback, or backend
+limitations that affect the output.
+
+## Bundled Agent Skills
 
 | Skill | Purpose |
 | --- | --- |
 | `doc-ingest` | Convert a PDF, scan, or image into a docpack. |
-| `doc-extract` | Resolve named fields from a docpack using deterministic schemas. |
+| `doc-extract` | Resolve named fields using deterministic schemas and bounded evidence. |
 | `doc-convert` | Produce Word, HTML, JSON, or searchable PDF output. |
 | `pdf-codegen` | Generate TCPDF or FPDF PHP source. |
 | `pdf-ops` | Split, merge, insert, compare, compress, or rasterize PDFs. |
 
-Each skill's `SKILL.md` contains its detailed workflow, receipt contract,
-and failure handling. The CLI remains available when an agent does not support
-Agent Skills.
+Each skill's `SKILL.md` documents its workflow, receipt contract, and failure
+handling. The CLI remains fully usable when an agent does not support Agent
+Skills.
 
-## Examples
+## End-to-End Workflow Examples
 
-Generate the sample documents before following the runbooks:
+Generate the sample inputs used by the runbooks:
 
 ```bash
 uv run python examples/build_samples.py
 ```
+
+Then follow:
 
 - [`01-read-a-report.md`](examples/01-read-a-report.md): ingest and bounded
   retrieval
@@ -207,24 +796,21 @@ uv run python examples/build_samples.py
 - [`04-pdf-operations.md`](examples/04-pdf-operations.md): direct PDF
   operations
 
-Fixtures are generated rather than committed. Tests and examples share the
-same fixture generator to prevent documented workflows from drifting away
-from tested behavior.
+Fixtures are generated rather than committed. Tests and examples use the same
+fixture generator so documented workflows stay aligned with tested behavior.
 
 ## Development
 
 ```bash
 uv run pytest -q
-uv run python -m dockit.tools.validate_skills skills
 ```
 
-Run `./bin/dockit doctor` when a feature reports `MISSING_BACKEND`. CLI
-errors are returned as JSON receipts with an error code, message, and repair
-hint.
+If a feature reports `MISSING_BACKEND`, run:
 
-## License And Dependency Policy
+```bash
+./bin/dockit doctor
+```
 
-`dockit` is MIT-licensed and intentionally avoids AGPL dependencies. It does
-not use PyMuPDF or Ghostscript. PDF parsing, rasterization, and compression use
-libraries and tools such as `pypdf`, `pdfplumber`, `pikepdf`, Pillow,
-Tesseract, and Poppler.
+## License
+
+Dockit is MIT-licensed. See [`LICENSE`](LICENSE) for the full license text.
