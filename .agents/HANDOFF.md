@@ -997,3 +997,91 @@ full suite             955 passed, 0 failed, 1 skipped (naik dari 953,
 4. File nyasar di root repo (`ijazah1.docx`, `report.docpack/`,
    `tes2.php`, `tes3.docx`, `testing.docx`, `testing.php`, `testing/`)
    — punya user sendiri, sengaja tidak disentuh/dihapus sesi ini.
+
+---
+
+# Pembaruan Claude — 2026-09-10 (review visual penuh 7 dokumen)
+
+User minta review visual tiap dokumen satu-satu (source vs fpdf vs
+tcpdf, side-by-side, di-crop ke area yang mencurigakan) dan "fix loop".
+Ditambah: `dockit convert --to html/docx/docx-exact/docx-layout` untuk
+ketujuh dokumen (sebelumnya cuma fpdf/tcpdf) — semua 28 file itu juga
+ada di `codegen_review/<dok>/converted*`.
+
+## Ketemu dan diperbaiki di sesi ini
+
+Sudah dicatat di update sebelumnya (`4fb7147`): bug same-row-colspan
+double-count. Review visual sesi ini MENGKONFIRMASI fix itu — crop
+`tes6`/`tes` sebelum-sesudah nunjukkin `131`/`384`/`2,93` sekarang
+tergambar di kolom yang benar.
+
+## Temuan BARU — belum diperbaiki, beda subsistem, butuh keputusan user
+
+**Ingest menggabung DUA BLOK TEKS yang dipisah gap horizontal besar jadi
+SATU block** — bentuk lain dari cacat "tabel bersebelahan tergabung"
+yang sudah lama tercatat (§ di atas), tapi ini kena PROSA, bukan tabel.
+
+Ketemu di `tes7` p1: baris berkolom-dua "Nomor Induk Mahasiswa : ${nim}"
+(kolom kiri) dan "Nomor SK & Tanggal Yudisium : ${noskyudisium} /
+${tglskyudisium}" (kolom kanan, terpisah jarak jauh secara horizontal)
+ternyata SUDAH tergabung jadi SATU block di docpack itu sendiri:
+
+```
+pages/0001.blocks.json, p0001_b25:
+bbox [257.28, 385.66, 767.79, 395.77]  <- merentang HAMPIR SELURUH baris
+text: ": ${nim} Nomor SK & Tanggal Yudisium : ${noskyudisium} / ${tglskyudisium}"
+```
+
+Codegen (`ops.py`) memisahkan `${noskyudisium}/${tglskyudisium}` jadi
+Cell tersendiri (posisi kanan benar), tapi label "Nomor SK & Tanggal
+Yudisium :" ikut nempel di Cell PERTAMA bareng `${nim}` — jadi
+tergambar nempel di KIRI, bukan di dekat value-nya di kanan. Root cause
+BUKAN di `src/dockit/codegen/` — sudah salah gabung di tahap ingest,
+sebelum codegen menyentuhnya sama sekali (dibuktikan langsung dari
+`blocks.json`).
+
+**Belum disentuh sesi ini** karena:
+- Beda subsistem (`ingest/`, bukan `codegen/`) — blast radius lebih
+  luas: line/block clustering yang sama dipakai html/docx/json/field
+  extraction juga, bukan cuma codegen.
+- Baru kena SATU dokumen dari 7 (`tes7`, dokumen placeholder `${var}`,
+  bukan dokumen terisi data asli) — beda dengan cacat tabel-tergabung
+  yang kena `tes2` DAN `tes3`.
+- Perbaikan yang benar (mendeteksi gap horizontal besar sebagai batas
+  kolom saat mengelompokkan teks sebaris) butuh desain tersendiri, bukan
+  tweak satu baris — sama polanya dengan cacat tabel-tergabung yang juga
+  belum disentuh untuk alasan yang sama.
+
+**Butuh keputusan user**: apakah ini digarap sebagai task terpisah
+(bareng cacat tabel-tergabung, karena akar masalahnya sama: ingest
+tidak mendeteksi gap horizontal besar sebagai batas kolom), atau
+dibiarkan sebagai technical debt tercatat.
+
+## Cacat lain yang DIKONFIRMASI VISUAL sesi ini (semua sudah tercatat sebelumnya, bukan baru)
+
+- **Cell tak wrapping** — nama matkul panjang overflow ke kolom
+  sebelah, di `tes`, `tes2`, `tes5` (header "Nilai Huruf"/"Nilai Angka"
+  ikut overflow juga, bukan cuma isi tabel).
+- **Font pengganti (core font) lebih lebar dari font asli** — di
+  `tes2`/`tes5`/`tes6`, teks italic "Flipbook Diary" (helvetica 11pt,
+  measured 70.29pt) meluber dari box 64.72pt-nya, kadang sampai
+  nempel/tumpang-tindih run sesudahnya ("DiaryTerhadap"). Konfirmasi
+  numerik: `$pdf->GetStringWidth()` terhadap font pengganti > lebar box
+  yang direkam dari font asli sumber. Sama akar dengan cacat
+  Garamond->helvetica yang sudah tercatat lama, cuma instance baru.
+- **`tes3` tabel collapse jadi 1 baris raksasa** — cacat tunggal
+  terbesar di korpus (6803pt luberan), dikonfirmasi visual: tabelnya
+  nyaris kosong kecuali satu baris yang menampung SEMUA data tergencet.
+  Akar: dua tabel bersebelahan tergabung jadi satu deteksi ingest.
+- **Font kaligrafi (nama/gelar di `tes4`/ijazah) jadi font biasa** —
+  core-font fallback yang diharapkan, bukan cacat.
+- Halaman kosong (`tes4` p2, `tes7` p2) — cocok di ketiga panel, tak ada
+  masalah.
+
+## File tambahan sesi ini
+
+`codegen_review/<dok>/converted.html`, `converted_docx.docx`,
+`converted_docx-exact.docx`, `converted_docx-layout.docx` — 28 file
+baru, gitignored sama seperti sebelumnya. Belum di-review visual
+(butuh render docx yang tak bisa dilakukan di mesin ini — `libreoffice`/
+`soffice` tak terpasang; html belum di-screenshot).
