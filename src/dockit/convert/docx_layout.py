@@ -488,6 +488,35 @@ def infer_spacing(line_bboxes: list[list[float]],
     return round(max(MIN_SPACING, min(MAX_SPACING, ratio)), 3)
 
 
+def line_spacing_value(ratio: float, font_size: float | None):
+    """`infer_spacing`'s ratio, turned into what `paragraph_format
+    .line_spacing` should actually be assigned.
+
+    Assigning the bare ratio writes `w:lineRule="auto"`, under which Word
+    and LibreOffice both scale against the FONT's own natural single-line
+    metric (ascent + descent + internal leading), not against its nominal
+    point size -- for most fonts that natural metric already runs 10-20%
+    taller than the size alone. `ratio` is `measured_pitch / font_size`,
+    so re-applying it as an "auto" multiple compounds that gap: every
+    paragraph renders measurably taller than the pitch it was measured
+    at. Confirmed on `tes4`/ijazah1 (`example_input/tes4.pdf`): rendering
+    the generated .docx in LibreOffice pushed the signature line onto a
+    second page, even though every block's own bbox already fits within
+    one page's height at the source's own measured pitch. Switching every
+    such paragraph to `Pt(ratio * font_size)` -- `w:lineRule="exact"`,
+    which Word honours as literal points, no font-metric scaling -- was
+    verified (by hand-patching the generated XML and re-rendering) to
+    restore the one-page layout.
+
+    Returns the bare ratio, unconverted, when there is no font size to
+    multiply against (`infer_spacing` itself falls back to the same
+    case): a raw multiple is still strictly better than not setting
+    line spacing at all, and there is no point value to be exact ABOUT.
+    """
+    from docx.shared import Pt
+    return Pt(ratio * font_size) if font_size else ratio
+
+
 def infer_indent(block_bbox: list[float], line_bboxes: list[list[float]],
                  column: list[float] | None) -> tuple[float, float]:
     """``(left_indent, first_line_indent)`` in points, relative to the
@@ -1044,7 +1073,7 @@ def _emit_paragraph(document, block: dict, lines: list[dict],
 
     size = (block.get("font") or {}).get("size")
     fmt = paragraph.paragraph_format
-    fmt.line_spacing = infer_spacing(bboxes, size)
+    fmt.line_spacing = line_spacing_value(infer_spacing(bboxes, size), size)
     left, right, first = paragraph_indents(alignment, block["bbox"], bboxes, column)
     # A zero is left UNSET here, not written as `Pt(0)`. python-docx writes
     # a `w:ind` attribute for a literal zero exactly as it would a real
@@ -1697,20 +1726,30 @@ def _emit_kv_table(document, block: dict, lines: list[dict], colon_x: float,
     # what the user reported as the rows being too far apart.
     #
     # `_emit_paragraph` has always zeroed `space_after` and set
-    # `line_spacing` from the block's own measured pitch, so ordinary
-    # paragraphs were never affected -- which is precisely why only the
-    # key/value tables looked loose while the rest of the page was right.
-    # Reusing `infer_spacing` rather than inventing a constant keeps the
-    # two paths answering from the same measurement: biodata's seven line
-    # tops are 14.15pt apart on a 12.0pt font, giving 1.179, so a row
-    # lands at 14.15pt -- the source's own pitch.
+    # `line_spacing` from the block's own measured pitch, so this table's
+    # rows were the ones left at Word's default -- which is precisely why
+    # only the key/value tables looked loose while the rest of the page
+    # was right. Reusing `infer_spacing` rather than inventing a constant
+    # keeps the two paths answering from the same measurement: biodata's
+    # seven line tops are 14.15pt apart on a 12.0pt font, giving 1.179.
+    #
+    # `line_spacing_value` turns that ratio into `Pt(1.179 * 12.0)` ==
+    # `Pt(14.15)`, `w:lineRule="exact"` -- literal points, so a row lands
+    # at 14.15pt exactly. Applying the bare 1.179 as an "auto" multiple
+    # (this comment's ORIGINAL claim) does not: Word/LibreOffice scale
+    # "auto" against the font's own natural single-line metric, which
+    # runs taller than the nominal size for most fonts, so the rendered
+    # row comes out taller than 14.15pt regardless -- the very same gap
+    # `line_spacing_value` documents finding on `tes4`/ijazah1's ordinary
+    # paragraphs, just never checked here against a real renderer.
     #
     # Applied to every cell of every row, not just multi-line ones. A
-    # biodata cell holds ONE line, so its line-spacing multiple is what
+    # biodata cell holds ONE line, so its line-spacing value is what
     # sets the row's height; leaving it at Word's 1.15 default would keep
     # each row 0.4pt tall in the wrong direction even with the 10pt gone.
-    line_spacing = infer_spacing([line["bbox"] for line in lines],
-                                 (block.get("font") or {}).get("size"))
+    size = (block.get("font") or {}).get("size")
+    line_spacing = line_spacing_value(
+        infer_spacing([line["bbox"] for line in lines], size), size)
 
     def _set_spacing(paragraph) -> None:
         fmt = paragraph.paragraph_format

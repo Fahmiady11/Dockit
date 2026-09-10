@@ -215,6 +215,40 @@ def test_spacing_is_clamped_against_absurd_geometry():
     assert dl.infer_spacing(wide, 12.0) == dl.MAX_SPACING
 
 
+def test_line_spacing_value_converts_the_ratio_to_exact_points():
+    """`tes4`/ijazah1's actual defect: assigning the bare ratio (1.179,
+    say) to `paragraph_format.line_spacing` writes `w:lineRule="auto"`,
+    under which Word/LibreOffice scale against the FONT's own natural
+    single-line metric -- typically 10-20% taller than its nominal size
+    -- not against the size itself. That compounds across every
+    paragraph on a page measured this way, and on `tes4` was enough to
+    push the signature block onto a second page even though every
+    block's own bbox already fit on one at the source's measured pitch.
+
+    `Pt(ratio * font_size)` writes `w:lineRule="exact"` instead, under
+    which `w:line` is literal twentieths-of-a-point with no font-metric
+    scaling at all -- confirmed by hand-patching the generated docx's
+    XML this way and re-rendering it in LibreOffice, which restored the
+    one-page layout.
+
+    Catches: returning the bare ratio (the pre-fix behavior) instead of
+    a `Pt` length."""
+    from docx.shared import Pt
+    assert dl.line_spacing_value(1.179, 12.0) == Pt(1.179 * 12.0)
+
+
+def test_line_spacing_value_keeps_the_ratio_without_a_font_size():
+    """No font size means no point value to be exact ABOUT -- the bare
+    ratio (still an "auto" multiple) is strictly better than setting no
+    line spacing at all, and is what `infer_spacing` itself falls back
+    to in the same situation.
+
+    Catches: multiplying by a falsy size (0.0 or None) and getting
+    Pt(0.0) instead of a usable multiple."""
+    assert dl.line_spacing_value(1.25, None) == 1.25
+    assert dl.line_spacing_value(1.25, 0.0) == 1.25
+
+
 def _cell_box():
     return [100.0, 200.0, 200.0, 220.0]
 
@@ -3142,8 +3176,15 @@ def test_the_biodata_rows_take_the_sources_own_line_pitch(key_value_pdf,
     rather than a literal, so the test measures the same thing the
     emitter does and cannot drift from the fixture.
 
-    `w:line` under `lineRule="auto"` is in 240ths of a line, so a
-    multiple of M is round(M * 240).
+    Asserts `lineRule="exact"`, not `"auto"`: under `"auto"` Word and
+    LibreOffice scale against the font's own natural single-line metric
+    (typically 10-20% taller than its nominal size), so a multiple
+    computed from `measured_pitch / font_size` renders taller than
+    `measured_pitch` -- confirmed on `tes4`/ijazah1, where this pushed a
+    whole trailing block onto a second page even though every source
+    bbox fit on one (see `line_spacing_value`'s docstring). Under
+    `"exact"`, `w:line` is in twentieths of a point, so `Pt(measured_pitch)`
+    is `round(pitch * 20)` -- literal points, not scaled at all.
     """
     import statistics
 
@@ -3169,7 +3210,8 @@ def test_the_biodata_rows_take_the_sources_own_line_pitch(key_value_pdf,
     pitch = statistics.median(
         [tops[i] - tops[i - 1] for i in range(1, len(tops))])
     size = float((blocks[biodata_id].get("font") or {})["size"])
-    expected = round(round(pitch / size, 3) * 240)
+    ratio = round(pitch / size, 3)
+    expected = round(ratio * size * 20)
 
     out = run(pack, "docx-layout", tmp_path / "o.docx")
     doc = Document(str(out))
@@ -3179,6 +3221,9 @@ def test_the_biodata_rows_take_the_sources_own_line_pitch(key_value_pdf,
         for col_index in range(3):
             spacing = row.cells[col_index].paragraphs[0]._p.pPr.find(
                 qn("w:spacing"))
+            assert spacing.get(qn("w:lineRule")) == "exact", (
+                f"row {row_index} col {col_index}: lineRule is "
+                f"{spacing.get(qn('w:lineRule'))!r}, expected 'exact'")
             assert int(spacing.get(qn("w:line"))) == expected, (
                 f"row {row_index} col {col_index}: w:line is "
                 f"{spacing.get(qn('w:line'))}, expected {expected} "
