@@ -2713,6 +2713,122 @@ def test_the_colon_x_comes_from_the_word_at_the_colons_index():
     assert line_colon_x(line) == 114.92
 
 
+def test_a_deliberately_wide_gap_survives_as_more_than_one_space():
+    """`tes2` page 2's summary line is laid out as two halves. Extraction
+    writes one space per gap however wide it is, so "Total Mutu" arrived
+    touching "131.00".
+
+    The count is stated in the run's OWN spaces -- 12.29pt against a
+    median gap of 2.22pt is five, floored -- rather than in points, so it
+    still reads as separation once a wider substitute font renders it.
+
+    Catches: reading the gap against an absolute width, and rounding up
+    (5.5 rounds to 6, which over-draws a gap the wider font is already
+    over-drawing)."""
+    from dockit.convert.docx_layout import expand_wide_gaps
+
+    run = {"text": "Jumlah SKS yang Lulus : 131.00 Total Mutu : 384",
+           "words": [[36.85, 71.59], [73.81, 91.76], [93.98, 116.31],
+                     [118.54, 143.21], [145.43, 148.17], [150.39, 180.47],
+                     [192.76, 216.71], [218.94, 242.56], [244.79, 247.53],
+                     [249.75, 266.15]]}
+    assert expand_wide_gaps(run) == (
+        "Jumlah SKS yang Lulus : 131.00     Total Mutu : 384")
+
+
+def test_an_evenly_spaced_run_is_returned_untouched():
+    """Ordinary prose must come out character-identical -- the rule fires
+    on separation, not on the variation a justified line produces."""
+    from dockit.convert.docx_layout import expand_wide_gaps
+
+    run = {"text": "one two three four five",
+           "words": [[10.0, 25.0], [27.4, 42.0], [44.1, 62.0],
+                     [64.3, 80.0], [82.1, 96.0]]}
+    assert expand_wide_gaps(run) == "one two three four five"
+
+
+def test_a_run_too_short_to_have_a_median_gap_is_untouched():
+    """Two gaps cannot establish what this run's normal gap is: with one
+    of them wide, the median IS the wide one half the time. Below three
+    gaps the answer is no measurement rather than a guess."""
+    from dockit.convert.docx_layout import expand_wide_gaps
+
+    run = {"text": "A B C", "words": [[10.0, 20.0], [50.0, 60.0],
+                                      [62.2, 70.0]]}
+    assert expand_wide_gaps(run) == "A B C"
+
+
+def test_a_run_whose_text_and_words_disagree_is_untouched():
+    """Same rule `_tokens_with_x` follows: a misaligned index reports one
+    token's position for another, so the only safe answer is none."""
+    from dockit.convert.docx_layout import expand_wide_gaps
+
+    run = {"text": "one two three four five",
+           "words": [[10.0, 25.0], [27.4, 42.0]]}
+    assert expand_wide_gaps(run) == "one two three four five"
+
+
+def test_kv_run_finds_the_rows_inside_a_mixed_block():
+    """`tes2` page 2's block holds four different things in five lines:
+    a summary line whose colon sits at 145.43 (genuinely NOT aligned
+    with the others in the source), two key/value rows whose colons
+    share 121.89, the second row's wrapped continuation, and a date
+    pushed far right.
+
+    The old `kv_column_of` answered None for the whole block, because it
+    required EVERY key line to share one column -- so the two rows that
+    DO line up were rendered as flowed prose, with their colons wherever
+    the text happened to put them.
+
+    A run is the contiguous slice that belongs to one colon column,
+    continuations included. Everything outside it stays prose.
+
+    Catches: swallowing the summary line (its colon is 23.5pt away), and
+    swallowing the trailing date -- which has no colon at all and would
+    otherwise read as a continuation, since it does start to the right
+    of the value column."""
+    from dockit.convert.docx_layout import colon_columns, kv_run_of
+
+    summary = _line(("Jumlah SKS yang Lulus : 131.00 Total Mutu : 384",
+                     [[36.85, 71.59], [73.81, 91.76], [93.98, 116.31],
+                      [118.54, 143.21], [145.43, 148.17], [150.39, 180.47],
+                      [192.76, 216.71], [218.94, 242.56], [244.79, 247.53],
+                      [249.75, 266.15]]))
+    keterangan = _line(("Keterangan :A : Coba (4)",
+                        [[36.85, 90.45], [121.89, 133.48], [135.70, 138.44],
+                         [140.66, 164.59], [166.81, 178.94]]))
+    judul = _line(("Judul Skripsi : Efektivitas Berat",
+                   [[36.85, 62.94], [65.16, 96.37], [121.89, 124.63],
+                    [127.56, 177.86], [536.53, 561.56]]))
+    wrap = _line(("Badan pada Palembang",
+                  [[127.56, 160.0], [162.0, 180.0], [182.0, 553.52]]))
+    date = _line(("Pekanbaru,07 Oktober 2021",
+                  [[368.23, 430.0], [432.0, 470.0], [472.0, 496.34]]))
+    lines = [summary, keterangan, judul, wrap, date]
+
+    columns = colon_columns({"b1": lines})
+    assert [c["x"] for c in columns] == [121.89]
+    run = kv_run_of(lines, columns)
+    assert run is not None
+    column, start, stop = run
+    assert column["x"] == 121.89
+    assert (start, stop) == (1, 4)
+
+
+def test_kv_run_is_none_when_no_line_joins_a_column():
+    """Prose with a stray colon must stay prose. `colon_columns` already
+    refuses to build a column from one line, so there is nothing for a
+    run to attach to."""
+    from dockit.convert.docx_layout import colon_columns, kv_run_of
+
+    prose = _line(("the ratio was 3 : 1 last year",
+                   [[36.85, 60.0], [62.0, 90.0], [92.0, 110.0],
+                    [112.0, 118.0], [121.89, 124.63], [127.0, 133.0],
+                    [135.0, 170.0], [172.0, 200.0]]))
+    columns = colon_columns({"b1": [prose]})
+    assert kv_run_of([prose], columns) is None
+
+
 def test_a_colon_glued_to_its_value_is_still_the_label_colon():
     """`tes2` page 2, verbatim: extraction emits "Keterangan :A : Coba
     (4) ..." -- the label's colon and the value's first word arrive as
@@ -2920,25 +3036,25 @@ def test_cluster_membership_is_tested_against_the_clusters_first_member():
             f"previous member instead of the first")
 
 
-def test_a_block_joins_a_column_only_when_every_line_agrees():
-    """A block mixing columnar and non-columnar lines is left alone --
-    partial conversion is worse than none."""
-    from dockit.convert.docx_layout import colon_columns, kv_column_of
+def test_a_run_stops_at_a_line_that_does_not_belong():
+    """A block mixing columnar and non-columnar lines converts only the
+    columnar part; the prose line ends the run rather than cancelling it."""
+    from dockit.convert.docx_layout import colon_columns, kv_run_of
 
     good = _line(("A : 1", [[34.0, 50.0], [112.74, 115.34], [126.8, 200.0]]))
     other = _line(("B : 2", [[34.0, 50.0], [114.92, 117.52], [128.9, 200.0]]))
     columns = colon_columns({"b1": [good], "b2": [other]})
 
     prose = _line(("just a sentence", [[34.0, 60.0], [62.0, 90.0], [92.0, 140.0]]))
-    assert kv_column_of([good, prose], columns) is None
-    assert kv_column_of([good], columns) is not None
+    assert kv_run_of([good, prose], columns)[1:] == (0, 1)
+    assert kv_run_of([good], columns)[1:] == (0, 1)
 
 
-def test_a_block_whose_lines_match_two_different_columns_is_rejected():
-    """Two lines each land in a genuine column, but not the SAME one -- the
-    block cannot be assigned to any single column, and picking either would
-    be as arbitrary as picking neither."""
-    from dockit.convert.docx_layout import colon_columns, kv_column_of
+def test_a_run_does_not_span_two_different_columns():
+    """Two lines each land in a genuine column, but not the SAME one. One
+    grid cannot hold both, so the run keeps whichever is longer -- here
+    each is one line, so the first."""
+    from dockit.convert.docx_layout import colon_columns, kv_run_of
 
     near = [_line(("A : 1", [[34.0, 50.0], [112.74, 115.34], [126.8, 200.0]])),
             _line(("B : 2", [[34.0, 50.0], [114.92, 117.52], [128.9, 200.0]]))]
@@ -2947,13 +3063,15 @@ def test_a_block_whose_lines_match_two_different_columns_is_rejected():
     columns = colon_columns({"b1": near, "b2": far})
     assert len(columns) == 2
 
-    assert kv_column_of([near[0], far[0]], columns) is None
+    column, start, stop = kv_run_of([near[0], far[0]], columns)
+    assert (start, stop) == (0, 1)
+    assert column["x"] == columns[0]["x"]
 
 
-def test_a_continuation_line_does_not_disqualify_a_block():
+def test_a_continuation_line_stays_inside_the_run():
     """The wrapped thesis title has no colon and starts at the value x --
     that is a continuation, not a violation."""
-    from dockit.convert.docx_layout import colon_columns, kv_column_of
+    from dockit.convert.docx_layout import colon_columns, kv_run_of
 
     key = _line(("JUDUL SKRIPSI : TOKSISITAS",
                  [[34.02, 71.0], [73.5, 107.65], [112.74, 115.34],
@@ -2962,19 +3080,19 @@ def test_a_continuation_line_does_not_disqualify_a_block():
                    [[34.02, 86.21], [114.92, 117.52], [128.98, 200.0]]))
     columns = colon_columns({"b8": [key], "b9": [other]})
     wrap = _line(("PEPAYA JEPANG", [[126.80, 180.0], [182.5, 240.0]]))
-    assert kv_column_of([key, wrap], columns) is not None
+    assert kv_run_of([key, wrap], columns)[1:] == (0, 2)
 
 
 def test_a_line_left_of_the_value_column_is_not_a_continuation():
     """A no-colon line starting at the LABEL margin is a different
     paragraph that happens to follow, not a wrapped value."""
-    from dockit.convert.docx_layout import colon_columns, kv_column_of
+    from dockit.convert.docx_layout import colon_columns, kv_run_of
 
     key = _line(("A : 1", [[34.02, 60.0], [112.74, 115.34], [126.80, 200.0]]))
     other = _line(("B : 2", [[34.02, 60.0], [114.92, 117.52], [128.98, 200.0]]))
     columns = colon_columns({"b1": [key], "b2": [other]})
     at_label_margin = _line(("more prose", [[34.02, 80.0], [82.0, 140.0]]))
-    assert kv_column_of([key, at_label_margin], columns) is None
+    assert kv_run_of([key, at_label_margin], columns)[1:] == (0, 1)
 
 
 def test_the_runs_split_at_the_colon_keeping_each_sides_fonts():
@@ -3045,7 +3163,7 @@ def test_a_split_inside_one_run_keeps_that_runs_font_on_both_sides():
 # original two boxes each enclosed exactly one block, so the guard's
 # removal was unobservable on this fixture until this addition. The
 # "Semester" block becomes doc.tables[3]; the stray paragraph stays a
-# plain paragraph (kv_column_of correctly refuses it, no colon at all).
+# plain paragraph (kv_run_of correctly refuses it, no colon at all).
 
 def test_a_key_value_block_becomes_a_three_column_table(key_value_pdf, tmp_path):
     from dockit.convert import run
@@ -3122,7 +3240,7 @@ def test_the_unboxed_biodata_table_takes_its_own_measured_column_widths(
     column they actually asked for -- so it gets one here too.
 
     Expected widths are derived from the docpack's OWN measured geometry
-    (colon_columns/kv_column_of/line_value_x on the ingested lines), not
+    (colon_columns/kv_run_of/line_value_x on the ingested lines), not
     from literals chosen by hand: a hand-picked expectation would drift
     from whatever the fixture actually produces and pin nothing real, the
     same trap `centred_table_pdf` fell into for vertical alignment.
@@ -3142,7 +3260,7 @@ def test_the_unboxed_biodata_table_takes_its_own_measured_column_widths(
     out NARROWER than the text it was measured around.
     """
     from dockit.convert import run
-    from dockit.convert.docx_layout import colon_columns, kv_column_of, line_value_x
+    from dockit.convert.docx_layout import colon_columns, kv_run_of, line_value_x
     from dockit.docpack import DocPack
 
     ingest(key_value_pdf, tmp_path / "dp")
@@ -3163,9 +3281,12 @@ def test_the_unboxed_biodata_table_takes_its_own_measured_column_widths(
         if block.get("role") == "table":
             continue
         lines = lines_by_block.get(block["id"], [])
-        candidate = kv_column_of(lines, columns)
+        candidate = kv_run_of(lines, columns)
         if candidate is not None:
-            biodata_block, biodata_lines, match = block, lines, candidate
+            column, start, stop = candidate
+            biodata_block = block
+            biodata_lines = lines[start:stop]
+            match = column
             break
     assert biodata_block is not None, "no key/value block recognised at all"
 

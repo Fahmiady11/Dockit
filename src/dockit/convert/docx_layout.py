@@ -316,6 +316,54 @@ def _tokens_with_x(line: dict):
             yield token, float(pair[0]), float(pair[1]), font
 
 
+# How many times a run's own typical inter-word gap a gap must exceed
+# before it is read as deliberate separation rather than a space.
+#
+# `tes2` page 2's summary line is the case: nine gaps, eight of them
+# 2.22-2.23pt and one of 12.29pt, where the source puts "Total Mutu : 384"
+# a clear distance after "... Lulus : 131.00". Extraction wrote all nine
+# as a single " ", so the two halves arrived touching.
+#
+# 2.5 sits well clear of the widest variation a justified line produces
+# between its own words, and far below the 5.5x this document's real gap
+# reaches, so the rule fires on separation and not on typesetting.
+WIDE_GAP_FACTOR = 2.5
+
+
+def expand_wide_gaps(run: dict) -> str:
+    """`run`'s text with a deliberately wide gap widened back out.
+
+    Extraction writes ONE space between two words however far apart they
+    are, so a line laid out as two halves arrives as one sentence. The
+    positions that say otherwise are still in the record: the count comes
+    from the gap measured against the run's OWN median gap, so it is
+    stated in that run's spaces rather than in points, and survives the
+    substituted font being wider than the embedded one it replaces.
+
+    Deliberately conservative in three ways. A run whose `text` and
+    `words` disagree is returned untouched, the same rule
+    `_tokens_with_x` follows. So is a run with fewer than three gaps,
+    where a median is not a measurement of anything. And the count is
+    floored, never rounded up -- the replacement font is normally the
+    wider one, so a gap of n source spaces already renders wider than n.
+    """
+    text = run.get("text") or ""
+    tokens = text.split(" ")
+    positions = run.get("words") or []
+    if len(tokens) != len(positions) or len(tokens) < 4:
+        return text
+    gaps = [float(positions[i + 1][0]) - float(positions[i][1])
+            for i in range(len(tokens) - 1)]
+    unit = _median(gaps)
+    if unit <= 0:
+        return text
+    out = [tokens[0]]
+    for token, gap in zip(tokens[1:], gaps):
+        count = int(gap / unit) if gap >= unit * WIDE_GAP_FACTOR else 1
+        out.append(" " * max(1, count) + token)
+    return "".join(out)
+
+
 def _label_colon(token: str) -> str | None:
     """The value glued to a label's colon, "" if none, or None if this
     token is not a label colon at all.
@@ -481,45 +529,79 @@ def colon_columns(lines_by_block: dict[str, list[dict]],
             for cluster in clusters if len(cluster) >= 2]
 
 
-def kv_column_of(lines: list[dict], columns: list[dict],
-                 tol: float = KV_COLON_TOL) -> dict | None:
-    """The colon column a block belongs to, or None.
+def _owning_column(line: dict, columns: list[dict],
+                   tol: float) -> dict | None:
+    """The colon column `line`'s own colon falls in, or None.
 
-    Every one of the block's lines must be either a key line whose colon
-    falls in the same column, or a continuation: no colon, starting at or
-    right of that column's value x. A block that mixes the two kinds gets
-    None. Partial conversion -- some rows in a table, the rest flowed --
-    would read worse than leaving the whole block as it is today, and it
-    is the shape a spurious colon somewhere in a prose paragraph would
-    produce.
+    None both when the line has no colon at all and when its colon is
+    too far from every column -- the caller distinguishes the two by
+    asking `line_colon_x` itself.
+    """
+    x = line_colon_x(line)
+    if x is None:
+        return None
+    match = min(columns, key=lambda c: abs(c["x"] - x))
+    return match if abs(match["x"] - x) <= tol else None
+
+
+def kv_run_of(lines: list[dict], columns: list[dict],
+              tol: float = KV_COLON_TOL) -> tuple[dict, int, int] | None:
+    """The longest ``(column, start, stop)`` slice of `lines` that is one
+    key/value grid, or None when no slice is.
+
+    A run starts at a key line -- one whose colon falls in a column -- and
+    extends over further key lines of the SAME column and over
+    continuations: lines with no colon starting at the value x the run has
+    measured so far. Anything else ends it. Lines outside the run stay
+    prose, and the caller emits them as paragraphs around the table.
+
+    This deliberately reverses an earlier rule that a block mixing the two
+    kinds was left ALONE, on the reasoning that partial conversion reads
+    worse than none. `tes2` page 2 is the counter-example: one block holds
+    a summary line whose colon sits 23.5pt off, two rows that do share a
+    column, the second's wrapped continuation, and a date pushed to the
+    right margin. Under the old rule those two rows lost their alignment
+    because of the three lines around them -- and the alignment is the
+    whole point of the feature.
+
+    The safety the old rule was reaching for is already supplied by
+    `colon_columns`, which drops a cluster of one: a stray colon in a
+    prose paragraph never becomes a column, so there is nothing for a run
+    to attach to and the paragraph is untouched.
+
+    The continuation test is TIGHT -- within `tol` of the value x, not
+    merely at or right of it. The date on that page starts at 368.23,
+    far right of the 127.56 value column but plainly not part of it; the
+    loose test would have swallowed it into the last value cell.
     """
     if not lines or not columns:
         return None
 
-    chosen = None
-    value_x = None
-    for line in lines:
-        x = line_colon_x(line)
-        if x is None:
+    best: tuple[dict, int, int] | None = None
+    index = 0
+    while index < len(lines):
+        column = _owning_column(lines[index], columns, tol)
+        if column is None:
+            index += 1
             continue
-        match = min(columns, key=lambda c: abs(c["x"] - x))
-        if abs(match["x"] - x) > tol:
-            return None
-        if chosen is not None and match is not chosen:
-            return None
-        chosen = match
-        candidate = line_value_x(line)
-        if candidate is not None:
-            value_x = candidate if value_x is None else min(value_x, candidate)
-    if chosen is None:
-        return None
-
-    for line in lines:
-        if line_colon_x(line) is not None:
-            continue
-        if value_x is None or line["bbox"][0] + tol < value_x:
-            return None
-    return chosen
+        value_x = None
+        cursor = index
+        while cursor < len(lines):
+            line = lines[cursor]
+            if line_colon_x(line) is not None:
+                if _owning_column(line, columns, tol) is not column:
+                    break
+                candidate = line_value_x(line)
+                if candidate is not None:
+                    value_x = (candidate if value_x is None
+                               else min(value_x, candidate))
+            elif value_x is None or abs(line["bbox"][0] - value_x) > tol:
+                break
+            cursor += 1
+        if best is None or cursor - index > best[2] - best[1]:
+            best = (column, index, cursor)
+        index = max(cursor, index + 1)
+    return best
 
 
 # Word takes line spacing as a multiple. Extracted geometry produces both
@@ -1185,7 +1267,7 @@ def _emit_paragraph(document, block: dict, lines: list[dict],
             if index:
                 paragraph.add_run().add_break()
             for run_spec in line["runs"]:
-                run = paragraph.add_run(run_spec["text"])
+                run = paragraph.add_run(expand_wide_gaps(run_spec))
                 _apply_font(run, run_spec.get("font"))
         return paragraph
 
@@ -1739,9 +1821,9 @@ def _kv_rows(lines: list[dict]) -> list[tuple[dict, list[dict]]]:
     A continuation carries no colon and belongs to the key line above it,
     so a wrapped value ends up in one cell with its own first line rather
     than in a row of its own. Any continuation before the first key line
-    is dropped: `kv_column_of` has already refused any block where that
-    could happen, so reaching it means the two disagree, and emitting the
-    orphan as a headless row would be worse than omitting it.
+    is dropped: `kv_run_of` starts every run ON a key line, so reaching it
+    means the two disagree, and emitting the orphan as a headless row
+    would be worse than omitting it.
     """
     rows: list[tuple[dict, list[dict]]] = []
     for line in lines:
@@ -2142,6 +2224,24 @@ def _stream_table_inputs(pack, page_number: int, table_index: list[dict]) -> lis
     return candidates
 
 
+def _sub_block(block: dict, lines: list[dict]) -> dict:
+    """`block` with its bbox shrunk to the extent of `lines`.
+
+    A block that is only partly a key/value grid is emitted in up to
+    three pieces, and every downstream measurement -- indent, alignment,
+    the gap to the next thing -- is taken from a bbox. Handing each piece
+    the whole block's bbox would place it by the extent of text that is
+    no longer with it: on `tes2` page 2 the trailing date, which occupies
+    x 368..496, would be indented and centred as though it still spanned
+    the block's full 36..561.
+    """
+    return {**block,
+            "bbox": [min(line["bbox"][0] for line in lines),
+                     min(line["bbox"][1] for line in lines),
+                     max(line["bbox"][2] for line in lines),
+                     max(line["bbox"][3] for line in lines)]}
+
+
 def _render_ir_column(
     document,
     pack,
@@ -2172,8 +2272,25 @@ def _render_ir_column(
         source_id = item.payload.get("source_block_id", block.get("id"))
         is_split = block.get("id") != source_id
         emits_kv = not is_split and source_id in kv_by_block
-        emits_table = item.kind == "table" or emits_kv
-        if emits_table:
+        lines = list(item.payload.get("lines", ()))
+
+        # Only the RUN of a key/value block is a grid. Lines before and
+        # after it are prose that happens to share a block, and each side
+        # is emitted as its own paragraph over its OWN extent -- handing
+        # `_emit_paragraph` the whole block's bbox would indent and align
+        # those lines by geometry they are not in.
+        leading: list[dict] = []
+        trailing: list[dict] = []
+        if emits_kv:
+            start, stop = kv_by_block[source_id]["span"]
+            leading, lines, trailing = (lines[:start], lines[start:stop],
+                                        lines[stop:])
+            block = _sub_block(block, lines)
+
+        # A leading paragraph carries the gap itself through `space_before`,
+        # so the separator would double it: the gate is whether a TABLE is
+        # the first thing this item emits.
+        if (item.kind == "table" or emits_kv) and not leading:
             gap = infer_gaps(prev_block, block)
             if prev_emitted_table or gap > 0:
                 _emit_table_separator(document, gap)
@@ -2184,8 +2301,22 @@ def _render_ir_column(
             prev_emitted_table = True
             continue
 
-        lines = list(item.payload.get("lines", ()))
         if emits_kv:
+            if leading:
+                head = _sub_block(block, leading)
+                paragraph = _emit_paragraph(
+                    document, head, leading, column_bounds, prev_block,
+                    page_center=page_center,
+                )
+                _apply_decorations(paragraph, decorations.get(source_id, {}))
+                # `_emit_paragraph` forces `space_after` to 0 -- one owner
+                # per gap -- and a table cannot carry `space_before`, so
+                # without this the gap between the prose and the run just
+                # disappears.
+                head_gap = infer_gaps(head, block)
+                if head_gap > 0:
+                    _emit_table_separator(document, head_gap)
+                prev_block = head
             _emit_kv_table(
                 document,
                 block,
@@ -2197,6 +2328,14 @@ def _render_ir_column(
             )
             prev_block = block
             prev_emitted_table = True
+            if trailing:
+                tail = _sub_block(block, trailing)
+                _emit_paragraph(
+                    document, tail, trailing, column_bounds, prev_block,
+                    page_center=page_center,
+                )
+                prev_block = tail
+                prev_emitted_table = False
             continue
 
         paragraph = _emit_paragraph(
@@ -2576,10 +2715,11 @@ def to_docx_layout(pack, out) -> Path:
         for kblock in blocks:
             if kblock.get("role") == "table":
                 continue
-            match = kv_column_of(lines_by_block.get(kblock["id"], []), columns)
+            match = kv_run_of(lines_by_block.get(kblock["id"], []), columns)
             if match is None:
                 continue
-            kv_by_block[kblock["id"]] = match
+            kv_column, start, stop = match
+            kv_by_block[kblock["id"]] = {**kv_column, "span": (start, stop)}
             for index, candidate in enumerate(graphics["boxes"]):
                 if (candidate.get("stroke")
                         and _encloses(candidate["bbox"], kblock["bbox"])):
