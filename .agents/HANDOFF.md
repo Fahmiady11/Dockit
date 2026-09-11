@@ -1602,3 +1602,104 @@ Suite: 975 → **981 passed**, 0 failed, 1 skipped.
   drift, 7/7 halaman benar) tetapi **memotong teks diam-diam** saat
   font pengganti melebar — lihat catatan sesi sebelumnya; tiga lever di
   dalam model tabel sudah diuji dan buntu.
+
+---
+
+# Pembaruan Claude — 2026-09-11 (empat catatan user di `tes2` halaman 2)
+
+User memberi empat koreksi: spasi sebelum "Total Mutu", titik dua
+"Keterangan" dan "Judul Skripsi" harus sejajar, isian skripsi yang
+panjang harus membungkus sejajar dengan kata pertama isian, dan tanggal
+cetak harus tepat di atas "Rektor".
+
+Tiga dari empat ternyata **satu sebab**: kelima baris sisa halaman itu
+datang sebagai SATU blok, dan pengenalan key/value bersifat
+semua-atau-tidak-sama-sekali.
+
+## `kv_run_of` menggantikan `kv_column_of` (`d5bd1cd`)
+
+`colon_columns` sudah benar menemukan kolom 121.89 (dua anggota), tetapi
+`kv_column_of` mensyaratkan SETIAP baris kunci di blok berbagi kolom itu.
+Baris ringkasan "Jumlah SKS ... Total Mutu : 384" titik duanya di 145.43
+— 23.5pt meleset, dan di sumbernya memang tidak sejajar — sehingga
+membatalkan seluruh blok. Dua baris yang memang sejajar mengalir sebagai
+prosa biasa.
+
+`kv_run_of` mengembalikan `(column, start, stop)`: irisan BERURUTAN
+terpanjang yang membentuk satu grid, dimulai pada baris kunci, meluas ke
+baris kunci lain dengan kolom SAMA dan ke baris lanjutan. Sisanya tetap
+paragraf.
+
+Ini **membalik keputusan desain yang tertulis eksplisit** ("partial
+conversion would read worse than leaving the whole block as it is
+today"). User menyetujui pembalikan itu. Pengaman yang dicari aturan
+lama sudah disediakan `colon_columns`, yang membuang klaster beranggota
+satu: titik dua nyasar di paragraf prosa tak pernah jadi kolom.
+
+Dua detail yang diukur, bukan dikira:
+
+- Uji lanjutan sekarang **ketat** (dalam toleransi dari value x), bukan
+  sekadar "di kanan value x". Tanggal mulai di 368.23 — jauh di kanan
+  kolom nilai 127.56 tapi jelas bukan bagiannya; uji longgar menelannya
+  ke dalam sel nilai terakhir.
+- Tiap potongan dirender terhadap `_sub_block`, rentangnya SENDIRI.
+  Indent dan alignment sama-sama berasal dari bbox; tanggal dengan bbox
+  blok akan ditempatkan seolah masih membentang x 36..561.
+
+## `expand_wide_gaps` (`d5bd1cd`)
+
+Item (1) mekanismenya lain tapi bentuknya sama dengan `":A"` yang
+diperbaiki commit sebelumnya: ekstraksi menulis SATU spasi antar dua kata
+sejauh apa pun jaraknya. Jarak dinyatakan ulang dalam spasi milik run itu
+sendiri — 12.29pt terhadap median 2.22pt = lima spasi — supaya tetap
+bertahan ketika font pengganti lebih lebar. Dibulatkan ke bawah, tak
+pernah ke atas, dengan alasan yang sama.
+
+## `run_lead_spaces` (`212f802`)
+
+Bonus yang terlihat saat memeriksa hasilnya: "Media
+ElektronikFlipbook DiaryTerhadap" dan "di SMPLifeskillTeknologi". Baris
+dipecah jadi run di setiap pergantian font, dan spasi yang memisahkan dua
+kata di kedua sisi pemecahan itu tak menjadi milik run mana pun — tak
+pernah tertulis di mana-mana.
+
+Posisinya masih ada, jadi bisa dipulihkan. Median diukur atas SELURUH
+baris, bukan per run, karena yang butuh jawaban justru run pendek: frasa
+italik dua kata cuma punya satu jarak, dan itu bukan median apa pun.
+
+Pergantian font bisa jatuh DI DALAM kata, dan itu tak boleh jadi spasi.
+Kedua kasus berjauhan di rekaman: batas huruf-ke-huruf menyisakan
+sepersekian poin, spasi sungguhan menyisakan satu poin penuh — ambangnya
+setengah jarak kata baris itu.
+
+`split_at_colon` sekarang membangun ulang spasinya dengan cara yang sama,
+yang sekalian memperbaiki jarak lebar 8.89pt antara dua entri nilai di
+baris keterangan. Baris lanjutan juga — itu satu-satunya tempat yang
+masih menyambung teks run mentah.
+
+## Hasil terukur (`tes2` p2, sumber lawan render LibreOffice)
+
+| hal | sumber | sekarang | sebelumnya |
+|---|---|---|---|
+| titik dua Keterangan | 121.89 | 121.95 | mengalir bebas |
+| titik dua Skripsi | 121.89 | 121.95 | mengalir bebas |
+| x0 lanjutan skripsi | 127.56 | 127.65 | 36.95 (margin label) |
+| x0 tanggal cetak | 368.23 | 368.35 | 36.95 |
+| jarak sebelum "Total" | 12.29 | 14.29 | 2.9 (satu spasi) |
+
+Jumlah halaman TIDAK berubah di ketujuh dokumen korpus (1/3/3/2/3/4/3).
+
+Suite: 984 → **994 passed**, 0 failed, 1 skipped.
+
+## Sisa yang diketahui (tak berubah)
+
+- Label "Nomor Pokok Perguruan Tinggi" masih membungkus — lebar kolom
+  label = posisi titik dua, melonggarkannya merusak perataan yang diminta.
+- Halaman ke-3 `tes2` hanya memuat watermark 1pt "Powered by TCPDF"
+  milik sumber sendiri.
+- `docx-exact` memotong teks diam-diam saat font pengganti melebar; tiga
+  lever di model tabelnya sudah diuji dan buntu.
+- Tanggal cetak masih ~6.5pt kiri dari titik tengah "Rektor,": kedua
+  elemen dijangkarkan kiri pada x sumbernya (tepat), dan selisih itu
+  murni karena font pengganti lebih lebar. Sumbernya sendiri persis
+  setengah-setengah (keduanya berpusat di 432.3).
