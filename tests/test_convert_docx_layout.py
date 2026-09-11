@@ -2713,6 +2713,93 @@ def test_the_colon_x_comes_from_the_word_at_the_colons_index():
     assert line_colon_x(line) == 114.92
 
 
+def test_a_font_change_mid_sentence_keeps_the_spaces_around_it():
+    """A line is split into runs at every font change, and the space that
+    separated the two words either side of it is stored in neither run.
+    `tes2` page 2 came out "Media ElektronikFlipbook DiaryTerhadap" where
+    the source has 2.22pt -- its own word gap -- on both sides.
+
+    Catches: reading the separator off the text (there is none to read)
+    instead of off the recorded positions."""
+    from dockit.convert.docx_layout import run_lead_spaces
+
+    line = {"runs": [
+        {"text": "Melalui Media Elektronik",
+         "words": [[254.42, 287.75], [289.97, 317.82], [320.04, 367.15]]},
+        {"text": "Flipbook Diary",
+         "words": [[369.37, 408.26], [410.37, 434.09]]},
+        {"text": "Terhadap Penurunan Berat",
+         "words": [[436.31, 480.88], [483.10, 534.31], [536.53, 561.56]]}]}
+    assert run_lead_spaces(line) == ["", " ", " "]
+
+
+def test_a_font_change_inside_a_word_gets_no_space():
+    """Highlighting one letter splits a run mid-word. The tenths of a
+    point that leaves is letter spacing, not a space, and inserting one
+    would break the word in half."""
+    from dockit.convert.docx_layout import run_lead_spaces
+
+    line = {"runs": [
+        {"text": "one two three",
+         "words": [[10.0, 25.0], [27.2, 42.0], [44.2, 60.0]]},
+        {"text": "X", "words": [[60.3, 66.0]]},
+        {"text": "four five",
+         "words": [[68.2, 84.0], [86.2, 100.0]]}]}
+    assert run_lead_spaces(line) == ["", "", " "]
+
+
+def test_no_separators_are_invented_when_the_geometry_is_untrustworthy():
+    """One run whose `text` and `words` disagree makes every gap on the
+    line unmeasurable, so the answer is no separators rather than some."""
+    from dockit.convert.docx_layout import run_lead_spaces
+
+    line = {"runs": [
+        {"text": "one two three", "words": [[10.0, 25.0], [27.2, 42.0]]},
+        {"text": "four", "words": [[68.2, 84.0]]}]}
+    assert run_lead_spaces(line) == ["", ""]
+
+
+def test_a_split_value_keeps_its_own_spacing_across_runs_and_wide_gaps():
+    """The value side of `tes2`'s skripsi row spans three runs and the
+    keterangan row has a wide gap inside one. Both used to be rebuilt as
+    one " " per gap, welding the italic phrase to its neighbours and
+    flattening the separation between the two graded entries.
+
+    Catches: a leading separator surviving onto a side's FIRST piece,
+    which would indent the cell's text by a space."""
+    from dockit.convert.docx_layout import split_at_colon
+
+    skripsi = {"runs": [
+        {"text": "Judul Skripsi : Efektivitas Penyuluhan Gizi Melalui"
+                 " Media Elektronik",
+         "words": [[36.85, 62.94], [65.16, 96.37], [121.89, 124.63],
+                   [127.56, 175.64], [177.86, 233.16], [235.38, 252.20],
+                   [254.42, 287.75], [289.97, 317.82], [320.04, 367.15]],
+         "font": {"name": "A"}},
+        {"text": "Flipbook Diary",
+         "words": [[369.37, 408.26], [410.37, 434.09]],
+         "font": {"name": "B"}},
+        {"text": "Terhadap Penurunan Berat",
+         "words": [[436.31, 480.88], [483.10, 534.31], [536.53, 561.56]],
+         "font": {"name": "A"}}]}
+    label, value, _font = split_at_colon(skripsi)
+    assert [piece["text"] for piece in label] == ["Judul Skripsi"]
+    assert "".join(piece["text"] for piece in value) == (
+        "Efektivitas Penyuluhan Gizi Melalui Media Elektronik"
+        " Flipbook Diary Terhadap Penurunan Berat")
+
+    keterangan = {"runs": [
+        {"text": "Keterangan :A : Coba (4) B : Coba 2 (3)",
+         "words": [[36.85, 90.45], [121.89, 133.48], [135.70, 138.44],
+                   [140.66, 164.59], [166.81, 178.94], [187.83, 194.24],
+                   [196.46, 199.20], [201.42, 225.35], [227.57, 233.04],
+                   [235.26, 247.39]],
+         "font": {"name": "A"}}]}
+    _label, value, _font = split_at_colon(keterangan)
+    assert "".join(piece["text"] for piece in value) == (
+        "A : Coba (4)    B : Coba 2 (3)")
+
+
 def test_a_deliberately_wide_gap_survives_as_more_than_one_space():
     """`tes2` page 2's summary line is laid out as two halves. Extraction
     writes one space per gap however wide it is, so "Total Mutu" arrived

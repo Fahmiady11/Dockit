@@ -364,6 +364,71 @@ def expand_wide_gaps(run: dict) -> str:
     return "".join(out)
 
 
+def _line_gap_unit(line: dict) -> float | None:
+    """`line`'s own typical inter-word gap, across all its runs, or None.
+
+    Measured over the whole line rather than per run because the runs
+    that need it are the short ones: a two-word italic phrase has one
+    gap, which is not a median of anything, and its neighbours are the
+    runs it must be spaced against.
+    """
+    positions: list[list[float]] = []
+    for run in line.get("runs") or []:
+        tokens = (run.get("text") or "").split(" ")
+        words = run.get("words") or []
+        if len(tokens) != len(words):
+            return None
+        positions.extend(words)
+    if len(positions) < 4:
+        return None
+    gaps = [float(positions[i + 1][0]) - float(positions[i][1])
+            for i in range(len(positions) - 1)]
+    unit = _median(gaps)
+    return unit if unit > 0 else None
+
+
+# A gap below this fraction of the line's word gap is letter spacing, not
+# a space: a font change INSIDE a word leaves a few tenths of a point,
+# where a real space leaves a whole one.
+RUN_GAP_FRACTION = 0.5
+
+
+def run_lead_spaces(line: dict) -> list[str]:
+    """What belongs BEFORE each of `line`'s runs, parallel to them.
+
+    A line is split into runs at every font change, and the space that
+    separated the two words either side of that change is not stored
+    anywhere -- each run carries only its own text. So an italic phrase
+    mid-sentence came out welded to its neighbours: `tes2` page 2 reads
+    "Media ElektronikFlipbook DiaryTerhadap Penurunan" where the source
+    has spaces on both sides of "Flipbook Diary".
+
+    The gap is real and recorded -- 2.22pt on that line, exactly its
+    other word gaps -- so the separator is measured the same way
+    `expand_wide_gaps` measures an intra-run one, against the line's own
+    median. A run whose geometry cannot be trusted yields no separators
+    at all rather than guessed ones.
+    """
+    runs = line.get("runs") or []
+    leads = [""] * len(runs)
+    unit = _line_gap_unit(line)
+    if unit is None:
+        return leads
+    previous = None
+    for index, run in enumerate(runs):
+        words = run.get("words") or []
+        if not words:
+            continue
+        if previous is not None:
+            gap = float(words[0][0]) - previous
+            if gap >= unit * WIDE_GAP_FACTOR:
+                leads[index] = " " * int(gap / unit)
+            elif gap >= unit * RUN_GAP_FRACTION:
+                leads[index] = " "
+        previous = float(words[-1][1])
+    return leads
+
+
 def _label_colon(token: str) -> str | None:
     """The value glued to a label's colon, "" if none, or None if this
     token is not a label colon at all.
@@ -445,24 +510,37 @@ def split_at_colon(line: dict):
     A split can fall INSIDE a run, and usually does: biodata's whole line
     and `PREDIKAT`'s are one run each, because their label and value share
     a font. Both sides then inherit that run's font object.
+
+    Word spacing is rebuilt from the geometry rather than written as one
+    " " per gap, so a value keeps both the separation the source put
+    inside it and the spaces around a mid-sentence font change. A side's
+    FIRST piece never carries a leading separator: it starts a cell.
     """
     label: list[dict] = []
     value: list[dict] = []
     colon_font = None
     side = label
-    for run in line.get("runs") or []:
+    leads = run_lead_spaces(line)
+    unit = _line_gap_unit(line)
+    for index, run in enumerate(line.get("runs") or []):
         tokens = (run.get("text") or "").split(" ")
         positions = run.get("words") or []
         font = run.get("font")
         if len(tokens) != len(positions):
             side.append({"text": run.get("text") or "", "font": font})
             continue
+        separators = [leads[index]]
+        for i in range(len(tokens) - 1):
+            gap = float(positions[i + 1][0]) - float(positions[i][1])
+            separators.append(" " * int(gap / unit)
+                              if unit and gap >= unit * WIDE_GAP_FACTOR
+                              else " ")
         taken: list[str] = []
-        for token in tokens:
+        for i, token in enumerate(tokens):
             glued = _label_colon(token)
             if glued is not None and colon_font is None and (label or taken):
                 if taken:
-                    side.append({"text": " ".join(taken), "font": font})
+                    side.append({"text": "".join(taken), "font": font})
                     taken = []
                 colon_font = font
                 side = value
@@ -472,9 +550,9 @@ def split_at_colon(line: dict):
                 if glued:
                     taken.append(glued)
                 continue
-            taken.append(token)
+            taken.append(separators[i] + token if (taken or side) else token)
         if taken:
-            side.append({"text": " ".join(taken), "font": font})
+            side.append({"text": "".join(taken), "font": font})
     return label, value, colon_font
 
 
@@ -1266,8 +1344,9 @@ def _emit_paragraph(document, block: dict, lines: list[dict],
         for index, line in enumerate(lines):
             if index:
                 paragraph.add_run().add_break()
-            for run_spec in line["runs"]:
-                run = paragraph.add_run(expand_wide_gaps(run_spec))
+            leads = run_lead_spaces(line)
+            for lead, run_spec in zip(leads, line["runs"]):
+                run = paragraph.add_run(lead + expand_wide_gaps(run_spec))
                 _apply_font(run, run_spec.get("font"))
         return paragraph
 
@@ -1999,8 +2078,13 @@ def _emit_kv_table(document, block: dict, lines: list[dict], colon_x: float,
             _apply_font(value_para.add_run(spec["text"]), spec.get("font"))
         for line in continuations:
             value_para.add_run().add_break()
-            for spec in line.get("runs") or []:
-                _apply_font(value_para.add_run(spec.get("text") or ""),
+            # Same spacing rebuild the key line gets through
+            # `split_at_colon`: a wrapped value crosses font changes too
+            # -- `tes2`'s runs into "di SMP Lifeskill Teknologi" -- and
+            # without it the italic welds to both neighbours.
+            leads = run_lead_spaces(line)
+            for lead, spec in zip(leads, line.get("runs") or []):
+                _apply_font(value_para.add_run(lead + expand_wide_gaps(spec)),
                             spec.get("font"))
 
 
