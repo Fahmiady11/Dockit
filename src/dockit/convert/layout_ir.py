@@ -10,8 +10,6 @@ BBox = tuple[float, float, float, float]
 STREAM_TOKEN_COVERAGE = 0.90
 GEOMETRY_TOLERANCE_PT = 1.0
 COLUMN_GUTTER_MIN_PT = 12.0
-COLUMN_WIDTH_RATIO_MAX = 2.0
-MIN_TWO_COLUMN_HEIGHT_PT = 24.0
 COLUMN_BOUNDARY_TOLERANCE_PT = 6.0
 
 
@@ -215,6 +213,32 @@ def _group_rows(items: Sequence[LayoutItem]) -> list[tuple[LayoutItem, ...]]:
     return [tuple(sorted(row, key=lambda item: item.bbox[0])) for row in rows]
 
 
+def _is_column(group: Sequence[LayoutItem]) -> bool:
+    """Do these side-by-side-clustered items actually stack in one column?
+
+    This replaces a blanket `COLUMN_WIDTH_RATIO_MAX = 2.0` cap on the two
+    groups' width ratio.  That cap was there to stop a row like `tes7`
+    page 1 -- the label 'Rektor' at x 141.9-177.3 beside a group whose
+    bbox is 294.6-719.7 -- from being called two columns: ratio 12.03,
+    rejected.  But the cap rejects by the wrong evidence.  A key/value
+    region IS legitimately lopsided: on `tes6` page 2 the labels occupy
+    106.8pt against 289.2pt of values (ratio 2.71) and on `tes5` page 1
+    it is 320.6pt against 53.8pt (ratio 5.96).  Both were thrown away.
+
+    What is actually wrong with the `tes7` row is not its proportions but
+    that its right-hand group is not a column at all: it holds a banner
+    starting at x=294.6 and a second label starting at x=611.2, 316.6pt
+    apart, one overlapping the other's line band.  A column's items share
+    a left edge -- that is the same evidence `_inside_column` and
+    `_compatible_columns` already use to decide column membership -- so
+    require it here, at the same `COLUMN_BOUNDARY_TOLERANCE_PT`.  The
+    `tes7` row still fails (316.6 > 6.0); both key/value pairs pass,
+    whatever their widths.
+    """
+    lefts = [item.bbox[0] for item in group]
+    return max(lefts) - min(lefts) <= COLUMN_BOUNDARY_TOLERANCE_PT
+
+
 def _classify_row(
     row: Sequence[LayoutItem],
 ) -> tuple[tuple[LayoutItem, ...], ...]:
@@ -233,11 +257,7 @@ def _classify_row(
 
     if len(groups) != 2:
         return (tuple(sorted(row, key=_item_sort_key)),)
-    left_box = _items_bbox(groups[0])
-    right_box = _items_bbox(groups[1])
-    widths = (left_box[2] - left_box[0], right_box[2] - right_box[0])
-    ratio = max(widths) / min(widths)
-    if ratio > COLUMN_WIDTH_RATIO_MAX:
+    if not all(_is_column(group) for group in groups):
         return (tuple(sorted(row, key=_item_sort_key)),)
     return tuple(tuple(group) for group in groups)
 
@@ -277,10 +297,31 @@ def _append_two_column_row(
 
 
 def _builder_section(builder: dict[str, Any]) -> LayoutSection:
+    """Close one builder into a section.
+
+    A two-column builder used to be collapsed back to one column when the
+    band was shorter than `MIN_TWO_COLUMN_HEIGHT_PT = 24.0`.  That floor
+    was protecting against the renderer, not against a mis-read: the only
+    container the docx writer had for two columns was a native Word
+    newspaper section, and Word/LibreOffice BALANCE a short continuous
+    two-column section, redistributing items by height instead of
+    honouring the column break.  Measured on `tes5` page 1 with the floor
+    simply removed: 'Department Identification Number' jumped from y=58.0
+    to y=42.0, landing in a different line band from its left-hand twin
+    'University Identification Number' at y=50.0 (source: both at y=43.2),
+    and on page 2 'Keterangan Nilai / Degree Information' moved in the
+    text stream entirely.  Collapsing at least kept the reading order.
+
+    The geometry was never in doubt, so the IR now reports what it read
+    and the choice of container moves to the writer:
+    `docx_layout.SHORT_SECTION_MAX_HEIGHT_PT` keeps the same 24.0pt line
+    and routes anything under it into a borderless 1x2 table, where
+    nothing can be balanced.
+    """
     columns: list[list[LayoutItem]] = builder["columns"]
     all_items = [item for column in columns for item in column]
     section_bbox = _items_bbox(all_items)
-    if len(columns) == 2 and section_bbox[3] - section_bbox[1] >= MIN_TWO_COLUMN_HEIGHT_PT:
+    if len(columns) == 2:
         column_boxes = [_items_bbox(column) for column in columns]
         gutter = max(0.0, column_boxes[1][0] - column_boxes[0][2])
         return LayoutSection(

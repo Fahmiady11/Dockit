@@ -4106,6 +4106,94 @@ def test_two_column_prose_with_two_paragraphs_each_stays_native_columns(tmp_path
     assert cols.get(qn("w:num")) == "2"
 
 
+def test_a_short_two_column_band_goes_in_a_borderless_parent_table(tmp_path):
+    """`tes5` page 1's top band: two label lines beside two label lines.
+
+    Real geometry, 17.0pt tall: 'Nomor Pokok Perguruan Tinggi : 101007'
+    over 'University Identification Number' at x 36.9, and 'Nomor Pokok
+    Program Studi : 54201' over 'Department Identification Number' at
+    x 413.9. Under `SHORT_SECTION_MAX_HEIGHT_PT` this is a 1x2 frame with
+    its boundary at the right column's own left edge, not a native
+    two-column section that Word would balance. Catches: the pre-fix
+    collapse -- there the band is one Word column with NO table and the
+    four blocks are four flowed paragraphs.
+    """
+    from docx.oxml.ns import qn
+
+    boxes = [
+        (36.9, 34.2, 184.6, 43.2),
+        (413.9, 34.2, 547.3, 43.2),
+        (36.9, 43.2, 142.2, 51.2),
+        (413.9, 43.2, 526.1, 51.2),
+    ]
+    texts = ["Nomor Pokok Perguruan Tinggi : 101007",
+             "Nomor Pokok Program Studi : 54201",
+             "University Identification Number",
+             "Department Identification Number"]
+    blocks = [_fidelity_block(f"b{i}", box, text)
+              for i, (box, text) in enumerate(zip(boxes, texts))]
+    lines = [_fidelity_line(block["id"], block["bbox"], block["text"])
+             for block in blocks]
+    pack = _manual_fidelity_pack(
+        tmp_path,
+        [{"n": 1, "width": 595.3, "height": 841.9,
+          "blocks": blocks, "lines": lines}],
+    )
+
+    document = Document(str(dl.to_docx_layout(pack, tmp_path / "short.docx")))
+
+    assert len(document.sections) == 1
+    cols = document.sections[0]._sectPr.xpath("./w:cols")[0]
+    assert cols.get(qn("w:num")) == "1"
+    assert not document.element.body.xpath(".//w:br[@w:type='column']")
+    assert len(document.tables) == 1
+    table = document.tables[0]
+    assert len(table.rows) == 1
+    assert [cell.text for cell in table.rows[0].cells] == [
+        "Nomor Pokok Perguruan Tinggi : 101007\n"
+        "University Identification Number",
+        "Nomor Pokok Program Studi : 54201\n"
+        "Department Identification Number"]
+    assert table._tbl.tblPr.find(qn("w:tblBorders")) is None
+    assert not table._tbl.xpath(".//w:tcBorders")
+    assert table.rows[0]._tr.trPr.find(qn("w:cantSplit")) is not None
+    left_margin = document.sections[0].left_margin.pt
+    widths = [column.w.pt for column in table._tbl.tblGrid.gridCol_lst]
+    assert widths[0] == pytest.approx(413.9 - left_margin, abs=0.05)
+    assert [paragraph.text for paragraph in document.paragraphs] == []
+
+
+def test_a_tall_two_column_section_keeps_native_word_columns(tmp_path):
+    """The frame is for short bands only; tall prose still flows.
+
+    Two 60pt paragraphs side by side, a 60pt section, well above
+    `SHORT_SECTION_MAX_HEIGHT_PT`. Pins the other side of the threshold
+    so a future 'just frame everything' cannot pass silently: native
+    columns, a column break, no table. Passes on the pre-fix code too --
+    this is the behaviour being preserved, not a defect being fixed.
+    """
+    from docx.oxml.ns import qn
+
+    boxes = [(10, 0, 85, 60), (115, 0, 190, 60)]
+    blocks = [_fidelity_block(f"b{i}", box, f"column {i}")
+              for i, box in enumerate(boxes)]
+    lines = [_fidelity_line(block["id"], block["bbox"], block["text"])
+             for block in blocks]
+    pack = _manual_fidelity_pack(
+        tmp_path,
+        [{"n": 1, "width": 200, "height": 180,
+          "blocks": blocks, "lines": lines}],
+    )
+
+    document = Document(str(dl.to_docx_layout(pack, tmp_path / "tall.docx")))
+
+    assert not document.tables
+    cols = document.sections[0]._sectPr.xpath("./w:cols")[0]
+    assert cols.get(qn("w:num")) == "2"
+    breaks = document.element.body.xpath(".//w:br[@w:type='column']")
+    assert len(breaks) == 1
+
+
 def test_signature_only_page_keeps_source_page_geometry_and_one_column(tmp_path):
     from docx.oxml.ns import qn
 

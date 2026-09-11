@@ -43,6 +43,19 @@ from .layout_ir import build_page_layout
 ALIGN_TOL = 6.0
 PAIRED_GRID_GAP_MIN_PT = 48.0
 PAIRED_CELL_INSET_PT = 12.0
+# Below this a two-column section goes in a 1x2 table, not native Word
+# columns, because Word/LibreOffice balance a short continuous
+# two-column section and move the content (`layout_ir._builder_section`
+# records the measurement). The number is the old
+# `layout_ir.MIN_TWO_COLUMN_HEIGHT_PT`, and it is unchanged because the
+# corpus leaves a clean gap right there. The two-column bands that need
+# the frame are 7.0pt (`tes5` p2, the boxed 'Prestasi Akademik' /
+# 'Keterangan Nilai' headings), 8.0, 10.1, 11.0, 11.2, 17.0, 17.9, 19.3
+# and 20.3pt. The shortest section that must KEEP native columns is
+# `tes7` p1's signature pair at 25.7pt, then 31.7, 41.1, 41.7, 42.0,
+# 87.4, 112.5 and 117.6pt. Nothing in the corpus falls between 20.3 and
+# 25.7, so 24.0 separates them with ~3.7pt of slack on either side.
+SHORT_SECTION_MAX_HEIGHT_PT = 24.0
 
 # The bottom margin this target will ask for, at most. See the margin
 # block in `to_docx_layout` for why this one is a ceiling rather than a
@@ -2056,7 +2069,8 @@ def _kv_rows(lines: list[dict]) -> list[tuple[dict, list[dict]]]:
 
 def _emit_kv_table(document, block: dict, lines: list[dict], colon_x: float,
                    box: dict | None, column_origin_pt: float,
-                   column_right_pt: float | None = None) -> None:
+                   column_right_pt: float | None = None,
+                   confined: bool = False) -> None:
     """One key/value block -> one three-column table.
 
     No `prev_block` parameter, deliberately. `_emit_paragraph` takes one to
@@ -2126,6 +2140,24 @@ def _emit_kv_table(document, block: dict, lines: list[dict], colon_x: float,
     # limit the source draws, so that branch keeps its own edge.
     if box is None and column_right_pt is not None:
         right = max(right, column_right_pt)
+    # Inside a hard container the table cannot be wider than the column.
+    # Its `left` may come from a claimed box, and box selection is
+    # first-enclosing-wins (see the limitations above), so a page frame
+    # can be claimed instead of a tight box: on `tes6` page 2 the block
+    # at x 345.8-470.5 claimed the page border at x0 20.2. In a
+    # full-width column that only drew the border too wide, and
+    # `test_the_two_boxed_tables_take_their_boxes_widths` pins that a box
+    # there keeps its own width even when it overhangs the text column.
+    # Once that block shares a row with 'Ketua Jurusan' it lands in a
+    # 224pt cell, and a 550pt grid at indent -325.6pt made LibreOffice
+    # drop 'Ditetapkan di : Pekanbaru' and 'Tanggal : 7 Oktober 2021'
+    # from the PDF entirely -- the table's borders drew, its text did
+    # not. So the clamp is applied only where the bounds are a real
+    # container, which is what `confined` says.
+    if confined:
+        left = max(left, column_origin_pt)
+        if column_right_pt is not None:
+            right = min(right, column_right_pt)
     value_x = min((x for x in (line_value_x(k) for k, _ in rows)
                    if x is not None), default=colon_x)
 
@@ -2478,8 +2510,15 @@ def _render_ir_column(
     render_bounds: tuple[float, float],
     flow_top: float,
     page_center: float,
+    confined: bool = False,
 ) -> None:
-    """Render one IR column through the existing native Word emitters."""
+    """Render one IR column through the existing native Word emitters.
+
+    `confined` says the bounds are a real container -- a table cell or a
+    native Word column narrower than the page -- rather than the page's
+    own text column. Only then may a key/value table be clamped to them;
+    see `_emit_kv_table`.
+    """
     prev_block = {"bbox": [render_bounds[0], flow_top, render_bounds[1], flow_top]}
     prev_emitted_table = False
     column_bounds = list(render_bounds)
@@ -2550,6 +2589,7 @@ def _render_ir_column(
                 kv_box_by_block.get(source_id),
                 render_bounds[0],
                 render_bounds[1],
+                confined,
             )
             prev_block = block
             prev_emitted_table = True
@@ -2670,6 +2710,7 @@ def _emit_column_beside_box(document, pack, layout_column, border_rules,
     _render_ir_column(
         flow_cell, pack, layout_column, border_rules, kv_by_block,
         kv_box_by_block, decorations, (left, bx0), flow_top, page_center,
+        confined=True,
     )
 
     gap = max(0.0, btop - flow_top)
@@ -2713,14 +2754,13 @@ def _parallel_table_columns(layout_section):
     return columns
 
 
-def _emit_parallel_tables(document, pack, columns, border_rules, *,
-                          left: float, right: float, gutter: float) -> None:
-    """Render two parallel columns into one borderless 1x2 parent table.
+def _open_two_column_frame(document, columns, left: float, right: float):
+    """Build the borderless 1x2 parent table and return (row, cell edges).
 
     The parent is a positioning frame, not content: no style (so Word
     draws no borders), zeroed cell margins, fixed grid. Its two cells
     cannot move relative to each other, which is the whole point --
-    whatever the reader substitutes for the font, the right-hand table
+    whatever the reader substitutes for the font, the right-hand column
     still starts level with the left-hand one.
 
     Rendering INTO a `_Cell` rather than the document is not new: it is
@@ -2754,13 +2794,70 @@ def _emit_parallel_tables(document, pack, columns, border_rules, *,
     # boundary is `left + first`, and the source column's own inset from
     # it is what `_set_table_indent` then recovers.
     edges = [(left, left + first), (left + first, right)]
-    for index, layout_column in enumerate(columns):
+    for index in range(2):
         cell = row.cells[index]
         empty = cell.paragraphs[0]
         empty._element.getparent().remove(empty._element)
+    return row, edges
+
+
+def _short_two_column_columns(layout_section):
+    """The two columns of a SHORT two-column section, or None.
+
+    Height is the whole test, and it is a test about the CONTAINER, not
+    about what the band means. Tall two-column prose belongs in native
+    Word columns -- flowing from the foot of one into the head of the
+    next is the correct reading order there, and
+    `test_raw_mixed_columns_pdf_becomes_three_native_word_sections` and
+    `test_two_column_prose_with_two_paragraphs_each_stays_native_columns`
+    pin it. A band only a line or two high has no such flow to model,
+    and asking Word for one invites the balancer to move it.
+    """
+    columns = layout_section.columns
+    if len(columns) != 2 or not all(column.items for column in columns):
+        return None
+    height = layout_section.bbox[3] - layout_section.bbox[1]
+    if height >= SHORT_SECTION_MAX_HEIGHT_PT:
+        return None
+    return columns
+
+
+def _emit_parallel_tables(document, pack, columns, border_rules, *,
+                          left: float, right: float, gutter: float) -> None:
+    """Render two parallel TABLE columns into one 1x2 parent table."""
+    row, edges = _open_two_column_frame(document, columns, left, right)
+    for index, layout_column in enumerate(columns):
         _render_ir_column(
-            cell, pack, layout_column, border_rules, {}, {}, {},
+            row.cells[index], pack, layout_column, border_rules, {}, {}, {},
             edges[index], layout_column.bbox[1], (left + right) / 2.0,
+        )
+
+
+def _emit_short_two_columns(document, pack, columns, border_rules,
+                            kv_by_block, kv_box_by_block, decorations, *,
+                            left: float, right: float) -> None:
+    """Render a SHORT two-column band into one 1x2 parent table.
+
+    Native Word columns are right for tall prose -- the reader is meant
+    to run down one column and up the next -- but a short CONTINUOUS
+    two-column section is BALANCED by Word/LibreOffice, which moves the
+    content: see `layout_ir._builder_section` for the measured drift.
+    The same frame `_emit_parallel_tables` uses cannot balance, because
+    a table cell is not a column.
+
+    Unlike the parallel-table case this band is ordinary flow, so it
+    gets the real key/value, box and decoration maps: a short band is
+    exactly where the label/value grids and the boxed headings live.
+    Each cell hands its OWN edges down as the render bounds, for the
+    same reason as there -- what a cell contains indents from the cell.
+    """
+    row, edges = _open_two_column_frame(document, columns, left, right)
+    for index, layout_column in enumerate(columns):
+        _render_ir_column(
+            row.cells[index], pack, layout_column, border_rules,
+            kv_by_block, kv_box_by_block, decorations,
+            edges[index], layout_column.bbox[1], (left + right) / 2.0,
+            confined=True,
         )
 
 
@@ -3007,17 +3104,38 @@ def to_docx_layout(pack, out) -> Path:
             page_bottom_margin = 0.0
             margins = (left_margin, right_margin, top_margin, page_bottom_margin)
 
+        # A section that goes in a table -- paired, parallel or short --
+        # sits in a ONE-column Word section, so the Word section before
+        # it can be reused whenever that one was single-column too. A
+        # short two-column band now counts as single-column for that
+        # test: it used to be collapsed in the IR and so counted
+        # already, and adding a continuous section break between two
+        # tables is what would push a page over.
+        framed = {
+            index: (paired_columns[index] is not None
+                    or _parallel_table_columns(section) is not None
+                    or _short_two_column_columns(section) is not None)
+            for index, section in enumerate(layout.sections)
+        }
+        one_word_column = [
+            framed[index] or len(section.columns) == 1
+            for index, section in enumerate(layout.sections)
+        ]
+
         for section_index, layout_section in enumerate(layout.sections):
             paired = paired_columns[section_index]
             parallel = (None if paired is not None
                         else _parallel_table_columns(layout_section))
+            short = (None if paired is not None or parallel is not None
+                     else _short_two_column_columns(layout_section))
             beside = (None if paired is not None or parallel is not None
+                      or short is not None
                       or len(layout_section.columns) != 1
                       else _box_beside_section(leftover_boxes, layout_section))
             reuse_previous_one_column = (
-                (paired is not None or parallel is not None)
+                framed[section_index]
                 and section_index > 0
-                and len(layout.sections[section_index - 1].columns) == 1
+                and one_word_column[section_index - 1]
             )
             if section_index == 0:
                 word_section = page_section
@@ -3034,10 +3152,11 @@ def to_docx_layout(pack, out) -> Path:
                     0.0,
                 )
                 render_bounds = [(left_margin, available_right)]
-            elif parallel is not None:
-                # A parallel pair goes in ONE parent-table cell each, so
-                # the section itself stays single-column -- see
-                # `_parallel_table_columns`.
+            elif parallel is not None or short is not None:
+                # A parallel pair, and a short band, go in ONE parent-table
+                # cell each, so the section itself stays single-column --
+                # see `_parallel_table_columns`,
+                # `_short_two_column_columns`.
                 _set_word_columns(
                     word_section,
                     (max(1.0, available_right - left_margin),),
@@ -3107,6 +3226,21 @@ def to_docx_layout(pack, out) -> Path:
                 )
                 continue
 
+            if short is not None:
+                # The frame is a table, and a table cannot carry the
+                # `space_before` a paragraph would: the gap down from the
+                # previous section has to be a separator ahead of it, the
+                # same way `_emit_parallel_tables` is fed.
+                gap = max(0.0, layout_section.bbox[1] - flow_top)
+                if gap > 0:
+                    _emit_table_separator(document, gap)
+                _emit_short_two_columns(
+                    document, pack, short, border_rules,
+                    kv_by_block, kv_box_by_block, decorations,
+                    left=left_margin, right=available_right,
+                )
+                continue
+
             for column_index, layout_column in enumerate(layout_section.columns):
                 if column_index:
                     _add_column_break(document)
@@ -3121,6 +3255,7 @@ def to_docx_layout(pack, out) -> Path:
                     render_bounds[column_index],
                     flow_top,
                     width / 2.0,
+                    confined=len(render_bounds) > 1,
                 )
 
         for record in page_images:

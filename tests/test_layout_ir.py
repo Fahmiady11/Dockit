@@ -449,11 +449,22 @@ def test_three_apparent_columns_fall_back_to_one():
     assert len(layout.sections[0].columns[0].items) == 3
 
 
-def test_short_two_column_band_folds_to_one():
+def test_short_two_column_band_stays_two_columns():
+    """The IR reports a short band's two columns; the writer picks the frame.
+
+    Replaces `test_short_two_column_band_folds_to_one`, which pinned
+    `MIN_TWO_COLUMN_HEIGHT_PT = 24.0` collapsing any band under 24pt to
+    one column. That floor guarded the renderer (Word balances a short
+    native-column section), not the reading; the same 24.0pt line now
+    lives in `docx_layout.SHORT_SECTION_MAX_HEIGHT_PT` and chooses a
+    1x2 table instead. Catches: the collapse coming back -- on the
+    pre-fix code this layout has one column, not two.
+    """
     layout = _layout_for_boxes((10, 0, 85, 20), (115, 0, 190, 20))
 
     assert len(layout.sections) == 1
-    assert len(layout.sections[0].columns) == 1
+    assert len(layout.sections[0].columns) == 2
+    assert layout.sections[0].gutter == 30.0
 
 
 @pytest.mark.parametrize(
@@ -467,20 +478,55 @@ def test_gutter_threshold_is_inclusive(right_x0, expected_columns):
 
 
 @pytest.mark.parametrize(
-    ("right_x1", "expected_columns"),
-    [(142.0, 2), (142.01, 1)],
+    ("left_box", "right_box", "page"),
+    [
+        # tes6 p2: labels 106.8pt wide beside values 289.2pt wide, 2.71:1.
+        ((25.5, 35.3, 132.3, 136.5), (280.6, 24.0, 569.8, 136.5),
+         (595.3, 841.9)),
+        # tes5 p1: labels 320.6pt wide beside values 53.8pt wide, 5.96:1.
+        ((36.9, 197.7, 357.5, 285.0), (391.2, 197.7, 445.0, 262.4),
+         (595.3, 841.9)),
+    ],
 )
-def test_width_ratio_threshold_is_inclusive(right_x1, expected_columns):
-    layout = _layout_for_boxes((10, 0, 50, 30), (62, 0, right_x1, 30))
+def test_a_lopsided_label_value_row_is_two_columns(left_box, right_box, page):
+    """A key/value region's two columns are unequal by nature.
 
-    assert len(layout.sections[0].columns) == expected_columns
+    Real geometry from the two documents that stacked. Replaces
+    `test_width_ratio_threshold_is_inclusive`, which pinned
+    `COLUMN_WIDTH_RATIO_MAX = 2.0`. Catches: the ratio cap coming back --
+    on the pre-fix code both layouts have one column, not two.
+    """
+    layout = _layout_for_boxes(left_box, right_box, width=page[0],
+                               height=page[1])
+
+    assert len(layout.sections) == 1
+    assert len(layout.sections[0].columns) == 2
+    assert [item.payload["source_block_id"]
+            for column in layout.sections[0].columns
+            for item in column.items] == ["b0", "b1"]
 
 
-@pytest.mark.parametrize(
-    ("bottom", "expected_columns"),
-    [(24.0, 2), (23.99, 1)],
-)
-def test_minimum_section_height_is_inclusive(bottom, expected_columns):
-    layout = _layout_for_boxes((10, 0, 85, bottom), (115, 0, 190, bottom))
+def test_a_group_whose_items_do_not_share_a_left_edge_is_not_a_column():
+    """What the ratio cap was really protecting, kept rejected.
 
-    assert len(layout.sections[0].columns) == expected_columns
+    `tes7` page 1: the label 'Rektor' at x 141.9-177.3 shares a line band
+    with a banner spanning x 294.6-719.7 AND with 'Wakil Rektor' at x
+    611.2-678.8 below the banner's right end. The gutter rule clusters
+    banner and second label into one right-hand group, which the old cap
+    rejected only because that group was 12.03 times wider than 'Rektor'.
+    The group is not a column: its items start 316.6pt apart. Catches:
+    accepting the split -- with `_is_column` removed this layout has two
+    columns, and 'Wakil Rektor' lands in a column with the banner.
+    """
+    layout = _layout_for_boxes(
+        (141.9, 463.1, 177.3, 475.1),
+        (294.6, 449.4, 719.7, 470.5),
+        (611.2, 463.1, 678.8, 475.1),
+        width=841.9, height=595.3,
+    )
+
+    assert len(layout.sections) == 1
+    assert len(layout.sections[0].columns) == 1
+    assert [item.payload["source_block_id"]
+            for item in layout.sections[0].columns[0].items] == [
+        "b1", "b0", "b2"]
