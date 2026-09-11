@@ -1703,3 +1703,158 @@ Suite: 984 → **994 passed**, 0 failed, 1 skipped.
   elemen dijangkarkan kiri pada x sumbernya (tepat), dan selisih itu
   murni karena font pengganti lebih lebar. Sumbernya sendiri persis
   setengah-setengah (keduanya berpusat di 432.3).
+
+---
+
+# Pembaruan Claude — 2026-09-11 (lanjutan: `tes3`, baris tabel tanpa pagar)
+
+Sesi ini menyelesaikan empat catatan user di `tes2` halaman 2 (sudah
+dicatat di bagian sebelumnya), lalu user minta melihat hasil `tes3`.
+Hasilnya membuka satu bug besar di ingest.
+
+## `_split_unruled_rows` (`15a31fa`) — bug terbesar sesi ini
+
+Transkrip `tes3` menggambar **11 garis vertikal tapi hanya 3 garis
+horizontal** (atas, bawah header, bawah) untuk 25 mata kuliah. Lattice
+mengembalikan satu baris per GARIS, jadi docpack mencatat tabel 2 baris
+yang sel bodinya memuat seluruh halaman:
+
+    PEMENUHAN KEBUTUHAN DASAR MANUSIA KONSEP DASAR KEPERAWATAN ILMU
+    BIOMEDIK DASAR ... | 4 3 4 3 3 2 ... | 3.70 4.00 2.30 ... |
+    A- A C+ A B ... | 14.8 12 9.2 ...
+
+Converter merender itu dengan setia. **Kolomnya tak pernah salah;
+barisnya yang hilang.**
+
+Barisnya masih ada di rekaman — sebagai baseline teks, bukan garis.
+Jumlah baris teks MODAL di sel-sel satu row = berapa row logis yang
+dikandungnya; sel yang melapor tepat sejumlah itu menyediakan
+baseline-nya.
+
+**Pembedanya KESEPAKATAN, bukan jumlah baris.** Pembungkusan didorong
+panjang teks, jadi row berpagar yang sel-selnya membungkus punya jumlah
+berbeda-beda (1, 2, 1, 3); row tanpa pagar punya kolom-kolom sempit yang
+masing-masing tepat satu baris per row logis sehingga angkanya sama. Di
+`tes3`: 8 dari 10 sel melapor 25, dua kolom "Mata Kuliah" melapor 28 dan
+27 (nama matkul membungkus).
+
+Dua ambang, keduanya untuk menjaga row berpagar yang membungkus:
+`UNRULED_MIN_BANDS = 3` (dua adalah tempat row alamat dua-baris hidup,
+dan tak ada lagi di rekaman yang bisa memisahkannya) dan
+`UNRULED_AGREEMENT = 0.5`.
+
+**Detail yang hampir salah:** batas band diletakkan setengah baris DI
+ATAS anchor yang membuka band berikutnya, bukan di tengah antara
+keduanya. "KEPERAWATAN KOMPLEMENTER DAN / ALTERNATIF ISLAMI" membungkus
+di 843.49, anchor-nya 831.58 dan 855.39, titik tengahnya 846.735 lawan
+pusat wrap 846.74 — lanjutannya jatuh ke matkul berikutnya karena
+selisih **lima per seribu poin**. Memeluk anchor berikutnya memberi
+kelonggaran 5.4pt pada wrap dan 6.5pt pada anchor itu sendiri.
+
+Seluruh korpus, tepat satu tabel berubah:
+
+    tes3 p1   2x10  ->  26x10
+    tes  p1   34x12                  tetap
+    tes2      22x6, 22x6, 5x6, 4x6   tetap
+    tes4 p1   20x6 (stream)          tetap
+    tes5      45x7, 5x7              tetap
+    tes6      58x6, 4x2              tetap
+
+Fixture baru `column_ruled_table_pdf` (+ ground truth
+`column_ruled_table`) mereproduksi bentuknya. Tiga test: pemecahan,
+tabel berpagar biasa yang tak boleh disentuh, dan row yang sel-selnya
+membungkus ke jumlah berbeda.
+
+## Commit sesi ini
+
+    d5bd1cd  fix: convert the key/value RUN inside a block, not only whole blocks
+    212f802  fix: put back the spaces a font change swallows
+    caa092d  docs: record the partial key/value conversion and the run-boundary space
+    15a31fa  fix: read the rows of a table the source ruled only down its columns
+
+Suite: **997 passed, 1 skipped, 0 failed.**
+
+## Berkas untuk diperiksa user
+
+`codegen_review/tes3/` (gitignored): `source_p1.png` lawan
+`docx-layout_p1.png`, `source_p2.png` lawan `docx-layout_p2.png`, plus
+`converted_docx-layout.docx` / `.pdf` yang sudah dibangun ulang.
+
+Docpack kerja ada di scratchpad sesi
+`/tmp/claude-1000/-var-www-project-ai/760751a4-.../scratchpad/docpacks/<nama>`.
+`tes3` di sana sudah di-ingest ulang dengan perbaikan; enam lainnya
+BELUM (isinya masih dari sebelum `15a31fa`, tapi tabelnya terbukti tak
+berubah).
+
+# YANG BELUM SELESAI — mulai dari sini
+
+## 1. `tes3` halaman 2: tabelnya hilang total
+
+Ditolak di ingest dengan peringatan:
+
+    page 2: lattice candidate table rejected
+      (fill ratio 0.42 below threshold 0.50 (17/40 cells filled))
+    page 2: stream candidate table rejected
+      (fill ratio 0.47 below threshold 0.50 (17/36 cells filled))
+
+Separuh kanan tabel itu memang kosong DI SUMBERNYA (lihat
+`codegen_review/tes3/source_p2.png`) — jadi `_FILL_RATIO = 0.5` di
+`src/dockit/ingest/tables.py:19` membuang tabel yang benar-benar ada.
+Hasilnya halaman 2 keluar sebagai prosa tanpa garis sama sekali.
+
+Hati-hati: ambang itu ada untuk menolak prosa yang salah dikira tabel
+oleh heuristik stream. Melonggarkannya buta akan menarik sampah. Arah
+yang masuk akal: bedakan lattice dari stream (lattice punya bukti garis
+sungguhan, jadi layak ambang lebih rendah atau tanpa ambang), atau ukur
+fill ratio hanya pada kolom yang punya isi.
+
+## 2. `tes3` halaman 3 palsu: logo raksasa
+
+    docx-layout: image 'p0002_i01.png' has no position in the docpack;
+    placed at the end of its page at the file's own size
+
+Posisi gambar halaman 2 tak terekam saat ingest, jadi converter
+menaruhnya di akhir halaman pada ukuran aslinya → satu halaman penuh
+berisi potongan logo. Dua tempat bisa diperbaiki: ingest
+(`src/dockit/ingest/images.py`) supaya merekam posisinya, atau converter
+supaya tidak menggambar gambar tanpa posisi pada ukuran penuh. Yang
+pertama lebih benar.
+
+## 3. `tes3` halaman 1: tinggi baris
+
+Baris data pertama nempel garis header, dan baris yang membungkus
+mendesak baris di bawahnya. Tinggi baris masih memeluk isinya
+(`AT_LEAST` dari `row_heights`), belum mengikuti pitch sumber (23.81pt
+di dokumen ini). Cacat kosmetik, bukan data — kerjakan setelah (1) dan (2).
+
+## Sisa lama yang sengaja tak disentuh
+
+- Label "Nomor Pokok Perguruan Tinggi" (`tes2`) masih membungkus: lebar
+  kolom label = posisi titik dua, melonggarkannya merusak perataan titik
+  dua yang justru diminta user.
+- Halaman ke-3 `tes2` hanya memuat watermark 1pt "Powered by TCPDF"
+  milik sumber sendiri.
+- `docx-exact` memotong teks diam-diam saat font pengganti melebar; tiga
+  lever di model tabelnya sudah diuji dan buntu.
+- Tanggal cetak `tes2` masih ~6.5pt kiri dari titik tengah "Rektor,":
+  kedua elemen dijangkar kiri pada x sumbernya (tepat), selisihnya murni
+  karena font pengganti lebih lebar.
+
+## Aturan kerja yang masih berlaku
+
+- **Jangan pernah** membuat git worktree — commit langsung ke
+  `dockit-implementation`.
+- **Jangan pernah** `git add -A`, `git add .`, atau `git add tests/` —
+  sebut tiap berkas satu per satu.
+- **Jangan** menyentuh riwayat git (commit `0860013` disengaja).
+- **Jangan** mengubah `README.md` atau `tests/test_install.py`.
+- Berkas tak terlacak milik user (`ijazah1.docx`, `report.docpack/`,
+  `tes2.php`, `tes3.docx`, `testing.docx`, `testing.php`, `testing/`)
+  jangan di-commit dan jangan dihapus.
+- `rtk` pernah salah lapor dua kali — pakai path biner absolut
+  (`/var/www/project-ai/.venv/bin/python`) untuk verifikasi.
+- **Verifikasi dengan MENJALANKAN, bukan membaca kode.** Sudah ada tujuh
+  klaim "Catches:" palsu di branch ini.
+- `cat` di shell ini dialiaskan ke `bat` yang tidak ada, jadi heredoc
+  menghasilkan berkas kosong. Pesan commit dan tambahan handoff harus
+  lewat tool Write, lalu `python3 -c "open(...,'a').write(...)"`.
