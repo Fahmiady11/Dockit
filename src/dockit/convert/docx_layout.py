@@ -569,6 +569,72 @@ def line_value_x(line: dict) -> float | None:
     return None
 
 
+def _run_pieces(line: dict):
+    """Yield ``(run, tokens, positions, separators)`` for each run of
+    `line`, `separators` parallel to `tokens` and holding what belongs
+    BEFORE each token: the run's own lead (`run_lead_spaces`) before its
+    first word, then one " " per gap -- or several, when the gap is
+    deliberately wide (`WIDE_GAP_FACTOR`, the same measurement
+    `expand_wide_gaps` makes). `separators` is None for a run whose text
+    and positions disagree, which the caller emits verbatim.
+
+    Shared by `split_at_colon` and `split_at_x` so the two splits rebuild
+    word spacing by one rule.
+    """
+    leads = run_lead_spaces(line)
+    unit = _line_gap_unit(line)
+    for index, run in enumerate(line.get("runs") or []):
+        tokens = (run.get("text") or "").split(" ")
+        positions = run.get("words") or []
+        if len(tokens) != len(positions):
+            yield run, tokens, positions, None
+            continue
+        separators = [leads[index]]
+        for i in range(len(tokens) - 1):
+            gap = float(positions[i + 1][0]) - float(positions[i][1])
+            separators.append(" " * int(gap / unit)
+                              if unit and gap >= unit * WIDE_GAP_FACTOR
+                              else " ")
+        yield run, tokens, positions, separators
+
+
+def split_at_x(line: dict, x: float, tol: float = KV_COLON_TOL):
+    """`line`'s runs split into ``(left_runs, right_runs)`` at a word x:
+    every token whose x0 is at or right of ``x - tol`` goes right, the
+    rest left. Same ``{"text", "font"}`` pieces as `split_at_colon`, and
+    the same rule that a side's first piece carries no leading separator.
+
+    This is how a bilingual row's translation line is dealt into the
+    cells above it: `tes5` page 1's 'Faculty FACULTY OF AGRICULTURE' is
+    one run with 'Faculty' at x 36.9 under the label 'Fakultas' and
+    'FACULTY' at 150.2, exactly where the value 'Fakultas Pertanian'
+    starts -- the colon is printed on the first line only. Splitting at
+    the run's value x puts each half under its own first line. A run
+    whose text and positions disagree cannot be dealt and stays whole on
+    the left.
+    """
+    left: list[dict] = []
+    right: list[dict] = []
+    for run, tokens, positions, separators in _run_pieces(line):
+        font = run.get("font")
+        if separators is None:
+            left.append({"text": run.get("text") or "", "font": font})
+            continue
+        taken: list[str] = []
+        side = left
+        for i, token in enumerate(tokens):
+            wanted = right if float(positions[i][0]) >= x - tol else left
+            if wanted is not side:
+                if taken:
+                    side.append({"text": "".join(taken), "font": font})
+                    taken = []
+                side = wanted
+            taken.append(separators[i] + token if (taken or side) else token)
+        if taken:
+            side.append({"text": "".join(taken), "font": font})
+    return left, right
+
+
 def split_at_colon(line: dict):
     """`line`'s runs split into ``(label_runs, value_runs, colon_font)``.
 
@@ -595,21 +661,11 @@ def split_at_colon(line: dict):
     value: list[dict] = []
     colon_font = None
     side = label
-    leads = run_lead_spaces(line)
-    unit = _line_gap_unit(line)
-    for index, run in enumerate(line.get("runs") or []):
-        tokens = (run.get("text") or "").split(" ")
-        positions = run.get("words") or []
+    for run, tokens, positions, separators in _run_pieces(line):
         font = run.get("font")
-        if len(tokens) != len(positions):
+        if separators is None:
             side.append({"text": run.get("text") or "", "font": font})
             continue
-        separators = [leads[index]]
-        for i in range(len(tokens) - 1):
-            gap = float(positions[i + 1][0]) - float(positions[i][1])
-            separators.append(" " * int(gap / unit)
-                              if unit and gap >= unit * WIDE_GAP_FACTOR
-                              else " ")
         taken: list[str] = []
         for i, token in enumerate(tokens):
             glued = _label_colon(token)
@@ -697,6 +753,31 @@ def _owning_column(line: dict, columns: list[dict],
     return match if abs(match["x"] - x) <= tol else None
 
 
+def _fits_kv_row(line: dict, colon_x: float, value_x: float | None,
+                 tol: float) -> bool:
+    """Whether every word of `line` sits in the label cell (ends at or
+    before the colon column) or in the value cell (starts at or right of
+    `value_x`), so the line can be dealt into a grid row by `split_at_x`.
+
+    False for a line with no measurable word at all: nothing to deal.
+    False for any word that crosses the colon column -- that is prose
+    running under the grid, not a row of it. With no `value_x` measured
+    yet (every key line so far ends in its colon) only the label cell
+    can take words.
+    """
+    tokens = [(x0, x1) for token, x0, x1, _font in _tokens_with_x(line)
+              if token]
+    if not tokens:
+        return False
+    for x0, x1 in tokens:
+        if x1 <= colon_x + tol:
+            continue
+        if value_x is not None and x0 >= value_x - tol:
+            continue
+        return False
+    return True
+
+
 def kv_run_of(lines: list[dict], columns: list[dict],
               tol: float = KV_COLON_TOL) -> tuple[dict, int, int] | None:
     """The longest ``(column, start, stop)`` slice of `lines` that is one
@@ -726,6 +807,26 @@ def kv_run_of(lines: list[dict], columns: list[dict],
     merely at or right of it. The date on that page starts at 368.23,
     far right of the 127.56 value column but plainly not part of it; the
     loose test would have swallowed it into the last value cell.
+
+    A colonless line can also continue the run from the LABEL x, when
+    it is laid out as a row of the same grid: every word of it either
+    ends before the colon column or starts at the value x
+    (`_fits_kv_row`). That is a bilingual transcript's shape. `tes5`
+    page 1 prints each label's English translation on the line under
+    it, in italic, with no colon -- 'Nama : Mr. Joel Denesik PhD' over
+    'Name', and 'Fakultas : Fakultas Pertanian' over 'Faculty  FACULTY
+    OF AGRICULTURE', where the translated value starts at 150.2, the
+    value x of the row above. Ending the run there left one grid row
+    and six paragraphs of prose whose spacing only approximated the
+    columns ('STRATA 1 (S1)' landed 15.3pt right of its source).
+
+    The label rule is what keeps a following PARAGRAPH out: prose
+    starting at the label margin runs across the colon column, and one
+    word straddling it is enough to end the run. So the date above
+    still ends its run (it starts at neither x), and a sentence that
+    happens to sit under a grid still ends its run (it crosses the
+    colon column), while a translation cannot cross it -- in the source
+    it is a cell of the label column.
     """
     if not lines or not columns:
         return None
@@ -738,17 +839,25 @@ def kv_run_of(lines: list[dict], columns: list[dict],
             index += 1
             continue
         value_x = None
+        label_x = None
         cursor = index
         while cursor < len(lines):
             line = lines[cursor]
             if line_colon_x(line) is not None:
                 if _owning_column(line, columns, tol) is not column:
                     break
+                label_x = line["bbox"][0]
                 candidate = line_value_x(line)
                 if candidate is not None:
                     value_x = (candidate if value_x is None
                                else min(value_x, candidate))
-            elif value_x is None or abs(line["bbox"][0] - value_x) > tol:
+            elif value_x is not None and abs(line["bbox"][0] - value_x) <= tol:
+                pass
+            elif (label_x is not None
+                  and abs(line["bbox"][0] - label_x) <= tol
+                  and _fits_kv_row(line, column["x"], value_x, tol)):
+                pass
+            else:
                 break
             cursor += 1
         if best is None or cursor - index > best[2] - best[1]:
@@ -2054,8 +2163,10 @@ def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
     align_cell_widths_to_grid(table, grid_twips)
 
 
-def _kv_rows(lines: list[dict]) -> list[tuple[dict, list[dict]]]:
-    """`lines` grouped into ``(key_line, [continuation lines])`` rows.
+def _kv_rows(lines: list[dict],
+             tol: float = KV_COLON_TOL) -> list[tuple[dict, list[tuple[str, dict]]]]:
+    """`lines` grouped into ``(key_line, [(cell, continuation line)])``
+    rows, `cell` being ``"label"`` or ``"value"``.
 
     A continuation carries no colon and belongs to the key line above it,
     so a wrapped value ends up in one cell with its own first line rather
@@ -2063,13 +2174,22 @@ def _kv_rows(lines: list[dict]) -> list[tuple[dict, list[dict]]]:
     is dropped: `kv_run_of` starts every run ON a key line, so reaching it
     means the two disagree, and emitting the orphan as a headless row
     would be worse than omitting it.
+
+    Which cell: a continuation that starts where its key line starts
+    (within `tol`) is a second line of the LABEL cell -- a bilingual
+    row's translation, which `_emit_kv_table` deals across the label and
+    value cells at the value x. Any other continuation is a wrapped value
+    and belongs whole to the value cell; `kv_run_of` admits nothing
+    else, so there is no third case to name.
     """
-    rows: list[tuple[dict, list[dict]]] = []
+    rows: list[tuple[dict, list[tuple[str, dict]]]] = []
     for line in lines:
         if line_colon_x(line) is not None:
             rows.append((line, []))
         elif rows:
-            rows[-1][1].append(line)
+            key_x = rows[-1][0]["bbox"][0]
+            cell = "label" if abs(line["bbox"][0] - key_x) <= tol else "value"
+            rows[-1][1].append((cell, line))
     return rows
 
 
@@ -2255,7 +2375,25 @@ def _emit_kv_table(document, block: dict, lines: list[dict], colon_x: float,
         _set_spacing(value_para)
         for spec in value_runs:
             _apply_font(value_para.add_run(spec["text"]), spec.get("font"))
-        for line in continuations:
+        for cell, line in continuations:
+            if cell == "label":
+                # A translation line: its words under the label go on as
+                # the label cell's next line, and any at the value x go
+                # on as the value cell's next line, each keeping its own
+                # runs' fonts so the italic stays italic. A row whose
+                # value has no translation ('Nama : ... / Name') grows
+                # the label cell alone and the value keeps its one line.
+                label_more, value_more = split_at_x(line, value_x)
+                label_para.add_run().add_break()
+                for spec in label_more:
+                    _apply_font(label_para.add_run(spec["text"]),
+                                spec.get("font"))
+                if value_more:
+                    value_para.add_run().add_break()
+                    for spec in value_more:
+                        _apply_font(value_para.add_run(spec["text"]),
+                                    spec.get("font"))
+                continue
             value_para.add_run().add_break()
             # Same spacing rebuild the key line gets through
             # `split_at_colon`: a wrapped value crosses font changes too

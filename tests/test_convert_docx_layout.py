@@ -3324,8 +3324,10 @@ def test_a_continuation_line_stays_inside_the_run():
 
 
 def test_a_line_left_of_the_value_column_is_not_a_continuation():
-    """A no-colon line starting at the LABEL margin is a different
-    paragraph that happens to follow, not a wrapped value."""
+    """A no-colon line starting at the LABEL margin whose words run
+    across the colon column is a different paragraph that happens to
+    follow, not a row of the grid: 'prose' spans x 82-140 over a colon
+    at 113.8, which no label cell could hold."""
     from dockit.convert.docx_layout import colon_columns, kv_run_of
 
     key = _line(("A : 1", [[34.02, 60.0], [112.74, 115.34], [126.80, 200.0]]))
@@ -3333,6 +3335,171 @@ def test_a_line_left_of_the_value_column_is_not_a_continuation():
     columns = colon_columns({"b1": [key], "b2": [other]})
     at_label_margin = _line(("more prose", [[34.02, 80.0], [82.0, 140.0]]))
     assert kv_run_of([key, at_label_margin], columns)[1:] == (0, 1)
+
+
+# --- Bilingual key/value rows (tes5) --------------------------------------
+#
+# `example_input/tes5.pdf` page 1, block p0001_b08, token x0-x1 as
+# ingested: each Indonesian label sits over its italic English
+# translation, the colon on the first line only, the translated value
+# (when there is one) starting at the value x of the row above.
+#
+#     y197.7  Nama 36.9-56.1 | : 141.7-143.9 | Mr. Joel Denesik PhD 150.2-218.8
+#     y209.0  Name 36.9-56.3
+#     y265.7  Fakultas 36.9-63.7 | : 141.7 | Fakultas Pertanian 150.2-210.3
+#     y277.0  Faculty 36.9-60.2 | FACULTY OF AGRICULTURE 150.2-237.5
+#
+# The right-hand block p0001_b09 has the same shape at label x 294.8,
+# colon x 391.2, value x 399.7 ('Tanggal Lulus : 29 Juni 2021' over
+# 'Date of Graduation  June 29, 2021').
+
+def _tes5_italic(text, words):
+    return {"text": text, "words": words,
+            "font": {"name": "calibrii", "family": "calibrii", "size": 8.0,
+                     "italic": True}}
+
+
+def _tes5_lines():
+    nama = _line(("Nama : Mr. Joel Denesik PhD",
+                  [[36.9, 56.1], [141.7, 143.9], [150.2, 161.9],
+                   [163.7, 176.3], [178.1, 203.8], [205.6, 218.8]]))
+    name = _line(("Name", [[36.9, 56.3]]))
+    name["runs"] = [_tes5_italic("Name", [[36.9, 56.3]])]
+    fakultas = _line(("Fakultas : Fakultas Pertanian",
+                      [[36.9, 63.7], [141.7, 143.9], [150.2, 177.1],
+                       [178.9, 210.3]]))
+    faculty = _line(("Faculty FACULTY OF AGRICULTURE",
+                     [[36.9, 60.2], [150.2, 179.0], [180.8, 189.7],
+                      [191.5, 237.5]]))
+    faculty["runs"] = [_tes5_italic("Faculty FACULTY OF AGRICULTURE",
+                                    [[36.9, 60.2], [150.2, 179.0],
+                                     [180.8, 189.7], [191.5, 237.5]])]
+    return nama, name, fakultas, faculty
+
+
+def test_a_translation_under_its_label_continues_the_run():
+    """'Name' has no colon and starts at the LABEL x, not the value x,
+    and it ends 85pt short of the colon column: a second line of the
+    label cell. The run must carry on through it to the next key line.
+
+    Catches: ending the run at the first colonless line that does not
+    start at the value x, which left tes5's biodata as one grid row
+    followed by prose."""
+    from dockit.convert.docx_layout import colon_columns, kv_run_of
+
+    nama, name, fakultas, faculty = _tes5_lines()
+    columns = colon_columns({"b1": [nama, fakultas]})
+    assert [c["x"] for c in columns] == [141.7]
+    assert kv_run_of([nama, name, fakultas, faculty], columns)[1:] == (0, 4)
+
+
+def test_a_translation_row_with_a_value_half_continues_the_run():
+    """'Faculty  FACULTY OF AGRICULTURE': a label word ending at 60.2
+    and value words from 150.2, the value x of the row above. Every word
+    is in one cell or the other, so the row is dealt, not refused."""
+    from dockit.convert.docx_layout import colon_columns, kv_run_of
+
+    nama, name, fakultas, faculty = _tes5_lines()
+    columns = colon_columns({"b1": [nama, fakultas]})
+    assert kv_run_of([fakultas, faculty], columns)[1:] == (0, 2)
+
+
+def test_a_line_at_neither_x_still_ends_the_run():
+    """tes2 page 2's date 'Pekanbaru,07 Oktober 2021' starts at x 368.2,
+    neither the label x (36.85) nor the value x (127.56). The label rule
+    must not loosen this: the date stays out of the grid."""
+    from dockit.convert.docx_layout import colon_columns, kv_run_of
+
+    keterangan = _line(("Keterangan :A : Coba (4)",
+                        [[36.85, 90.45], [121.89, 133.48], [135.70, 138.44],
+                         [140.66, 164.59], [166.81, 178.94]]))
+    judul = _line(("Judul Skripsi : Efektivitas Berat",
+                   [[36.85, 62.94], [65.16, 96.37], [121.89, 124.63],
+                    [127.56, 177.86], [536.53, 561.56]]))
+    date = _line(("Pekanbaru,07 Oktober 2021",
+                  [[368.23, 430.0], [432.0, 470.0], [472.0, 496.34]]))
+    columns = colon_columns({"b1": [keterangan, judul]})
+    assert kv_run_of([keterangan, judul, date], columns)[1:] == (0, 2)
+
+
+def test_a_label_margin_line_crossing_the_colon_column_ends_the_run():
+    """Starting at the label x is not enough: a word that runs across
+    the colon column could not have been set in the label cell. Same
+    geometry as tes5's row, with a sentence in place of the translation.
+
+    Passes pre-fix too (the old rule refused every label-x line); it
+    pins the guard on the new one."""
+    from dockit.convert.docx_layout import colon_columns, kv_run_of
+
+    nama, _name, fakultas, _faculty = _tes5_lines()
+    columns = colon_columns({"b1": [nama, fakultas]})
+    sentence = _line(("Catatan tambahan untuk mahasiswa ini",
+                      [[36.9, 66.0], [68.0, 110.0], [112.0, 138.0],
+                       [140.0, 190.0], [192.0, 205.0]]))
+    assert kv_run_of([nama, sentence, fakultas], columns)[1:] == (0, 1)
+
+
+def test_kv_rows_name_the_cell_each_continuation_belongs_to():
+    """A continuation at the key line's own x is the LABEL cell's next
+    line; one at the value x is the VALUE cell's."""
+    from dockit.convert.docx_layout import _kv_rows
+
+    nama, name, fakultas, faculty = _tes5_lines()
+    wrap = _line(("PhD, SP", [[150.2, 170.0], [172.0, 185.0]]))
+    rows = _kv_rows([nama, wrap, name, fakultas, faculty])
+    assert [(k is nama, [(c, l is wrap or l is name) for c, l in conts])
+            for k, conts in rows][0] == (True, [("value", True),
+                                                ("label", True)])
+    assert [c for c, _ in rows[1][1]] == ["label"]
+
+
+def test_a_translation_row_splits_at_the_value_x_keeping_its_font():
+    """'Faculty' goes left, 'FACULTY OF AGRICULTURE' right, both in the
+    italic run's own font, and the right side does not start with the
+    wide gap that separated the halves."""
+    from dockit.convert.docx_layout import split_at_x
+
+    _nama, _name, _fakultas, faculty = _tes5_lines()
+    left, right = split_at_x(faculty, 150.2)
+    assert [r["text"] for r in left] == ["Faculty"]
+    assert [r["text"] for r in right] == ["FACULTY OF AGRICULTURE"]
+    italic = faculty["runs"][0]["font"]
+    assert all(r["font"] is italic for r in left + right)
+
+
+def test_a_bilingual_row_is_emitted_into_the_cells_above_it():
+    """The emitter's side of the same rows: 'Name' becomes the label
+    cell's second line and the value cell keeps one line; 'Faculty'
+    becomes a label second line AND 'FACULTY OF AGRICULTURE' the value
+    cell's second line, italic on both.
+
+    Catches (pre-fix): `_kv_rows` put every continuation in the value
+    cell, so 'Name' rendered under 'Mr. Joel Denesik PhD' and the
+    whole 'Faculty FACULTY OF AGRICULTURE' line under 'Fakultas
+    Pertanian'."""
+    from docx import Document
+
+    from dockit.convert.docx_layout import _emit_kv_table
+
+    nama, name, fakultas, faculty = _tes5_lines()
+    lines = [nama, name, fakultas, faculty]
+    block = {"id": "b1", "bbox": [36.9, 100.0, 237.5, 148.0],
+             "font": {"name": "Calibri", "size": 8.0}}
+    document = Document()
+    _emit_kv_table(document, block, lines, 141.7, None, 25.5, 240.6, True)
+    table = document.tables[0]
+    assert len(table.rows) == 2
+    first, second = table.rows
+    assert first.cells[0].text == "Nama\nName"
+    assert first.cells[2].text == "Mr. Joel Denesik PhD"
+    assert second.cells[0].text == "Fakultas\nFaculty"
+    assert second.cells[2].text == "Fakultas Pertanian\nFACULTY OF AGRICULTURE"
+    translated = second.cells[2].paragraphs[0].runs[-1]
+    assert translated.text == "FACULTY OF AGRICULTURE"
+    assert translated.font.name == "calibrii"
+    assert translated.font.italic is True
+    assert first.cells[0].paragraphs[0].runs[-1].font.italic is True
+    assert first.cells[2].paragraphs[0].runs[-1].font.italic is None
 
 
 def test_the_runs_split_at_the_colon_keeping_each_sides_fonts():
