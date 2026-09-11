@@ -2009,3 +2009,170 @@ Yang tersisa:
   Write, lalu `python3 -c "open(...,'a').write(...)"`.
 - Subagent: opus untuk kerja berat (debug, desain, perbaikan lintas berkas),
   sonnet untuk kerja sederhana (baca berkas, ringkas, verifikasi jalan).
+
+---
+
+# Pembaruan Claude — 2026-09-12 (`tes5` + `tes6`: region dua kolom, kotak, kv bilingual)
+
+User minta konversi `tes5` dan `tes6` ke Word, lalu "kerjakan" cacat yang
+ketemu. Semua pekerjaan berat lewat subagent opus dengan brief bergeometri;
+survey/pengukuran lewat sonnet. Tiap klaim diverifikasi dengan MENJALANKAN.
+
+## Diagnosis awal (diukur, bukan dikira)
+
+Empat cacat kelihatan di gambar, ternyata SATU penyakit: region dua kolom
+diratakan jadi tumpukan vertikal. `_group_rows`/`_classify_row` di
+`layout_ir.py` SUDAH menemukan dua kelompok horizontal; dua konstanta yang
+membuangnya:
+
+- `COLUMN_WIDTH_RATIO_MAX = 2.0` — tes6 p2 label 106.8pt vs nilai 289.2pt
+  (rasio 2.71), tes5 p1 320.6 vs 53.8 (5.96). Pasangan label/nilai memang
+  lopsided.
+- `MIN_TWO_COLUMN_HEIGHT_PT = 24.0` — band pendek tes5 (7.0–19.3pt) sudah
+  dapat dua kolom lalu diruntuhkan.
+
+## Commit sesi ini
+
+    8ebb32b  fix: put a label column beside its value column
+    9be842e  fix: draw a box around one block at the box's own geometry
+    291c830  fix: read a bilingual biodata band as its two key/value columns
+    075beeb  fix: keep a bilingual row inside its key/value grid
+    1ba4334  fix: read Windows core-font file stems (calibrii, arialbd, ...) as style
+             -> tes5 calibrii/calibrib kini Calibri italic/bold; baseline
+                tests/baselines/tes5.json disegarkan (overflow_pt 306.33 -> 333.75,
+                glif italic/bold pengganti memang lebih lebar)
+
+### `8ebb32b` — layout_ir + docx_layout
+- Rasio 2.0 diganti `_is_column`: tiap kelompok harus berbagi tepi kiri
+  (`COLUMN_BOUNDARY_TOLERANCE_PT`, bukti yang sama dengan `_inside_column`).
+  Konstanta lama melindungi TEPAT SATU baris di korpus — `tes7` p1 'Rektor'
+  di samping banner + 'Wakil Rektor' (rasio 12.03) — yang salahnya bukan
+  proporsi melainkan kelompok kanannya bukan kolom (tepi kiri terpaut
+  316.6pt). Tetap ditolak.
+- Ambang tinggi 24pt melindungi RENDERER, bukan pembacaan: LibreOffice
+  membalans section kolom-native yang pendek (diukur: 'Department
+  Identification Number' melompat y 58→42). IR kini melapor apa adanya;
+  `docx_layout.SHORT_SECTION_MAX_HEIGHT_PT = 24.0` mengarahkan band pendek
+  ke tabel-induk 1x2 tanpa border (`_open_two_column_frame`, dipakai
+  bersama `_emit_parallel_tables`), tiap sel dirender `_render_ir_column`.
+  Celah ambang di korpus: band frame 7.0–20.3pt, section kolom-native
+  25.7–117.6pt.
+- Perbaikan ketiga yang wajib: blok kv 'Ditetapkan di' `tes6` HILANG saat
+  jadi bersebelahan (kotak pelingkup pertamanya = bingkai halaman → grid
+  550pt dengan indent −325.6pt). `_emit_kv_table` kini menjepit ke kolom
+  hanya bila `confined`.
+- Yang TIDAK bisa: baris label pertama `tes6` 12pt di atas nilainya karena
+  LibreOffice membuang `space_before` paragraf pertama kolom native —
+  spacer memperbaikinya tapi merusak
+  `test_first_paragraphs_preserve_section_and_column_vertical_offsets`,
+  dibatalkan. Memberi gutter ke kolom kiri (agar 'Praktek Kerja Lapangan
+  di' tak membungkus) merusak `test_inset_columns_use_margin_anchored…`,
+  dibatalkan.
+
+### `9be842e` — kotak satu blok
+`_apply_decorations` menggambar kotak sebagai `w:pBdr` → selebar kolom.
+Baru: `_emit_boxed_paragraph`, tabel 1 sel pada geometri kotak (lebar
+kotak, `tblInd = box.x0 − left`, tinggi baris at-least, `vAlign center`,
+stroke via `_set_cell_borders`); `classify_decorations` merekam `box_bbox`;
+`_column_left_edge` memindahkan batas 1x2 ke x0 KOTAK kolom kedua. Hasil
+(pdfplumber): Prestasi 269.3×14.2 → 269.9×15.4; Keterangan 280.6×14.2 →
+280.9×15.4; Foto 73.7×96.4 → 74.3×97.6, pusat x 294.8 → 294.5 (sebelumnya
+strip 556×19.6).
+Yang TIDAK bisa: bingkai Foto duduk di antara baris label tanda tangan dan
+baris nama, bukan mengangkangi keduanya — nama terdorong y 398→525.
+Butuh baris 3 sel → `_is_column` harus menerima kolom tanda tangan tengah.
+
+### `291c830` — ingest textlayer
+Gutter 240.6–294.8 di `tes5` p1 bukan page-wide (judul tengah
+melintasinya), hanya `_mixed_column_groups` yang bisa menemukannya; gutter
+357.5–391.2 page-wide tapi `_gutter_is_key_value_artifact` menolak
+membuangnya karena baris terjemahan tanpa titik dua ('Date of Graduation |
+June 29, 2021') adalah tight crossing. Fix: (1) crossing tanpa titik dua
+dihitung bukti kv bila baris di atasnya kv dan kata kanannya mulai di
+value x baris itu (`KV_TWIN_X_TOL = 3.0`); (2) band gabungan dipersempit
+ke inti terdukung (`_best_supported_core`) untuk `split_at` dan untuk
+baris satu-sisi yang langsung melanjutkan kolomnya (`_continues_column`,
+≤ satu tinggi baris di bawah baris terakhir kolom). Tanpa gerbang
+kedekatan itu, regresi lama muncul lagi: 'Rektor' **`tes7`** p1 (bukan
+tes2 — angka +23.8→+28.6 milik tes7) bergeser. Dengan gerbang: tes7
++23.8 tetap, tes2 p2 tetap. Enam dokumen lain: maks |dx|+|dy| = 0.00.
+
+### `075beeb` — kv bilingual
+`kv_run_of` memutus run pada baris terjemahan tanpa titik dua. Kini baris
+tanpa titik dua yang mulai di x LABEL (dalam `KV_COLON_TOL`) dan lolos
+`_fits_kv_row` (tiap kata berakhir ≤ kolom titik dua atau mulai ≥ value x)
+= lanjutan baris; `_kv_rows` mengembalikan `(key_line, [("label"|"value",
+line)])`; `split_at_x` (berbagi `_run_pieces` dengan `split_at_colon`)
+memecah lanjutan label di value x → paruh kiri ke sel label, paruh kanan
+ke sel nilai. Baris di x manapun selain label/value tetap memutus run
+(tanggal `tes2` 'Pekanbaru,07' x=368 tetap di luar grid — dikunci test).
+Hasil `tes5` p1 (sumber/sebelum/sesudah x): '1754201043' 150.2/148.0/150.3;
+'Eleanoraberg,' 150.2/169.0/150.3; 'STRATA' 399.7/415.0/399.8;
+'AGRIBISNIS' 399.7/342.8/399.8. Semua titik dua per blok satu x.
+
+## Hasil korpus (fresh ingest → docx-layout → soffice → pdfinfo)
+
+Halaman tak berubah sepanjang sesi: tes=1 tes2=3 tes3=2 tes4=2 tes5=3
+tes6=4 tes7=3 (sumber: 1/2/2/2/2/2/2). Suite 1004 → **1026 passed**, 1
+skipped, 0 failed.
+
+Gambar terbaru: `codegen_review/tes5/{src_1,src_2,out_1..3}.png`,
+`codegen_review/tes6/{src_1,src_2,out_1..4}.png`.
+
+# YANG BELUM SELESAI — mulai dari sini
+
+1. **Font pengganti melebar ~17%** (Noto Serif untuk Calibri — Carlito
+   TIDAK terpasang di mesin ini; 'Nama' 22.6pt vs 19.2). Ini sebab nilai
+   kv `tes5` membungkus di selnya ('Eleanoraberg, 02 April / 1993', 'With
+   / Distinction'). Bukan cacat konverter. Saran ke user:
+   `sudo apt-get install fonts-crosextra-carlito fonts-crosextra-caladea`
+   supaya verifikasi LibreOffice memakai metrik yang sama dengan sumber.
+2. **Tabel halaman-1 `tes5`/`tes6` tumpah** ke halaman berikutnya (tes5 3
+   vs 2, tes6 4 vs 2). Itu sebab utama selisih jumlah halaman. Lihat
+   `row_heights` / pitch — pendekatan `unruled_rows` di `tes3` (pitch
+   median exact) mungkin bisa diperluas ke tabel berpagar.
+3. **Bingkai Foto `tes5` p2** harus mengangkangi baris label dan baris
+   nama (baris 3 sel; `_is_column` menolak kolom tengah).
+4. **Grid mini 'Nilai Huruf / Bobot Nilai / Level'** `tes5` p2 — 3 kolom
+   tanpa garis, masih prosa rata kanan (kandidat stream ditolak).
+5. **Baris label pertama `tes6` p2** 12pt terlalu tinggi (space_before
+   dibuang LibreOffice di paragraf pertama kolom native).
+6. **Garis bawah judul 'TRANSKRIP AKADEMIK' `tes5` p1** digambar selebar
+   halaman, bukan selebar judul.
+7. **`tes6` p2**: blok 'Ditetapkan di' digambar berkotak (sumber tanpa
+   kotak sendiri — kotaknya bingkai halaman), dan bingkai halaman itu
+   sendiri tidak digambar.
+8. Sisa lama: tab stop untuk perataan sel tabel (spasi mentok ~7pt);
+   label 'Nomor Pokok Perguruan Tinggi' `tes2` membungkus; halaman ke-3
+   `tes2` hanya watermark TCPDF; tanggal cetak `tes2` 6.5pt; `docx-exact`
+   memotong teks.
+
+## Aturan kerja (tidak berubah)
+
+- **Jangan pernah** membuat git worktree — commit langsung ke
+  `dockit-implementation`.
+- **Jangan pernah** `git add -A`, `git add .`, atau `git add tests/` —
+  sebut tiap berkas satu per satu.
+- **Jangan** menyentuh riwayat git (commit `0860013` disengaja).
+- **Jangan** mengubah `README.md` atau `tests/test_install.py`.
+- Berkas tak terlacak milik user (`ijazah1.docx`, `report.docpack/`,
+  `tes2.php`, `tes3.docx`, `testing*.docx`, `testing.php`, `testing/`,
+  `testing2/`, `testing5/`, `testing5.docx`, `.~lock*`) jangan di-commit dan
+  jangan dihapus. (`testing5/` + `testing5.docx` tercipta tak sengaja oleh
+  subagent — variabel shell kosong; hapus manual kalau tak diinginkan.)
+- `rtk` pernah salah lapor dua kali — pakai path biner absolut
+  (`/var/www/project-ai/.venv/bin/python`).
+- **Verifikasi dengan MENJALANKAN, bukan membaca kode.** Baris "Catches:"
+  hanya boleh menyebut kegagalan yang benar-benar diamati dengan
+  menjalankan test terhadap kode sebelum perbaikan (stash src, run,
+  restore).
+- `cat` di shell ini dialiaskan ke `bat` yang tidak ada — heredoc bisa
+  menghasilkan berkas kosong. Pesan commit dan tambahan handoff lewat tool
+  Write, lalu `python -c "open(...,'a').write(...)"`.
+- Subagent: opus untuk kerja berat (debug, desain, lintas berkas) dengan
+  brief yang sudah memuat GEOMETRI terukur dan syarat verifikasi; sonnet
+  untuk survey, pengukuran, dan perubahan mekanis. Subagent bisa terputus
+  (batas sesi API) — kerjanya tetap di working tree; lanjutkan agent yang
+  sama lewat SendMessage, jangan mulai dari nol.
+- Scratchpad sesi (`/tmp/claude-1000/.../scratchpad`) bisa TERHAPUS antar
+  sesi — docpack kerja harus di-ingest ulang, jangan dianggap ada.
