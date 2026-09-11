@@ -939,6 +939,20 @@ def test_a_box_around_one_block_becomes_that_paragraph_s_border():
     assert warnings == []
 
 
+def test_a_box_around_one_block_records_the_box_s_own_geometry():
+    """The width alone cannot place a frame: `_emit_boxed_paragraph`
+    needs the box's x-extent and height, which are not the block's --
+    on `tes5` page 2 the 'Foto / 3x4' block is 15 x 16.5pt inside a
+    73.7 x 96.4pt box.
+
+    Catches: the pre-fix record, which carried only the stroke width."""
+    blocks = [_blk("b1", "body", [287.3, 352.1, 302.3, 368.6])]
+    boxes = [{"bbox": [257.95, 311.81, 331.65, 408.19], "width": 0.57,
+              "stroke": True, "fill": None}]
+    deco, _ = dl.classify_decorations(blocks, [], boxes, None)
+    assert deco["b1"]["box_bbox"] == [257.95, 311.81, 331.65, 408.19]
+
+
 def test_a_box_around_several_blocks_is_reported_not_applied():
     """Wrapping several paragraphs in a single-cell table is emission's
     job; classification only says which blocks it covers.
@@ -1873,21 +1887,119 @@ def test_a_heading_rule_becomes_a_paragraph_bottom_border(boxed_heading_pdf,
         xml = zf.read("word/document.xml").decode()
 
     borders = re.findall(r"<w:pBdr>(.*?)</w:pBdr>", xml, re.S)
-    assert len(borders) == 2, "expected one underline pBdr and one box pBdr"
+    assert len(borders) == 1, (
+        "expected the underline as the only pBdr; the box is a one-cell "
+        "table now (see test_a_box_around_one_block_is_drawn_at_the_box_s_"
+        f"geometry), got {len(borders)}")
 
     def side_names(inner: str) -> list[str]:
         return re.findall(r"<w:(top|left|bottom|right)\b", inner)
 
-    sides_per_border = [side_names(b) for b in borders]
-    underline = next((s for s in sides_per_border if s == ["bottom"]), None)
-    box = next((s for s in sides_per_border
-               if s == ["top", "left", "bottom", "right"]), None)
-    assert underline == ["bottom"], (
+    assert side_names(borders[0]) == ["bottom"], (
         "the heading's rule must become a pBdr whose ONLY child is "
-        f"bottom, got {sides_per_border}")
-    assert box == ["top", "left", "bottom", "right"], (
-        "the box's four sides must appear in CT_PBdr schema order "
-        f"(top, left, bottom, right), got {sides_per_border}")
+        f"bottom, got {side_names(borders[0])}")
+
+    # The box around 'Total payable on receipt' is drawn as cell borders
+    # on a one-cell table, in CT_TcBorders schema order.
+    cell_borders = re.findall(r"<w:tcBorders>(.*?)</w:tcBorders>", xml, re.S)
+    assert len(cell_borders) == 1, (
+        f"expected the box as one cell's borders, got {len(cell_borders)}")
+    assert re.findall(r"<w:(top|start|bottom|end)\b", cell_borders[0]) == [
+        "top", "start", "bottom", "end"]
+
+
+def test_a_box_around_one_block_is_drawn_at_the_box_s_geometry(
+        boxed_pair_pdf, tmp_path):
+    """`tes5` page 2 has three stroked boxes that each enclose exactly one
+    block: two headings side by side (boxes x 25.5-294.8 and
+    297.6-578.3, 14.2pt tall) and a 73.7 x 96.4pt portrait frame around
+    'Foto / 3x4'. Drawn as `w:pBdr`, a box spans whatever column its
+    paragraph is in: the two headings rendered as one wide frame with a
+    stray divider, and the photo frame as a column-wide strip two lines
+    tall (measured on the rendered PDF: 556pt wide, 19.6pt tall).
+
+    Each is now a one-cell table at the box's own geometry -- the box's
+    width, indented to the box's x0, at least the box's height, the text
+    vertically centred, the stroke on the cell borders. The two headings
+    are a short two-column band, so each frame sits in its own cell of
+    the 1x2 parent, whose boundary must move out to the second BOX's
+    left edge (297.6) rather than the second heading's text (405.4), or
+    the right-hand frame would be clamped to the cell.
+
+    Catches: the pre-fix state -- no one-cell tables at all, three
+    `w:pBdr` elements instead; a boundary at the text's x0 (the right
+    frame comes out 172.9pt wide instead of 280.7); a row height taken
+    from the text rather than the box."""
+    from docx import Document
+    from docx.enum.table import WD_ALIGN_VERTICAL, WD_ROW_HEIGHT_RULE
+    from docx.oxml.ns import qn
+
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(boxed_pair_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    document = Document(str(out))
+    with __import__("zipfile").ZipFile(out) as zf:
+        xml = zf.read("word/document.xml").decode()
+    assert "<w:pBdr>" not in xml, "a single-block box must not be a pBdr"
+
+    def grid(table):
+        return [round(col.w.pt, 1) for col in table._tbl.tblGrid.gridCol_lst]
+
+    def indent(table):
+        element = table._tbl.tblPr.find(qn("w:tblInd"))
+        return int(element.get(qn("w:w"))) / 20.0
+
+    def frames(tables):
+        for table in tables:
+            cell = table.rows[0].cells[0]
+            if (len(table.rows) == 1 and len(table.columns) == 1
+                    and cell._tc.tcPr is not None
+                    and cell._tc.tcPr.find(qn("w:tcBorders")) is not None):
+                yield table
+            for row in table.rows:
+                for cell in row.cells:
+                    yield from frames(cell.tables)
+
+    by_text = {frame.rows[0].cells[0].text: frame
+               for frame in frames(document.tables)}
+    assert set(by_text) == {"Prestasi Akademik / Academic Achievement",
+                            "Keterangan Nilai / Degree Information",
+                            "Foto\n3x4"}, sorted(by_text)
+
+    # The two headings: one 1x2 parent, boundary at the second box's x0
+    # (297.6 - 25.5 = 272.1 from the margin), a frame the box's width in
+    # each cell, each indented 0 from its own cell.
+    parents = [table for table in document.tables
+               if len(table.rows) == 1 and len(table.columns) == 2
+               and all(cell.tables for cell in table.rows[0].cells)]
+    assert len(parents) == 1
+    assert grid(parents[0]) == [272.1, 280.7]
+    left, right = (by_text["Prestasi Akademik / Academic Achievement"],
+                   by_text["Keterangan Nilai / Degree Information"])
+    assert grid(left) == [269.3] and indent(left) == 0.0
+    assert grid(right) == [280.7] and indent(right) == 0.0
+    for frame in (left, right):
+        assert frame.rows[0].height.pt == 14.2
+        assert frame.rows[0].height_rule == WD_ROW_HEIGHT_RULE.AT_LEAST
+        cell = frame.rows[0].cells[0]
+        assert cell.vertical_alignment == WD_ALIGN_VERTICAL.CENTER
+        borders = cell._tc.tcPr.find(qn("w:tcBorders"))
+        assert [child.tag.split("}")[1] for child in borders] == [
+            "top", "start", "bottom", "end"]
+    # The heading keeps its own inset inside the box: 113.4 - 25.5.
+    left_paragraph = left.rows[0].cells[0].paragraphs[0]
+    assert abs(left_paragraph.paragraph_format.left_indent.pt - 87.9) < 0.1
+
+    # The portrait frame: the box's width and height, at the box's x.
+    photo = by_text["Foto\n3x4"]
+    assert grid(photo) == [73.7]
+    assert indent(photo) == 232.5
+    assert photo.rows[0].height.pt == 96.4
+    assert photo.rows[0].height_rule == WD_ROW_HEIGHT_RULE.AT_LEAST
+    assert (photo.rows[0].cells[0].vertical_alignment
+            == WD_ALIGN_VERTICAL.CENTER)
 
 
 def test_unmatched_graphics_are_reported_not_drawn(ruled_page_pdf, tmp_path):
@@ -3598,8 +3710,16 @@ def test_a_page_with_no_word_geometry_recognises_nothing(key_value_pdf, tmp_path
 
     out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
     doc = Document(str(out))
-    assert not doc.tables, "recognised a key/value block with no word geometry"
-    assert "ADELIA WULANDARI" in "\n".join(p.text for p in doc.paragraphs), (
+    # The two boxes the key/value tables would have claimed still enclose
+    # one block each, so `_emit_boxed_paragraph` draws them as one-cell
+    # frames around the fallback paragraphs; a three-column table is what
+    # recognition would have produced.
+    assert not [table for table in doc.tables if len(table.columns) != 1], (
+        "recognised a key/value block with no word geometry")
+    cell_paragraphs = [paragraph for table in doc.tables
+                       for paragraph in table.rows[0].cells[0].paragraphs]
+    assert "ADELIA WULANDARI" in "\n".join(
+        p.text for p in list(doc.paragraphs) + cell_paragraphs), (
         "content was dropped rather than falling back to a paragraph")
 
 

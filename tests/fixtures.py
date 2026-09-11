@@ -1802,6 +1802,57 @@ def make_photo_placeholder_box_pdf(path) -> Path:
     return _finish(pdf, path)
 
 
+def make_boxed_pair_pdf(path) -> Path:
+    """Two boxed headings side by side and a portrait photo frame around
+    a two-line placeholder -- `example_input/tes5.pdf` page 2's three
+    single-block boxes, at their measured geometry:
+
+        box [ 25.5, 160.0, 294.8, 174.2] around 'Prestasi Akademik ...'
+        box [297.6, 160.0, 578.3, 174.2] around 'Keterangan Nilai ...'
+        box [258.0, 310.0, 331.7, 406.4] around 'Foto / 3x4'
+
+    Each box encloses exactly ONE block, which is the shape the converter
+    used to draw as a paragraph border spanning the whole column: the two
+    headings came out in one wide frame with a stray divider, and the
+    photo frame as a column-wide strip two lines tall.
+
+    The boxed text is 8pt against 10pt body text so ingest's size rule
+    keeps each boxed block on its own; the body lines start at x 25.5,
+    level with the first box, and a page number ends at x 578.3, level
+    with the second, so neither page margin clips a frame.
+    """
+    pdf = _new_pdf()
+    pdf.add_page()
+    pdf.set_line_width(0.57)
+    pdf.set_font("helvetica", "B", 8)
+    pdf.rect(25.5, 160.0, 269.3, 14.2)
+    pdf.text(113.4, 170.0, "Prestasi Akademik / Academic Achievement")
+    pdf.rect(297.6, 160.0, 280.7, 14.2)
+    pdf.text(405.4, 170.0, "Keterangan Nilai / Degree Information")
+    pdf.set_font("helvetica", "", 10)
+    for index, (left, right) in enumerate((
+            ("Total credits earned 131", "Grade A is 4 points"),
+            ("Cumulative index 2.93", "Grade B is 3 points"),
+            ("Predicate satisfactory", "Grade C is 2 points"),
+            ("Thesis title on record", "Grade D is 1 point"))):
+        pdf.text(25.5, 195.0 + 12.0 * index, left)
+        pdf.text(405.4, 195.0 + 12.0 * index, right)
+    pdf.text(60.0, 290.0, "Approved by the Rector")
+    pdf.text(420.0, 290.0, "Pekanbaru, 07 October 2021")
+    pdf.set_font("helvetica", "B", 8)
+    pdf.rect(258.0, 310.0, 73.7, 96.4)
+    pdf.text(287.0, 359.0, "Foto")
+    pdf.text(289.0, 368.0, "3x4")
+    pdf.set_font("helvetica", "", 10)
+    pdf.text(60.0, 430.0, "Dr. Brayan Hammes")
+    pdf.text(420.0, 430.0, "Dr. Sierra Wiza")
+    # A page number flush with the second box's right edge: the page's
+    # right margin is measured from text, and a frame is clamped to the
+    # margins, so without this the right-hand frame would lose 30pt.
+    pdf.text(578.3 - pdf.get_string_width("Page 1 / 2"), 800.0, "Page 1 / 2")
+    return _finish(pdf, path)
+
+
 def make_masthead_image_pdf(path) -> Path:
     """A logo-style image sitting well above the page's first text block --
     the shape C3 exists to fix.

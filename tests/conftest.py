@@ -256,6 +256,11 @@ def photo_placeholder_box_pdf(tmp_path):
 
 
 @pytest.fixture
+def boxed_pair_pdf(tmp_path):
+    return fixtures.make_boxed_pair_pdf(tmp_path / "boxed_pair.pdf")
+
+
+@pytest.fixture
 def masthead_image_pdf(tmp_path):
     return fixtures.make_masthead_image_pdf(tmp_path / "masthead_image.pdf")
 

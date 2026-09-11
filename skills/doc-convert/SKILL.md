@@ -69,7 +69,13 @@ a point or two apart. A value that wraps stays inside its own cell — Word
 wraps it there, it does not spill into a second row — and a source box drawn
 tightly around such a block becomes that table's own border at the box's own
 measured width, not a paragraph border (which cannot express a width wider
-than the text column it surrounds). Cell text keeps its own font and colour;
+than the text column it surrounds). The same holds for a stroked box drawn
+around any single block: it is emitted as a one-cell table at the box's own
+geometry — the box's width, indented to the box's left edge, at least the
+box's height with the text vertically centred inside — so two boxed
+headings side by side stay two frames, and a portrait photo frame around a
+short placeholder keeps its proportions instead of becoming a column-wide
+strip. Cell text keeps its own font and colour;
 unlike an ordinary detected table's cells (above), a key/value cell's
 alignment is not inferred — there is no per-cell geometry record to infer it
 from — so it sits at Word's own left/top default with no `w:jc` or

@@ -1111,7 +1111,8 @@ def classify_decorations(blocks: list[dict], rules: list[dict],
     """Rules and boxes that no table consumed -> per-block decorations.
 
     Returns ``(decorations, warnings)``. `decorations` maps a block id to
-    some of ``{"underline": width, "box": width, "box_group": [ids]}``.
+    some of ``{"underline": width, "box": width, "box_bbox": [x0, top,
+    x1, bottom], "box_group": [ids]}``.
 
     Deliberately conservative: anything that does not match one of the
     three shapes the design names is COUNTED and warned about rather than
@@ -1212,9 +1213,14 @@ def classify_decorations(blocks: list[dict], rules: list[dict],
                 existing = decorations[block_id]["box"]
                 if width > existing:
                     decorations[block_id]["box"] = width
+                    decorations[block_id]["box_bbox"] = list(box["bbox"])
                 discarded_boxes += 1
             else:
                 decorations.setdefault(block_id, {})["box"] = width
+                # The box's OWN geometry, for `_emit_boxed_paragraph`: a
+                # paragraph border spans the column, and a box rarely
+                # does -- see that function for the measured shapes.
+                decorations[block_id]["box_bbox"] = list(box["bbox"])
             continue
         group = [b["id"] for b in inside]
         box_group_count += 1
@@ -2261,8 +2267,87 @@ def _emit_kv_table(document, block: dict, lines: list[dict], colon_x: float,
                             spec.get("font"))
 
 
+def _emit_boxed_paragraph(document, block: dict, lines: list[dict],
+                          box_bbox: list[float], render_bounds,
+                          box_width: float) -> dict:
+    """One block inside its own stroked box -> a one-cell table drawn at
+    the BOX's geometry, returning the bbox the flow continues from.
+
+    A box that encloses exactly one block used to become `w:pBdr` on
+    that block's paragraph (`_apply_decorations`). A paragraph border
+    spans the column the paragraph sits in, whatever the box measured:
+    on `tes5` page 2 the two boxed headings 'Prestasi Akademik /
+    Academic Achievement' (box x 25.5-294.8) and 'Keterangan Nilai /
+    Degree Information' (box x 297.6-578.3) came out as one wide frame
+    with a stray divider, and the 73.7 x 96.4pt portrait frame around
+    'Foto / 3x4' (box [257.9, 311.8, 331.6, 408.2]) came out as a
+    column-wide strip two text lines tall.
+
+    A table cell CAN take an exact width, an indent and a height, so the
+    box is drawn the way `_emit_column_beside_box` already draws an
+    EMPTY box and `_emit_kv_table` a box around a key/value grid: a
+    nested one-cell table, `box.x1 - box.x0` wide, indented by
+    `box.x0 - left` from the container it renders into, its one row at
+    least `box.y1 - box.y0` tall with the paragraph centred vertically
+    in it, and the box's stroke on the cell's four borders.
+
+    "At least" rather than "exactly" for the row height: the two agree
+    whenever the text fits, which is the source's own state, and when a
+    substituted font wraps a line the source did not wrap, an exact row
+    clips the extra line out of the PDF entirely while an at-least row
+    grows to show it.
+
+    Clamped to `render_bounds`: a frame cannot be wider than the cell or
+    column it is nested in. The page margins are measured from text and
+    images, not graphics, so a box drawn past them gives up that sliver
+    rather than overhanging the column (`make_boxed_pair_pdf` sets a
+    page number flush with its second box's right edge for exactly this
+    reason; on `tes5` page 2 the transcript table already sets both
+    margins level with the boxes, so nothing is lost there).
+
+    The paragraph inside is aligned and indented against the BOX, not
+    the column, which is what keeps a heading where the source set it in
+    its frame: 'Prestasi Akademik' starts 87.9pt into its box, and
+    `paragraph_indents` reads that off the box as the column. No
+    `page_center` is passed for the same reason -- a block centred on
+    the page but off-centre in its own box is off-centre in the frame.
+    """
+    from docx.enum.table import WD_ALIGN_VERTICAL, WD_ROW_HEIGHT_RULE
+    from docx.shared import Pt
+
+    bx0, btop, bx1, bbottom = box_bbox
+    left = max(bx0, render_bounds[0])
+    right = min(bx1, render_bounds[1])
+    if right - left < 1.0:
+        left, right = bx0, bx1
+
+    table = document.add_table(rows=1, cols=1)
+    table.autofit = False
+    _zero_cell_margins(table)
+    _set_grid_widths(table, [max(1.0, right - left)])
+    _set_table_indent(table, left - render_bounds[0])
+    row = table.rows[0]
+    row.height = Pt(max(1.0, bbottom - btop))
+    row.height_rule = WD_ROW_HEIGHT_RULE.AT_LEAST
+    cell = row.cells[0]
+    cell._tc.get_or_add_tcPr()._remove_tcW()
+    _set_cell_borders(cell, {side: box_width
+                             for side in ("top", "bottom", "start", "end")})
+    cell.vertical_alignment = WD_ALIGN_VERTICAL.CENTER
+    empty = cell.paragraphs[0]
+    empty._element.getparent().remove(empty._element)
+    _emit_paragraph(cell, block, lines, [left, right], None)
+    return {"bbox": [left, btop, right, bbottom]}
+
+
 def _apply_decorations(paragraph, deco: dict) -> None:
     """Draw a heading's underline or a box around one paragraph.
+
+    A `box` reaches this function only from `_emit_paired_grid`'s
+    signature cells now: in the flow, `_render_ir_column` draws a boxed
+    block through `_emit_boxed_paragraph` at the box's own geometry,
+    because a paragraph border spans the whole column regardless of
+    where the box was.
 
     `box_group` is deliberately NOT handled here: a rectangle enclosing
     several blocks needs a wrapping single-cell table, which cannot be
@@ -2603,11 +2688,26 @@ def _render_ir_column(
                 prev_emitted_table = False
             continue
 
+        deco = decorations.get(source_id, {})
+        if not is_split and deco.get("box_bbox") is not None:
+            # A table cannot carry `space_before`, so the gap down to
+            # the box's top edge is a separator ahead of it, as for
+            # every other table this function emits.
+            frame = {"bbox": list(deco["box_bbox"])}
+            gap = infer_gaps(prev_block, frame)
+            if prev_emitted_table or gap > 0:
+                _emit_table_separator(document, gap)
+            prev_block = _emit_boxed_paragraph(
+                document, block, lines, deco["box_bbox"], render_bounds,
+                deco["box"])
+            prev_emitted_table = True
+            continue
+
         paragraph = _emit_paragraph(
             document, block, lines, column_bounds, prev_block,
             page_center=page_center,
         )
-        _apply_decorations(paragraph, decorations.get(source_id, {}))
+        _apply_decorations(paragraph, deco)
         prev_block = block
         prev_emitted_table = False
 
@@ -2754,7 +2854,33 @@ def _parallel_table_columns(layout_section):
     return columns
 
 
-def _open_two_column_frame(document, columns, left: float, right: float):
+def _column_left_edge(column, decorations: dict[str, dict]) -> float:
+    """Where a column's content starts, counting a boxed item's BOX.
+
+    `_open_two_column_frame` puts the cell boundary at the second
+    column's own left edge, and for text that is the text's x0. A box
+    drawn around one of the column's blocks starts further left, and a
+    frame drawn inside a cell cannot reach past the cell: on `tes5` page
+    2 'Keterangan Nilai / Degree Information' starts at x 405.35 inside
+    a box starting at x 297.64, so a boundary at the text would have
+    clamped its 280.6pt frame to the 172.9pt right of the text.
+    """
+    edges = [item.bbox[0] for item in column.items]
+    for item in column.items:
+        if item.kind != "paragraph":
+            continue
+        block = item.payload["block"]
+        source_id = item.payload.get("source_block_id", block.get("id"))
+        if block.get("id") != source_id:
+            continue
+        box_bbox = decorations.get(source_id, {}).get("box_bbox")
+        if box_bbox is not None:
+            edges.append(float(box_bbox[0]))
+    return min(edges)
+
+
+def _open_two_column_frame(document, columns, left: float, right: float,
+                           boundary: float | None = None):
     """Build the borderless 1x2 parent table and return (row, cell edges).
 
     The parent is a positioning frame, not content: no style (so Word
@@ -2783,7 +2909,9 @@ def _open_two_column_frame(document, columns, left: float, right: float):
     # 14.8pt left of source against a measured 15.6pt gutter.
     # `_emit_table` writes no table indent of its own, so the cell
     # boundary IS where its nested table starts.
-    first = max(1.0, columns[1].bbox[0] - left)
+    if boundary is None:
+        boundary = columns[1].bbox[0]
+    first = max(1.0, boundary - left)
     _set_grid_widths(table, [first, max(1.0, span - first)])
     _set_table_indent(table, 0.0)
     row = table.rows[0]
@@ -2851,7 +2979,9 @@ def _emit_short_two_columns(document, pack, columns, border_rules,
     Each cell hands its OWN edges down as the render bounds, for the
     same reason as there -- what a cell contains indents from the cell.
     """
-    row, edges = _open_two_column_frame(document, columns, left, right)
+    row, edges = _open_two_column_frame(
+        document, columns, left, right,
+        boundary=_column_left_edge(columns[1], decorations))
     for index, layout_column in enumerate(columns):
         _render_ir_column(
             row.cells[index], pack, layout_column, border_rules,
