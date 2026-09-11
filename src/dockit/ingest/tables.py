@@ -707,6 +707,133 @@ def _cell_record(words, chars, bbox) -> dict:
     }
 
 
+# A lattice row is re-read as several unruled rows only when at least this
+# many text bands agree, and only when at least this fraction of the row's
+# occupied cells report exactly that many lines.
+#
+# Both bounds exist to tell two things apart that look alike from a line
+# count alone: a row the source never ruled, and an ordinary ruled row
+# whose cells happen to wrap. The discriminator is AGREEMENT. Wrapping is
+# driven by text length, so a ruled row's cells wrap to different counts
+# -- 1, 2, 1, 3 -- while an unruled row's narrow columns all carry exactly
+# one line per logical row and therefore report the same count.
+#
+# `tes3` page 1 is the case: 11 vertical rules and 3 horizontal ones for
+# 25 courses, so lattice reports 2 rows and the body arrives as one cell
+# holding 25 lines. Eight of its ten cells report exactly 25; the other
+# two are the "Mata Kuliah" columns, at 28 and 27, where a long course
+# name wrapped.
+#
+# Three rather than two because two is where a genuine wrapped row lives:
+# a ruled row of two-line addresses in every column would agree at 2, and
+# nothing else in the record would separate it from a real split.
+UNRULED_MIN_BANDS = 3
+UNRULED_AGREEMENT = 0.5
+
+
+def _cell_band_count(bbox, page_words, page_chars) -> int:
+    """How many lines of text `bbox` holds, 0 for an empty region."""
+    chars_in = _chars_in(page_chars, bbox)
+    font = _font_of(_words_in(page_words, bbox), chars_in, bbox)
+    return len(_cell_lines(chars_in, bbox, (font or {}).get("size")))
+
+
+def _row_bands(cells, page_words, page_chars) -> list[tuple[float, float]] | None:
+    """One lattice row's own vertical bands, or None if it is just a row.
+
+    The band boundaries come from the cell that reports the modal line
+    count -- the one carrying exactly one line per logical row. Each
+    boundary sits HALF A LINE ABOVE the anchor line that opens the next
+    band, not midway between the two, so a cell that wrapped keeps its
+    continuation.
+
+    Midway is the obvious choice and it is wrong by a hair's breadth.
+    `tes3`'s "KEPERAWATAN KOMPLEMENTER DAN / ALTERNATIF ISLAMI" wraps to
+    843.49, its anchor lines are at 831.58 and 855.39, and the midpoint
+    between them falls at 846.735 against a wrap centre of 846.74 -- the
+    continuation lands in the following course by five thousandths of a
+    point. Hugging the next anchor instead leaves 5.4pt of clearance on
+    the wrap and 6.5pt on the anchor itself.
+    """
+    present = [bbox for bbox in cells if bbox is not None]
+    if not present:
+        return None
+    counts = [(_cell_band_count(bbox, page_words, page_chars), bbox)
+              for bbox in present]
+    occupied = [pair for pair in counts if pair[0]]
+    if not occupied:
+        return None
+    modal, votes = Counter(n for n, _ in occupied).most_common(1)[0]
+    if modal < UNRULED_MIN_BANDS:
+        return None
+    if votes < len(occupied) * UNRULED_AGREEMENT:
+        return None
+
+    anchor = next(bbox for n, bbox in occupied if n == modal)
+    chars_in = _chars_in(page_chars, anchor)
+    font = _font_of(_words_in(page_words, anchor), chars_in, anchor)
+    lines = _cell_lines(chars_in, anchor, (font or {}).get("size"))
+    top = min(bbox[1] for bbox in present)
+    bottom = max(bbox[3] for bbox in present)
+    edges = [top]
+    for below in lines[1:]:
+        edges.append(below[1] - (below[3] - below[1]) / 2.0)
+    edges.append(bottom)
+    return list(zip(edges, edges[1:]))
+
+
+def _band_text(page_words, x0, x1, top, bottom) -> str:
+    """The words whose centre falls in one band of one column.
+
+    Centres rather than containment: a lattice cell's boundary runs
+    through the gutter, and a word that overhangs it by a hair still
+    belongs to the column it is mostly in.
+    """
+    inside = [word for word in page_words
+              if x0 <= (float(word["x0"]) + float(word["x1"])) / 2 <= x1
+              and top <= (float(word["top"]) + float(word["bottom"])) / 2
+              <= bottom]
+    inside.sort(key=lambda w: ((float(w["top"]) + float(w["bottom"])) / 2,
+                               float(w["x0"])))
+    return " ".join(word["text"] for word in inside)
+
+
+def _split_unruled_rows(extracted, bbox_rows, page_words, page_chars):
+    """`(extracted, bbox_rows)` with unruled rows opened out, or None.
+
+    A source that draws its column separators but not its row separators
+    gives lattice a table whose columns are exactly right and whose body
+    is one row. The rows are still in the record -- as text baselines
+    rather than as rules -- so they are read back off the text.
+
+    Returns None when every row is a single band, which is the ordinary
+    ruled table and by far the common case: nothing downstream sees a
+    different value than it did before.
+    """
+    bands_by_row = [_row_bands(cells, page_words, page_chars)
+                    for cells in bbox_rows]
+    if not any(bands is not None and len(bands) > 1 for bands in bands_by_row):
+        return None
+
+    out_text: list[list[str]] = []
+    out_bbox: list[list[list[float] | None]] = []
+    for row_index, cells in enumerate(bbox_rows):
+        bands = bands_by_row[row_index]
+        if bands is None or len(bands) < 2:
+            out_text.append(list(extracted[row_index]))
+            out_bbox.append(list(cells))
+            continue
+        for top, bottom in bands:
+            out_text.append([
+                None if bbox is None
+                else _band_text(page_words, bbox[0], bbox[2], top, bottom)
+                for bbox in cells])
+            out_bbox.append([
+                None if bbox is None else [bbox[0], top, bbox[2], bottom]
+                for bbox in cells])
+    return out_text, out_bbox
+
+
 def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
     found: list[dict] = []
     warnings: list[str] = []
@@ -738,12 +865,26 @@ def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
             continue
         candidates = []
         for table in raw:
-            cleaned = _clean(table.extract())
+            extracted = table.extract()
+            table_rows = getattr(table, "rows", None)
+            bbox_rows = None
+            if table_rows is not None:
+                bbox_rows = [[list(cell) if cell is not None else None
+                              for cell in row.cells] for row in table_rows]
+            if strategy == "lattice" and bbox_rows is not None:
+                # A source can rule its columns and not its rows. Lattice
+                # then returns one row per RULE, which is not one row per
+                # course, and every consumer downstream reads a table
+                # whose body is a single cell holding the whole page.
+                split = _split_unruled_rows(extracted, bbox_rows,
+                                            page_words, page_chars)
+                if split is not None:
+                    extracted, bbox_rows = split
+            cleaned = _clean(extracted)
             keep_mask = [any(row) for row in cleaned]  # Discard entirely-blank rows
             rows = [row for row, keep in zip(cleaned, keep_mask) if keep]
             cell_bbox = None
-            table_rows = getattr(table, "rows", None)
-            if table_rows is not None:
+            if bbox_rows is not None:
                 # table.rows[i].cells[j] is a (x0, top, x1, bottom) 4-tuple or
                 # None, in the same row/column order as table.extract() --
                 # this is the alignment hazard: the blank-row filter above
@@ -759,8 +900,6 @@ def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
                 # `cell_bbox` rides on this in-memory entry until ingest
                 # writes it to a tables/<id>.bbox.json sidecar, never into
                 # the manifest -- see DocPack.write_table_cell_bbox.
-                bbox_rows = [[list(cell) if cell is not None else None
-                             for cell in row.cells] for row in table_rows]
                 cell_bbox = [br for br, keep in zip(bbox_rows, keep_mask) if keep]
             ok, reason = _usable(rows)
             if ok:

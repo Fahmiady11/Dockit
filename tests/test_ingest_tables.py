@@ -18,6 +18,75 @@ def test_bordered_table_is_found_by_lattice(table_pdf, tmp_path):
     assert entry["strategy"] == "lattice"
 
 
+def test_a_table_ruled_only_down_its_columns_still_has_rows(
+        column_ruled_table_pdf, tmp_path):
+    """A source can rule its columns and leave its rows unruled. Lattice
+    then reports one row per RULE -- a header and a single body row
+    holding every course at once -- and every consumer downstream reads
+    a table whose body is one cell containing the whole page.
+
+    `tes3`'s transcript is the real case: 11 vertical rules and 3
+    horizontal ones for 25 courses.
+
+    Catches: taking lattice's row count at face value, and losing the
+    wrapped course name -- the continuation must stay in ITS OWN row's
+    cell rather than opening a row of its own."""
+    ground = fixtures.GROUND_TRUTH["column_ruled_table"]
+    manifest = ingest(column_ruled_table_pdf, tmp_path / "dp")
+    entry = manifest["tables"][0]
+    assert entry["strategy"] == "lattice"
+    assert entry["row_count"] == len(ground["rows"]) + 1  # + header
+
+    rows = DocPack.open(tmp_path / "dp").table_rows("p0001_t01")
+    assert rows[0] == ground["header"]
+    assert rows[1:] == ground["rows"]
+
+
+def test_an_ordinary_ruled_table_is_not_re_read_as_bands(table_pdf, tmp_path):
+    """The row split must fire on the unruled shape ONLY. A table with a
+    rule per row already has its rows, and re-reading them off the text
+    could only disagree with what the source drew."""
+    manifest = ingest(table_pdf, tmp_path / "dp")
+    entry = manifest["tables"][0]
+    assert entry["row_count"] == len(
+        fixtures.GROUND_TRUTH["table"]["rows"]) + 1  # + header
+    rows = DocPack.open(tmp_path / "dp").table_rows("p0001_t01")
+    assert rows[1:] == fixtures.GROUND_TRUTH["table"]["rows"]
+
+
+def test_a_row_whose_cells_wrap_to_different_counts_is_left_alone():
+    """The discriminator is AGREEMENT, not line count. Wrapping is driven
+    by text length, so a ruled row's cells wrap to different counts --
+    here 3, 1 and 2 -- while an unruled row's narrow columns all carry
+    exactly one line per logical row and report the same count.
+
+    Catches: splitting on "some cell has three lines", which would cut a
+    genuine wrapped row into three."""
+    from dockit.ingest.tables import _row_bands
+
+    chars = []
+
+    def line(x0, x1, top, text):
+        for index, glyph in enumerate(text):
+            step = (x1 - x0) / max(1, len(text))
+            chars.append({"text": glyph, "x0": x0 + index * step,
+                          "x1": x0 + (index + 1) * step,
+                          "top": top, "bottom": top + 8.0, "size": 8.0})
+
+    line(10.0, 90.0, 100.0, "alpha")
+    line(10.0, 90.0, 110.0, "beta")
+    line(10.0, 90.0, 120.0, "gamma")
+    line(110.0, 180.0, 100.0, "one")
+    line(210.0, 280.0, 100.0, "two")
+    line(210.0, 280.0, 110.0, "three")
+    cells = [[10.0, 96.0, 100.0, 132.0], [100.0, 96.0, 200.0, 132.0],
+             [200.0, 96.0, 300.0, 132.0]]
+    words = [{"text": c["text"], "x0": c["x0"], "x1": c["x1"],
+              "top": c["top"], "bottom": c["bottom"], "size": 8.0,
+              "fontname": "F"} for c in chars]
+    assert _row_bands(cells, words, chars) is None
+
+
 def test_table_csv_holds_every_cell(table_pdf, tmp_path):
     ingest(table_pdf, tmp_path / "dp")
     rows = DocPack.open(tmp_path / "dp").table_rows("p0001_t01")

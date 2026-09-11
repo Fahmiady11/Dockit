@@ -53,6 +53,18 @@ GROUND_TRUTH = {
         "header_lines": 14,
         "table_lines": 30,
     },
+    # A table ruled down its columns but NOT across its rows -- the shape
+    # `tes3`'s transcript has. Row 3's first cell wraps onto a second
+    # line, which is the case that separates "one line per logical row"
+    # from "one line per line". See make_column_ruled_table_pdf.
+    "column_ruled_table": {
+        "header": ["Mata Kuliah", "SKS", "Nilai"],
+        "rows": [["Kalkulus Dasar", "3", "A"],
+                 ["Fisika Terapan", "4", "B"],
+                 ["Metodologi Penelitian Kuantitatif Lanjutan", "2", "A"],
+                 ["Biostatistik", "3", "C"],
+                 ["Kewarganegaraan", "2", "A"]],
+    },
     # Same header/rows as borderless_table -- a legitimate stream table --
     # but three body-row cells carry a two-character BOLD prefix mid-word
     # ("Wi" + "dget"), reproducing pdfplumber's word-splitting-on-extra_attrs
@@ -890,6 +902,48 @@ def make_borderless_table_pdf(path) -> Path:
             pdf.set_xy(x, y0 + r * y_gap)
             pdf.cell(width, y_gap, cell, border=0)
             x += width
+    return _finish(pdf, path)
+
+
+def make_column_ruled_table_pdf(path) -> Path:
+    """A table whose columns are ruled and whose rows are not.
+
+    Three vertical rules plus an outer frame, and exactly three
+    horizontal ones: the top, under the header, and the bottom. That is
+    `tes3`'s transcript, where 25 courses live inside one lattice row
+    because there is no rule between any two of them.
+
+    Row 3's course name is long enough to wrap, so the fixture also
+    carries the case that separates "one line per logical row" from "one
+    line per line" -- the continuation must stay in its own row's cell
+    and not open a sixth row.
+    """
+    pdf = _new_pdf()
+    pdf.add_page()
+    edges = [40.0, 200.0, 250.0, 320.0]
+    top, header_h, row_h = 60.0, 18.0, 16.0
+    rows = [GROUND_TRUTH["column_ruled_table"]["header"]] + \
+        GROUND_TRUTH["column_ruled_table"]["rows"]
+    # Row 3 wraps, so it is two line-heights tall; every other row is one.
+    heights = [header_h] + [row_h * (2 if index == 3 else 1)
+                            for index in range(1, len(rows))]
+    bottom = top + sum(heights)
+
+    pdf.set_line_width(0.5)
+    for x in edges:
+        pdf.line(x, top, x, bottom)
+    for y in (top, top + header_h, bottom):
+        pdf.line(edges[0], y, edges[-1], y)
+
+    y = top
+    for index, row in enumerate(rows):
+        pdf.set_font("helvetica", "B" if index == 0 else "", 9)
+        for x, width, cell in zip(edges, [160, 50, 70], row):
+            pdf.set_xy(x + 2, y + 2)
+            # `multi_cell` wraps inside the column, which is what puts a
+            # continuation line in the same cell as its own row.
+            pdf.multi_cell(width - 4, 12, cell, border=0, align="L")
+        y += heights[index]
     return _finish(pdf, path)
 
 
