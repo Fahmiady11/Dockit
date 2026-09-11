@@ -35,6 +35,7 @@ def test_a_table_ruled_only_down_its_columns_still_has_rows(
     manifest = ingest(column_ruled_table_pdf, tmp_path / "dp")
     entry = manifest["tables"][0]
     assert entry["strategy"] == "lattice"
+    assert entry["unruled_rows"] is True
     assert entry["row_count"] == len(ground["rows"]) + 1  # + header
 
     rows = DocPack.open(tmp_path / "dp").table_rows("p0001_t01")
@@ -48,6 +49,7 @@ def test_an_ordinary_ruled_table_is_not_re_read_as_bands(table_pdf, tmp_path):
     could only disagree with what the source drew."""
     manifest = ingest(table_pdf, tmp_path / "dp")
     entry = manifest["tables"][0]
+    assert entry.get("unruled_rows") is None
     assert entry["row_count"] == len(
         fixtures.GROUND_TRUTH["table"]["rows"]) + 1  # + header
     rows = DocPack.open(tmp_path / "dp").table_rows("p0001_t01")
@@ -298,6 +300,27 @@ def test_sparse_candidate_rejected_with_fill_ratio_warning():
     found, warnings = tables_mod.extract_tables(page, 3)
     assert found == []
     assert any("page 3" in w and "fill ratio" in w for w in warnings)
+
+
+def test_sparse_ruled_candidate_is_kept_despite_fill_ratio():
+    """Real ruled forms may intentionally leave most cells empty.
+
+    Unlike stream detection, lattice has physical lines as evidence of the
+    table.  It must not discard a valid grid merely because its right-hand
+    columns have not been filled in.
+    """
+    sparse_rows = [
+        ["Course", "Credits", "Grade", "Notes"],
+        ["Nursing", "3", "", ""],
+        ["Biology", "2", "", ""],
+        ["Ethics", "2", "", ""],
+    ]
+    page = _FakePage([[_FakeTable(sparse_rows)], []])
+    found, warnings = tables_mod.extract_tables(page, 2)
+    assert len(found) == 1
+    assert found[0]["strategy"] == "lattice"
+    assert found[0]["rows"] == sparse_rows
+    assert warnings == []
 
 
 def test_too_few_rows_candidate_rejected_silently():

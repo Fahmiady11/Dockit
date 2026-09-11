@@ -165,13 +165,13 @@ def test_content_images_pair_with_their_own_rectangles_by_name(
     assert round(second["bbox"][1]) == 90
 
 
-def test_an_unplaced_image_resource_gets_no_bbox(image_pdf, tmp_path,
-                                                 monkeypatch):
-    """No name match -> no position, not a borrowed one.
+def test_an_unplaced_image_resource_is_not_extracted(image_pdf, tmp_path,
+                                                     monkeypatch):
+    """A resource that is never painted is not visible page content.
 
-    An XObject the content stream never draws has no rectangle at all, and
-    the honest answer is None -- the same policy `extract_images` already
-    applies everywhere else it cannot establish a position.
+    pikepdf walks the resource dictionary while pdfplumber reports actual
+    placements.  With no placement match, retaining the resource would make
+    a converter invent an image that was not drawn in the source.
     """
     from dockit.ingest import images as images_mod
 
@@ -179,8 +179,8 @@ def test_an_unplaced_image_resource_gets_no_bbox(image_pdf, tmp_path,
     ingest(image_pdf, tmp_path / "dp")
     records = json.loads(
         (tmp_path / "dp" / "pages" / "0001.images.json").read_text())
-    assert len(records) == 1
-    assert records[0]["bbox"] is None
+    assert records == []
+    assert list((tmp_path / "dp" / "images").glob("*")) == []
 
 
 def test_a_page_with_no_images_still_gets_a_sidecar(text_pdf, tmp_path):

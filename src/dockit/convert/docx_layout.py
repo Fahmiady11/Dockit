@@ -1213,6 +1213,51 @@ def row_heights(cells: list[list[dict | None]]) -> list[float]:
     return out
 
 
+def uniform_unruled_row_heights(
+        cells: list[list[dict | None]]) -> list[float] | None:
+    """Source row heights for a uniformly pitched, inferred body.
+
+    In a column-ruled table the ingest splitter has no horizontal rules for
+    the body.  Its classification bands deliberately lean down toward the
+    next baseline so wrapped continuations stay with their logical row.
+    Those bands are correct for assigning text, but they are not the visual
+    row pitch: on ``tes3`` they measure 23.30pt for the first row and
+    12.42pt for the last around a steady 23.81pt baseline pitch.
+
+    When every body-row anchor agrees on one pitch, use that pitch for every
+    body row.  A non-uniform source returns ``None`` and keeps the ordinary
+    AT_LEAST path; uneven pitch can encode genuinely taller rows.
+    """
+    from statistics import median
+
+    if len(cells) < 3:
+        return None
+
+    anchors: list[float] = []
+    for row in cells[1:]:
+        single_line_centres = []
+        for cell in row:
+            if cell is None:
+                continue
+            lines = cell.get("lines") or []
+            if len(lines) == 1:
+                single_line_centres.append(
+                    (float(lines[0][1]) + float(lines[0][3])) / 2.0)
+        if not single_line_centres:
+            return None
+        anchors.append(float(median(single_line_centres)))
+
+    pitches = [b - a for a, b in zip(anchors, anchors[1:])]
+    if not pitches or any(p <= 0 for p in pitches):
+        return None
+    pitch = float(median(pitches))
+    tolerance = max(1.0, pitch * 0.05)
+    if any(abs(p - pitch) > tolerance for p in pitches):
+        return None
+
+    return [pitch] * len(anchors)
+
+
 def cell_spans(cells: list[list[dict | None]],
                tol: float = SPAN_TOL) -> tuple[list[list[tuple[int, int] | None]],
                                                list[str]]:
@@ -1691,17 +1736,33 @@ def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
     # of the row above it, whose code wrapped to two (`tes2` rows
     # 4/7/9/11 against their neighbours).
     #
-    # `AT_LEAST`, never `EXACTLY`: a floor lifts a short row up to the
-    # source's own height without capping a tall one, and capping is
-    # what silently clips overflow -- the failure
-    # `test_row_heights_are_not_forced_exact` pins. A row taller than
-    # its source measurement (a substituted font that runs wider, so a
-    # cell wraps where the source did not) still grows rather than
-    # losing a line.
-    for row, height in zip(table.rows, row_heights(cells[:n_rows])):
+    # Ordinary ruled rows use `AT_LEAST`, never `EXACTLY`: a floor lifts a
+    # short row to the source's own height without capping a tall one, and
+    # capping is what silently clips overflow -- the failure
+    # `test_row_heights_are_not_forced_exact` pins. The narrow exception is
+    # a body reconstructed from text baselines whose pitch is uniform. Its
+    # synthetic first/last bboxes are classification bands, not physical
+    # row heights, so those body rows use the measured pitch exactly; a
+    # non-uniform inferred table stays on the ordinary safe path.
+    table_entry_fn = getattr(pack, "table_entry", None)
+    table_entry = (table_entry_fn(table_id)
+                   if table_id and table_entry_fn is not None else None)
+    inferred_heights = None
+    if table_entry and table_entry.get("unruled_rows"):
+        inferred_heights = uniform_unruled_row_heights(cells[:n_rows])
+
+    measured_heights = row_heights(cells[:n_rows])
+    if inferred_heights is not None:
+        measured_heights[1:] = inferred_heights
+
+    for index, (row, height) in enumerate(
+            zip(table.rows, measured_heights)):
         if height > 0:
             row.height = Pt(height)
-            row.height_rule = WD_ROW_HEIGHT_RULE.AT_LEAST
+            row.height_rule = (
+                WD_ROW_HEIGHT_RULE.EXACTLY
+                if inferred_heights is not None and index > 0
+                else WD_ROW_HEIGHT_RULE.AT_LEAST)
 
     # Two spans claiming the same grid position: `cell_spans`' own
     # invariant is `covered ∩ holds_cell == ∅` -- it does NOT forbid two
@@ -1823,6 +1884,13 @@ def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
             cell.vertical_alignment = getattr(
                 WD_ALIGN_VERTICAL,
                 _CELL_V_ALIGN[cell_vertical(lines, record["bbox"], size)])
+            if inferred_heights is not None and r > 0:
+                # The splitter's first/last classification bands are
+                # intentionally asymmetric, so deriving alignment from
+                # those synthetic boxes makes the final baseline jump even
+                # when every source baseline has one steady pitch. These
+                # rows share the same top-anchored baseline pattern.
+                cell.vertical_alignment = WD_ALIGN_VERTICAL.TOP
 
     # A vertically merged region's continuation cells need their own
     # `tcBorders` and their own width -- their position in `cells` is

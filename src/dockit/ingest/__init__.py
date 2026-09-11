@@ -241,7 +241,7 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess_steps=(),
                     # DocPack.table_cell_bbox normalises it back down for
                     # docx-exact, which wants only geometry.
                     pack.write_table_cells(entry["id"], entry["cell_records"])
-                table_index.append({
+                table_record = {
                     "id": entry["id"], "page": n,
                     "row_count": len(entry["rows"]),
                     "cols": len(entry["header"]), "header": entry["header"],
@@ -253,7 +253,10 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess_steps=(),
                     "suspect": entry.get("suspect"),
                     "font": entry.get("font"),
                     "header_font": entry.get("header_font"),
-                })
+                }
+                if entry.get("unruled_rows"):
+                    table_record["unruled_rows"] = True
+                table_index.append(table_record)
             if page_tables:
                 prev_tables = [{"id": entry["id"], "page": n,
                                 "cols": len(entry["header"]),

@@ -180,15 +180,23 @@ def extract_images(pdf_path, page_no: int,
         page = pdf.pages[page_no - 1]
 
         for key, raw in page.get_images().items():
+            bbox = boxes.get(str(key))
+            # get_images() walks the resource dictionary, not the page's
+            # drawing operators.  A resource can therefore be inherited or
+            # left over without ever being painted on this page (tes3 page
+            # 2 carries its page-1 logo as /I1 but has no /I1 Do operator).
+            # pdfplumber only reports images that are actually placed.  No
+            # matching rectangle means there is no visible page image to
+            # preserve, and extracting the raw resource would later invent
+            # a full-size image on a page of its own.
+            if bbox is None:
+                continue
             data = _to_png(raw, page_no, warnings)
             if data is None:
                 continue
             index += 1
-            # No match -> no position. An unplaced XObject (a resource the
-            # content stream never draws) legitimately has no rectangle,
-            # and a guessed one would be worse than none.
             out.append({"name": f"p{page_no:04d}_i{index:02d}.png",
-                        "data": data, "bbox": boxes.get(str(key)),
+                        "data": data, "bbox": bbox,
                         "src": "content"})
 
         for annot in (page.obj.get("/Annots") or []):

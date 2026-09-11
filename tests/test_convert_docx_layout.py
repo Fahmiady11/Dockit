@@ -1587,6 +1587,47 @@ def test_row_heights_take_the_sources_own_measured_height_as_a_floor(
         assert row.height.pt > 0
 
 
+def test_uniform_inferred_rows_follow_baseline_pitch_exactly():
+    """Classification bands are not visual row boundaries.
+
+    The deliberately asymmetric 12/10/8pt inferred bboxes below surround
+    anchors on a uniform 10pt pitch. A column-ruled table must render those
+    as three equal rows, while leaving its genuine header alone.
+    """
+    from docx import Document
+    from docx.enum.table import WD_ALIGN_VERTICAL, WD_ROW_HEIGHT_RULE
+
+    def inferred_cell(top, bottom, anchor):
+        return {"bbox": [0.0, top, 40.0, bottom], "font": None,
+                "lines": [[2.0, anchor - 2.0, 20.0, anchor + 2.0]]}
+
+    cells = [
+        [inferred_cell(0.0, 10.0, 5.0)],
+        [inferred_cell(10.0, 22.0, 15.0)],
+        [inferred_cell(22.0, 32.0, 25.0)],
+        [inferred_cell(32.0, 40.0, 35.0)],
+    ]
+
+    class Pack:
+        def table_cells(self, table_id):
+            return cells
+
+        def table_rows(self, table_id):
+            return [["Header"], ["One"], ["Two"], ["Three"]]
+
+        def table_entry(self, table_id):
+            return {"id": table_id, "unruled_rows": True}
+
+    document = Document()
+    dl._emit_table(document, Pack(), {"table_id": "t01"}, [])
+    table = document.tables[0]
+    assert table.rows[0].height_rule == WD_ROW_HEIGHT_RULE.AT_LEAST
+    for row in table.rows[1:]:
+        assert row.height_rule == WD_ROW_HEIGHT_RULE.EXACTLY
+        assert row.height.pt == pytest.approx(10.0, abs=0.05)
+        assert row.cells[0].vertical_alignment == WD_ALIGN_VERTICAL.TOP
+
+
 def test_ordinary_table_cells_get_exact_line_spacing_not_words_auto_default(
         table_pdf, tmp_path):
     """The `tes2` defect: `_emit_table` zeroed `space_before`/

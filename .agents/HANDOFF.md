@@ -1858,3 +1858,31 @@ di dokumen ini). Cacat kosmetik, bukan data — kerjakan setelah (1) dan (2).
 - `cat` di shell ini dialiaskan ke `bat` yang tidak ada, jadi heredoc
   menghasilkan berkas kosong. Pesan commit dan tambahan handoff harus
   lewat tool Write, lalu `python3 -c "open(...,'a').write(...)"`.
+
+---
+
+# Pembaruan Codex — 2026-09-11 (`tes3`: tiga defect selesai)
+
+Ketiga pekerjaan pada handover di atas sudah diselesaikan:
+
+1. Fill-ratio `0.50` sekarang hanya berlaku untuk kandidat `stream`.
+   Kandidat `lattice` memiliki bukti garis fisik dan tidak lagi membuang
+   tabel sah yang separuh kolomnya kosong. Ingest ulang `example_input/tes3.pdf`
+   kini menemukan tabel halaman 2 sebagai `p0002_t01`, 6x10.
+2. Resource gambar yang terdaftar tetapi tidak pernah digambar tidak lagi
+   diekstrak. Di `tes3` halaman 2, `/I1` ada di resource dictionary tetapi
+   tidak memiliki operator `/I1 Do`; sidecar gambar halaman 2 sekarang `[]`.
+   Render DOCX kembali menjadi dua halaman tanpa halaman logo palsu.
+3. Tabel yang barisnya direkonstruksi dari baseline diberi provenance
+   `unruled_rows`. Jika pitch baseline seragam, converter memakai median
+   pitch sebagai tinggi exact dan menyamakan body ke top alignment. Pada
+   render LibreOffice `tes3`, 24 interval body setelah interval pertama
+   semuanya 23.80pt; sumbernya 23.81/23.82pt. Teks yang membungkus tetap
+   utuh dan output tetap dua halaman.
+
+Verifikasi aktual:
+
+- LibreOffice headless 26.2.5.2 berhasil mengubah DOCX hasil ke PDF.
+- `example_input/tes3.pdf` -> ingest -> `docx-layout` -> LibreOffice PDF:
+  2 halaman, tabel halaman 2 ada, tidak ada logo palsu.
+- Suite: **999 passed, 1 skipped, 0 failed**.

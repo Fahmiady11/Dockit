@@ -16,7 +16,12 @@ _STREAM = {"vertical_strategy": "text", "horizontal_strategy": "text",
 MIN_ROWS = 2
 MIN_COLS = 2
 
-_FILL_RATIO = 0.5
+# Stream detection infers columns from whitespace and therefore needs a
+# density gate to keep ordinary aligned prose from becoming a table.  A
+# lattice candidate has a materially stronger signal: the source actually
+# drew the cell boundaries.  Sparse ruled forms are still tables, so applying
+# the stream gate to lattice candidates discards legitimate half-empty grids.
+_STREAM_FILL_RATIO = 0.5
 
 # Continuation detection: a page's first table is treated as continuing the
 # previous page's last table when both (a) its column count matches and (b)
@@ -516,7 +521,7 @@ def _duplicate_header_values(header) -> list[str]:
     return dupes
 
 
-def _usable(rows) -> tuple[bool, str | None]:
+def _usable(rows, strategy: str = "stream") -> tuple[bool, str | None]:
     """Return (ok, reason). reason is None when ok, else a short human
     explanation with the observed numbers, for the caller to turn into a
     warning."""
@@ -526,12 +531,14 @@ def _usable(rows) -> tuple[bool, str | None]:
         return False, f"too few rows (got {n_rows}, need >= {MIN_ROWS})"
     if n_cols < MIN_COLS:
         return False, f"too few columns (got {n_cols}, need >= {MIN_COLS})"
-    filled = sum(1 for row in rows for cell in row if cell)
-    total = n_rows * n_cols
-    ratio = filled / total if total else 0.0
-    if ratio < _FILL_RATIO:
-        return False, (f"fill ratio {ratio:.2f} below threshold "
-                        f"{_FILL_RATIO:.2f} ({filled}/{total} cells filled)")
+    if strategy == "stream":
+        filled = sum(1 for row in rows for cell in row if cell)
+        total = n_rows * n_cols
+        ratio = filled / total if total else 0.0
+        if ratio < _STREAM_FILL_RATIO:
+            return False, (f"fill ratio {ratio:.2f} below threshold "
+                            f"{_STREAM_FILL_RATIO:.2f} "
+                            f"({filled}/{total} cells filled)")
     return True, None
 
 
@@ -866,6 +873,7 @@ def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
         candidates = []
         for table in raw:
             extracted = table.extract()
+            unruled_rows = False
             table_rows = getattr(table, "rows", None)
             bbox_rows = None
             if table_rows is not None:
@@ -880,6 +888,7 @@ def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
                                             page_words, page_chars)
                 if split is not None:
                     extracted, bbox_rows = split
+                    unruled_rows = True
             cleaned = _clean(extracted)
             keep_mask = [any(row) for row in cleaned]  # Discard entirely-blank rows
             rows = [row for row, keep in zip(cleaned, keep_mask) if keep]
@@ -901,9 +910,9 @@ def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
                 # writes it to a tables/<id>.bbox.json sidecar, never into
                 # the manifest -- see DocPack.write_table_cell_bbox.
                 cell_bbox = [br for br, keep in zip(bbox_rows, keep_mask) if keep]
-            ok, reason = _usable(rows)
+            ok, reason = _usable(rows, strategy)
             if ok:
-                candidates.append((table, rows, cell_bbox))
+                candidates.append((table, rows, cell_bbox, unruled_rows))
             elif reason is not None and reason.startswith("fill ratio"):
                 # Only the fill-ratio rejection is worth a warning: that
                 # candidate had a plausible table shape (>= MIN_ROWS rows,
@@ -918,7 +927,8 @@ def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
                     f"page {page_no}: {strategy} candidate table rejected "
                     f"({reason})")
         if candidates:
-            for index, (table, rows, cell_bbox) in enumerate(candidates, start=1):
+            for index, (table, rows, cell_bbox, unruled_rows) in enumerate(
+                    candidates, start=1):
                 table_id = f"p{page_no:04d}_t{index:02d}"
                 header = rows[0]
                 entry = {
@@ -930,6 +940,8 @@ def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
                     "confidence": confidence,
                     "bbox": [round(v, 2) for v in table.bbox],
                 }
+                if unruled_rows:
+                    entry["unruled_rows"] = True
                 if cell_bbox is not None:
                     # Per-cell fonts, measured and stored for a FUTURE
                     # converter. They are ADDITIONAL data, not a
