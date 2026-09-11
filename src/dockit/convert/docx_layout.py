@@ -429,6 +429,68 @@ def run_lead_spaces(line: dict) -> list[str]:
     return leads
 
 
+def line_text_with_spacing(line: dict) -> str:
+    """One line record's text with its own word spacing restated.
+
+    The two halves of the measurement a line carries, applied together:
+    `expand_wide_gaps` for a gap INSIDE a run and `run_lead_spaces` for
+    the one at a font change between two runs. Both decline on geometry
+    they cannot trust and fall back to a single space, so the worst case
+    is the text extraction already produced.
+    """
+    runs = line.get("runs") or []
+    return "".join(lead + expand_wide_gaps(run)
+                   for lead, run in zip(run_lead_spaces(line), runs))
+
+
+def cell_text_from_lines(text: str, bbox: list[float],
+                         lines: list[dict]) -> str:
+    """`text` respaced from the line records that fall inside `bbox`.
+
+    A table cell is the one emitter that still wrote its text exactly as
+    the CSV has it, one space per gap however wide -- and a full-width
+    row is exactly where that costs the most, because such a row is a
+    whole line of the source laid out by whitespace. `tes3` page 2 has
+    four: "Jumlah Bobot Kredit (SKS)", "Jumlah (Kredit x Angka)" and
+    "Indeks Prestasi Kumulatif (IPK)" are three labels of different
+    lengths whose colons all sit at x=201.26, and the CSV renders all
+    three as "label : value" with the colon one space after the label --
+    three different columns where the source has one. The same row also
+    puts "Yudisium :" 158pt after "525.3" and the CSV puts it one space
+    after.
+
+    Lines are selected by CENTRE, the same containment test
+    `ingest/tables.py` applies to a cell's words and characters, so a
+    line whose bbox merely grazes a neighbouring cell does not count as
+    being in it. They are used in the order given, which is reading
+    order, and joined with ONE space -- what the CSV itself does with a
+    cell's newlines (`ingest/tables._clean`), so a multi-line cell comes
+    out of here spelled the way the emitter has always spelled it.
+
+    The guard is the point of this function: the respaced text must
+    equal `text` once both are collapsed to single spaces, or `text` is
+    returned untouched. Line records and the lattice's cell assignment
+    are two independent readings of one page, and they can disagree --
+    a word pdfplumber merged across a rule, a cell the lattice widened.
+    Where they do, this changes nothing at all. So the worst outcome
+    of a mismatch is a cell that keeps today's spacing; a cell's WORDS
+    can never be changed by geometry.
+    """
+    if not lines:
+        return text
+    x0, top, x1, bottom = bbox
+    inside = [line for line in lines
+              if (line.get("bbox")
+                  and x0 <= (line["bbox"][0] + line["bbox"][2]) / 2 <= x1
+                  and top <= (line["bbox"][1] + line["bbox"][3]) / 2 <= bottom)]
+    if not inside:
+        return text
+    spaced = " ".join(line_text_with_spacing(line) for line in inside)
+    if spaced.split() != text.split():
+        return text
+    return spaced
+
+
 def _label_colon(token: str) -> str | None:
     """The value glued to a label's colon, "" if none, or None if this
     token is not a label colon at all.
@@ -1859,6 +1921,17 @@ def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
             border_by_position[(r, c)] = sides
             _set_cell_borders(cell, sides)
             text = rows[r][c] if c < len(rows[r]) else ""
+            # The CSV writes one space per gap however wide the source
+            # drew it, so a cell laid out by whitespace -- a full-width
+            # summary row, a label/colon column -- arrives with its
+            # columns collapsed. The cell's own line records carry the
+            # word extents that say otherwise; `cell_text_from_lines`
+            # keeps `text` whenever the two readings disagree about the
+            # words, so this can only ever change a cell's spacing.
+            # Absent on a docpack ingested before the field existed,
+            # which is then simply the old behaviour.
+            text = cell_text_from_lines(
+                text, record["bbox"], record.get("line_records") or [])
             paragraph = cell.paragraphs[0]
             _apply_font(paragraph.add_run(text), record.get("font"))
             fmt = paragraph.paragraph_format

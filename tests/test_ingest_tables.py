@@ -1507,3 +1507,40 @@ def test_low_token_reality_outranks_duplicate_header_on_one_entry():
     assert found[0]["suspect"] == "low_token_reality"
     assert any("low token reality" in w for w in warnings)
     assert any("duplicate" in w.lower() for w in warnings)
+
+
+def test_a_cell_record_carries_its_own_line_records(table_pdf, tmp_path):
+    """A cell's text is also stored as line records -- the same shape
+    `pages/*.lines.json` uses -- because that file deliberately holds no
+    line for a table: table words are removed before prose lines are
+    built (textlayer.extract_blocks_with_lines). The word x-extents are
+    what `convert/docx-layout` restates a whitespace-laid-out cell's
+    spacing from, so without them here there is nothing to read.
+
+    Each run's `words` stays positionally parallel to `text.split(" ")`,
+    the contract `_runs_of_line` documents and every consumer checks.
+    """
+    from dockit.docpack import DocPack
+    from dockit.ingest import ingest
+
+    ingest(table_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    table_id = pack.manifest()["tables"][0]["id"]
+    cells = pack.table_cells(table_id)
+    rows = pack.table_rows(table_id)
+    checked = 0
+    for row, texts in zip(cells, rows):
+        for cell, text in zip(row, texts):
+            if cell is None or not text:
+                continue
+            records = cell["line_records"]
+            assert records, f"no line record for {text!r}"
+            for record in records:
+                assert len(record["bbox"]) == 4
+                for run in record["runs"]:
+                    assert len(run["text"].split(" ")) == len(run["words"])
+            words = " ".join(run["text"] for record in records
+                             for run in record["runs"]).split()
+            assert words == text.split()
+            checked += 1
+    assert checked

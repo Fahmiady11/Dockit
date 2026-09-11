@@ -704,13 +704,39 @@ def _cell_record(words, chars, bbox) -> dict:
     both `_font_of` (for its own no-word fallback and its colour
     measurement) and `_cell_lines`, rather than each independently
     re-scanning the full page character list.
+
+    `line_records` is the cell's text in the SAME shape as one entry of
+    `pages/*.lines.json` -- ``{"bbox", "runs": [{"text", "words",
+    "font"}]}`` -- and exists because that file deliberately carries no
+    line for a table (see `textlayer.extract_blocks_with_lines`: table
+    words are removed before prose lines are built). The CSV keeps one
+    space per gap, so a cell laid out by whitespace -- `tes3` page 2's
+    "Jumlah Bobot Kredit (SKS)        :  144" -- loses its column; the
+    word x-extents here are what `convert/docx_layout.py` restates that
+    spacing from, through the same `expand_wide_gaps` /
+    `run_lead_spaces` pair its paragraphs already use. Built from WORDS,
+    unlike `lines` above, because it is word extents that are needed; a
+    cell whose words pdfplumber merged with a neighbour's is exactly
+    the case the converter's text-equality guard declines.
     """
+    from .textlayer import _line_record, _lines
+
     chars_in = _chars_in(chars, bbox)
-    font = _font_of(_words_in(words, bbox), chars_in, bbox)
+    words_in = _words_in(words, bbox)
+    font = _font_of(words_in, chars_in, bbox)
+    records = []
+    for line in _lines(words_in):
+        # Same builder as the prose file, minus `block`: a cell record
+        # is already inside its table, so a block id would only name
+        # what the sidecar's own path names.
+        record = _line_record(line, "", chars_in)
+        del record["block"]
+        records.append(record)
     return {
         "bbox": [round(float(v), 2) for v in bbox],
         "font": font,
         "lines": _cell_lines(chars_in, bbox, (font or {}).get("size")),
+        "line_records": records,
     }
 
 

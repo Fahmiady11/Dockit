@@ -4468,3 +4468,122 @@ def test_raw_mixed_columns_pdf_becomes_three_native_word_sections(
     text = "\n".join(paragraph.text for paragraph in document.paragraphs)
     assert "MIXED COLUMN LAYOUT ACCEPTANCE" in text
     assert "FULL WIDTH ENDING RETURNS AFTER THE TWO COLUMN BODY" in text
+
+
+def _tes3_summary_lines():
+    """The four full-width rows of `tes3` page 2's table, as measured
+    (x0 of the table's first column is 34.02; the colon column is at
+    201.26 on every row; the source's in-run word gap is 1.84pt).
+    Each cell is one line of one Metropolis-SemiBold run."""
+    def line(top, text, words):
+        return {"bbox": [words[0][0], top, words[-1][1], top + 8.0],
+                "runs": [{"text": text, "words": words,
+                          "font": {"name": "Metropolis-SemiBold",
+                                   "size": 6.5}}]}
+    return [
+        line(97.0, "Jumlah Bobot Kredit (SKS) : 144",
+             [[34.02, 56.83], [58.67, 78.17], [80.01, 99.36],
+              [101.2, 118.67], [201.26, 203.06], [204.9, 215.78]]),
+        line(108.5, "Jumlah (Kredit x Angka) : 525.3 Yudisium :",
+             [[34.02, 56.83], [58.67, 80.46], [82.3, 85.94],
+              [87.78, 110.65], [201.26, 203.06], [204.9, 222.46],
+              [380.87, 410.0], [467.72, 469.52]]),
+        line(120.5, "Indeks Prestasi Kumulatif (IPK) : 3,65",
+             [[34.02, 54.72], [56.56, 81.72], [83.56, 113.9],
+              [115.74, 131.08], [201.26, 203.06], [204.9, 218.74]]),
+    ]
+
+
+def test_table_cell_text_carries_the_source_word_spacing():
+    """`tes3` page 2's summary rows are laid out by whitespace: three
+    labels of different lengths, and one colon column at x=201.26 for
+    all of them. The CSV keeps one space per gap, so the colons came out
+    glued after each label and "Yudisium :" collapsed onto "525.3".
+
+    Each colon's run of spaces is measured against its own line's gap,
+    the same way `expand_wide_gaps` does it for a paragraph, so the three
+    counts differ (44, 49 and 38) by exactly the labels' width
+    difference. One space stays one space everywhere else.
+
+    The counts are pinned rather than merely "more than one" because
+    they are what carries the column: 44 spaces after a label ending at
+    x=118.67 and 38 after one ending at 131.08 put both colons at the
+    same place only while both are measured against the same 1.84pt
+    gap."""
+    from dockit.convert.docx_layout import cell_text_from_lines
+
+    lines = _tes3_summary_lines()
+    cell = [31.18, 95.24, 583.94, 106.63]
+    out = cell_text_from_lines("Jumlah Bobot Kredit (SKS) : 144", cell, lines)
+    assert out == "Jumlah Bobot Kredit (SKS)" + " " * 44 + ": 144"
+
+    cell = [31.18, 106.63, 583.94, 118.53]
+    out = cell_text_from_lines(
+        "Jumlah (Kredit x Angka) : 525.3 Yudisium :", cell, lines)
+    assert out == ("Jumlah (Kredit x Angka)" + " " * 49 + ": 525.3"
+                   + " " * 86 + "Yudisium" + " " * 31 + ":")
+
+    cell = [31.18, 118.53, 583.94, 130.96]
+    out = cell_text_from_lines(
+        "Indeks Prestasi Kumulatif (IPK) : 3,65", cell, lines)
+    assert out == "Indeks Prestasi Kumulatif (IPK)" + " " * 38 + ": 3,65"
+
+
+def test_table_cell_text_keeps_the_csv_when_the_lines_say_other_words():
+    """The line records and the lattice's cell assignment are two
+    different readings of the same page. Whenever they disagree on the
+    WORDS, the words the CSV has are kept and only that cell goes
+    without its spacing -- the geometry may move a space, never a word.
+
+    Also the answer for a cell no line lands in (an older docpack, an
+    empty cell), and for a cell whose line sits in a neighbour."""
+    from dockit.convert.docx_layout import cell_text_from_lines
+
+    lines = _tes3_summary_lines()
+    cell = [31.18, 95.24, 583.94, 106.63]
+    # Same cell, different words in the CSV: untouched.
+    assert cell_text_from_lines(
+        "Jumlah Bobot Kredit (SKS) : 145", cell, lines) == (
+        "Jumlah Bobot Kredit (SKS) : 145")
+    # No line at all.
+    assert cell_text_from_lines("Kredit", [198.43, 42.52, 226.77, 59.52],
+                                lines) == "Kredit"
+    assert cell_text_from_lines("Kredit", [198.43, 42.52, 226.77, 59.52],
+                                []) == "Kredit"
+
+
+def test_emit_table_writes_the_cell_with_its_source_spacing(tmp_path):
+    """The whole path: a cell record carrying `line_records` (what
+    ingest now stores beside `lines`) reaches the Word cell with the
+    colon column restated as spaces, and a record without them -- every
+    docpack ingested before the field existed -- still writes the CSV
+    text unchanged.
+
+    Catches: `_emit_table` writing `rows[r][c]` as-is -- the Word cell
+    read "Jumlah Bobot Kredit (SKS) : 144" with one space each side of
+    the colon."""
+    from docx import Document
+
+    lines = _tes3_summary_lines()
+    cells = [
+        [{"bbox": [31.18, 95.24, 583.94, 106.63], "font": None,
+          "line_records": [lines[0]]}],
+        [{"bbox": [31.18, 106.63, 583.94, 118.53], "font": None}],
+    ]
+    rows = [["Jumlah Bobot Kredit (SKS) : 144"],
+            ["Jumlah (Kredit x Angka) : 525.3 Yudisium :"]]
+
+    class _FakePack:
+        def table_cells(self, table_id):
+            return cells
+
+        def table_rows(self, table_id):
+            return rows
+
+    document = Document()
+    dl._emit_table(document, _FakePack(), {"table_id": "t01"}, [])
+    table = document.tables[0]
+    assert table.cell(0, 0).text == (
+        "Jumlah Bobot Kredit (SKS)" + " " * 44 + ": 144")
+    assert table.cell(1, 0).text == (
+        "Jumlah (Kredit x Angka) : 525.3 Yudisium :")
