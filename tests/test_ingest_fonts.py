@@ -70,6 +70,43 @@ def test_describe_reports_family_weight_and_slant():
     assert fonts.describe("") == {"family": "", "bold": False, "italic": False}
 
 
+@pytest.mark.parametrize("raw, expected", [
+    # Windows core fonts embed under their FILE STEMS -- no dash, no
+    # comma -- so `split_style` never sees a separator to key on and the
+    # whole stem would otherwise survive as an unresolvable "family"
+    # with the style silently lost (example_input/tes5.pdf: "calibrii",
+    # "calibrib"). `_WINDOWS_CORE_FONTS` recovers both halves.
+    ("calibrii", {"family": "Calibri", "bold": False, "italic": True}),
+    ("calibriz", {"family": "Calibri", "bold": True, "italic": True}),
+    ("arialbd", {"family": "Arial", "bold": True, "italic": False}),
+    ("trebucit", {"family": "Trebuchet MS", "bold": False, "italic": True}),
+    # The bare stem alone, with no suffix at all, is the regular cut.
+    ("calibri", {"family": "Calibri", "bold": False, "italic": False}),
+    # A subset prefix in front of a Windows stem must still be stripped
+    # before the stem/suffix match is attempted.
+    ("ABCDEF+calibrib", {"family": "Calibri", "bold": True, "italic": False}),
+])
+def test_describe_reads_windows_core_font_file_stems(raw, expected):
+    assert fonts.describe(raw) == expected
+
+
+def test_describe_does_not_let_the_windows_table_flag_a_trailing_i_italic():
+    """A family that merely ENDS in "i" must not be flagged italic by the
+    new table -- it is a closed stem+suffix match, not a generic "ends
+    with i" rule, or every family ending in "i" would turn italic."""
+    # "Bodoni" is not a Windows core stem at all, so it must fall through
+    # to the unchanged existing path (whole name as family, regular).
+    assert fonts.describe("Bodoni") == {
+        "family": "Bodoni", "bold": False, "italic": False}
+    # "SegoeUI-Italic" carries a real dash-separated style word and must
+    # be read as italic via the EXISTING `_STYLE_WORDS`/`split_style`
+    # path -- not by the new table matching "segoeui" against some
+    # accidental suffix of "-Italic", which is not one of that stem's
+    # recognised suffixes and so must not fire on it at all.
+    assert fonts.describe("SegoeUI-Italic") == {
+        "family": "SegoeUI", "bold": False, "italic": True}
+
+
 @pytest.mark.parametrize("name", [
     "CAAAAA+LiberationSerif-Bold", "Arial-BoldMT", "Arial,Bold",
     "Courier-BoldOblique", "BAAAAA+LiberationSerif", "Times-Roman", "",

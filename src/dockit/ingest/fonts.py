@@ -43,6 +43,58 @@ _STYLE_WORDS = frozenset({
 # _STYLE_WORDS; the token itself is returned unchanged.
 _FOUNDRY_SUFFIX = re.compile(r"(mt|ps|std|pro)$")
 
+# Windows core fonts embed under their FILE STEMS, with no separator at
+# all between family and style ("calibrib", not "Calibri-Bold"), so
+# `split_style`'s dash/comma partitioning never sees a style token to
+# match against `_STYLE_WORDS` -- the whole stem survives as an
+# unresolvable "family" and the style is silently lost. There is no
+# separator to recover here, so this is a second, closed table keyed on
+# the exact stems Windows ships, each mapped to its exact suffix set --
+# NOT a generic "ends with i means italic" rule, which would also flag
+# any family that plainly ends in "i" (Bodoni, or "SegoeUI-Italic" before
+# its "-Italic" is even split off) as italic. Two suffix shapes exist
+# among these stems: b/i/z (Calibri, Cambria, Verdana, Georgia, Segoe UI)
+# and bd/i/bi (Arial, Times New Roman, Cour[ier], and Tahoma which has no
+# italic cut at all); Trebuchet MS uses bd/it/bi. `""` is the suffix for
+# the bare stem, i.e. the regular cut.
+_WINDOWS_CORE_FONTS: dict[str, tuple[str, dict[str, tuple[bool, bool]]]] = {
+    "calibri": ("Calibri", {"": (False, False), "b": (True, False),
+                             "i": (False, True), "z": (True, True)}),
+    "cambria": ("Cambria", {"": (False, False), "b": (True, False),
+                             "i": (False, True), "z": (True, True)}),
+    "verdana": ("Verdana", {"": (False, False), "b": (True, False),
+                             "i": (False, True), "z": (True, True)}),
+    "georgia": ("Georgia", {"": (False, False), "b": (True, False),
+                             "i": (False, True), "z": (True, True)}),
+    "segoeui": ("Segoe UI", {"": (False, False), "b": (True, False),
+                              "i": (False, True), "z": (True, True)}),
+    "arial": ("Arial", {"": (False, False), "bd": (True, False),
+                         "i": (False, True), "bi": (True, True)}),
+    "times": ("Times New Roman", {"": (False, False), "bd": (True, False),
+                                   "i": (False, True), "bi": (True, True)}),
+    "tahoma": ("Tahoma", {"": (False, False), "bd": (True, False)}),
+    "cour": ("Courier New", {"": (False, False), "bd": (True, False),
+                              "i": (False, True), "bi": (True, True)}),
+    "trebuc": ("Trebuchet MS", {"": (False, False), "bd": (True, False),
+                                 "it": (False, True), "bi": (True, True)}),
+}
+
+
+def _match_windows_core_font(name: str) -> tuple[str, bool, bool] | None:
+    """`(family, bold, italic)` when `name`, subset-prefix stripped and
+    lowercased, is EXACTLY one of `_WINDOWS_CORE_FONTS`'s stems plus one
+    of that stem's own suffixes -- else `None`, so anything not an exact
+    hit falls through to the existing dash/comma path unchanged."""
+    bare_lower = strip_subset_prefix(name).lower()
+    for stem, (family, suffixes) in _WINDOWS_CORE_FONTS.items():
+        if not bare_lower.startswith(stem):
+            continue
+        suffix = bare_lower[len(stem):]
+        if suffix in suffixes:
+            bold, italic = suffixes[suffix]
+            return family, bold, italic
+    return None
+
 
 def strip_subset_prefix(name: str) -> str:
     return _SUBSET_PREFIX.sub("", name or "")
@@ -72,8 +124,19 @@ def describe(name: str) -> dict:
     here would move heading boundaries as a side effect of what looks
     like a font-metadata change. `family` and `italic` come from the
     parsed token.
+
+    Windows core fonts are checked first: their file-stem names carry no
+    separator for `split_style` to key on, so an exact hit in
+    `_WINDOWS_CORE_FONTS` reports `bold`/`italic` from that stem's own
+    table instead of the substring/token rules below -- the whole point
+    is recovering a style that the separator-based path cannot see at
+    all (a name like "calibrib" contains no substring "bold").
     """
     name = name or ""
+    windows_match = _match_windows_core_font(name)
+    if windows_match is not None:
+        family, bold, italic = windows_match
+        return {"family": family, "bold": bold, "italic": italic}
     family, style = split_style(name)
     token = style.lower()
     return {
