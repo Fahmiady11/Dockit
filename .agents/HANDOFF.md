@@ -1886,3 +1886,126 @@ Verifikasi aktual:
 - `example_input/tes3.pdf` -> ingest -> `docx-layout` -> LibreOffice PDF:
   2 halaman, tabel halaman 2 ada, tidak ada logo palsu.
 - Suite: **999 passed, 1 skipped, 0 failed**.
+
+---
+
+# Pembaruan Claude — 2026-09-11 (verifikasi `b27d312` + spasi di dalam sel tabel)
+
+## Verifikasi tiga defect `tes3` yang diklaim Codex (`b27d312`)
+
+Pesan commit `b27d312` hanya berisi baris subjek, tanpa badan — satu-satunya
+keterangan per-defect ada di bagian "Pembaruan Codex" di handoff ini. Karena
+aturan repo menuntut verifikasi dengan MENJALANKAN, ketiganya diukur ulang
+dari ingest bersih (`example_input/tes3.pdf` → docpack baru → docx-layout →
+LibreOffice → PDF):
+
+| klaim | hasil ukur |
+|---|---|
+| tabel halaman 2 tak lagi dibuang fill-ratio | **benar** — `p0002_t01`, lattice, 6x10, seluruh teksnya ada |
+| halaman logo palsu hilang | **benar** — 2 halaman (= sumber); `pages/0002.images.json` kosong `[]`, `images/` cuma `p0001_i01.png` |
+| tinggi baris mengikuti pitch sumber | **benar** — rentang PEMENUHAN→SKRIPSI: sumber 571.46pt, keluaran 570.60pt |
+
+`_FILL_RATIO` sudah berganti nama jadi `_STREAM_FILL_RATIO` dan hanya
+dipakai untuk kandidat stream; kandidat lattice punya bukti garis sungguhan
+sehingga tak lagi dibuang. Tabel yang dibangun ulang dari baseline
+menyandang bendera `unruled_rows: true` di manifest.
+
+**Yang SEMPAT dikira cacat dan ternyata bukan:** baris data pertama tampak
+menempel garis header — di sumbernya memang begitu (teks 2.7pt di bawah
+garis). Juga "KEPERAWATAN / KEPERAWATAN GAWAT DARURAT" di halaman 2 memang
+dua baris yang keduanya diawali kata itu di sumber.
+
+Ukuran pitch per-baris kalau diambil dari selisih berurutan terlihat tak
+rata (7.6–28.1pt) — itu artefak cara mengukurnya (baris yang membungkus
+menyumbang dua entri), bukan cacat. Rentang ujung-ke-ujung yang selisihnya
+di bawah 1pt adalah angka yang benar.
+
+## Cacat baru yang ditemukan saat memeriksa, lalu diperbaiki (`b91c2ad`)
+
+Empat baris ringkasan di halaman 2 `tes3` adalah sel colspan-10 yang di
+sumbernya ditata dengan spasi lebar: titik dua `(SKS)`, `Angka)` dan `(IPK)`
+sejajar di x=201.26, "Yudisium" jauh di kanan di x=380.87. `_emit_table`
+masih menulis teks CSV mentah (satu spasi per jarak), jadi semuanya menempel
+di belakang labelnya.
+
+Mekanismenya sudah ada di modul yang sama untuk paragraf —
+`expand_wide_gaps` dan `run_lead_spaces` — sekarang dipakai juga oleh sel
+tabel lewat `line_text_with_spacing` / `cell_text_from_lines`.
+
+**Kejutan yang harus diketahui:** `pack.page_lines(n)` TIDAK memuat baris
+tabel. `textlayer.extract_blocks_with_lines` membuang setiap kata tabel
+sebelum baris prosa dibangun (halaman 2 `tes3` cuma punya 3 baris di sana,
+semuanya prosa). Jadi `ingest/tables.py::_cell_record` sekarang menyimpan
+`line_records` milik tiap sel, dibangun lewat `textlayer._line_record` agar
+kedua berkas berbagi satu bentuk dan satu kontrak `words` ↔
+`text.split(" ")`. Bersifat tambahan dan opsional — docpack lama tanpa
+medan itu dikonversi persis seperti sebelumnya (dikunci sebuah test).
+
+Pengaman: teks hasil respasi dipakai hanya kalau KATA-katanya sama persis
+dengan teks CSV; kalau tidak, teks CSV dipakai apa adanya. Jadi
+ketidakcocokan antara pembagian sel lattice dan line record tak akan pernah
+mengubah kata, hanya spasinya.
+
+Hasil x titik dua (render LibreOffice):
+
+    sumber   201.26 | 201.26 | 201.26 | Yudisium 380.87
+    sebelum  119.60 | 113.13 | 136.87 | Yudisium 134.91 (525.3 berakhir 133.2)
+    sesudah  192.18 | 194.11 | 199.33 | Yudisium 359.32 (525.3 berakhir 214.2)
+
+**Sisa yang TIDAK berhasil ditutup:** ketiga titik dua masih terpaut 7.1pt
+(sebelumnya 23.7pt). Sisanya bukan soal jumlah spasi melainkan substitusi
+font, dua bagian yang sudah diukur: font pengganti menggambar spasi 1.687pt
+lawan 1.84pt milik sumber (−8.3%, jadi jarak 44 spasi kurang 6.7pt), dan
+tiap label melebar berbeda-beda (−0.73, +0.78, +4.10pt). Keduanya tak bisa
+diketahui saat konversi, dan satu spasi (1.69pt) terlalu kasar untuk
+mengoreksi galat pecahan. Menutup sisanya butuh **tab stop**, bukan spasi.
+
+Jumlah halaman seluruh korpus tidak berubah: tes=1, tes2=3, tes3=2, tes4=2,
+tes5=3, tes6=4, tes7=3.
+
+Suite: 999 → **1003 passed, 1 skipped, 0 failed.**
+
+# YANG BELUM SELESAI — mulai dari sini
+
+Ketiga defect `tes3` di handoff sebelumnya SUDAH SELESAI dan terverifikasi.
+Yang tersisa:
+
+1. **Perataan lewat tab stop, bukan spasi.** Lihat angka di atas: spasi
+   hanya bisa mendekati, tak bisa memakukan. Kalau presisi titik dua di sel
+   tabel dituntut lebih baik dari ~7pt, jalannya `w:tabs` dengan posisi
+   diambil dari x sumber, lalu `w:tab` menggantikan deretan spasinya. Ini
+   juga yang bisa memakukan tanggal cetak `tes2` (butir 4 di bawah).
+2. **Label "Nomor Pokok Perguruan Tinggi" (`tes2`) masih membungkus.** Lebar
+   kolom label = posisi titik dua; melonggarkannya merusak perataan titik
+   dua yang justru diminta user. Konsekuensi font pengganti yang lebih
+   lebar, bukan cacat geometri.
+3. **Halaman ke-3 `tes2`** hanya memuat watermark 1pt "Powered by TCPDF"
+   milik sumber sendiri.
+4. **Tanggal cetak `tes2`** masih ~6.5pt kiri dari titik tengah "Rektor,":
+   kedua elemen dijangkar kiri pada x sumbernya (tepat), selisihnya murni
+   karena font pengganti lebih lebar.
+5. **`docx-exact` memotong teks diam-diam** saat font pengganti melebar;
+   tiga lever di model tabelnya sudah diuji dan buntu.
+
+## Aturan kerja (tidak berubah)
+
+- **Jangan pernah** membuat git worktree — commit langsung ke
+  `dockit-implementation`.
+- **Jangan pernah** `git add -A`, `git add .`, atau `git add tests/` — sebut
+  tiap berkas satu per satu.
+- **Jangan** menyentuh riwayat git (commit `0860013` disengaja).
+- **Jangan** mengubah `README.md` atau `tests/test_install.py`.
+- Berkas tak terlacak milik user (`ijazah1.docx`, `report.docpack/`,
+  `tes2.php`, `tes3.docx`, `testing.docx`, `testing.php`, `testing/`,
+  `testing2/`) jangan di-commit dan jangan dihapus.
+- `rtk` pernah salah lapor dua kali — pakai path biner absolut
+  (`/var/www/project-ai/.venv/bin/python`) untuk verifikasi.
+- **Verifikasi dengan MENJALANKAN, bukan membaca kode.** Sudah ada tujuh
+  klaim "Catches:" palsu di branch ini. Baris "Catches:" hanya boleh menyebut
+  kegagalan yang benar-benar diamati dengan menjalankan test itu terhadap
+  kode sebelum perbaikan.
+- `cat` di shell ini dialiaskan ke `bat` yang tidak ada, jadi heredoc
+  menghasilkan berkas kosong. Pesan commit dan tambahan handoff lewat tool
+  Write, lalu `python3 -c "open(...,'a').write(...)"`.
+- Subagent: opus untuk kerja berat (debug, desain, perbaikan lintas berkas),
+  sonnet untuk kerja sederhana (baca berkas, ringkas, verifikasi jalan).
