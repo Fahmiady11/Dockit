@@ -140,6 +140,163 @@ def test_a_wide_gap_that_merely_contains_the_band_does_not_count():
     assert textlayer._gutter_is_key_value_artifact((90, 110), lines)
 
 
+def test_a_translation_row_under_its_key_value_row_is_that_row_s_evidence():
+    """`tes5` page 1, isolated: a bilingual form prints each `label :
+    value` row with its translation directly under it, at the same x
+    positions but with no colon. The band between the labels and their
+    colons is page-wide and the translation row straddles it tightly, so
+    under the every-crossing-is-a-colon-pair rule the band was called a
+    real column edge and the page split there -- gluing the right-hand
+    labels onto the left-hand column. A colonless row whose right-hand
+    text starts where the value of the key/value row above it starts is
+    that row's twin and the same evidence.
+
+    Catches: the pre-fix rule (returns False on the translation row)."""
+    lines = [
+        [_word(10, 90, 100, "Label1"), _word(110, 115, 100, ":"),
+         _word(118, 160, 100, "Val1")],
+        [_word(10, 90, 115, "Translation1"), _word(118, 160, 115, "VAL1")],
+    ]
+    assert textlayer._gutter_is_key_value_artifact((90, 110), lines)
+
+
+def test_a_colonless_row_not_aligned_to_the_value_above_keeps_the_band_real():
+    """The twin rule needs the alignment: a colonless row whose right-hand
+    text starts somewhere else is a genuine crossing, and the band
+    survives as a real column edge.
+
+    Catches: accepting any colonless row after a key/value row."""
+    lines = [
+        [_word(10, 90, 100, "Label1"), _word(110, 115, 100, ":"),
+         _word(118, 160, 100, "Val1")],
+        [_word(10, 90, 115, "LeftReal"), _word(130, 160, 115, "RightReal")],
+    ]
+    assert not textlayer._gutter_is_key_value_artifact((90, 110), lines)
+
+
+def test_a_colonless_row_with_no_key_value_row_above_keeps_the_band_real():
+    """Alignment alone is not enough either: the row above must be a
+    key/value crossing of this band, or the colonless row has nothing to
+    be the twin of.
+
+    Catches: carrying the value x across a row that is not key/value."""
+    lines = [
+        [_word(10, 90, 100, "Label1"), _word(110, 115, 100, ":"),
+         _word(118, 160, 100, "Val1")],
+        [_word(10, 50, 115, "Short"), _word(118, 160, 115, "Other")],
+        [_word(10, 90, 130, "LeftReal"), _word(118, 160, 130, "RightReal")],
+    ]
+    # Line 2 is a loose crossing (gap 68 against a 20pt band) so it is
+    # not evidence itself, but it ends the key/value row's reach.
+    assert not textlayer._gutter_is_key_value_artifact((90, 110), lines)
+
+
+def test_a_bilingual_biodata_band_splits_into_its_two_key_value_columns(
+        tmp_path):
+    """`tes5` page 1 end to end. A centred title crosses the real gutter
+    between the two biodata columns (so the page-wide scan cannot see
+    it), while the band between the right-hand labels and their colons
+    IS page-wide. Ingest produced ONE block 'Name : Alice Smith PhD
+    Department' ... holding the left-hand pairs and the right-hand
+    labels, and a second block holding the right-hand values alone.
+
+    Two mechanisms are pinned at once, because the page needs both:
+    - the label/colon band is dismissed as a key/value artifact even
+      though its translation rows carry no colon
+      (`_gutter_is_key_value_artifact`), so the page falls through to
+      `_mixed_column_groups`;
+    - there, the last two left-hand rows ('Faculty : Agriculture' and
+      its translation) are longer than the shortest left-hand row, so
+      they do not clear the UNION of the two-column gaps; they join the
+      left column because they clear the gaps' CORE and sit directly
+      under the column's previous row (`_continues_column`).
+
+    Catches: the pre-fix state, where the blocks come out as
+    ['TRANSCRIPT TITLE', 'Name : Alice Smith PhD Department : ...
+    Program Studi', ...] -- the right-hand labels fused onto the left
+    column; and, with only the first mechanism, a fourth block 'Faculty
+    : Agriculture\nFakultas AGRICULTURE' emitted as spanning text."""
+    from fpdf import FPDF
+
+    pdf = FPDF(unit="pt", format=(600, 400))
+    pdf.add_page()
+    pdf.set_font("Courier", size=10)
+    pdf.text(250, 60, "TRANSCRIPT TITLE")
+    rows = [
+        (100, [(40, "Name"), (140, ":"), (150, "Alice Smith PhD"),
+               (300, "Department"), (400, ":"), (410, "Agribusiness")]),
+        (112, [(40, "Nama"), (150, "ALICE"),
+               (300, "Program Studi"), (410, "AGRIBUSINESS")]),
+        (124, [(40, "Student Number"), (140, ":"), (150, "12345"),
+               (300, "Level"), (400, ":"), (410, "Bachelor")]),
+        (136, [(40, "Nomor Induk"), (150, "12345"),
+               (300, "Jenjang"), (410, "BACHELOR")]),
+        (148, [(40, "Faculty"), (140, ":"), (150, "Agriculture")]),
+        (160, [(40, "Fakultas"), (150, "AGRICULTURE")]),
+    ]
+    for y, words in rows:
+        for x, text in words:
+            pdf.text(x, y, text)
+    source = tmp_path / "bilingual-biodata.pdf"
+    pdf.output(source)
+
+    with pdfplumber.open(source) as document:
+        blocks = textlayer.extract_blocks(document.pages[0], 1)
+
+    assert [block["text"] for block in blocks] == [
+        "TRANSCRIPT TITLE",
+        "Name : Alice Smith PhD\nNama ALICE\nStudent Number : 12345\n"
+        "Nomor Induk 12345\nFaculty : Agriculture\nFakultas AGRICULTURE",
+        "Department : Agribusiness\nProgram Studi AGRIBUSINESS\n"
+        "Level : Bachelor\nJenjang BACHELOR",
+    ]
+
+
+def _mixed_page(extra_line):
+    """A mixed page whose two-column gaps do not stack: three rows with
+    the gap x 240-300 and two with x 120-300, so the support band is x
+    121-300 but its best-supported core is x 241-300. `extra_line` is
+    one more left-only line whose fate the test asks about."""
+    words = [_word(250, 350, 20, "TITLE")]
+    for top in (100, 112, 124):
+        words += [_word(40, 240, top, "Left"), _word(300, 500, top, "Right")]
+    for top in (136, 148):
+        words += [_word(40, 120, top, "Short"), _word(300, 500, top, "Right")]
+    return words + extra_line
+
+
+def test_a_left_only_row_directly_under_its_column_continues_it():
+    """'Faculty : Agriculture' on the `tes5` shape: x1 200 does not clear
+    the union band (121) but clears the core (241), and it sits 2pt
+    under the column's previous row.
+
+    Catches: testing one-sided rows against the union band only (the
+    pre-fix rule: the row becomes spanning text)."""
+    groups = textlayer._mixed_column_groups(
+        _mixed_page([_word(40, 200, 160, "Continues")]), 600.0)
+    assert groups is not None
+    spanning, left, _right = groups
+    assert "Continues" in [word["text"] for word in left]
+    assert "Continues" not in [word["text"] for word in spanning]
+
+
+def test_a_left_only_row_far_below_its_column_does_not_continue_it():
+    """The `tes7` guard: the same row 42pt below the column's last line
+    (four line heights) is not that column's continuation, however well
+    it clears the core. It was spanning before and stays spanning.
+
+    Catches: applying the core test without the adjacency gate, which on
+    `tes7` page 1 moved '${university_city}, ${tglijasah}' into the right
+    column and pushed 'Rektor' from +23.8pt to +28.6pt off its source
+    y."""
+    groups = textlayer._mixed_column_groups(
+        _mixed_page([_word(40, 200, 200, "Stray")]), 600.0)
+    assert groups is not None
+    spanning, left, _right = groups
+    assert "Stray" in [word["text"] for word in spanning]
+    assert "Stray" not in [word["text"] for word in left]
+
+
 def test_a_band_no_row_straddles_is_not_dismissed():
     """Nothing to learn from a page where no line even reaches across the
     candidate band -- it must not be dismissed on silence.

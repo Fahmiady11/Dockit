@@ -74,6 +74,14 @@ GAP_FALLBACK_HEIGHT_FACTOR = 1.3
 # bigger blank region (tes7's signature row: gap 433.9pt, ratio ~10.8).
 GAP_TIGHTNESS_FACTOR = 2.0
 
+# How far a translation row's first right-hand word may sit from the
+# value start of the key/value row directly above it and still count as
+# that row's twin (see _gutter_is_key_value_artifact). The corpus's
+# bilingual forms align the two exactly (tes5 page 1: 'June' and '29'
+# both at x 399.7; 'AGRIBISNIS' and 'Agribisnis' both at 399.7), so the
+# tolerance only has to absorb extraction noise, not a design choice.
+KV_TWIN_X_TOL = 3.0
+
 
 def _is_key_value_gap(left: dict, right: dict) -> bool:
     return (
@@ -99,33 +107,156 @@ def _gutter_is_key_value_artifact(gutter: tuple[int, int],
     first column's values.
 
     A gutter is dismissed as this artifact only when EVERY line that
-    actually straddles it TIGHTLY is a `_is_key_value_gap`. "Tightly"
-    matters on `tes7`: its signature line ("Rektor ... Wakil Rektor")
-    also has words on both sides of x 217-257, but the words actually
-    adjacent there (`Rektor` ending at 177, `Wakil` starting at 611) are
-    434pt apart -- this narrow band is a small slice of ONE big blank
-    region, not a boundary the row itself observes, so it says nothing
-    about whether 217-257 is a real column edge. A line only counts as
-    evidence when its own local gap is close to the candidate band's own
-    width (`GAP_TIGHTNESS_FACTOR`); a real, unrelated second column
-    flanking the band at THAT width is still a genuine split, and the
-    check must not fire on a page that never has a line straddling the
-    band at all (nothing to learn from, so nothing to dismiss)."""
+    actually straddles it TIGHTLY is a `_is_key_value_gap`, or the
+    translation row of one (below). "Tightly" matters on `tes7`: its
+    signature line ("Rektor ... Wakil Rektor") also has words on both
+    sides of x 217-257, but the words actually adjacent there (`Rektor`
+    ending at 177, `Wakil` starting at 611) are 434pt apart -- this
+    narrow band is a small slice of ONE big blank region, not a boundary
+    the row itself observes, so it says nothing about whether 217-257 is
+    a real column edge. A line only counts as evidence when its own local
+    gap is close to the candidate band's own width
+    (`GAP_TIGHTNESS_FACTOR`); a real, unrelated second column flanking
+    the band at THAT width is still a genuine split, and the check must
+    not fire on a page that never has a line straddling the band at all
+    (nothing to learn from, so nothing to dismiss).
+
+    A bilingual form prints each `label : value` row with its
+    translation directly under it, at the same x positions but with no
+    colon of its own: `tes5` page 1 has 'Tanggal Lulus : 29 Juni 2021'
+    over 'Date of Graduation   June 29, 2021'. The band x 357.5-391.2
+    between the right-hand labels and their colons is page-wide there
+    (the centred title clears it), and the translation row straddles it
+    tightly (gap 42.5 against a 33.7pt band) without a colon, so the
+    band was called real and the page split at x 357.5 -- gluing the
+    right-hand LABELS onto the left-hand column's block ('Nama : Mr. Joel
+    Denesik PhD Program Studi' as one line) while the right-hand VALUES
+    became a block of their own. Such a row is the same evidence as the
+    row it translates: it counts as key/value when the line directly
+    above it is a key/value crossing of this band and its own first
+    right-hand word starts where that row's value does
+    (`KV_TWIN_X_TOL`). A genuine two-column page passes this only when a
+    line ends in a colon at the gutter AND the next line's right-hand
+    text starts exactly under the value -- and even then only if every
+    other tight crossing is one of the two shapes as well."""
     start, end = gutter
     width = end - start
     saw_crossing = False
+    # Where the key/value row directly above the current line put its
+    # value, or None when that line was not a key/value row of this
+    # band. A key/value row sets it whether or not its own gap is tight:
+    # the row is the reference for the translation under it either way.
+    previous_value_x: float | None = None
     for line in lines:
         left = [word for word in line if word["x1"] <= start]
         right = [word for word in line if word["x0"] >= end]
         if not left or not right:
+            previous_value_x = None
             continue
-        gap = right[0]["x0"] - left[-1]["x1"]
-        if gap > width * GAP_TIGHTNESS_FACTOR:
+        tight = right[0]["x0"] - left[-1]["x1"] <= width * GAP_TIGHTNESS_FACTOR
+        if _is_key_value_gap(left[-1], right[0]):
+            saw_crossing = saw_crossing or tight
+            previous_value_x = _value_x_after_colon(left[-1], right)
             continue
-        saw_crossing = True
-        if not _is_key_value_gap(left[-1], right[0]):
+        if not tight:
+            previous_value_x = None
+            continue
+        if (previous_value_x is None
+                or abs(right[0]["x0"] - previous_value_x) > KV_TWIN_X_TOL):
             return False
+        saw_crossing = True
     return saw_crossing
+
+
+def _value_x_after_colon(left_last: dict, right: list[dict]) -> float | None:
+    """Where a key/value crossing's VALUE starts: the first right-hand
+    word that is not the bare colon. A colon glued to the label (`Nama:`)
+    means the value is the first right-hand word itself; a bare `:` as
+    that first word means the value is the word after it, or unknown
+    when the row has none (a label whose value is empty)."""
+    if str(left_last.get("text", "")).rstrip().endswith(":"):
+        return float(right[0]["x0"])
+    if str(right[0].get("text", "")).strip() == ":":
+        return float(right[1]["x0"]) if len(right) > 1 else None
+    return float(right[0]["x0"])
+
+
+def _best_supported_core(band: tuple[int, int],
+                         support: list[int]) -> tuple[int, int]:
+    """Narrow a support band to the widest run at its best-supported level.
+
+    `band` is every x that at least `MIXED_GUTTER_MIN_LINES` candidate
+    gaps cover -- the UNION of those gaps, which is only the gutter when
+    the gaps all sit in roughly the same place. On `tes5` page 1 they do
+    not: two header lines contribute gaps of 184.6-413.9 and 142.2-413.9,
+    the biodata lines contribute 218.8-294.8, 190.8-294.8, 103.7-294.8
+    (their left-hand text against the right-hand labels) and 334.1-399.7,
+    323.1-399.7, 357.5-399.7 (those labels against their values), and
+    the union is one band x 105-414. Its midpoint 259.5 splits the
+    biodata rows correctly, but a line with words on ONE side only is
+    kept in that column only when it clears the band's EDGE, and
+    'Fakultas : Fakultas Pertanian' (x 36.9-210.3) does not clear 105 --
+    so the last two rows of the left-hand column were emitted as a
+    spanning block of their own.
+
+    The gutter is where the gaps AGREE, not where any of them reach:
+    x 241-294 is covered by seven of the ten candidates, the widest run
+    at the band's maximum support. That is taken when it is at least
+    `GUTTER_MIN_WIDTH` wide; otherwise the level steps down until a run
+    that wide exists, and the last level, `MIXED_GUTTER_MIN_LINES`, is
+    the whole band, so a page whose gaps stack loosely keeps the answer
+    it had. `_mixed_column_groups` splits two-sided lines at the core's
+    midpoint and tests a one-sided line's continuation against the
+    core's edge (see `_continues_column`); a one-sided line that clears
+    the whole band still joins its column as before.
+    """
+    start, end = band
+    for level in range(max(support[start:end]), MIXED_GUTTER_MIN_LINES - 1, -1):
+        runs: list[tuple[int, int]] = []
+        run_start = None
+        for x in range(start, end + 1):
+            covered = x < end and support[x] >= level
+            if covered and run_start is None:
+                run_start = x
+            elif not covered and run_start is not None:
+                runs.append((run_start, x))
+                run_start = None
+        wide = [run for run in runs if run[1] - run[0] >= GUTTER_MIN_WIDTH]
+        if wide:
+            return max(wide, key=lambda run: run[1] - run[0])
+    return band
+
+
+def _continues_column(line: list[dict], column_bottom: float | None) -> bool:
+    """Does `line` sit directly under the last line placed in a column?
+
+    A one-sided line joins a column outright only when it clears the
+    whole support band (`_mixed_column_groups`), which is the UNION of
+    every two-column line's gap. That is too strict where the gaps are
+    ragged: on `tes5` page 1 the band starts at x 105 because two short
+    left-hand rows ('Student's ID Number', 'Place & Date of Birth') end
+    there, so 'Fakultas : Fakultas Pertanian' (x 36.9-210.3), the row
+    directly under them in the same column, could not clear it and was
+    emitted as a spanning block of its own -- below both columns in the
+    output, 44pt under its source position.
+
+    Clearing the gutter's CORE (`_best_supported_core`) instead is the
+    right geometric test, but on its own it reaches too far the other
+    way: on `tes7` page 1 the date line '${university_city},
+    ${tglijasah}' (x 570.9-719.7) clears the core at 449 while sitting
+    22.6pt below the last two-column row, above a centred photo
+    placeholder, and calling it right-column content there put one more
+    paragraph in the stack above 'Rektor', which moved from +23.8pt to
+    +28.6pt off its source y. A line continues a column only when it
+    follows that column's previous line at most one line height later --
+    the same adjacency a reader uses -- and a spanning line between
+    them ends the column (`last_left`/`last_right` reset to None), so a
+    row of a new region never inherits a column from the region above.
+    """
+    if column_bottom is None:
+        return False
+    top = min(word["top"] for word in line)
+    return top - column_bottom <= _line_height(line)
 
 
 def _mixed_column_groups(words, page_width: float) -> list[list[dict]] | None:
@@ -172,10 +303,15 @@ def _mixed_column_groups(words, page_width: float) -> list[list[dict]] | None:
             band[1] - band[0],
         ),
     )
-    split_at = sum(gutter) / 2.0
+    core = _best_supported_core(gutter, support)
+    split_at = sum(core) / 2.0
     spanning: list[dict] = []
     left_column: list[dict] = []
     right_column: list[dict] = []
+    # The bottom of the last line placed in each column, or None once a
+    # spanning line has come between -- see `_continues_column`.
+    last_left: float | None = None
+    last_right: float | None = None
     for line in visual_lines:
         left = [word for word in line if word["x0"] < split_at]
         right = [word for word in line if word["x0"] >= split_at]
@@ -193,12 +329,25 @@ def _mixed_column_groups(words, page_width: float) -> list[list[dict]] | None:
         ):
             left_column.extend(left)
             right_column.extend(right)
-        elif left and not right and max(word["x1"] for word in left) <= gutter[0]:
+            last_left = max(word["bottom"] for word in left)
+            last_right = max(word["bottom"] for word in right)
+        elif left and not right and (
+            max(word["x1"] for word in left) <= gutter[0]
+            or (max(word["x1"] for word in left) <= core[0]
+                and _continues_column(line, last_left))
+        ):
             left_column.extend(left)
-        elif right and not left and min(word["x0"] for word in right) >= gutter[1]:
+            last_left = max(word["bottom"] for word in left)
+        elif right and not left and (
+            min(word["x0"] for word in right) >= gutter[1]
+            or (min(word["x0"] for word in right) >= core[1]
+                and _continues_column(line, last_right))
+        ):
             right_column.extend(right)
+            last_right = max(word["bottom"] for word in right)
         else:
             spanning.extend(line)
+            last_left = last_right = None
     if not spanning or not left_column or not right_column:
         return None
     return [spanning, left_column, right_column]
