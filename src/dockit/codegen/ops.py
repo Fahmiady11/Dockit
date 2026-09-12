@@ -373,6 +373,101 @@ def _grid(cells, ncols: int):
     return x, y, widths, heights, tops, spans
 
 
+def _row_parts(row, widths, height, row_spans, row_faces) -> int:
+    """How many lines the row's neediest cell wants, and the row has room for.
+
+    1 means "leave this row alone": either nothing in it wraps, or a span
+    already crosses it -- `_fit_cells` has rows to work with there, and
+    subdividing would have to re-measure every span over the new boundary.
+
+    A line of type needs at least its own point size of vertical room --
+    the em box -- so `height // size` is how many lines the row can hold.
+    That is deliberately the loosest honest test: tes2's transcript rows
+    are 22.68pt and set 8pt type over two lines, which is 1.42 times the
+    size per line, and a stricter leading factor invented here would
+    refuse exactly the rows this is for.
+    """
+    wanted, tallest = 1, 0.0
+    limit = min(len(row), len(row_spans), len(row_faces))
+    for column in range(limit):
+        colspan, rowspan = row_spans[column]
+        if not colspan or rowspan != 1:
+            return 1
+        family, style, size = row_faces[column]
+        tallest = max(tallest, size)
+        text = row[column]
+        if not text or not fit.measurable(text):
+            continue
+        room = sum(widths[column:column + colspan]) - 2 * fit.PAD
+        wanted = max(wanted, len(fit.wrap(text, family, style, size, room)))
+    if wanted < 2 or tallest <= 0:
+        return 1
+    return max(1, min(wanted, int(height // tallest)))
+
+
+def _split_rows(rows, widths, heights, tops, spans, faces, borders, colors):
+    """Give a row the sub-rows its cells were really set over.
+
+    `_fit_cells` re-distributes a wrapped cell down the rows it ALREADY
+    spans -- the shape `dp_tes` hands it, where a two-line cell arrives as
+    one rowspan-2 cell over a covered row. A plain lattice hands it
+    nothing to work with: pdfplumber recovers one ruled row per printed
+    row, so on `dp_tes2` "NILAI HURUF", "FPT21 03" and "DASAR-DASAR
+    PERLINDUNGAN TANAMAN" -- each set over two lines inside one 22.68pt
+    row -- arrive as plain rowspan-1 cells. The only answer left there is
+    to shrink, and these need far more than `fit.MIN_SCALE` allows: 65
+    cells still overprinted the column beside them by 528pt in total.
+
+    So the rows that need them are given their sub-rows here, BEFORE
+    `_fit_cells` runs. A row whose neediest cell wants N lines and whose
+    own height has room for N becomes N sub-rows tiling exactly the same
+    extent, with every cell in it a rowspan-N cell at the first sub-row.
+    `_fit_cells` then does exactly what it already does and nothing new:
+    the wrapped cells split down their span one line per sub-row, and a
+    one-line cell keeps the whole span and is drawn at the row's full
+    height, unchanged.
+
+    Mutates all seven lists in place, by slice assignment, because
+    `_measured_table` holds its own references to them. They are left
+    untouched unless they all agree about the table's shape --
+    `table_rows` and `table_cells` are two independent readings and a
+    malformed pack can disagree.
+    """
+    lists = (rows, heights, tops, spans, faces, borders, colors)
+    if len({len(each) for each in lists}) != 1:
+        return
+
+    out = tuple([] for _ in lists)
+    for index, row in enumerate(rows):
+        parts = _row_parts(row, widths, heights[index], spans[index],
+                           faces[index])
+        if parts < 2:
+            for bucket, source in zip(out, lists):
+                bucket.append(source[index])
+            continue
+        # Offsets are cut from the row's own height and the last one is
+        # the height itself, so the sub-rows tile the original extent
+        # exactly -- `tops[i] + heights[i] == tops[i + 1]` still holds,
+        # which is what `metrics.row_overruns` scores.
+        height, top = heights[index], tops[index]
+        offsets = [round(height * part / parts, 2) for part in range(parts)]
+        offsets.append(height)
+        for part in range(parts):
+            first = part == 0
+            out[0].append(list(row) if first else [""] * len(row))
+            out[1].append(round(offsets[part + 1] - offsets[part], 2))
+            out[2].append(round(top + offsets[part], 2))
+            out[3].append([[colspan, parts] if first else [0, 0]
+                           for colspan, _ in spans[index]])
+            out[4].append([list(face) for face in faces[index]])
+            out[5].append(list(borders[index]) if first
+                          else [""] * len(borders[index]))
+            out[6].append(list(colors[index]))
+
+    for target, source in zip(lists, out):
+        target[:] = source
+
+
 def _fit_cells(rows, widths, tops, spans, faces, borders, colors):
     """Make every cell's text fit the box its column and row give it.
 
@@ -468,6 +563,7 @@ def _measured_table(entry, rows, cells, rules) -> tuple[list[dict], list[str]]:
         borders.append(border_row)
         colors.append(color_row)
 
+    _split_rows(rows, widths, heights, tops, spans, faces, borders, colors)
     _fit_cells(rows, widths, tops, spans, faces, borders, colors)
 
     return ([{"op": "table", "x": x, "y": y, "rows": rows, "widths": widths,

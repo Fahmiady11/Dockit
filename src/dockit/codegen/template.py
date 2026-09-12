@@ -303,16 +303,28 @@ def _table_lines(row: dict, font: _Font,
             # here: mm(120) is 42.33 while mm(60) + mm(60) is 42.34.
             width = _num(mm(sum(op["widths"][column:column + colspan])))
             cell_height = height
+            spanning = False
             if tops and rowspan > 1:
                 end = min(index + rowspan - 1, len(tops) - 1)
                 cell_height = _num(mm(tops[end] + heights[end] - tops[index]))
+                spanning = cell_height != height
             family, style, size = op["fonts"][index][column]
             border = op["borders"][index][column]
             out += font.line(family, style, size)
+            # `ln=1` breaks by the CELL's height, and a rowspan cell is
+            # taller than the row it starts in -- it would step the
+            # flowing cursor past every row its span covers, which those
+            # rows then step past again, stretching the grid by the span.
+            # Break by the ROW's own height instead, with the same empty
+            # `Cell` the covered-last-column case above uses. Absolute
+            # mode needs none of this: every row there is placed by its
+            # own `SetXY`.
             out.append(f"$pdf->Cell({width}, {cell_height}, "
                        f"{_value(text, bindings)}, "
                        f"{php_string(border) if border else '0'}, "
-                       f"{1 if last else 0}, 'L');")
+                       f"{1 if last and not spanning else 0}, 'L');")
+            if last and spanning:
+                out.append(f"$pdf->Cell(0, {height}, '', 0, 1, 'L');")
     return out
 
 
