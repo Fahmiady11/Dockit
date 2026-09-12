@@ -1678,6 +1678,71 @@ def test_ordinary_table_cells_get_exact_line_spacing_not_words_auto_default(
     assert checked > 0
 
 
+def test_an_empty_cell_matches_its_filled_row_neighbour_s_formatting():
+    """The `tes5` defect: a lattice row whose cell has no words at all
+    (`_font_of` then reports no font -- the blank 'Subject' column on
+    every row of the transcript table) got NEITHER a font on its run nor
+    a measured `line_spacing`, so it fell through to Word's own
+    document-default `w:sz 22`/Cambria (rendered as NotoSerif on this
+    stack) at `w:lineRule="auto"` 1.15x -- taller than every filled
+    neighbour in the same row, which measured `w:sz 14`/Calibri at
+    `w:lineRule="exact"` `w:line="140"`. Under `AT_LEAST` that ONE
+    paragraph then set the height of the WHOLE row: 44 such rows cost a
+    page on the real document (row pitch 13.25pt against the source's
+    11.34pt).
+
+    Built directly against `_emit_table` with a hand-built pack stub, in
+    the same style as the collision/span tests above: one row, a filled
+    cell measured at Calibri 7pt / 10pt pitch beside a genuinely empty
+    one (`font: None`, `lines: []`, exactly what `ingest/tables.py`
+    reports for a blank cell).
+
+    Catches: the empty cell's own `record.get("font")` being `None` and
+    used as-is, leaving its run with no `_apply_font` call and its
+    `line_spacing` computed from empty `lines`/`None` size -- which is
+    exactly the pre-fix state (confirmed by stashing the fix and
+    re-running this test against the unmodified module: the empty
+    cell's `w:sz` comes back absent and its `w:spacing` comes back
+    `w:line="240" w:lineRule="auto"` instead of matching the filled
+    cell)."""
+    from docx import Document
+    from docx.oxml.ns import qn
+
+    filled_font = {"family": "Calibri", "size": 7.0}
+    cells = [[
+        {"bbox": [0.0, 0.0, 50.0, 10.0], "font": filled_font,
+         "lines": [[2.0, 1.0, 40.0, 8.0], [2.0, 11.0, 40.0, 18.0]],
+         "line_records": []},
+        {"bbox": [50.0, 0.0, 90.0, 10.0], "font": None, "lines": [],
+         "line_records": []},
+    ]]
+    rows = [["Filled", ""]]
+
+    class _FakePack:
+        def table_cells(self, table_id):
+            return cells
+
+        def table_rows(self, table_id):
+            return rows
+
+    document = Document()
+    dl._emit_table(document, _FakePack(), {"table_id": "t-empty"}, [])
+    table = document.tables[0]
+    filled_p = table.rows[0].cells[0].paragraphs[0]
+    empty_p = table.rows[0].cells[1].paragraphs[0]
+
+    filled_sz = filled_p.runs[0]._element.find(qn("w:rPr")).find(qn("w:sz"))
+    empty_rpr = empty_p.runs[0]._element.find(qn("w:rPr"))
+    empty_sz = empty_rpr.find(qn("w:sz")) if empty_rpr is not None else None
+    assert empty_sz is not None, "empty cell's run carries no <w:sz> at all"
+    assert empty_sz.get(qn("w:val")) == filled_sz.get(qn("w:val"))
+
+    filled_spacing = filled_p._p.pPr.find(qn("w:spacing"))
+    empty_spacing = empty_p._p.pPr.find(qn("w:spacing"))
+    assert empty_spacing is not None, "empty cell has no <w:spacing> at all"
+    assert dict(empty_spacing.attrib) == dict(filled_spacing.attrib)
+
+
 def test_cell_borders_are_drawn_from_the_source_rules(table_pdf, tmp_path):
     """The one place this target must beat its reference: vertical
     separators derived from vector data, not guessed from structure.

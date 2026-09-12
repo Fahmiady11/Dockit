@@ -2029,6 +2029,24 @@ def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
     # than re-deriving `match_borders` for the same bbox a second time.
     border_by_position: dict[tuple[int, int], dict] = {}
     for r in range(n_rows):
+        # An empty cell (no words at all, so `_font_of` reported no font
+        # -- e.g. `tes5`'s blank 'Subject' column) has nothing of its own
+        # to measure `size`/`lines` from below, and used to fall through
+        # to Word's own document default: `w:lineRule="auto"` at 1.15x
+        # whatever `docDefaults` names (Cambria/NotoSerif on this
+        # renderer, not the table's own Calibri 7pt). Under `AT_LEAST`
+        # that ONE paragraph then set the height of the WHOLE row, on
+        # every row that had one -- 44 rows x ~1.9pt was a page's worth
+        # on `tes5`'s transcript table, and the stray face is exactly
+        # why `pdffonts` listed a `NotoSerif-Regular` nothing else in the
+        # table used. Found here, from the row's own cell records (not
+        # yet-written paragraphs, so it does not matter which column the
+        # blank one is), and reused as-is below by every empty cell in
+        # the row -- the same values a filled neighbour computes for
+        # itself, not a second rule invented for the blank case.
+        row_reference = next(
+            (cells[r][rc] for rc in range(min(n_cols, len(cells[r])))
+             if cells[r][rc] and cells[r][rc].get("font")), None)
         for c in range(n_cols):
             record = cells[r][c] if c < len(cells[r]) else None
             if record is None:
@@ -2060,8 +2078,14 @@ def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
             # which is then simply the old behaviour.
             text = cell_text_from_lines(
                 text, record["bbox"], record.get("line_records") or [])
+            # A blank cell (`record.get("font")` is None -- there were no
+            # words to measure a face or size from) borrows the row's
+            # reference instead of leaving the run/paragraph unset: see
+            # the note on `row_reference` above.
+            font_source = record if (text.strip() or not row_reference) \
+                else row_reference
             paragraph = cell.paragraphs[0]
-            _apply_font(paragraph.add_run(text), record.get("font"))
+            _apply_font(paragraph.add_run(text), font_source.get("font"))
             fmt = paragraph.paragraph_format
             fmt.space_before = Pt(0)
             fmt.space_after = Pt(0)
@@ -2077,8 +2101,12 @@ def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
             # bugs, and on `tes2` was enough to spill this table's last
             # two rows onto an otherwise-empty extra page. Same fix, same
             # reasoning as `line_spacing_value`'s docstring.
+            spacing_lines = lines if font_source is record else \
+                (font_source.get("lines") or [])
+            spacing_size = size if font_source is record else \
+                (font_source.get("font") or {}).get("size")
             fmt.line_spacing = line_spacing_value(
-                infer_spacing(lines, size), size)
+                infer_spacing(spacing_lines, spacing_size), spacing_size)
             paragraph.alignment = getattr(
                 WD_ALIGN_PARAGRAPH,
                 _CELL_H_ALIGN[cell_alignment(lines, record["bbox"])])
