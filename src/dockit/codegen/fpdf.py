@@ -9,7 +9,13 @@ of TCPDF's header/footer switches, and `Output`'s argument order.
 from . import emit
 from .emit import php_string
 
-DEFAULT_REQUIRE = "require_once __DIR__ . '/fpdf/fpdf.php';"
+# Composer is how the fidelity harness -- and the repo's own
+# `composer.json` -- installs FPDF, and `setasign/fpdf` ships a
+# classmap autoload entry, so `vendor/autoload.php` resolves the FPDF
+# class exactly the way it resolves TCPDF's. The old default named
+# `fpdf/fpdf.php`, a layout nothing produces: generated PHP would not
+# run beside a real install without `--lib-path`.
+DEFAULT_REQUIRE = "require_once __DIR__ . '/vendor/autoload.php';"
 
 
 def generate(ir: dict, *, lib_path: str | None = None,

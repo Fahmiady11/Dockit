@@ -15,7 +15,8 @@ from . import geometry, rows
 from .emit import php_string
 
 MM_PER_PT = 25.4 / 72
-DEFAULT_REQUIRE_FPDF = "require_once __DIR__ . '/fpdf/fpdf.php';"
+# Both resolve against a composer install -- see `fpdf.DEFAULT_REQUIRE`.
+DEFAULT_REQUIRE_FPDF = "require_once __DIR__ . '/vendor/autoload.php';"
 DEFAULT_REQUIRE_TCPDF = "require_once __DIR__ . '/vendor/autoload.php';"
 
 # `resolve_align`/`infer_alignment` speak the full word; TCPDF/FPDF's `Cell`

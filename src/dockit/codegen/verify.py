@@ -43,11 +43,11 @@ def verify_generated(php_path, pack, source_pdf, *, pages=None,
     source = php_path.read_text(encoding="utf-8")
     required = source.split("require_once ", 1)[-1].split(";", 1)[0].strip()
     # Both generators fall back to a "__DIR__ . '<relative path>'" require
-    # (vendor/autoload.php for TCPDF, fpdf/fpdf.php for FPDF) when no
-    # --lib-path was given at generation time; a real --lib-path renders as
-    # a bare quoted absolute path instead. Treat the __DIR__ form as "no
-    # library available" unless that relative path genuinely exists next
-    # to the generated file.
+    # -- vendor/autoload.php, the composer layout, for either library --
+    # when no --lib-path was given at generation time; a real --lib-path
+    # renders as a bare quoted absolute path instead. Treat the __DIR__
+    # form as "no library available" unless that relative path genuinely
+    # exists next to the generated file.
     if lib_path is None and required.startswith("__DIR__"):
         relative = required.split("'", 1)[-1].rstrip("'").lstrip("/")
         candidate = php_path.parent / relative
