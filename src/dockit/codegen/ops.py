@@ -490,6 +490,18 @@ def _fit_cells(rows, widths, tops, spans, faces, borders, colors):
       single-row cell, or a line that needs more lines than the cell has
       rows. `fit.MIN_SCALE` floors it.
 
+    Between those two, a cell whose rowspan is at least 2 but whose FULL
+    size wraps into more lines than that rowspan holds gets one more try:
+    the same floor-shrink the single-line fallback would apply, re-wrapped.
+    `dp_tes5`'s "Kode Matakuliah Code" header is the case this is for --
+    at its recorded 9pt it wraps to 3 lines ("Kode" / "Matakuliah" /
+    "Code") but only spans 2 rows, so without this it fell straight to a
+    single squashed line that still overflowed its column at the floor
+    (7.56pt measures 81.07pt in a 76.54pt box). Shrunk first, the same
+    text wraps to exactly 2 lines ("Kode Matakuliah" / "Code") that split
+    across the rows normally. If the shrink still does not get it under
+    the rowspan, the single-line fallback below is unchanged.
+
     Mutates the per-cell lists in place; `rows` must already be a copy.
     `table_rows` and `table_cells` are two independent readings of one
     table and a malformed pack can disagree about the shape, so every
@@ -511,6 +523,11 @@ def _fit_cells(rows, widths, tops, spans, faces, borders, colors):
             rowspan = min(rowspan, len(tops) - index, len(rows) - index)
             while rowspan > 1 and len(rows[index + rowspan - 1]) <= column:
                 rowspan -= 1
+            if rowspan > 1 and len(lines) > rowspan:
+                shrunk = fit.fitted_size(text, family, style, size, room)
+                retry = fit.wrap(text, family, style, shrunk, room)
+                if 2 <= len(retry) <= rowspan:
+                    lines, size = retry, shrunk
             if len(lines) < 2 or len(lines) > rowspan:
                 faces[index][column][2] = fit.fitted_size(
                     text, family, style, size, room)

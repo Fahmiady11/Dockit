@@ -46,14 +46,17 @@ TOLERANCE = 0.5
 # 15.4%: a script face (Pristina) substituted for a sans-serif core font
 # (helvetica, no script core font exists) measures far wider per
 # character than the source glyphs did, well past what a 10% trim can
-# absorb. 0.84 is the new floor -- it is exactly what `dp_tes4` needs
-# (confirmed against `tests/fidelity`), checked against every other
-# corpus document to make sure none of them relies on landing exactly on
-# the old floor, and it only ever shrinks a line MORE than 0.9 did, so it
-# cannot make any document's overflow worse. A line that still does not
-# fit at the floor keeps the floor, because a partly narrowed line
-# overlaps its neighbour by less than an un-narrowed one.
-MIN_SCALE = 0.84
+# absorb. 0.84 covered `dp_tes4`, but `dp_tes5`'s own title run
+# ("TRANSKRIP AKADEMIK", bold helvetica at 11pt) needs 17.4%: 0.84 floors
+# it at 9.24pt, which still measures 106.25pt in a 104.46pt box. 0.83 is
+# the new floor -- exactly what that line needs (confirmed against
+# `tests/fidelity`), checked against every other corpus document to make
+# sure none of them relies on landing exactly on the old floor, and it
+# only ever shrinks a line MORE than 0.84 did, so it cannot make any
+# document's overflow worse. A line that still does not fit at the floor
+# keeps the floor, because a partly narrowed line overlaps its neighbour
+# by less than an un-narrowed one.
+MIN_SCALE = 0.83
 
 _pdf = None
 
