@@ -2601,6 +2601,21 @@ sekarang sudah benar demi memperbaiki 1.
   overflow lagi, tapi gaya visualnya jauh dari sumber; tak ada
   pengganti core-font untuk font skrip.
 
+## Update — smart quote FPDF: user menyetujui, sudah diperbaiki
+
+Commit `316730c` — `fpdf_safe()` di `emit.py` (map eksplisit, U+2019→`'`,
+satu-satunya karakter tak ter-Latin-1 di seluruh 7 dokumen korpus),
+dipakai lewat `transliterate=True` HANYA di `fpdf.py`/`template.py`
+jalur FPDF (`not is_tcpdf`). `tcpdf.py` nol perubahan — diverifikasi
+`.php`-nya identik sebelum/sesudah. `src/dockit/convert/` nol
+perubahan. `tests/baselines/tes7.json` **sengaja dibiarkan** (metrik
+`unencodable_chars` dihitung dari IR bersama sebelum target-specific
+emission, jadi struktural tak bisa melihat fix yang cuma ada di
+emission FPDF — mengubahnya ke 0 akan mendesinkronkan gate dari yang
+benar-benar ia ukur). `flow` mode tetap mojibake (dicek, dibiarkan,
+kontrak beku). Suite 1098→**1104 passed** (+6 test baru). Lembar
+review versi 10 sudah mencerminkan ini.
+
 ## Cara lanjut
 
 - Lembar review: Artifact "Audit Cetak FPDF/TCPDF"
