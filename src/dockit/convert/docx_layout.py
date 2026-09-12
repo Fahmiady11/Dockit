@@ -34,7 +34,7 @@ from pathlib import Path
 
 from .. import backends
 from ..errors import DockitError
-from .layout_ir import build_page_layout
+from .layout_ir import build_page_layout, split_side_by_side
 
 # Points of slack when deciding whether two edges "agree". Sized for the
 # sub-point wobble in extracted line bboxes, not for design tolerance: a
@@ -3620,6 +3620,144 @@ def _boxed_signature_sections(sections, index: int,
     return (((labels[0], details[0]), (labels[1], details[1])), boxed, deco)
 
 
+def _one_paragraph_pair(layout_section) -> bool:
+    """Two columns of exactly one paragraph each."""
+    return (len(layout_section.columns) == 2
+            and all(len(column.items) == 1
+                    and column.items[0].kind == "paragraph"
+                    for column in layout_section.columns))
+
+
+def _unboxed_signature_sections(sections, index: int,
+                                decorations: dict[str, dict],
+                                page_height: float):
+    """A signature block with an UNBOXED placeholder standing between
+    its two columns, or None. Returns `(columns, middle, last)`:
+    `columns` as `((left items...), (right items...))` in reading order,
+    each side its labels then its name; `middle` the placeholder item;
+    `last` the index of the name section, the last one consumed.
+
+    `tes7` page 1 signs off like `tes5` page 2 but with the photo frame
+    drawn by the template engine, not the page: '${fotomhs}' at x
+    294.6-352.0, y 458.5-470.5 is one short line with no box, between
+    'Rektor' (x 141.9-177.3) and 'Wakil Rektor' (x 611.2-678.8) on the
+    same band, y 463.1-475.1; the right column starts a line earlier
+    with '${university_city}, ${tglijasah}' (x 570.9-719.7, y
+    449.4-461.4). The IR cannot read that row as columns:
+    `_classify_row` finds three groups and `_is_column` would refuse
+    the right one anyway (the date line and 'Wakil Rektor' start 40.3pt
+    apart), so it comes back as ONE column of four items; the second
+    label lines 'Rector' / 'Vice Rector' (y 476.6) and the names (y
+    552.9) are two-column sections of their own. Rendered in sequence,
+    'Rektor' and 'Rector' were 34pt apart and both names fell to page
+    2 (source: names y 552.9 on page 1).
+
+    Why the gate reads the raw items of the one-column section rather
+    than teaching `_classify_row` to return three groups: a
+    three-column row has no consumer. `_detect_sections` merges rows
+    into sections by their column boxes, `_builder_section` collapses
+    anything but two columns to one, and every writer path takes one
+    or two columns; a third shape would touch all of them for one
+    pattern, and every other page's IR would have to be shown
+    unchanged. This gate, like `_boxed_signature_sections`, reads the
+    sections the IR already produces and fires only on the full shape,
+    so every other document's IR is the same object as before.
+
+    The shape, on `split_side_by_side` items of `sections[index]` (the
+    date line and the placeholder arrive as one block, 'p0001_b26',
+    their bands overlapping by 2.9pt):
+
+    - `sections[index]` is one column of paragraphs, none boxed, among
+      which exactly ONE item of at most two lines stands clear of every
+      other horizontally with items on both sides of it -- the
+      placeholder; the boxed gate has already declined this index;
+    - the following sections are two columns of one paragraph each:
+      zero or more label rows that start within `PAIRED_GRID_GAP_MIN_PT`
+      of the band above ('Rector' starts 1.5pt under 'Rektor'), then
+      the name band, which does not (66.2pt);
+    - every outer item lies wholly left or wholly right of the
+      placeholder, and the placeholder's own band lies within the label
+      band (458.5-470.5 inside 449.4-486.7);
+    - the band starts in the lower half of the page, the rule
+      `_paired_grid_columns` applies -- nothing here draws a frame that
+      says "signature" on its own;
+    - `_aligned_signature_rows` on each side's LAST label line and its
+      name: 'Rector' and 'Vice Rector' start on one band (476.6), the
+      names on one (552.9), and the signing gap is 66.2pt. The first
+      label lines are not asked to align: the right column's date line
+      starts 13.7pt above 'Rektor', and that is the shape.
+    """
+    if index >= len(sections):
+        return None
+    top = sections[index]
+    if len(top.columns) != 1:
+        return None
+    items = [part for item in top.columns[0].items
+             for part in split_side_by_side(item)]
+    if len(items) < 3 or any(item.kind != "paragraph" for item in items):
+        return None
+    if any(_boxed_item_deco(item, decorations) is not None for item in items):
+        return None
+
+    label_rows = []
+    last = index + 1
+    band_bottom = top.bbox[3]
+    while last < len(sections) and _one_paragraph_pair(sections[last]):
+        if sections[last].bbox[1] - band_bottom >= PAIRED_GRID_GAP_MIN_PT:
+            break
+        label_rows.append(sections[last])
+        band_bottom = max(band_bottom, sections[last].bbox[3])
+        last += 1
+    else:
+        return None
+    names = sections[last]
+
+    def clear_of(item, others) -> bool:
+        return all(other.bbox[2] <= item.bbox[0]
+                   or other.bbox[0] >= item.bbox[2] for other in others)
+
+    middles = [
+        item for item in items
+        if len(item.payload.get("lines", ())) <= 2
+        and clear_of(item, [other for other in items if other is not item])
+        and any(other.bbox[2] <= item.bbox[0] for other in items)
+        and any(other.bbox[0] >= item.bbox[2] for other in items)
+    ]
+    if len(middles) != 1:
+        return None
+    middle = middles[0]
+    pairs = [(row.columns[0].items[0], row.columns[1].items[0])
+             for row in label_rows + [names]]
+    left = [item for item in items if item.bbox[2] <= middle.bbox[0]]
+    right = [item for item in items if item.bbox[0] >= middle.bbox[2]]
+    if not clear_of(middle, [item for pair in pairs for item in pair]):
+        return None
+    if any(item.bbox[2] > middle.bbox[0] for item, _ in pairs):
+        return None
+    if any(item.bbox[0] < middle.bbox[2] for _, item in pairs):
+        return None
+    left.extend(item for item, _ in pairs[:-1])
+    right.extend(item for _, item in pairs[:-1])
+    left.sort(key=lambda item: (item.bbox[1], item.bbox[0]))
+    right.sort(key=lambda item: (item.bbox[1], item.bbox[0]))
+
+    labels = left + right
+    band_top = min(item.bbox[1] for item in labels)
+    band_bottom = max(item.bbox[3] for item in labels)
+    if middle.bbox[1] < band_top - ALIGN_TOL:
+        return None
+    if middle.bbox[3] > band_bottom + ALIGN_TOL:
+        return None
+    if band_top <= page_height / 2.0:
+        return None
+    name_left, name_right = pairs[-1]
+    if not _aligned_signature_rows([left[-1], right[-1]],
+                                   [name_left, name_right]):
+        return None
+    return ((tuple(left + [name_left]), tuple(right + [name_right])),
+            middle, last)
+
+
 def _box_beside_section(boxes, layout_section):
     """`(index, box)` for a stroked box standing beside this section.
 
@@ -3944,53 +4082,97 @@ def _emit_paired_grid(document, columns, *, left: float, right: float,
         )
 
 
-def _emit_boxed_signature_frame(document, pack, columns, boxed, deco,
-                                border_rules, kv_by_block, kv_box_by_block,
-                                decorations, *, left: float, right: float,
-                                flow_top: float, page_center: float) -> dict:
-    """Render a boxed signature block as one borderless 1x3 row:
-    labels-and-name | photo frame | labels-and-name. Returns the bbox
-    the flow continues from.
+def _signature_cell_boundaries(columns, middle, left: float,
+                               right: float) -> list[float]:
+    """The two interior cell edges of an unboxed signature row.
 
-    The three IR sections `_boxed_signature_sections` matched cannot be
-    three entries in a flow -- that is what put the frame between the
-    rows -- so they go in one row of the same parent table
-    `_emit_short_two_columns` uses, with the cell boundaries at the
-    box's own x0 and x1: the left cell runs from the render bound to
-    the box, the middle cell IS the box's width, the right cell runs
-    from the box to the other bound. Each outer cell renders its label
-    and name through `_render_ir_column`, so the name's distance below
-    its label is the source's own gap by `infer_gaps` (51.5pt on
-    `tes5`); the middle cell draws the box through
-    `_emit_boxed_paragraph` at width `box.x1 - box.x0` against its own
-    cell edges, so it is neither clamped nor indented.
+    A box gives the row its boundaries: the frame's own x0 and x1. A
+    placeholder does not -- any edge between it and the outer columns
+    is consistent with the text -- so each outer cell is made
+    SYMMETRIC about its own column's centre, from the render bound to
+    the mirror of that bound, and the middle cell takes what is left.
+    That is the edge under which `infer_alignment` reads the source's
+    centring as centring: on `tes7` the left column's items share a
+    centre within 0.2pt ('Rektor' 159.6, 'Rector' 159.7, the names
+    159.8), the right column's within 0.3pt (645.0-645.3), and against
+    a cell whose centre is the column's each label and name is centred
+    by the same rule the source set it with, rather than left-aligned
+    behind an indent that happens to land it there. A cell that would
+    reach the placeholder stops at the placeholder's edge instead: the
+    placeholder must keep its own width.
+    """
+    (left_items, right_items) = columns
+    left_centre = (min(item.bbox[0] for item in left_items)
+                   + max(item.bbox[2] for item in left_items)) / 2.0
+    right_centre = (min(item.bbox[0] for item in right_items)
+                    + max(item.bbox[2] for item in right_items)) / 2.0
+    return [min(2.0 * left_centre - left, middle.bbox[0]),
+            max(2.0 * right_centre - right, middle.bbox[2])]
 
-    Vertical: the row's top is the box's top, or the flow's bottom when
-    the box starts above it (on `tes5` the box top, 311.8, is 15pt
-    above the date line the previous block ends with at 326.8, and a
-    table cannot climb back over a paragraph). The outer cells' first
-    paragraph then carries `space_before = label.top - row_top` through
-    `_render_ir_column`'s `flow_top`, and the middle cell a separator of
-    `box.top - row_top` when the box starts below the row; the row is
-    at least the box's height, so the names sit on their own baselines
-    beside the frame rather than under it.
+
+def _emit_signature_frame(document, pack, columns, middle, deco,
+                          border_rules, kv_by_block, kv_box_by_block,
+                          decorations, *, left: float, right: float,
+                          flow_top: float, page_center: float) -> dict:
+    """Render a signature block as one borderless 1x3 row:
+    labels-and-name | photo frame or placeholder | labels-and-name.
+    Returns the bbox the flow continues from.
+
+    The IR sections `_boxed_signature_sections` and
+    `_unboxed_signature_sections` match cannot be entries in a flow --
+    that is what put the frame between the rows -- so they go in one
+    row of the same parent table `_emit_short_two_columns` uses. Each
+    outer cell renders its labels and name through `_render_ir_column`,
+    so the name's distance below its label is the source's own gap by
+    `infer_gaps` (51.5pt on `tes5`, 66.2pt on `tes7`).
+
+    With a box (`deco` carries its `box_bbox`) the cell boundaries are
+    the box's own x0 and x1: the left cell runs from the render bound
+    to the box, the middle cell IS the box's width, the right cell runs
+    from the box to the other bound; the middle cell draws the box
+    through `_emit_boxed_paragraph` at width `box.x1 - box.x0` against
+    its own cell edges, so it is neither clamped nor indented.
+
+    Without one the boundaries come from `_signature_cell_boundaries`,
+    and the middle cell renders the placeholder as a paragraph through
+    `_render_ir_column`, indented from the cell's edge to its own x0
+    and dropped from the row top to its own top the way the outer
+    cells' first paragraphs are.
+
+    Vertical: the row's top is the box's top (or the band's, unboxed),
+    or the flow's bottom when that starts above it (on `tes5` the box
+    top, 311.8, is 15pt above the date line the previous block ends
+    with at 326.8, and a table cannot climb back over a paragraph). The
+    outer cells' first paragraph then carries `space_before =
+    label.top - row_top` through `_render_ir_column`'s `flow_top`, and
+    a boxed middle cell a separator of `box.top - row_top` when the box
+    starts below the row; the row is at least the box's height, so the
+    names sit on their own baselines beside the frame rather than under
+    it.
     """
     from docx.enum.table import WD_ROW_HEIGHT_RULE
     from docx.shared import Pt
 
     from .layout_ir import LayoutColumn
 
-    bx0, btop, bx1, bbottom = deco["box_bbox"]
+    if deco is not None:
+        bx0, btop, bx1, bbottom = deco["box_bbox"]
+        boundaries = [bx0, bx1]
+    else:
+        band = [middle] + [item for items in columns for item in items]
+        btop = min(item.bbox[1] for item in band)
+        bbottom = max(item.bbox[3] for item in band)
+        boundaries = _signature_cell_boundaries(columns, middle, left, right)
     row_top = max(flow_top, btop)
     gap = round(row_top - flow_top, 2)
     if gap > 0:
         _emit_table_separator(document, gap)
 
-    row, edges = _open_column_frame(document, [bx0, bx1], left, right)
+    row, edges = _open_column_frame(document, boundaries, left, right)
     row.height = Pt(max(1.0, bbottom - row_top))
     row.height_rule = WD_ROW_HEIGHT_RULE.AT_LEAST
 
-    for index, items in zip((0, 2), columns):
+    def render(cell, items, bounds) -> None:
         column = LayoutColumn(
             bbox=(min(item.bbox[0] for item in items),
                   min(item.bbox[1] for item in items),
@@ -3999,29 +4181,35 @@ def _emit_boxed_signature_frame(document, pack, columns, boxed, deco,
             items=tuple(items),
         )
         _render_ir_column(
-            row.cells[index], pack, column, border_rules, kv_by_block,
-            kv_box_by_block, decorations, edges[index], row_top,
+            cell, pack, column, border_rules, kv_by_block,
+            kv_box_by_block, decorations, bounds, row_top,
             page_center, confined=True,
         )
 
+    for index, items in zip((0, 2), columns):
+        render(row.cells[index], items, edges[index])
+
     frame_cell = row.cells[1]
-    frame_gap = round(btop - row_top, 2)
-    if frame_gap > 0:
-        _emit_table_separator(frame_cell, frame_gap)
-    _emit_boxed_paragraph(
-        frame_cell, boxed.payload["block"],
-        list(boxed.payload.get("lines", ())), deco["box_bbox"], edges[1],
-        deco["box"])
-    # A cell must end in a paragraph, so python-docx appends an empty
-    # one after the nested frame -- at Word's defaults, ~22pt of line
-    # and space-after that would hold the row open under the box and
-    # push whatever follows the signature down by that much. Sized
-    # like a separator instead: 1pt, exactly.
-    trailing = frame_cell.paragraphs[-1]
-    fmt = trailing.paragraph_format
-    fmt.space_before = Pt(0)
-    fmt.space_after = Pt(0)
-    fmt.line_spacing = Pt(1)
+    if deco is None:
+        render(frame_cell, (middle,), edges[1])
+    else:
+        frame_gap = round(btop - row_top, 2)
+        if frame_gap > 0:
+            _emit_table_separator(frame_cell, frame_gap)
+        _emit_boxed_paragraph(
+            frame_cell, middle.payload["block"],
+            list(middle.payload.get("lines", ())), deco["box_bbox"],
+            edges[1], deco["box"])
+        # A cell must end in a paragraph, so python-docx appends an
+        # empty one after the nested frame -- at Word's defaults, ~22pt
+        # of line and space-after that would hold the row open under
+        # the box and push whatever follows the signature down by that
+        # much. Sized like a separator instead: 1pt, exactly.
+        trailing = frame_cell.paragraphs[-1]
+        fmt = trailing.paragraph_format
+        fmt.space_before = Pt(0)
+        fmt.space_after = Pt(0)
+        fmt.line_spacing = Pt(1)
     bottom = max(bbottom + (row_top - btop),
                  max(item.bbox[3] for items in columns for item in items))
     return {"bbox": [left, row_top, right, bottom]}
@@ -4202,20 +4390,34 @@ def to_docx_layout(pack, out) -> Path:
         for message in layout_warnings:
             warnings.warn(message, stacklevel=2)
 
-        # A boxed signature block spans THREE IR sections, so it is
-        # matched before anything that looks at sections one at a time,
-        # and the two sections it swallows are skipped by the loop.
+        # A signature block with something between its columns spans
+        # THREE or more IR sections, so it is matched before anything
+        # that looks at sections one at a time, and the sections it
+        # swallows are skipped by the loop. Each match is `(columns,
+        # middle, deco, last)`: `deco` is the box's decoration record,
+        # or None for an unboxed placeholder; `last` the index of the
+        # last section consumed.
         signatures: dict[int, tuple] = {}
         consumed_sections: set[int] = set()
         for section_index in range(len(layout.sections)):
             if section_index in consumed_sections:
                 continue
-            match = _boxed_signature_sections(
+            boxed = _boxed_signature_sections(
                 layout.sections, section_index, decorations)
-            if match is not None:
-                signatures[section_index] = match
+            if boxed is not None:
+                columns, middle, deco = boxed
+                signatures[section_index] = (
+                    columns, middle, deco, section_index + 2)
+            else:
+                unboxed = _unboxed_signature_sections(
+                    layout.sections, section_index, decorations, height)
+                if unboxed is not None:
+                    columns, middle, last = unboxed
+                    signatures[section_index] = (columns, middle, None, last)
+            if section_index in signatures:
                 consumed_sections.update(
-                    (section_index + 1, section_index + 2))
+                    range(section_index + 1,
+                          signatures[section_index][3] + 1))
         # Where the flow continues after a frame that reaches below the
         # last IR section it drew (a photo box's bottom edge lies under
         # the names beside it), keyed by that last section's index.
@@ -4232,6 +4434,19 @@ def to_docx_layout(pack, out) -> Path:
             max(item.bbox[3] for column_items in columns for item in column_items)
             for columns in paired_columns.values() if columns is not None
         ]
+        # A signature frame is a paired grid with something between its
+        # columns, and the same rule holds for it: its row is at least
+        # as tall as the source band, so a bottom margin measured from
+        # the names would be a wall under a row that already ends where
+        # they do. `tes7` page 1's names end at 578.5 on a 595.2pt page,
+        # 16.7pt clear; behind a 16.65pt margin the 129.1pt row, set
+        # 0.8pt low by the key/value band above it, missed the page by
+        # that much and moved whole to page 2 (measured with the rule
+        # off: 3 pages, 'Rektor' at y 13.0 of page 2).
+        paired_bottoms.extend(
+            max(item.bbox[3] for column_items in columns for item in column_items)
+            for columns, _middle, _deco, _last in signatures.values()
+        )
         if paired_bottoms and height - max(paired_bottoms) < PAIRED_GRID_GAP_MIN_PT:
             page_bottom_margin = 0.0
             margins = (left_margin, right_margin, top_margin, page_bottom_margin)
@@ -4331,14 +4546,14 @@ def to_docx_layout(pack, out) -> Path:
             )
 
             if signature is not None:
-                columns, boxed, deco = signature
-                continued = _emit_boxed_signature_frame(
-                    document, pack, columns, boxed, deco, border_rules,
+                columns, middle, deco, last = signature
+                continued = _emit_signature_frame(
+                    document, pack, columns, middle, deco, border_rules,
                     kv_by_block, kv_box_by_block, decorations,
                     left=left_margin, right=available_right,
                     flow_top=flow_top, page_center=width / 2.0,
                 )
-                frame_bottoms[section_index + 2] = continued["bbox"][3]
+                frame_bottoms[last] = continued["bbox"][3]
                 continue
 
             if paired is not None:

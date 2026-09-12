@@ -197,6 +197,75 @@ def _items_bbox(items: Sequence[LayoutItem]) -> BBox:
     )
 
 
+def split_side_by_side(item: LayoutItem) -> tuple[LayoutItem, ...]:
+    """`item` cut into `__partN` items wherever two consecutive lines sit
+    BESIDE each other -- horizontally disjoint and overlapping each
+    other's line band -- or `(item,)` when none do.
+
+    Ingest groups lines into a block by vertical gap and font size alone
+    (`textlayer._starts_new_block`), so two lines that share a band but
+    not a column can arrive as one paragraph. On `tes7` page 1 the date
+    line '${university_city}, ${tglijasah}' at x 570.9-719.7, y
+    449.4-461.4 and the photo placeholder '${fotomhs}' at x 294.6-352.0,
+    y 458.5-470.5 are one block, 'p0001_b26', 218.9pt apart with 2.9pt
+    of band in common. No paragraph has two lines that overlap each
+    other's band, so that is the evidence, and nothing weaker: lines
+    merely disjoint horizontally (a right-aligned date over a
+    left-aligned salutation) stay one paragraph.
+
+    The parts follow `build_page_layout`'s own convention for a block a
+    stream table cuts -- `<id>__partN`, each with its own bbox and
+    lines, the block's other fields untouched -- so every consumer
+    already treats them as pieces of a block: no key/value grid, no
+    box, no decoration of their own (`_render_ir_column`,
+    `_boxed_item_deco`).
+
+    `build_page_layout` does not apply this to every block: `tes6` page
+    1's footer '*) NH : Nilai Huruf' / 'Halaman/ Page : 1/2' / 'NA :
+    Nilai Angka' has the same shape (the page number overlaps both
+    legend lines' bands), and reading it as three paragraphs re-flows a
+    footer that renders where it should. A consumer that needs the
+    lines apart -- the signature gate, for the placeholder between two
+    signing columns -- asks for the split.
+    """
+    if item.kind != "paragraph":
+        return (item,)
+    lines = tuple(item.payload.get("lines", ()))
+    indices = tuple(item.line_indices)
+    if len(lines) < 2 or len(indices) != len(lines):
+        return (item,)
+    groups: list[list[int]] = [[0]]
+    for position in range(1, len(lines)):
+        previous = _bbox(lines[position - 1])
+        current = _bbox(lines[position])
+        disjoint = current[0] >= previous[2] or current[2] <= previous[0]
+        same_band = current[1] < previous[3] and previous[1] < current[3]
+        if disjoint and same_band:
+            groups.append([position])
+        else:
+            groups[-1].append(position)
+    if len(groups) == 1:
+        return (item,)
+    block = item.payload["block"]
+    parts: list[LayoutItem] = []
+    for part, group in enumerate(groups, start=1):
+        group_lines = tuple(lines[position] for position in group)
+        bbox = _union_bbox(group_lines)
+        part_block = dict(block)
+        part_block["id"] = f"{block['id']}__part{part}"
+        part_block["bbox"] = list(bbox)
+        parts.append(
+            LayoutItem(
+                kind="paragraph",
+                bbox=bbox,
+                payload={**item.payload, "block": part_block,
+                         "lines": group_lines},
+                line_indices=tuple(indices[position] for position in group),
+            )
+        )
+    return tuple(parts)
+
+
 def _group_rows(items: Sequence[LayoutItem]) -> list[tuple[LayoutItem, ...]]:
     rows: list[list[LayoutItem]] = []
     row_tops: list[float] = []

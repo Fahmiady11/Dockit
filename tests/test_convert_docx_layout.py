@@ -2242,10 +2242,18 @@ def test_a_box_around_one_block_is_drawn_at_the_box_s_geometry(
 
 
 def _signature_frame_tables(document):
-    """Every 1x3 parent whose middle cell holds a nested table."""
+    """Every 1x3 signature frame: a one-row, three-column parent whose
+    row is `cantSplit` (`_open_column_frame`). A key/value table is
+    three columns too, but its rows carry no `cantSplit`; and the
+    middle cell holds a nested table only when the source drew a box,
+    so that is not what tells a frame apart.
+    """
+    from docx.oxml.ns import qn
+
     return [table for table in document.tables
             if len(table.rows) == 1 and len(table.columns) == 3
-            and table.rows[0].cells[1].tables]
+            and table.rows[0]._tr.trPr is not None
+            and table.rows[0]._tr.trPr.find(qn("w:cantSplit")) is not None]
 
 
 def test_a_boxed_signature_block_is_one_row_with_the_frame_in_the_middle(
@@ -2418,6 +2426,174 @@ def test_a_signature_block_without_a_box_takes_its_old_path(
          "Pekanbaru, October 07, 2021\nDekan / Dean"],
         ["Dr. Brayan Hammes III, S.S., M.Hum.",
          "Dr. Dr. Sierra Wiza, M.Si."]]
+
+
+def test_an_unboxed_placeholder_between_two_signing_columns_makes_one_row(
+        placeholder_signature_pdf, tmp_path):
+    """`tes7` page 1 signs off like `tes5` page 2, but the photo frame is
+    a template placeholder, '${fotomhs}', with no box: one 12pt line at
+    x 294.6-352.0 between 'Rektor' (x 141.9-177.3) and 'Wakil Rektor'
+    (x 611.2-678.8), the right column starting a line earlier with the
+    city and date. Ingest reads the date line and the placeholder as
+    ONE block (their bands overlap by 2.9pt), and the IR reads the band
+    as one column of items, a two-column row ('Rector' | 'Vice Rector')
+    and a two-column row of names. Rendered in sequence, 'Rektor' and
+    'Rector' were 34pt apart (source 13.4) and both names fell to page
+    2 (source: y 552.9 on page 1, 3 output pages for 2).
+
+    The band now goes in ONE borderless 1x3 row, the same frame the
+    boxed case uses: the left cell holds 'Rektor', 'Rector' and the
+    name, the right cell the date line, 'Wakil Rektor', 'Vice Rector'
+    and the name, the middle cell the placeholder as a paragraph -- no
+    nested table anywhere. The cell edges are what `infer_alignment`
+    reads the source's centring by: each outer cell is symmetric about
+    its column's centre (159.7 / 645.3), so the left cell runs from the
+    108.2pt margin to 211.2 and the right from 520.4 to the 770.2 edge,
+    the middle cell taking the 309.2 between, and every outer
+    paragraph is CENTER. The placeholder is indented to its own x0
+    (294.6 - 211.2) and dropped to its own top (457.6 - 448.5); 'Rektor'
+    drops 13.7 from the row top, the date line 0, and each name sits
+    65.9 under its second label. The row is at least the band's 129.1
+    and a 19.0pt separator carries the gap from the key/value band.
+
+    Catches: the pre-fix rendering -- no 1x3 frame at all (the band's
+    items as paragraphs of a one-column section, then two 1x2 frames).
+    """
+    from docx import Document
+    from docx.enum.table import WD_ROW_HEIGHT_RULE
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.oxml.ns import qn
+
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(placeholder_signature_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    blocks = {block["text"]: block for block in pack.page_blocks(1)}
+    assert "Pekanbaru, 12 Agustus 2024\n${fotomhs}" in blocks, (
+        "the fixture must hand the date line and the placeholder over "
+        "as one block, the shape tes7 ingests to")
+    out = run(pack, "docx-layout", tmp_path / "o.docx")
+    document = Document(str(out))
+    left_margin = document.sections[0].left_margin.pt
+    right_edge = (document.sections[0].page_width.pt
+                  - document.sections[0].right_margin.pt)
+    assert left_margin == pytest.approx(108.2, abs=0.05)
+    assert right_edge == pytest.approx(770.18, abs=0.05)
+
+    frames = _signature_frame_tables(document)
+    assert len(frames) == 1, [len(t.columns) for t in document.tables]
+    frame = frames[0]
+    row = frame.rows[0]
+    assert frame._tbl.tblPr.find(qn("w:tblBorders")) is None
+    left, middle, right = row.cells
+    assert not any(cell.tables for cell in row.cells)
+
+    left_centre = (blocks["Prof. Dr. Amir\nNIDK. 8800000001"]["bbox"][0]
+                   + blocks["Prof. Dr. Amir\nNIDK. 8800000001"]["bbox"][2]) / 2
+    right_centre = (blocks["Dr. Budi Santoso\nNIDN. 0011223344"]["bbox"][0]
+                    + blocks["Dr. Budi Santoso\nNIDN. 0011223344"]["bbox"][2]) / 2
+    assert (left_centre, right_centre) == pytest.approx((159.7, 645.3), abs=0.05)
+    grid = [col.w.pt for col in frame._tbl.tblGrid.gridCol_lst]
+    left_edge = 2 * left_centre - left_margin
+    right_start = 2 * right_centre - right_edge
+    assert grid == pytest.approx(
+        [left_edge - left_margin, right_start - left_edge,
+         right_edge - right_start], abs=0.1)
+    assert grid == pytest.approx([103.0, 309.2, 249.8], abs=0.1)
+    assert row.height.pt == pytest.approx(577.58 - 448.48, abs=0.1)
+    assert row.height_rule == WD_ROW_HEIGHT_RULE.AT_LEAST
+
+    assert [p.text for p in left.paragraphs] == [
+        "Rektor", "Rector", "Prof. Dr. Amir\nNIDK. 8800000001"]
+    assert [p.text for p in right.paragraphs] == [
+        "Pekanbaru, 12 Agustus 2024", "Wakil Rektor", "Vice Rector",
+        "Dr. Budi Santoso\nNIDN. 0011223344"]
+    assert [p.text for p in middle.paragraphs] == ["${fotomhs}"]
+    for cell in (left, right):
+        assert [p.alignment for p in cell.paragraphs] == (
+            [WD_ALIGN_PARAGRAPH.CENTER] * len(cell.paragraphs))
+        assert all(p.paragraph_format.left_indent is None
+                   for p in cell.paragraphs)
+
+    placeholder = middle.paragraphs[0].paragraph_format
+    assert placeholder.left_indent.pt == pytest.approx(294.6 - left_edge, abs=0.1)
+    assert placeholder.space_before.pt == pytest.approx(457.58 - 448.48, abs=0.1)
+    assert left.paragraphs[0].paragraph_format.space_before.pt == (
+        pytest.approx(462.18 - 448.48, abs=0.1))
+    assert not right.paragraphs[0].paragraph_format.space_before
+    for cell in (left, right):
+        name = cell.paragraphs[-1].paragraph_format.space_before.pt
+        assert name == pytest.approx(551.98 - 486.07, abs=0.1)
+
+    body = document.element.body
+    before = frame._tbl.getprevious()
+    assert before.tag == qn("w:p")
+    spacing = before.find(qn("w:pPr")).find(qn("w:spacing"))
+    assert int(spacing.get(qn("w:line"))) / 20.0 == pytest.approx(
+        448.48 - 429.47, abs=0.1)
+    assert body.index(before) == body.index(frame._tbl) - 1
+
+
+def test_a_placeholder_signature_at_the_page_bottom_drops_the_bottom_margin(
+        placeholder_signature_pdf, tmp_path):
+    """The names end 17.7pt above the 595.3pt page's bottom edge, and a
+    bottom margin measured from them (`bottom_margin`: 17.7) walls the
+    129.1pt row off the page by the fractions LibreOffice adds to every
+    line above -- on `tes7` the key/value band ends 0.8pt low, and the
+    whole `cantSplit` row moved to page 2. The frame joins the paired
+    grid's rule: a signature block within `PAIRED_GRID_GAP_MIN_PT` of
+    the page bottom gets no bottom margin, its row being at least the
+    band's own height already. (Rendered through LibreOffice: one
+    page, 'Prof.' 91.0pt under 'Rektor' against 89.8 in the source;
+    `tes7` 3 pages to 2, the source's count.)
+
+    Catches: the pre-fix margin, 17.7pt on every section of the page.
+    """
+    from docx import Document
+
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(placeholder_signature_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    names = max(block["bbox"][3] for block in pack.page_blocks(1))
+    assert names == pytest.approx(577.58, abs=0.05)
+    out = run(pack, "docx-layout", tmp_path / "o.docx")
+    document = Document(str(out))
+
+    assert [section.bottom_margin.pt for section in document.sections] == (
+        [0.0] * len(document.sections))
+
+
+def test_a_signature_band_with_nothing_between_its_columns_takes_its_old_path(
+        placeholderless_signature_pdf, tmp_path):
+    """The same page as `make_placeholder_signature_pdf` without the
+    '${fotomhs}' line: no item stands between the two signing columns,
+    so the 1x3 row has nothing to put in its middle cell and must not
+    be built. The band stays on the path it took before: the date line
+    joins the key/value band's right column in the IR, and 'Rektor' |
+    'Wakil Rektor' and 'Rector' | 'Vice Rector' are each a short
+    two-column band in a 1x2 frame of its own. Passes on the pre-fix
+    code -- the behaviour being preserved, pinned the way
+    `test_a_signature_block_without_a_box_takes_its_old_path` pins the
+    boxed gate's far side.
+    """
+    from docx import Document
+
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(placeholderless_signature_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    document = Document(str(out))
+
+    assert _signature_frame_tables(document) == []
+    pairs = [table for table in document.tables
+             if len(table.rows) == 1 and len(table.columns) == 2]
+    assert [[cell.text for cell in table.rows[0].cells] for table in pairs] == [
+        ["Rektor", "Wakil Rektor"],
+        ["Rector", "Vice Rector"]]
 
 
 def test_unmatched_graphics_are_reported_not_drawn(ruled_page_pdf, tmp_path):

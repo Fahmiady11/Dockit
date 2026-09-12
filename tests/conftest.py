@@ -272,6 +272,18 @@ def boxless_signature_pdf(tmp_path):
 
 
 @pytest.fixture
+def placeholder_signature_pdf(tmp_path):
+    return fixtures.make_placeholder_signature_pdf(
+        tmp_path / "placeholder_signature.pdf")
+
+
+@pytest.fixture
+def placeholderless_signature_pdf(tmp_path):
+    return fixtures.make_placeholderless_signature_pdf(
+        tmp_path / "placeholderless_signature.pdf")
+
+
+@pytest.fixture
 def masthead_image_pdf(tmp_path):
     return fixtures.make_masthead_image_pdf(tmp_path / "masthead_image.pdf")
 

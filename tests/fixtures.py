@@ -1943,6 +1943,122 @@ def make_boxless_signature_pdf(path) -> Path:
     return _finish(pdf, path)
 
 
+def _placeholder_signature_page(pdf: FPDF, *, placeholder: bool) -> None:
+    """The shared body of `make_placeholder_signature_pdf` and
+    `make_placeholderless_signature_pdf`: `tes7` page 1 -- a landscape
+    certificate with a centred body, two key/value bands, and a sign-off
+    whose two columns have an unboxed photo placeholder between them,
+    or nothing.
+
+    The body's eight lines are pitched 12.5pt so the page's own gap
+    threshold (`textlayer._gap_threshold`) is a line pitch: the 66.2pt
+    signing gap then splits the names from their labels and the 1.5pt
+    between a label's two lines does not. The right-hand key/value
+    band's first value is the widest thing on the page, ending at x
+    770.2 (`tes7`: 767.8), so the page's right margin is measured from
+    it and the value column has no room past the column's edge.
+    """
+    pdf.set_font("helvetica", "", 10)
+    for index, text in enumerate((
+            "Dengan ini memberikan kepada ,",
+            "Hereby confers upon,",
+            "Lahir di Pekanbaru, 12 Mei 2000, NIK : 1471000000000000",
+            "Born in Pekanbaru on 12 May 2000, Identity Number "
+            "1471000000000000",
+            "Program Studi Sarjana Teknik Informatika",
+            "Study Program : Informatics Engineering",
+            "beserta hak dan kewajiban yang melekat pada gelar tersebut.",
+            "with rights and responsibilities there to pertaining.")):
+        width = pdf.get_string_width(text)
+        pdf.text(421.0 - width / 2.0, 165.0 + 12.5 * index, text)
+    # Key/value bands with their colons in one column each, as
+    # `kv_run_of` needs: labels at x 108.2 / 448.8, colons at 257.3 /
+    # 625.9, values at 271.4 / 640.1, `tes7`'s own positions. The
+    # right band's first value ends at 770.2, the page's widest point.
+    for index, (label, value) in enumerate((
+            ("Nomor Induk Mahasiswa", "2011001"),
+            ("Student Number", "2011001"),
+            ("Tahun Masuk", "2020"),
+            ("Year of Admission", "2020"))):
+        pdf.text(108.2, 393.5 + 11.3 * index, label)
+        pdf.text(257.3, 393.5 + 11.3 * index, ":")
+        pdf.text(271.4, 393.5 + 11.3 * index, value)
+    for index, (label, value) in enumerate((
+            ("Nomor SK & Tanggal Yudisium", "123/SK/R/2024 / 12 Juli 2024"),
+            ("Decree Number & Date", "123/SK/R/2024 / 12 Juli 2024"),
+            ("Nomor Registrasi Lulusan", "0001"),
+            ("Graduate Registration Number", "0001"))):
+        pdf.text(448.8, 393.5 + 11.3 * index, label)
+        pdf.text(625.9, 393.5 + 11.3 * index, ":")
+        pdf.text(640.1, 393.5 + 11.3 * index, value)
+    # The sign-off: every line of a signing column centred on that
+    # column's centre, 159.7 on the left and 645.3 on the right, as the
+    # source's table cells centred them.
+    def centred(centre: float, y: float, text: str) -> None:
+        pdf.text(centre - pdf.get_string_width(text) / 2.0, y, text)
+
+    pdf.set_font("helvetica", "", 12)
+    centred(645.3, 458.0, "Pekanbaru, 12 Agustus 2024")
+    if placeholder:
+        pdf.text(294.6, 467.1, "${fotomhs}")
+    centred(159.7, 471.7, "Rektor")
+    centred(645.3, 471.7, "Wakil Rektor")
+    pdf.set_font("helvetica", "", 10)
+    centred(159.7, 484.0, "Rector")
+    centred(645.3, 484.0, "Vice Rector")
+    pdf.set_font("helvetica", "", 12)
+    centred(159.7, 561.5, "Prof. Dr. Amir")
+    centred(159.7, 575.1, "NIDK. 8800000001")
+    centred(645.3, 561.5, "Dr. Budi Santoso")
+    centred(645.3, 575.1, "NIDN. 0011223344")
+
+
+def make_placeholder_signature_pdf(path) -> Path:
+    """A two-column signature block with an UNBOXED photo placeholder
+    standing between its columns -- `example_input/tes7.pdf` page 1's
+    sign-off, at its measured geometry on a landscape A4 page:
+
+        'Pekanbaru, 12 Agustus 2024'  x 567.9-722.7  y 448.5-460.5 (12pt)
+        '${fotomhs}'                  x 294.6-352.0  y 457.6-469.6 (12pt)
+        'Rektor' / 'Wakil Rektor'     x 142.0 / 611.3  y 462.2-474.2
+        'Rector' / 'Vice Rector'      x 145.0 / 619.3  y 476.1-486.1 (10pt)
+        names, two lines each         x 108.7 / 593.9  y 552.0-577.6
+
+    The date line and the placeholder overlap each other's band by
+    2.9pt and are 215.9pt apart, and ingest reads them as ONE block:
+    `split_side_by_side` is what takes them apart. The IR then reads
+    the band as one column of four items ('Rektor', the date line, the
+    placeholder, 'Wakil Rektor'), a two-column row ('Rector' | 'Vice
+    Rector') and a two-column row of names, and rendered in sequence
+    'Rektor' and 'Rector' stood 34pt apart with the names on a second
+    page. The converter must draw the three as one 1x3 row with the
+    placeholder in the middle cell.
+
+    Every line of a signing column is centred on that column's centre
+    (159.7 on the left, 645.3 on the right; `tes7`'s are within 0.3pt
+    of theirs), as the source's table cells centred them.
+    """
+    pdf = FPDF(orientation="L", unit="pt", format="A4")
+    pdf.set_auto_page_break(auto=False)
+    pdf.add_page()
+    _placeholder_signature_page(pdf, placeholder=True)
+    return _finish(pdf, path)
+
+
+def make_placeholderless_signature_pdf(path) -> Path:
+    """`make_placeholder_signature_pdf` without the '${fotomhs}' line:
+    nothing stands between the two signing columns, so the band is not
+    a 1x3 frame's, and the converter must leave it on the path it took
+    before -- the date line, 'Rektor' and 'Wakil Rektor' as paragraphs
+    of a one-column section, then the two short two-column bands.
+    """
+    pdf = FPDF(orientation="L", unit="pt", format="A4")
+    pdf.set_auto_page_break(auto=False)
+    pdf.add_page()
+    _placeholder_signature_page(pdf, placeholder=False)
+    return _finish(pdf, path)
+
+
 def make_masthead_image_pdf(path) -> Path:
     """A logo-style image sitting well above the page's first text block --
     the shape C3 exists to fix.

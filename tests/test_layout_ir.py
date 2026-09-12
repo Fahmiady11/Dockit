@@ -7,6 +7,7 @@ from dockit.convert.layout_ir import (
     PageLayout,
     accept_stream_table,
     build_page_layout,
+    split_side_by_side,
     validate_line_ownership,
 )
 
@@ -530,3 +531,91 @@ def test_a_group_whose_items_do_not_share_a_left_edge_is_not_a_column():
     assert [item.payload["source_block_id"]
             for item in layout.sections[0].columns[0].items] == [
         "b1", "b0", "b2"]
+
+
+def _paragraph_item(block_id, line_boxes, texts=None):
+    texts = texts or [f"line {index}" for index in range(len(line_boxes))]
+    lines = tuple(_line(block_id, box, text) for box, text in zip(line_boxes, texts))
+    bbox = (min(b[0] for b in line_boxes), min(b[1] for b in line_boxes),
+            max(b[2] for b in line_boxes), max(b[3] for b in line_boxes))
+    return LayoutItem(
+        kind="paragraph", bbox=bbox,
+        payload={"block": _block(block_id, bbox, text="\n".join(texts)),
+                 "source_block_id": block_id, "lines": lines},
+        line_indices=tuple(range(10, 10 + len(line_boxes))),
+    )
+
+
+def test_two_lines_beside_each_other_split_into_parts():
+    """`tes7` page 1's 'p0001_b26': the date line at x 570.9-719.7, y
+    449.4-461.4 and the placeholder at x 294.6-352.0, y 458.5-470.5 --
+    horizontally disjoint, and each inside the other's band by 2.9pt --
+    are one ingest block. They come apart as `__part1` / `__part2`,
+    each with its own bbox, lines and line indices, the block's other
+    fields carried over.
+    """
+    item = _paragraph_item(
+        "p0001_b26",
+        [(570.9, 449.4, 719.7, 461.4), (294.6, 458.5, 352.0, 470.5)],
+        ["${university_city}, ${tglijasah}", "${fotomhs}"])
+
+    parts = split_side_by_side(item)
+
+    assert [part.payload["block"]["id"] for part in parts] == [
+        "p0001_b26__part1", "p0001_b26__part2"]
+    assert [part.bbox for part in parts] == [
+        (570.9, 449.4, 719.7, 461.4), (294.6, 458.5, 352.0, 470.5)]
+    assert [part.payload["block"]["bbox"] for part in parts] == [
+        [570.9, 449.4, 719.7, 461.4], [294.6, 458.5, 352.0, 470.5]]
+    assert [part.line_indices for part in parts] == [(10,), (11,)]
+    assert [part.payload["lines"] for part in parts] == [
+        (item.payload["lines"][0],), (item.payload["lines"][1],)]
+    assert all(part.payload["source_block_id"] == "p0001_b26" for part in parts)
+    assert all(part.payload["block"]["role"] == "body" for part in parts)
+
+
+def test_stacked_or_merely_disjoint_lines_stay_one_item():
+    """The evidence is BOTH conditions. Two lines one under the other
+    (a paragraph) overlap horizontally; a right-aligned line over a
+    left-aligned one (`tes6` page 2's 'p0002_b01', x 474.3-569.8 then
+    280.6-365.4, 2.3pt apart vertically) is disjoint but not in the
+    same band. Neither splits, and the item comes back as itself.
+    """
+    stacked = _paragraph_item(
+        "b1", [(20.0, 20.0, 180.0, 30.0), (20.0, 31.0, 150.0, 41.0)])
+    disjoint = _paragraph_item(
+        "b2", [(474.3, 24.0, 569.8, 33.0), (280.6, 35.3, 365.4, 44.3)])
+
+    assert split_side_by_side(stacked) == (stacked,)
+    assert split_side_by_side(disjoint) == (disjoint,)
+    assert split_side_by_side(stacked)[0] is stacked
+
+
+def test_a_side_by_side_run_splits_at_every_seam():
+    """`tes6` page 1's footer: '*) NH : Nilai Huruf' (x 25.5-98.6, y
+    797.3-806.3), 'Halaman/ Page : 1/2' (x 496.1-568.0, y 800.7-809.7),
+    'NA : Nilai Angka' (x 36.9-101.1, y 808.6-817.6). Each neighbour
+    pair is beside the other, so three parts -- the third line is not
+    rejoined to the first across the page number between them.
+    """
+    item = _paragraph_item("p0001_b03", [
+        (25.5, 797.3, 98.6, 806.3), (496.1, 800.7, 568.0, 809.7),
+        (36.9, 808.6, 101.1, 817.6)])
+
+    parts = split_side_by_side(item)
+
+    assert [part.payload["block"]["id"] for part in parts] == [
+        "p0001_b03__part1", "p0001_b03__part2", "p0001_b03__part3"]
+    assert [part.line_indices for part in parts] == [(10,), (11,), (12,)]
+
+
+def test_split_side_by_side_leaves_tables_and_lineless_items_alone():
+    table = LayoutItem(kind="table", bbox=(0, 0, 10, 10),
+                       payload={"block": _block("t1", (0, 0, 10, 10))})
+    lineless = LayoutItem(kind="paragraph", bbox=(0, 0, 10, 10),
+                          payload={"block": _block("b1", (0, 0, 10, 10)),
+                                   "lines": ()})
+
+    assert split_side_by_side(table) == (table,)
+    assert split_side_by_side(lineless) == (lineless,)
+
