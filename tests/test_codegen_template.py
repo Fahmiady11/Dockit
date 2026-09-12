@@ -41,7 +41,10 @@ def test_template_ir_carries_rows_with_resolved_alignment():
 def test_layout_vars_derive_from_the_measured_page():
     """min content x 71.04pt -> 25.06mm; min content y 53.58pt -> 18.90mm;
     page 935.52 x 609.60pt -> 330.03 x 215.05mm; median line 15.12pt ->
-    5.33mm. Modal font across 23 runs is helvetica at 15.12pt, 16 of them.
+    5.33mm. Modal face across the 23 runs is times at 14.46pt: 16 of them
+    were recorded at 15.12pt, but `times` is the substitute for a narrower
+    original and 14 of those overrun the width the page really gave them,
+    so `ops._run_size` narrows each to its own fitted size.
     Catches: hardcoded A4 margins, or a mean font size instead of the mode."""
     v = template.layout_vars(_ir()["pages"][0])
     assert v["mar_side"] == 25.06
@@ -50,7 +53,7 @@ def test_layout_vars_derive_from_the_measured_page():
     assert v["p_height"] == 215.05
     assert v["linesize"] == 5.33
     assert v["d_font"] == "times"
-    assert v["d_size"] == 15.12
+    assert v["d_size"] == 14.46
 
 
 def test_the_config_block_is_emitted_verbatim():
@@ -66,7 +69,7 @@ def test_the_config_block_is_emitted_verbatim():
                  "$linesize  = 5.33;    // mm",
                  "$border    = 0;",
                  "$d_font    = 'times';",
-                 "$d_size    = 15.12;   // POINTS, not mm"):
+                 "$d_size    = 14.46;   // POINTS, not mm"):
         assert line in php, line
 
 
@@ -472,7 +475,7 @@ def test_an_indented_row_is_padded_to_its_source_x():
             "$border, 1, 'L');") in php
     lines = php.splitlines()
     pad = lines.index("$pdf->Cell(187.71, 4.91, '', $border, 0, 'L');")
-    assert lines[pad + 1] == "$pdf->SetFont('times', 'B', 13.92);"
+    assert lines[pad + 1] == "$pdf->SetFont('times', 'B', 12.91);"
     assert lines[pad + 2] == ("$pdf->Cell(64.15, 4.91, "
                               "'Nomor: 001055542112025100011', $border, 1, "
                               "'L');")
@@ -496,13 +499,16 @@ def test_a_centred_row_keeps_the_full_width_path_and_is_not_padded():
 
 def test_a_row_already_at_the_left_margin_is_not_padded():
     """`DEKAN` sits at x=71.04pt, which IS the derived margin, so its chain
-    row needs nothing: the flowing cursor is already there.
+    row needs nothing: the flowing cursor is already there. Its own 15.12pt
+    fits the width it was measured at, so it is one of the two runs
+    `ops._run_size` leaves alone -- and no longer the modal size, hence the
+    literal rather than `$d_size`.
     Catches: an unconditional pad, which would emit a `Cell(0.00, ...)`
     before every margin-aligned row and add a spurious cell to the chain."""
     php = template.generate(_ir())
     lines = php.splitlines()
     dekan = lines.index("$pdf->Cell(19.44, 5.84, 'DEKAN', $border, 0, 'L');")
-    assert lines[dekan - 1] == "$pdf->SetFont($d_font, 'B', $d_size);"
+    assert lines[dekan - 1] == "$pdf->SetFont('times', 'B', 15.12);"
     assert lines[dekan - 2] == "$pdf->Ln(8.30);"
     assert "$pdf->Cell(0.00," not in php
 

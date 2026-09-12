@@ -7,7 +7,7 @@ degrade with a warning, because `codegen` has to leave a runnable .php
 behind whatever the docpack turns out to be missing.
 """
 
-from . import geometry
+from . import fit, geometry
 from .fonts import map_font
 
 DEFAULT_SIZE = 11.0
@@ -27,6 +27,21 @@ def run_ops(pack, n: int) -> tuple[list[dict], list[str]]:
     if lines:
         return _line_runs(lines, {block["id"]: block for block in blocks}, n)
     return _block_runs(blocks, n)
+
+
+def _run_size(text, family, style, size, width) -> float:
+    """A run's size, narrowed if the substituted face overruns its width.
+
+    Measured against the run's own `w` rather than `w - 2*fit.PAD`: `w` is
+    the extent the line really covered on the page, and it is what
+    `tests/fidelity/metrics.py` scores an overflow against. A `Cell`'s
+    padding still shifts the whole line right by `fit.PAD`; that offset
+    applies to every run, overflowing or not, and is not this function's
+    to correct.
+    """
+    if not width or not text.strip():
+        return size
+    return fit.fitted_size(text, family, style, size, width)
 
 
 def _line_runs(lines, blocks, n) -> tuple[list[dict], list[str]]:
@@ -51,11 +66,23 @@ def _line_runs(lines, blocks, n) -> tuple[list[dict], list[str]]:
             if warning:
                 warnings.append(warning)
             x0, x1 = float(words[0][0]), float(words[-1][1])
+            width = round(x1 - x0, 2)
+            size = round(float(font.get("size") or DEFAULT_SIZE), 2)
             built.append({
                 "op": "run", "x": round(x0, 2), "y": top,
-                "w": round(x1 - x0, 2), "h": height, "text": text,
+                "w": width, "h": height, "text": text,
                 "family": family, "style": style,
-                "size": round(float(font.get("size") or DEFAULT_SIZE), 2),
+                # `w` is the width this line REALLY occupied on the page,
+                # in the font the page used. `map_font` may have had to
+                # substitute a core font for it, and the substitute's
+                # advance widths are its own: the same string at the same
+                # size measures wider, and `Cell` prints the excess over
+                # whatever is drawn to the right instead of wrapping. The
+                # run is one real source line, so wrapping it is not the
+                # answer either -- everything below it would have to
+                # re-flow. Narrow the face just enough to put the line
+                # back inside the width it had.
+                "size": _run_size(text, family, style, size, width),
                 "color": font.get("color"), "align": "L",
             })
     return built, warnings
@@ -97,7 +124,9 @@ def _block_runs(blocks, n) -> tuple[list[dict], list[str]]:
                 "op": "run", "x": x, "y": round(top + index * step, 2),
                 "w": width, "h": step, "text": segment,
                 "family": family, "style": style,
-                "size": round(float(font.get("size") or DEFAULT_SIZE), 2),
+                "size": _run_size(segment, family, style,
+                                  round(float(font.get("size")
+                                              or DEFAULT_SIZE), 2), width),
                 "color": font.get("color"), "align": "L",
             })
     return built, warnings
@@ -344,9 +373,80 @@ def _grid(cells, ncols: int):
     return x, y, widths, heights, tops, spans
 
 
+def _fit_cells(rows, widths, tops, spans, faces, borders, colors):
+    """Make every cell's text fit the box its column and row give it.
+
+    `Cell` never wraps, so a string wider than its column prints straight
+    over the column beside it. Two shapes of answer, in this order:
+
+    * **Split down the rows the cell already spans.** A cell the source
+      printed over two lines arrives here as ONE rowspan-2 cell holding
+      both lines' text -- the row beneath it is a covered `[0, 0]`
+      position with nothing of its own to draw. So the wrapped lines are
+      handed back to those rows as ordinary rowspan-1 cells, one line
+      each. Nothing about the drawn result changes except where the text
+      sits: the border codes are split with the text, `T` staying with
+      the first line and `B` with the last, so the same four edges are
+      stroked over the same total extent and no rule appears between the
+      lines. Both generators then draw it with no change at all -- no
+      `MultiCell`, no cursor arithmetic, and nothing that template mode's
+      SetXY-free contract would forbid.
+    * **Shrink to fit**, when there are no rows to split into -- a
+      single-row cell, or a line that needs more lines than the cell has
+      rows. `fit.MIN_SCALE` floors it.
+
+    Mutates the per-cell lists in place; `rows` must already be a copy.
+    `table_rows` and `table_cells` are two independent readings of one
+    table and a malformed pack can disagree about the shape, so every
+    index is checked rather than assumed.
+    """
+    for index, row in enumerate(rows):
+        if index >= min(len(spans), len(tops), len(faces), len(borders)):
+            break
+        for column, text in enumerate(row):
+            if column >= min(len(spans[index]), len(widths),
+                             len(faces[index]), len(borders[index])):
+                break
+            colspan, rowspan = spans[index][column]
+            if not colspan or not text or not fit.measurable(text):
+                continue
+            family, style, size = faces[index][column]
+            room = sum(widths[column:column + colspan]) - 2 * fit.PAD
+            lines = fit.wrap(text, family, style, size, room)
+            rowspan = min(rowspan, len(tops) - index, len(rows) - index)
+            while rowspan > 1 and len(rows[index + rowspan - 1]) <= column:
+                rowspan -= 1
+            if len(lines) < 2 or len(lines) > rowspan:
+                faces[index][column][2] = fit.fitted_size(
+                    text, family, style, size, room)
+                continue
+            border = borders[index][column]
+            for offset, line in enumerate(lines):
+                last = offset == len(lines) - 1
+                target = index + offset
+                rows[target][column] = line
+                # The final line keeps whatever is left of the span, so a
+                # three-row cell wrapping into two still stops at its own
+                # bottom edge rather than a row early.
+                spans[target][column] = [colspan,
+                                         rowspan - offset if last else 1]
+                edges = border
+                if offset:
+                    edges = edges.replace("T", "")
+                if not last:
+                    edges = edges.replace("B", "")
+                borders[target][column] = edges
+                faces[target][column] = [family, style, size]
+                colors[target][column] = colors[index][column]
+
+
 def _measured_table(entry, rows, cells, rules) -> tuple[list[dict], list[str]]:
     ncols = max((len(row) for row in cells), default=0) or len(rows[0])
     x, y, widths, heights, tops, spans = _grid(cells, ncols)
+    # Copied before `_fit_cells` rewrites a wrapped cell's text into the
+    # rows below it: `rows` is the docpack's own table reading, and the
+    # pack is read by more than this.
+    rows = [list(row) for row in rows]
 
     warnings: list[str] = []
     faces, borders, colors = [], [], []
@@ -367,6 +467,8 @@ def _measured_table(entry, rows, cells, rules) -> tuple[list[dict], list[str]]:
         faces.append(face_row)
         borders.append(border_row)
         colors.append(color_row)
+
+    _fit_cells(rows, widths, tops, spans, faces, borders, colors)
 
     return ([{"op": "table", "x": x, "y": y, "rows": rows, "widths": widths,
               "heights": heights, "fonts": faces, "borders": borders,
