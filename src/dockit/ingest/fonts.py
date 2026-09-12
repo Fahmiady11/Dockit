@@ -43,6 +43,62 @@ _STYLE_WORDS = frozenset({
 # _STYLE_WORDS; the token itself is returned unchanged.
 _FOUNDRY_SUFFIX = re.compile(r"(mt|ps|std|pro)$")
 
+# Monotype's own font converter appends "MT" (regular cuts: ArialMT) or
+# "PS"/"PSMT" (Times/Courier's PostScript-flavoured stems: CourierNewPSMT,
+# or TimesNewRomanPS- before a dash-separated style like "-BoldMT") to the
+# FAMILY half of the name -- a separate, family-side suffix from the
+# STYLE-side "MT" that `_FOUNDRY_SUFFIX` already strips off tokens like
+# "BoldMT" before matching them against `_STYLE_WORDS`. Left on the
+# family, "ArialMT" (no separator for `split_style` to key on at all,
+# same shape problem as the Windows file-stem names above) reports family
+# "ArialMT" -- a name no system resolves, so LibreOffice silently
+# substitutes a serif face for every regular Arial run (`tes7.pdf`).
+#
+# Order matters: "PSMT" must be tried before the plain "MT" it contains,
+# or "TimesNewRomanPSMT" would strip to "TimesNewRomanPS" -- not a table
+# key -- and never reach the correct "TimesNewRoman" stem at all.
+_MONOTYPE_SUFFIXES = ("PSMT", "MT", "PS")
+
+# The CamelCase stem left after stripping a Monotype suffix is expanded to
+# its spaced Microsoft family name via this closed table -- NOT a regex on
+# capital letters, which would also mangle a font that is simply called
+# "Comfortaa" or "SourceSansPro" the moment it happened to end in "MT" or
+# "PS". Matching is exact-key, so a stem with no entry here (e.g. "Foo"
+# from "FooMT") is left exactly as `_strip_monotype_suffix` found it.
+_MONOTYPE_STEMS: dict[str, str] = {
+    "Arial": "Arial",
+    "ArialNarrow": "Arial Narrow",
+    "ArialBlack": "Arial Black",
+    "TimesNewRoman": "Times New Roman",
+    "CourierNew": "Courier New",
+    "Verdana": "Verdana",
+    "Tahoma": "Tahoma",
+    "Georgia": "Georgia",
+    "TrebuchetMS": "Trebuchet MS",
+    "Calibri": "Calibri",
+    "Cambria": "Cambria",
+    "Symbol": "Symbol",
+    "Wingdings": "Wingdings",
+}
+
+
+def _strip_monotype_suffix(family: str) -> str:
+    """Strip a trailing Monotype `MT`/`PSMT`/`PS` from `family` and expand
+    the remaining CamelCase stem to its spaced Microsoft family name --
+    but ONLY when that stem is an exact key in `_MONOTYPE_STEMS`; anything
+    else (an unrecognised stem, or no matching suffix at all) is returned
+    unchanged. The suffixes are matched case-sensitively, which is what
+    keeps this from firing on "SourceSansPro" (ends in "ro", not "PS")
+    even though both end in two letters.
+    """
+    for suffix in _MONOTYPE_SUFFIXES:
+        if family.endswith(suffix):
+            stem = family[:-len(suffix)]
+            spaced = _MONOTYPE_STEMS.get(stem)
+            if spaced is not None:
+                return spaced
+    return family
+
 # Windows core fonts embed under their FILE STEMS, with no separator at
 # all between family and style ("calibrib", not "Calibri-Bold"), so
 # `split_style`'s dash/comma partitioning never sees a style token to
@@ -113,7 +169,15 @@ def strip_subset_prefix(name: str) -> str:
 
 def split_style(name: str) -> tuple[str, str]:
     """`(family, style_token)`; `style_token` is "" when the name carries no
-    recognised style suffix, in which case the whole name is the family."""
+    recognised style suffix, in which case the whole name is the family.
+
+    Whichever family half is about to be returned -- the dash/comma head,
+    or the whole bare name when no separator was found at all -- is passed
+    through `_strip_monotype_suffix` first, so "ArialMT" (no separator to
+    split on) and "TimesNewRomanPS" (the head of "TimesNewRomanPS-BoldMT")
+    both reach a table-recognised family instead of surviving as a
+    Monotype-suffixed name no system can resolve.
+    """
     bare = strip_subset_prefix(name)
     for separator in ("-", ","):
         head, sep, tail = bare.rpartition(separator)
@@ -121,8 +185,8 @@ def split_style(name: str) -> tuple[str, str]:
             continue
         probe = _FOUNDRY_SUFFIX.sub("", tail.lower())
         if probe in _STYLE_WORDS:
-            return head, tail
-    return bare, ""
+            return _strip_monotype_suffix(head), tail
+    return _strip_monotype_suffix(bare), ""
 
 
 def describe(name: str) -> dict:

@@ -29,6 +29,38 @@ def test_strip_subset_prefix(raw, expected):
     ("Arial,Bold", "Arial", "Bold"),
     ("Arial-BoldMT", "Arial", "BoldMT"),
     ("Calibri-Italic", "Calibri", "Italic"),
+    # Monotype's regular-cut names carry no separator at all for
+    # `split_style` to key on ("ArialMT", not "Arial-Regular"), so
+    # without `_strip_monotype_suffix` the whole name survives as family
+    # -- exactly `example_input/tes7.pdf`'s defect (18 body runs of
+    # "AAAAAE+ArialMT" rendered in NotoSerif because "ArialMT" resolves
+    # on no system).
+    ("ArialMT", "Arial", ""),
+    ("ArialNarrowMT", "Arial Narrow", ""),
+    # Times/Courier's PostScript-flavoured stems: the regular cut adds
+    # both "PS" and "MT" together ("TimesNewRomanPSMT"), while a styled
+    # cut only adds "PS" to the head before the usual "-BoldMT" tail
+    # ("TimesNewRomanPS-BoldMT") -- two different shapes of the same
+    # Monotype-suffix problem, both resolved by the same helper.
+    ("TimesNewRomanPSMT", "Times New Roman", ""),
+    ("TimesNewRomanPS-BoldMT", "Times New Roman", "BoldMT"),
+    ("CourierNewPSMT", "Courier New", ""),
+    # Already worked before this fix (the dash gives `split_style` a
+    # separator to key on), kept here as a guard against regressing the
+    # bold+italic case while fixing the no-separator regular case above.
+    ("Arial-BoldItalicMT", "Arial", "BoldItalicMT"),
+    # A name that merely ENDS in "MT" but whose stem is not a recognised
+    # Microsoft family must NOT be stripped -- `_MONOTYPE_STEMS` is a
+    # closed table, not a generic "drop a trailing MT" rule.
+    ("FooMT", "FooMT", ""),
+    # Existing behaviour that must not change: "Comfortaa" does not end
+    # in a Monotype suffix at all, and "SourceSansPro" ends in "ro"
+    # (lowercase), not "PS" (uppercase) -- the case-sensitive suffix
+    # match is what keeps a font plainly named "...Pro" from losing part
+    # of its identity the way "Foo-Condensed" already guards against for
+    # the dash path.
+    ("Comfortaa-Regular", "Comfortaa", "Regular"),
+    ("SourceSansPro-It", "SourceSansPro", "It"),
     # Adobe's abbreviated slant token, "It" rather than "Italic" -- the
     # spelling every Source family ships with, and the one
     # `example_input/tes2.pdf` actually embeds
@@ -68,6 +100,21 @@ def test_describe_reports_family_weight_and_slant():
     assert fonts.describe("BAAAAA+LiberationSerif") == {
         "family": "LiberationSerif", "bold": False, "italic": False}
     assert fonts.describe("") == {"family": "", "bold": False, "italic": False}
+
+
+def test_describe_strips_monotype_suffix_from_the_family():
+    """The exact tuples measured from `example_input/tes7.pdf`'s docpack:
+    18 body runs of the subset-prefixed regular cut, plus the bold and
+    italic cuts that already worked (they have a dash for `split_style`
+    to key on). Before this fix, `describe("AAAAAE+ArialMT")` reported
+    family "ArialMT" -- a name LibreOffice cannot map, so every regular
+    Arial run on tes7 rendered in NotoSerif instead."""
+    assert fonts.describe("AAAAAE+ArialMT") == {
+        "family": "Arial", "bold": False, "italic": False}
+    assert fonts.describe("Arial-BoldMT") == {
+        "family": "Arial", "bold": True, "italic": False}
+    assert fonts.describe("Arial-ItalicMT") == {
+        "family": "Arial", "bold": False, "italic": True}
 
 
 @pytest.mark.parametrize("raw, expected", [
