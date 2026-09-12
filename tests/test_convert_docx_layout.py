@@ -4233,22 +4233,23 @@ def test_a_key_value_table_emits_no_new_unmatched_box_warning(key_value_pdf,
     already emits one false warning of this family for the letterhead
     rule's second stroke; this must not add a second.
 
-    Fix round 1, Findings 1 and 2: on the original 2-box fixture this test
-    passed with the feature unimplemented, correctly implemented, AND with
-    the `kv_box_indices` exclusion guard mutated away -- every box enclosed
-    exactly one block, so `classify_decorations` never took its `box_group`
-    branch and no warning of this family could ever fire regardless of the
-    guard. `key_value_pdf`'s third box now encloses TWO blocks (a key/value
-    line reusing biodata's own colon column, so `colon_columns`' "cluster
-    of one is dropped" rule cannot drop it, plus an unrelated stray
-    paragraph). `classify_decorations`'s base warning message embeds the
-    literal substring "matched no block" unconditionally, even when
-    `leftover_boxes == 0` and only `box_group_count` is nonzero -- so
-    removing the guard now measurably reintroduces exactly the false
-    warning this test exists to catch; confirmed red under that mutation
-    before this fix was written.
+    `key_value_pdf`'s third box encloses TWO blocks: a key/value line
+    ('Semester : Genap 2024', reusing biodata's colon column) and a stray
+    paragraph. Under `kv_box_for` that box is NOT the key/value line's
+    own -- a box around several blocks is `classify_decorations`'s
+    `box_group`, recorded and not drawn -- so the receipt must say so
+    ("1 box(es) enclose multiple blocks") and must NOT count it, or the
+    two single-block boxes that ARE drawn, as "matched no block". The
+    'Semester' table itself is borderless; 'JUDUL SKRIPSI' keeps its
+    border.
+
+    Catches: pre-`kv_box_for`, the third box was claimed for the
+    'Semester' table (its cells carried `w:tcBorders`) and no box_group
+    warning was raised -- observed by running against the stashed source.
     """
     import warnings as warnings_mod
+
+    from docx.oxml.ns import qn
 
     from dockit.convert import run
     from dockit.docpack import DocPack
@@ -4256,10 +4257,90 @@ def test_a_key_value_table_emits_no_new_unmatched_box_warning(key_value_pdf,
     ingest(key_value_pdf, tmp_path / "dp")
     with warnings_mod.catch_warnings(record=True) as caught:
         warnings_mod.simplefilter("always")
-        run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
-    unmatched = [str(w.message) for w in caught
-                 if "matched no block" in str(w.message)]
-    assert not unmatched, unmatched
+        out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    box_messages = [str(w.message) for w in caught
+                    if "box(es)" in str(w.message)]
+    assert len(box_messages) == 1, box_messages
+    assert "0 box(es) matched no block" in box_messages[0]
+    assert "1 box(es) enclose multiple blocks" in box_messages[0]
+
+    doc = Document(str(out))
+
+    def bordered(table):
+        return any(cell._tc.tcPr is not None
+                   and cell._tc.tcPr.find(qn("w:tcBorders")) is not None
+                   for row in table.rows for cell in row.cells)
+
+    by_text = {table.rows[0].cells[0].text.strip(): table for table in doc.tables}
+    assert bordered(by_text["JUDUL SKRIPSI"])
+    assert bordered(by_text["PREDIKAT"])
+    assert not bordered(by_text["Semester"])
+
+
+def test_kv_box_for_takes_only_a_box_that_encloses_the_block_alone():
+    """`tes6` page 2: the page frame 22.7..572.6 x 34.0..347.2 encloses
+    the 'Ditetapkan di' key/value block at 345.8..470.5 x 218.2..249.8
+    AND six other blocks, so it is nobody's box. A frame around that
+    block alone is."""
+    kv = {"id": "kv", "bbox": [345.8, 218.2, 470.5, 249.8]}
+    other = {"id": "other", "bbox": [31.2, 240.8, 82.4, 249.8]}
+    frame = {"bbox": [22.7, 34.0, 572.6, 347.2], "stroke": True, "width": 0.6}
+    own = {"bbox": [340.0, 214.0, 480.0, 254.0], "stroke": True, "width": 0.6}
+    unstroked = {"bbox": [340.0, 214.0, 480.0, 254.0], "stroke": False}
+    assert dl.kv_box_for(kv, [kv, other], [frame]) is None
+    assert dl.kv_box_for(kv, [kv, other], [unstroked, own]) == (1, own)
+    assert dl.kv_box_for(kv, [kv, other], [frame, own]) == (1, own)
+    assert dl.kv_box_for(kv, [kv], [frame]) == (0, frame)
+
+
+def test_a_key_value_block_inside_the_page_frame_is_borderless(tmp_path):
+    """`tes6` page 2, reduced to the frame, the 'Ditetapkan di' block and
+    'Ketua Jurusan' beside it. Before `kv_box_for` the frame -- the only
+    stroked box on the page -- became the block's box and its three
+    columns were drawn with cell borders the source never had (measured
+    on the rendered PDF: six strokes around 'Ditetapkan', none in the
+    source). Now the table is borderless and its grid starts at the
+    label's own x, 345.8."""
+    from docx.oxml.ns import qn
+
+    from dockit.docpack import DocPack
+
+    kv = _fidelity_block("kv", (345.8, 218.2, 470.5, 249.8),
+                         "Ditetapkan di : Pekanbaru\nTanggal : 7 Oktober 2021")
+    other = _fidelity_block("other", (31.2, 240.8, 82.4, 249.8), "Ketua Jurusan")
+    lines = [
+        {"block": "kv", "bbox": [345.8, 218.2, 449.0, 227.2],
+         "runs": [{"text": "Ditetapkan di : Pekanbaru",
+                   "words": [[345.8, 385.3], [387.0, 394.0], [402.7, 405.5],
+                             [411.0, 449.0]],
+                   "font": {"name": "Carlito", "size": 9.0}}]},
+        {"block": "kv", "bbox": [345.8, 229.5, 470.5, 238.5],
+         "runs": [{"text": "Tanggal : 7 Oktober 2021",
+                   "words": [[345.8, 375.0], [402.7, 405.5], [411.0, 415.5],
+                             [417.8, 448.0], [450.0, 470.5]],
+                   "font": {"name": "Carlito", "size": 9.0}}]},
+        _fidelity_line("other", other["bbox"], other["text"]),
+    ]
+    pack = _manual_fidelity_pack(
+        tmp_path, [{"n": 1, "width": 595.3, "height": 841.9,
+                    "blocks": [kv, other], "lines": lines}])
+    pack.write_page_graphics(1, {
+        "rules": [],
+        "boxes": [{"bbox": [22.7, 34.0, 572.6, 347.2], "width": 0.6,
+                   "stroke": True, "fill": None}]})
+
+    document = Document(str(dl.to_docx_layout(
+        DocPack.open(tmp_path / "manual-dp"), tmp_path / "frame.docx")))
+
+    grids = [table for table in document.tables
+             if any("Ditetapkan" in cell.text for row in table.rows
+                    for cell in row.cells)]
+    assert len(grids) == 1, "the block must be a key/value table"
+    table = grids[0]
+    assert all(cell._tc.tcPr is None
+               or cell._tc.tcPr.find(qn("w:tcBorders")) is None
+               for row in table.rows for cell in row.cells)
+    assert "<w:tblBorders" not in table._tbl.xml
 
 
 def test_a_block_with_no_colon_column_is_still_a_paragraph(text_pdf, tmp_path):

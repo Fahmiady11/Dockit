@@ -1507,6 +1507,31 @@ def _encloses(box_bbox: list[float], block_bbox: list[float]) -> bool:
     return bx0 <= x0 and btop <= top and bx1 >= x1 and bbottom >= bottom
 
 
+def kv_box_for(block: dict, blocks: list[dict],
+               boxes: list[dict]) -> tuple[int, dict] | None:
+    """The stroked box drawn around key/value `block`, as ``(index,
+    box)``, or None.
+
+    A box qualifies only when `block` is the ONLY block it encloses --
+    the rule `classify_decorations` already applies before drawing a box
+    around a paragraph (a box around several blocks is a `box_group`,
+    recorded and not drawn). "First stroked box enclosing the block" was
+    the old test, and on `tes6` page 2 the only stroked box on the page
+    is the page frame, 22.7..572.6 x 34.0..347.2, which encloses seven
+    blocks; it became the 'Ditetapkan di / Tanggal' block's box and
+    `_emit_kv_table` drew cell borders the source never had. The boxes
+    that ARE a key/value block's own -- `tes` page 1's 'JUDUL SKRIPSI'
+    and 'PREDIKAT' frames -- each enclose exactly that one block.
+    """
+    for index, box in enumerate(boxes):
+        if not box.get("stroke") or not _encloses(box["bbox"], block["bbox"]):
+            continue
+        if all(other is block or other["id"] == block["id"]
+               or not _encloses(box["bbox"], other["bbox"]) for other in blocks):
+            return index, box
+    return None
+
+
 def classify_decorations(blocks: list[dict], rules: list[dict],
                          boxes: list[dict],
                          column: list[float] | None) -> tuple[dict, list[str]]:
@@ -2581,23 +2606,10 @@ def _emit_kv_table(document, block: dict, lines: list[dict], colon_x: float,
     Measuring the table indent from the page margin would apply the right
     column's page-relative offset twice.
 
-    Known limitations, recorded rather than fixed here (final review
-    finding L2):
-
-    - Box selection below is first-enclosing-wins (`break` on the first
-      stroked box found), with no tightest-fit tie-break and no size
-      sanity check. An outer box of a nested pair, or a page-sized frame
-      that happens to enclose this block, would be claimed and would set
-      the table's border width instead of a tighter, more specific box.
-    - When a claimed box encloses this key/value block AND other content
-      (the `to_docx_layout` caller's `kv_box_indices` guard), that box is
-      removed from `classify_decorations`'s input entirely. The result is
-      a border around only this table, with the other enclosed content
-      left outside it and no warning that a box was drawn only partially.
-      That silent partial coverage is the trade for avoiding the false
-      "matched no block" warning plan §7 forbids a second instance of; a
-      full fix (recognising the enclosed shape and warning about the part
-      left uncovered) is future work, not a fix-round change.
+    `box` is the one `kv_box_for` chose: a stroked box enclosing this
+    block and nothing else. A frame around this block AND other content
+    is not this table's border -- it stays with `classify_decorations`,
+    which records it as a `box_group` and warns that it was not drawn.
     """
     from docx.shared import Pt
 
@@ -2626,19 +2638,16 @@ def _emit_kv_table(document, block: dict, lines: list[dict], colon_x: float,
     if box is None and column_right_pt is not None:
         right = max(right, column_right_pt)
     # Inside a hard container the table cannot be wider than the column.
-    # Its `left` may come from a claimed box, and box selection is
-    # first-enclosing-wins (see the limitations above), so a page frame
-    # can be claimed instead of a tight box: on `tes6` page 2 the block
-    # at x 345.8-470.5 claimed the page border at x0 20.2. In a
-    # full-width column that only drew the border too wide, and
-    # `test_the_two_boxed_tables_take_their_boxes_widths` pins that a box
-    # there keeps its own width even when it overhangs the text column.
-    # Once that block shares a row with 'Ketua Jurusan' it lands in a
-    # 224pt cell, and a 550pt grid at indent -325.6pt made LibreOffice
+    # Its `left` may come from the box, and a box can overhang the
+    # column: `test_the_two_boxed_tables_take_their_boxes_widths` pins
+    # that in a full-width column a box keeps its own width even then.
+    # In a 224pt cell a 550pt grid at indent -325.6pt made LibreOffice
     # drop 'Ditetapkan di : Pekanbaru' and 'Tanggal : 7 Oktober 2021'
     # from the PDF entirely -- the table's borders drew, its text did
-    # not. So the clamp is applied only where the bounds are a real
-    # container, which is what `confined` says.
+    # not (that was the page frame, claimed as the block's box before
+    # `kv_box_for` refused a box enclosing other blocks). So the clamp
+    # is applied only where the bounds are a real container, which is
+    # what `confined` says.
     if confined:
         left = max(left, column_origin_pt)
         if column_right_pt is not None:
@@ -4114,12 +4123,11 @@ def to_docx_layout(pack, out) -> Path:
                 continue
             kv_column, start, stop = match
             kv_by_block[kblock["id"]] = {**kv_column, "span": (start, stop)}
-            for index, candidate in enumerate(graphics["boxes"]):
-                if (candidate.get("stroke")
-                        and _encloses(candidate["bbox"], kblock["bbox"])):
-                    kv_box_by_block[kblock["id"]] = candidate
-                    kv_box_indices.add(index)
-                    break
+            found = kv_box_for(kblock, blocks, graphics["boxes"])
+            if found is not None:
+                index, candidate = found
+                kv_box_by_block[kblock["id"]] = candidate
+                kv_box_indices.add(index)
         unconsumed_boxes = [b for i, b in enumerate(graphics["boxes"])
                            if i not in consumed_boxes
                            and i not in kv_box_indices]
