@@ -676,6 +676,53 @@ def line_value_x(line: dict) -> float | None:
     return None
 
 
+def _leads_with_colon(line: dict) -> bool:
+    """`line`'s FIRST non-empty token is a colon (bare or glued to its
+    value), so the line is a value with no label of its own."""
+    for token, _x0, _x1, _font in _tokens_with_x(line):
+        if _label_colon(token) is not None:
+            return True
+        if token:
+            return False
+    return False
+
+
+def value_column_x(lines: list[dict]) -> float | None:
+    """Where a COLON-LED block's values start, or None when `lines` are
+    not one.
+
+    `tes6` page 2 prints the biodata's values as their own block
+    ('p0002_b01'), the labels as another ('p0002_b02'): every line but
+    two is a leading colon and the value beside it, and `line_colon_x`
+    correctly refuses the whole block -- the colon is each line's FIRST
+    token, so there is no label and no key/value row to build (see
+    `_label_colon`). It stays one paragraph, and a paragraph has ONE
+    left edge: the thesis title's two continuation lines, which the
+    source sets at 286.30 under the value they continue, came out at
+    280.70 flush with the colons, 5.6pt left of where they belong.
+
+    The column returned is the minimum over the lines that can measure
+    it -- `line_value_x`, the same minimum `_emit_kv_table` takes over
+    its rows -- because a value's first glyph carries its own left
+    bearing: 'Mr.', '1754201043' and 'Memuaskan' all start at 285.38
+    where 'Efektivitas' starts at 286.30, and the minimum is the one
+    number every row agrees is inside the value column.
+
+    None unless at least HALF the lines are value-only. Ordinary prose
+    is the thing this must not touch: one line of it beginning with a
+    colon is a sentence, not a column, and a block whose lines are
+    mostly labelled (`label : value`) is a key/value grid that
+    `kv_run_of` owns and that never reaches this path.
+    """
+    if not lines:
+        return None
+    led = [line for line in lines if _leads_with_colon(line)]
+    if len(led) * 2 < len(lines):
+        return None
+    xs = [x for x in (line_value_x(line) for line in led) if x is not None]
+    return min(xs) if xs else None
+
+
 def _run_pieces(line: dict):
     """Yield ``(run, tokens, positions, separators)`` for each run of
     `line`, `separators` parallel to `tokens` and holding what belongs
@@ -1246,6 +1293,62 @@ def paragraph_indents(alignment: str, block_bbox: list[float],
     # "center": infer_indent's number is half the centring gap, not a
     # margin -- see the docstring above.
     return (0.0, slack, 0.0)
+
+
+def hanging_value_lines(alignment: str, block_bbox: list[float],
+                        lines: list[dict],
+                        column: list[float] | None,
+                        tol: float = KV_COLON_TOL):
+    """``(tab_pt, indices)`` for a colon-led block whose values wrap, or
+    None.
+
+    `tab_pt` is the value column measured from `column`'s left edge --
+    where a tab stop puts the wrapped lines -- and `indices` are the
+    lines that get one.
+
+    Every line of such a block is emitted into ONE paragraph separated
+    by `<w:br/>`, and each of those lines starts at the paragraph's left
+    indent: the block's own edge, which for `tes6` page 2's biodata
+    values is the colon column at 280.63. A line the source set at the
+    VALUE column instead -- the thesis title's 'Terhadap ...' and
+    'Teknologi ...' continuations, both at 286.30 -- has nowhere else to
+    say so. Word's first-line indent reaches only line one (which is why
+    '617/Faperta/AGI/Ad/2021', set out at 474.27, already lands right),
+    and a hanging indent would move the colon lines too.
+
+    A tab stop is the one paragraph property that places a line INSIDE
+    a paragraph, and it is exact: the line starts at the left indent,
+    which is left of the stop by construction, so the tab advances to
+    the stop and to nothing else.
+
+    Deliberately narrow. It fires only when:
+
+    - the paragraph is left-aligned or justified, the two alignments
+      that place text by the left edge the tab measures from;
+    - `value_column_x` reads the block as colon-led at all -- at least
+      half its lines are a leading colon and a value;
+    - the value column lies strictly right of the block's left edge,
+      so a tab can only ever move a line RIGHT (a stop left of the
+      current position is skipped for the next one, which would throw
+      the line across the page);
+    - the line is not the first (that one has `first_line_indent`), does
+      not lead with a colon of its own, and ALREADY sits at the value
+      column within `tol`. That last test is what keeps a line the
+      source put somewhere else where the source put it -- the
+      document number at 474.27 is 188pt clear of the column and is
+      never tabbed.
+    """
+    if column is None or alignment not in ("left", "justify"):
+        return None
+    value_x = value_column_x(lines)
+    if value_x is None or value_x <= block_bbox[0] + 0.5:
+        return None
+    indices = [index for index, line in enumerate(lines)
+               if index and not _leads_with_colon(line)
+               and abs(line["bbox"][0] - value_x) <= tol]
+    if not indices:
+        return None
+    return round(value_x - column[0], 2), set(indices)
 
 
 def infer_gaps(prev_block: dict | None, block: dict) -> float:
@@ -1905,10 +2008,20 @@ def _emit_paragraph(document, block: dict, lines: list[dict],
     # Never space_after -- see infer_gaps. One owner per gap.
     fmt.space_after = Pt(0)
 
+    # A wrapped value's continuation lines sit at the value column, not
+    # at the block's left edge -- see `hanging_value_lines`.
+    hanging = hanging_value_lines(alignment, block["bbox"], lines, column)
+    hung: set[int] = set()
+    if hanging is not None:
+        tab_pt, hung = hanging
+        fmt.tab_stops.add_tab_stop(Pt(tab_pt))
+
     if lines:
         for index, line in enumerate(lines):
             if index:
                 paragraph.add_run().add_break()
+            if index in hung:
+                paragraph.add_run("\t")
             leads = run_lead_spaces(line)
             for lead, run_spec in zip(leads, line["runs"]):
                 run = paragraph.add_run(lead + expand_wide_gaps(run_spec))

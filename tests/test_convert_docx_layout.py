@@ -3460,6 +3460,169 @@ def test_the_colon_x_comes_from_the_word_at_the_colons_index():
     assert line_colon_x(line) == 114.92
 
 
+def _colon_led_line(top, text, words):
+    """One line of `tes6` page 2's biodata VALUE block, verbatim from the
+    docpack (`p0002_b01`)."""
+    return {"block": "b1",
+            "bbox": [words[0][0], top, words[-1][1], top + 9.0],
+            "runs": [{"text": text, "words": [list(w) for w in words],
+                      "font": {"name": "Carlito", "size": 9.0}}]}
+
+
+def _tes6_value_block_lines():
+    return [
+        _colon_led_line(24.00, "617/Faperta/AGI/Ad/2021",
+                        [[474.27, 569.76]]),
+        _colon_led_line(35.34, ": Mr. Joel Denesik PhD",
+                        [[280.63, 283.13], [285.38, 298.38], [300.88, 315.63],
+                         [317.63, 347.37], [349.37, 365.37]]),
+        _colon_led_line(46.67, ": 1754201043",
+                        [[280.63, 283.13], [285.38, 330.38]]),
+        _colon_led_line(58.01, ": Eleanoraberg, 2 April 1993",
+                        [[280.63, 283.13], [285.38, 335.86], [337.86, 342.61],
+                         [344.61, 363.86], [365.86, 383.86]]),
+        _colon_led_line(69.35, ":", [[280.63, 283.13]]),
+        _colon_led_line(80.69, ": Efektivitas Penyuluhan Gizi",
+                        [[280.63, 283.13], [286.30, 325.55], [327.55, 370.30],
+                         [372.30, 388.04]]),
+        _colon_led_line(92.03, "Terhadap Penurunan Berat",
+                        [[286.30, 320.53], [322.53, 361.28], [363.28, 383.02]]),
+        _colon_led_line(103.37, "Teknologi Indo Global",
+                        [[286.30, 323.55], [325.55, 342.30], [344.30, 369.04]]),
+        _colon_led_line(116.12, ": 29 Juni 2021",
+                        [[280.63, 283.13], [285.38, 294.63], [296.63, 311.88],
+                         [313.88, 331.88]]),
+        _colon_led_line(127.46, ": Memuaskan",
+                        [[280.63, 283.13], [285.38, 329.37]]),
+    ]
+
+
+TES6_VALUE_BLOCK_BBOX = [280.63, 24.0, 569.76, 136.46]
+TES6_VALUE_COLUMN = [280.63, 569.78]
+
+
+def test_a_colon_led_block_measures_its_value_column():
+    """`tes6` page 2 prints the biodata's values as their own block: the
+    colon is each line's FIRST token, so `line_colon_x` correctly refuses
+    the block (no label, no key/value row) and it stays one paragraph.
+
+    The column is the MINIMUM over the rows that can measure it -- 'Mr.',
+    '1754201043', 'Eleanoraberg,', '29' and 'Memuaskan' all start at
+    285.38, 'Efektivitas' at 286.30 -- the same minimum `_emit_kv_table`
+    takes over its own rows.
+
+    Catches: against the stashed source, `value_column_x` does not exist
+    (AttributeError)."""
+    lines = _tes6_value_block_lines()
+    assert dl.line_colon_x(lines[1]) is None
+    assert dl.value_column_x(lines) == 285.38
+
+
+def test_an_ordinary_paragraph_has_no_value_column():
+    """The guard the feature lives or dies by. One sentence beginning
+    with a colon is a sentence; a block must be MOSTLY value lines."""
+    lines = [
+        _colon_led_line(100.0, ": lihat catatan di bawah",
+                        [[70.0, 73.0], [75.0, 95.0], [97.0, 140.0],
+                         [142.0, 150.0], [152.0, 180.0]]),
+        _colon_led_line(112.0, "Prose yang tidak ada hubungannya",
+                        [[70.0, 100.0], [102.0, 130.0], [132.0, 160.0],
+                         [162.0, 190.0], [192.0, 240.0]]),
+        _colon_led_line(124.0, "dengan kolom mana pun di halaman",
+                        [[70.0, 100.0], [102.0, 130.0], [132.0, 160.0],
+                         [162.0, 190.0], [192.0, 240.0]]),
+    ]
+    assert dl.value_column_x(lines) is None
+
+
+def test_a_labelled_key_value_block_has_no_value_column():
+    """A `label : value` grid is `kv_run_of`'s, and it reaches
+    `_emit_kv_table`, never `_emit_paragraph`. No line of it leads with a
+    colon, so this path declines it even when it is handed one."""
+    lines = [_line(("Nama Mahasiswa : Mr. Joel Denesik PhD",
+                    [[25.51, 70.0], [72.0, 105.0], [114.92, 117.52],
+                     [120.0, 135.0], [137.0, 150.0], [152.0, 190.0],
+                     [192.0, 210.0]]))]
+    assert dl.line_colon_x(lines[0]) == 114.92
+    assert dl.value_column_x(lines) is None
+
+
+def test_a_wrapped_value_s_continuation_lines_get_a_hanging_tab():
+    """The two continuation lines of the thesis title -- the only lines
+    of `p0002_b01` with no colon of their own, both set at 286.30 -- are
+    the ones that take a tab to the value column. The first line, the
+    document number out at 474.27, is not one of them: `first_line_indent`
+    already places it, and it is 188pt clear of the column.
+
+    The stop is 4.75pt: the value column at 285.38 measured from the
+    native right column's left edge at 280.63.
+
+    Catches: against the stashed source this raises AttributeError; the
+    rendered PDF put 'Terhadap' and 'Teknologi' at x 280.70 with the
+    colons, 4.75pt left of 'Efektivitas' at 285.45 (measured with
+    pdftotext -bbox on the corpus render before and after)."""
+    lines = _tes6_value_block_lines()
+    hanging = dl.hanging_value_lines("left", TES6_VALUE_BLOCK_BBOX, lines,
+                                     TES6_VALUE_COLUMN)
+    assert hanging == (4.75, {6, 7})
+
+
+def test_a_centred_block_takes_no_hanging_tab():
+    """A tab measures from the left edge, which is the one thing a
+    centred or right-aligned paragraph is not placed by."""
+    lines = _tes6_value_block_lines()
+    for alignment in ("center", "right"):
+        assert dl.hanging_value_lines(alignment, TES6_VALUE_BLOCK_BBOX, lines,
+                                      TES6_VALUE_COLUMN) is None
+
+
+def test_a_line_away_from_the_value_column_takes_no_hanging_tab():
+    """Only a line ALREADY at the value column is hung on it. A line the
+    source set somewhere else keeps where the source set it -- otherwise
+    a tab would drag it across the page."""
+    lines = _tes6_value_block_lines()[:6] + [
+        _colon_led_line(92.03, "Terhadap Penurunan",
+                        [[420.0, 455.0], [457.0, 495.0]])]
+    assert dl.hanging_value_lines("left", TES6_VALUE_BLOCK_BBOX, lines,
+                                  TES6_VALUE_COLUMN) is None
+
+
+def test_the_emitted_paragraph_carries_the_stop_and_the_tab():
+    """End of the wire: one `w:tabs` stop at the value column, and a tab
+    run before each continuation line -- and before no other line."""
+    from docx import Document as _Document
+    from docx.oxml.ns import qn
+
+    document = _Document()
+    lines = _tes6_value_block_lines()
+    block = {"id": "b1", "bbox": TES6_VALUE_BLOCK_BBOX, "role": "body",
+             "text": "\n".join(line["runs"][0]["text"] for line in lines),
+             "font": {"name": "Carlito", "size": 9.0}}
+    paragraph = dl._emit_paragraph(document, block, lines,
+                                   TES6_VALUE_COLUMN, None)
+    stops = paragraph.paragraph_format.tab_stops
+    assert [round(stop.position.pt, 2) for stop in stops] == [4.75]
+    texts = [run.text for run in paragraph.runs]
+    assert texts.count("\t") == 2
+    assert texts[texts.index("\t") + 1].startswith("Terhadap")
+
+
+def test_an_ordinary_paragraph_emits_no_tab_stop():
+    """The feature is inert on prose: no `w:tabs`, no tab run."""
+    from docx import Document as _Document
+
+    document = _Document()
+    lines = [_line(("Prose biasa tanpa kolom apa pun",
+                    [[70.0, 100.0], [102.0, 130.0], [132.0, 160.0],
+                     [162.0, 190.0], [192.0, 240.0]]))]
+    block = {"id": "b1", "bbox": [70.0, 100.0, 240.0, 112.0], "role": "body",
+             "text": "Prose biasa tanpa kolom apa pun",
+             "font": {"name": "Carlito", "size": 9.0}}
+    paragraph = dl._emit_paragraph(document, block, lines, [70.0, 500.0], None)
+    assert list(paragraph.paragraph_format.tab_stops) == []
+    assert "\t" not in "".join(run.text for run in paragraph.runs)
+
+
 def test_a_font_change_mid_sentence_keeps_the_spaces_around_it():
     """A line is split into runs at every font change, and the space that
     separated the two words either side of it is stored in neither run.
