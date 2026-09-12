@@ -719,18 +719,43 @@ def split_at_x(line: dict, x: float, tol: float = KV_COLON_TOL):
     the run's value x puts each half under its own first line. A run
     whose text and positions disagree cannot be dealt and stays whole on
     the left.
+
+    The two-way case of `split_at_xs`, kept as the name every existing
+    caller and test uses.
     """
-    left: list[dict] = []
-    right: list[dict] = []
+    left, right = split_at_xs(line, [x], tol)
+    return left, right
+
+
+def split_at_xs(line: dict, xs: list[float],
+                tol: float = KV_COLON_TOL) -> list[list[dict]]:
+    """`line`'s runs dealt into ``len(xs) + 1`` groups at the ascending
+    word x boundaries `xs`: a token whose x0 is at or right of
+    ``xs[i] - tol`` goes in group ``i + 1`` at least, so group 0 is
+    everything left of the first boundary and the last group everything
+    at or right of the last. Same ``{"text", "font"}`` pieces and the
+    same spacing rebuild (`_run_pieces`) as `split_at_colon`, and the
+    same rule that a group's first piece carries no leading separator --
+    it starts a cell, and the gutter it was measured across is the
+    table's, not the text's.
+
+    This is how a columnar block's line is dealt into its cells: `tes5`
+    page 2's 'Nilai Huruf   Bobot Nilai   Level' is ONE run whose words
+    sit in three groups 35 and 45pt apart, and `_emit_columnar_table`
+    splits it at the midpoints of those two gutters. A run whose text
+    and positions disagree cannot be dealt and stays whole in group 0.
+    """
+    groups: list[list[dict]] = [[] for _ in range(len(xs) + 1)]
     for run, tokens, positions, separators in _run_pieces(line):
         font = run.get("font")
         if separators is None:
-            left.append({"text": run.get("text") or "", "font": font})
+            groups[0].append({"text": run.get("text") or "", "font": font})
             continue
         taken: list[str] = []
-        side = left
+        side = groups[0]
         for i, token in enumerate(tokens):
-            wanted = right if float(positions[i][0]) >= x - tol else left
+            x0 = float(positions[i][0])
+            wanted = groups[sum(1 for x in xs if x0 >= x - tol)]
             if wanted is not side:
                 if taken:
                     side.append({"text": "".join(taken), "font": font})
@@ -739,7 +764,7 @@ def split_at_x(line: dict, x: float, tol: float = KV_COLON_TOL):
             taken.append(separators[i] + token if (taken or side) else token)
         if taken:
             side.append({"text": "".join(taken), "font": font})
-    return left, right
+    return groups
 
 
 def split_at_colon(line: dict):
@@ -971,6 +996,103 @@ def kv_run_of(lines: list[dict], columns: list[dict],
             best = (column, index, cursor)
         index = max(cursor, index + 1)
     return best
+
+
+# A vertical gap this wide, crossed by no word on any line of a block,
+# is a column gutter; narrower is word spacing.
+#
+# From the corpus. `tes5` page 2's grade scale ('Nilai Huruf / Bobot
+# Nilai / Level' over 'Grade / Point / Level', 'A / 4 / Coba', 'B / 3 /
+# Coba 2') is the block this exists for: its two gutters are 35.4 and
+# 44.5pt on the widest line and 52.5-66.6pt on the others, and the word
+# gaps INSIDE its groups are 1.8pt. Every other block of three or more
+# lines in the seven documents that is not a key/value grid has no
+# clean gap wider than 3.7pt (`tes4`'s colonless label list, whose
+# values start where the longest label ends); the key/value blocks
+# reach 10.3-103.1pt at their colon column, and they are refused before
+# this number is asked. 18 is five times the widest prose gap and half
+# the narrowest real gutter.
+COLUMNAR_GUTTER_MIN_PT = 18.0
+
+# Fewer lines than this and the same gaps are a heading over a subtitle,
+# or two names signing side by side -- a shape the paired grid and the
+# two-column band already own, and one the "same groups on every line"
+# test could not tell from a coincidence.
+COLUMNAR_MIN_LINES = 3
+
+
+def columnar_groups(lines: list[dict],
+                    gutter_min: float = COLUMNAR_GUTTER_MIN_PT
+                    ) -> list[tuple[float, float]] | None:
+    """The ``[(x0, x1), ...]`` extents of the N >= 2 columns `lines` are
+    set in, or None when they are prose.
+
+    A columnar block is a paragraph the source laid out as a borderless
+    grid: `tes5` page 2's grade scale is four lines under 'Keterangan
+    Nilai', every cell centred in one of three columns, and nothing
+    rules it -- pdfplumber's stream strategy did not find it either. As
+    a paragraph it rendered as four right-aligned lines with the
+    columns collapsed to single spaces.
+
+    The test is geometric and asks for the columns to repeat: the union
+    of every line's word extents is merged into spans, and a gap of at
+    least `gutter_min` between two spans is a gutter no word on ANY
+    line crosses. That is the "same N groups on every line" rule in one
+    pass -- a centred heading stack, whose lines have different word
+    counts at different places, merges into a single span and answers
+    None; so does justified prose, whose word gaps never line up down
+    three lines. Then every line must put a word in at least two of the
+    groups, which is what keeps out a block whose lines simply sit at
+    different x -- `tes6` page 1's '*) NH : Nilai Huruf' on the left
+    with 'Halaman/ Page : 1/2' on the right, one group each.
+
+    Two refusals on text rather than geometry, both deliberate. Fewer
+    than `COLUMNAR_MIN_LINES` lines is not a grid (see that constant).
+    And a colon on more than half the lines is a key/value block, which
+    has a label-to-colon gutter of its own: the caller checks
+    `kv_by_block` first, and this is the fallback for a block
+    `kv_run_of` declined -- `tes2` page 2's 'Jumlah SKS yang Lulus :
+    131.00     Total Mutu : 384' is one line and out on the count alone.
+
+    A line with no trusted word position at all (every run's text and
+    `words` disagree, see `_tokens_with_x`) cannot be placed in a group,
+    and the block stays prose rather than being dealt on a guess.
+    """
+    if len(lines) < COLUMNAR_MIN_LINES:
+        return None
+    per_line: list[list[tuple[float, float]]] = []
+    for line in lines:
+        extents = [(x0, x1) for token, x0, x1, _font in _tokens_with_x(line)
+                   if token]
+        if not extents:
+            return None
+        per_line.append(extents)
+    colons = sum(line_colon_x(line) is not None for line in lines)
+    if 2 * colons > len(lines):
+        return None
+
+    merged: list[list[float]] = []
+    for x0, x1 in sorted(extent for extents in per_line for extent in extents):
+        if merged and x0 <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], x1)
+        else:
+            merged.append([x0, x1])
+    groups: list[tuple[float, float]] = []
+    start = merged[0][0]
+    for previous, span in zip(merged, merged[1:]):
+        if span[0] - previous[1] >= gutter_min:
+            groups.append((start, previous[1]))
+            start = span[0]
+    groups.append((start, merged[-1][1]))
+    if len(groups) < 2:
+        return None
+
+    for extents in per_line:
+        occupied = {index for index, (left, right) in enumerate(groups)
+                    for x0, x1 in extents if left <= x0 and x1 <= right}
+        if len(occupied) < 2:
+            return None
+    return groups
 
 
 # Word takes line spacing as a multiple. Extracted geometry produces both
@@ -2594,6 +2716,141 @@ def _emit_kv_table(document, block: dict, lines: list[dict], colon_x: float,
                             spec.get("font"))
 
 
+def _columnar_line_extents(lines: list[dict],
+                           groups: list[tuple[float, float]]
+                           ) -> list[list[list[float] | None]]:
+    """Per line, per group: the bbox of that line's words in that group
+    (x from the words, y from the line), or None when the line has no
+    word there. The cells of the grid `columnar_groups` found, measured
+    so each can be aligned within its column."""
+    extents: list[list[list[float] | None]] = []
+    for line in lines:
+        top, bottom = line["bbox"][1], line["bbox"][3]
+        row: list[list[float] | None] = [None] * len(groups)
+        for token, x0, x1, _font in _tokens_with_x(line):
+            if not token:
+                continue
+            for index, (left, right) in enumerate(groups):
+                if left <= x0 and x1 <= right:
+                    cell = row[index]
+                    row[index] = ([x0, top, x1, bottom] if cell is None
+                                  else [min(cell[0], x0), top,
+                                        max(cell[2], x1), bottom])
+                    break
+        extents.append(row)
+    return extents
+
+
+def _emit_columnar_table(document, block: dict, lines: list[dict],
+                         groups: list[tuple[float, float]],
+                         column_origin_pt: float,
+                         column_right_pt: float) -> None:
+    """One columnar block -> one borderless N-column table, a row per line.
+
+    The grid's boundaries are the midpoints of the gutters
+    `columnar_groups` measured, and the outer columns run out to the
+    render bounds -- `column_origin_pt` on the left, so the table is
+    flush with the column and carries no `tblInd`, and
+    `column_right_pt` on the right, for the reason `_emit_kv_table`
+    extends its value column: a column sized to exactly its own widest
+    word wraps the moment a substituted font is a point wider, and the
+    table is borderless so the extra width is empty. The room matters
+    here: a cell's paragraph is centred by INDENTING its box until the
+    box is symmetric about the column's own centre, and that box can be
+    no wider than twice the shorter distance from the centre to a cell
+    edge. `tes5`'s 'Coba 2' is 22.3pt wide about a centre 9.8pt in from
+    its group's right edge, so a last column ending at that edge would
+    wrap the '2'.
+
+    Every cell of a column takes the column's alignment, read once from
+    all the column's lines through `cell_alignment` against the
+    column's own extent -- its several-lines reading, which asks which
+    edge the lines AGREE on. Asked cell by cell against that extent it
+    calls `tes5`'s 'Level' right-aligned (margins 4.2 v 1.4 in a column
+    whose extent 'Coba 2' sets), where the four lines' centres agree
+    within 1.4pt and their left edges spread 4.3. Lines that agree on
+    no single edge, or a column of one line, fall through to the
+    extent's margins, which are zero on both sides: centred, which for
+    the equal-width lines that produce it is the same position as any
+    other answer. `columnar_groups` has already required a word from
+    every line in at least two columns, so every column has at least
+    one line.
+
+    Each line's runs are dealt into the cells at the boundaries by
+    `split_at_xs`, the same spacing rebuild every other cell in this
+    module gets. Rows carry the block's measured pitch through
+    `infer_spacing` exactly as `_emit_kv_table`'s do, on every cell so
+    an empty one cannot fall back to Word's default and hold its row
+    open taller than its neighbours.
+    """
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.shared import Pt
+
+    from .docx import _apply_font
+
+    boundaries = [column_origin_pt]
+    for (_left, right), (left, _right) in zip(groups, groups[1:]):
+        boundaries.append((right + left) / 2.0)
+    boundaries.append(max(column_right_pt, groups[-1][1]))
+    widths = [max(0.0, hi - lo) for lo, hi in zip(boundaries, boundaries[1:])]
+
+    table = document.add_table(rows=len(lines), cols=len(groups))
+    table.autofit = False
+    _zero_cell_margins(table)
+    _set_grid_widths(table, widths)
+    _set_table_indent(table, 0.0)
+    for row in table.rows:
+        for cell in row.cells:
+            cell._tc.get_or_add_tcPr()._remove_tcW()
+
+    extents = _columnar_line_extents(lines, groups)
+    alignments: list[str] = []
+    insets: list[tuple[float, float]] = []
+    for index, (left, right) in enumerate(groups):
+        cell_lines = [row[index] for row in extents if row[index] is not None]
+        alignment = cell_alignment(
+            cell_lines, [left, lines[0]["bbox"][1], right, lines[-1]["bbox"][3]])
+        alignments.append(alignment)
+        lo, hi = boundaries[index], boundaries[index + 1]
+        if alignment == "center":
+            centre = (left + right) / 2.0
+            half = min(centre - lo, hi - centre)
+            box = (centre - half, centre + half)
+        elif alignment == "right":
+            box = (lo, right)
+        else:
+            box = (left, hi)
+        insets.append((max(0.0, box[0] - lo), max(0.0, hi - box[1])))
+
+    size = (block.get("font") or {}).get("size")
+    # One median pitch for every row, not each row's own. `tes5`'s rows
+    # are 11.4, 10.6 and 9.9pt apart top-to-top, and giving each row
+    # its own exact height was tried: LibreOffice seats the glyphs
+    # differently in an exact line as its height changes, so the tops
+    # came out 10.8, 10.0 and 10.5 apart and up to 1.0pt off the
+    # source, against 0.5pt with the median.
+    line_spacing = line_spacing_value(
+        infer_spacing([line["bbox"] for line in lines], size), size)
+    xs = boundaries[1:-1]
+    for row_index, line in enumerate(lines):
+        pieces = split_at_xs(line, xs)
+        for index, cell in enumerate(table.rows[row_index].cells):
+            paragraph = cell.paragraphs[0]
+            fmt = paragraph.paragraph_format
+            fmt.line_spacing = line_spacing
+            fmt.space_before = Pt(0)
+            fmt.space_after = Pt(0)
+            paragraph.alignment = getattr(WD_ALIGN_PARAGRAPH,
+                                          _CELL_H_ALIGN[alignments[index]])
+            left_inset, right_inset = insets[index]
+            if left_inset:
+                fmt.left_indent = Pt(left_inset)
+            if right_inset:
+                fmt.right_indent = Pt(right_inset)
+            for spec in pieces[index]:
+                _apply_font(paragraph.add_run(spec["text"]), spec.get("font"))
+
+
 def _emit_boxed_paragraph(document, block: dict, lines: list[dict],
                           box_bbox: list[float], render_bounds,
                           box_width: float) -> dict:
@@ -3114,6 +3371,25 @@ def _render_ir_column(
             prev_block = _emit_boxed_paragraph(
                 document, block, lines, deco["box_bbox"], render_bounds,
                 deco["box"])
+            prev_emitted_table = True
+            continue
+
+        # A borderless grid the source set as prose -- see
+        # `columnar_groups`. After the key/value gate, which owns any
+        # block with a colon column (a split block's source is checked
+        # too: its lines are a piece of a grid, not a grid), and after
+        # the box, which is drawn; an underlined block stays a paragraph
+        # because the rule rides on `w:pBdr`, which a table cannot carry.
+        groups = None
+        if source_id not in kv_by_block and deco.get("underline") is None:
+            groups = columnar_groups(lines)
+        if groups is not None:
+            gap = infer_gaps(prev_block, block)
+            if prev_emitted_table or gap > 0:
+                _emit_table_separator(document, gap)
+            _emit_columnar_table(document, block, lines, groups,
+                                 render_bounds[0], render_bounds[1])
+            prev_block = block
             prev_emitted_table = True
             continue
 

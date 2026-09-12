@@ -5470,3 +5470,238 @@ def test_emit_table_writes_a_header_cell_s_runs_in_their_own_fonts():
     old = table.cell(1, 0).paragraphs[0].runs
     assert [(run.text, run.bold, run.italic) for run in old] == [
         ("MKU001", False, False)]
+
+
+# ---------------------------------------------------------------------------
+# Columnar prose: a borderless grid the source set as a paragraph
+# ---------------------------------------------------------------------------
+#
+# `tes5` page 2's grade scale, block p0002_b07 [361.0, 186.3, 529.9,
+# 226.2], under the boxed heading 'Keterangan Nilai / Degree
+# Information': four lines in three columns, every cell centred on its
+# column (centres 378.4, 449.3, 520.2), nothing ruled. Token x0-x1 from
+# the docpack.
+
+_TES5_GRID_FONT = {"name": "Calibri", "size": 8.0, "family": "Calibri",
+                   "bold": False, "italic": False, "color": "#000000"}
+_TES5_GRID_ITALIC = {"name": "calibrii", "size": 8.0, "family": "calibrii",
+                     "bold": False, "italic": True, "color": "#000000"}
+
+
+def _tes5_grid_lines(block="b7"):
+    def line(top, text, words, font):
+        return {"block": block, "bbox": [words[0][0], top, words[-1][1], top + 8.0],
+                "runs": [{"text": text, "words": words, "font": font}]}
+    return [
+        line(186.32, "Nilai Huruf Bobot Nilai Level",
+             [[360.97, 375.5], [377.3, 395.9], [431.3, 451.0],
+              [452.8, 467.3], [511.8, 528.5]], _TES5_GRID_FONT),
+        line(197.7, "Grade Point Level",
+             [[368.5, 388.4], [440.9, 457.7], [511.9, 528.4]],
+             _TES5_GRID_ITALIC),
+        line(208.3, "A 4 Coba",
+             [[376.1, 380.7], [447.3, 451.3], [510.5, 527.0]], _TES5_GRID_FONT),
+        line(218.2, "B 3 Coba 2",
+             [[376.2, 380.6], [447.3, 451.3], [507.6, 524.1], [525.9, 529.93]],
+             _TES5_GRID_FONT),
+    ]
+
+
+def test_the_grade_scale_block_separates_into_three_columns():
+    """The two gutters are 35.4 and 44.5pt on the widest line and no word
+    on any of the four lines crosses either; the word gaps inside a
+    group are 1.8pt. Three groups, at the extents of the words in them.
+
+    Catches: the pre-fix module, which has no such gate at all -- the
+    block went to `_emit_paragraph` as four lines of prose."""
+    groups = dl.columnar_groups(_tes5_grid_lines())
+    assert groups is not None
+    assert [(round(a, 2), round(b, 2)) for a, b in groups] == [
+        (360.97, 395.9), (431.3, 467.3), (507.6, 529.93)]
+
+
+def test_a_key_value_block_with_a_colon_on_every_line_is_not_columnar():
+    """`tes` page 1's biodata: seven 'label : value' lines whose colons
+    share x 114.9, so the label-to-colon gap is a clean 45pt gutter down
+    every line and each line has words either side of it. Geometrically
+    that is two columns; a colon on more than half the lines says
+    key/value, which owns it."""
+    lines = [
+        _line(("Diberikan Kepada : ADELIA WULANDARI",
+               [[34.0, 62.0], [64.0, 96.0], [114.9, 117.5], [125.0, 160.0],
+                [162.0, 190.0]])),
+        _line(("Tempat Lahir : KOLAKA",
+               [[34.0, 58.0], [60.0, 80.0], [114.9, 117.5], [125.0, 160.0]])),
+        _line(("NIM : 19110",
+               [[34.0, 50.0], [114.9, 117.5], [125.0, 150.0]])),
+    ]
+    assert dl.columnar_groups(lines) is None
+    # Take the colons away and the same geometry IS a grid: the refusal
+    # is the colon rule, not an accident of the numbers.
+    for line in lines:
+        run = line["runs"][0]
+        run["text"] = run["text"].replace(":", "x")
+    assert dl.columnar_groups(lines) is not None
+
+
+def test_a_single_wide_gap_line_is_not_columnar():
+    """`tes2` page 2's 'Jumlah SKS yang Lulus : 131.00     Total Mutu :
+    384' -- one line with a 12.3pt gap and a colon each side of it. One
+    line is not a grid, however it is spaced; nor are two."""
+    summary = _line(("Jumlah SKS yang Lulus : 131.00 Total Mutu : 384",
+                     [[36.9, 66.0], [68.2, 84.0], [86.2, 104.0], [106.2, 128.0],
+                      [130.2, 132.4], [134.6, 158.0], [170.3, 192.0],
+                      [194.2, 214.0], [216.2, 218.4], [220.6, 236.0]]))
+    assert dl.columnar_groups([summary]) is None
+    assert dl.columnar_groups([summary, summary]) is None
+
+
+def test_a_centred_heading_stack_is_not_columnar():
+    """Three centred lines of different word counts: the gaps on one line
+    are crossed by the words of the next, so the union of the lines'
+    words merges into one span and there is no gutter to find."""
+    lines = [
+        _line(("UNIVERSITAS RIAU", [[100.0, 140.0], [180.0, 220.0]])),
+        _line(("FAKULTAS ILMU PERTANIAN",
+               [[90.0, 110.0], [130.0, 170.0], [200.0, 230.0]])),
+        _line(("TRANSKRIP", [[140.0, 180.0]])),
+    ]
+    assert dl.columnar_groups(lines) is None
+
+
+def test_a_block_whose_lines_sit_in_one_column_each_is_not_columnar():
+    """`tes6` page 1's footer: '*) NH : Nilai Huruf' on the left and
+    'Halaman/ Page : 1/2' at the right margin, a 395pt clean gap between
+    them -- but each line lives in ONE of the two groups. Columns are
+    something every line is dealt across."""
+    lines = [
+        _line(("*) NH : Nilai Huruf",
+               [[20.0, 28.0], [30.0, 40.0], [42.0, 44.0], [46.0, 62.0], [64.0, 84.0]])),
+        _line(("Halaman/ Page : 1/2",
+               [[480.0, 512.0], [514.0, 532.0], [534.0, 536.0], [538.0, 550.0]])),
+        _line(("Pekanbaru", [[20.0, 60.0]])),
+    ]
+    assert dl.columnar_groups(lines) is None
+
+
+def test_a_line_is_dealt_into_n_cells_at_the_gutter_midpoints():
+    """'B 3 Coba 2' at the boundaries 413.6 and 487.4: three pieces, the
+    space between 'Coba' and '2' kept inside the last, no piece starting
+    with the gutter's worth of spaces. `split_at_x` is the two-way case
+    and answers exactly as before.
+
+    Catches: the pre-fix module, which has no `split_at_xs`."""
+    last = _tes5_grid_lines()[-1]
+    groups = dl.split_at_xs(last, [413.6, 487.4])
+    assert [[r["text"] for r in g] for g in groups] == [["B"], ["3"], ["Coba 2"]]
+    assert all(r["font"] is last["runs"][0]["font"] for g in groups for r in g)
+    left, right = dl.split_at_x(last, 487.4)
+    assert [r["text"] for r in left] == ["B 3"]
+    assert [r["text"] for r in right] == ["Coba 2"]
+
+
+def _tes5_grid_pack(tmp_path):
+    heading = _fidelity_block("b5", (25.5, 165.5, 578.3, 172.5),
+                              "Keterangan Nilai / Degree Information")
+    grid = {"id": "b7", "bbox": [360.97, 186.32, 529.93, 226.21],
+            "role": "body", "font": _TES5_GRID_FONT,
+            "text": "Nilai Huruf Bobot Nilai Level\nGrade Point Level\n"
+                    "A 4 Coba\nB 3 Coba 2"}
+    lines = [_fidelity_line("b5", heading["bbox"], heading["text"])]
+    lines += _tes5_grid_lines("b7")
+    return _manual_fidelity_pack(tmp_path, [{
+        "n": 1, "width": 595.28, "height": 841.89,
+        "blocks": [heading, grid], "lines": lines}])
+
+
+def test_a_columnar_block_becomes_a_borderless_table_of_centred_cells(tmp_path):
+    """The emitter's side: one row per line, one column per group, no
+    borders, every cell centred on its column with its box indented to
+    be symmetric about the column's own centre. The outer columns run
+    to the render bounds (25.5 and 578.3 here, the page's own margins),
+    so the first column is 25.5-413.6 about a centre of 378.4: the box
+    is 343.3-413.6, inset 317.8pt on the left and not at all on the
+    right. The italic translation row keeps its face.
+
+    Catches: the pre-fix converter, which emitted no table at all --
+    the block was one paragraph of four right-aligned lines."""
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.oxml.ns import qn
+
+    pack = _tes5_grid_pack(tmp_path)
+    document = Document(str(dl.to_docx_layout(pack, tmp_path / "grid.docx")))
+
+    assert len(document.tables) == 1
+    table = document.tables[0]
+    assert len(table.rows) == 4 and len(table.columns) == 3
+    assert [[cell.text for cell in row.cells] for row in table.rows] == [
+        ["Nilai Huruf", "Bobot Nilai", "Level"],
+        ["Grade", "Point", "Level"],
+        ["A", "4", "Coba"],
+        ["B", "3", "Coba 2"],
+    ]
+    assert table._tbl.tblPr.find(qn("w:tblBorders")) is None
+    for row in table.rows:
+        for cell in row.cells:
+            assert cell._tc.tcPr.find(qn("w:tcBorders")) is None
+            assert cell.paragraphs[0].alignment == WD_ALIGN_PARAGRAPH.CENTER
+    grid_pt = [int(col.get(qn("w:w"))) / 20.0
+               for col in table._tbl.tblGrid.findall(qn("w:gridCol"))]
+    edges = [25.5]
+    for width in grid_pt:
+        edges.append(edges[-1] + width)
+    # Boundaries at the gutter midpoints: (395.9 + 431.3) / 2 and
+    # (467.3 + 507.6) / 2, each within the twip they are rounded to.
+    assert [abs(edge - expected) <= 0.05 for edge, expected in
+            zip(edges, [25.5, 413.6, 487.45, 578.3])] == [True] * 4
+    fmt = table.cell(0, 0).paragraphs[0].paragraph_format
+    # Box symmetric about 378.4 inside 25.5-413.6: 413.6 - 378.4 = 35.2
+    # each side, so 343.3 to 413.6 -- 317.8 in from the cell's left.
+    assert round(fmt.left_indent.pt, 1) == 317.8
+    assert fmt.right_indent is None
+    # The last column, 487.5-578.3 about 518.8: 31.3 each side, so the
+    # box is 487.5-550.1 and ends 28.2 short of the cell's right edge.
+    fmt = table.cell(3, 2).paragraphs[0].paragraph_format
+    assert fmt.left_indent is None
+    assert round(fmt.right_indent.pt, 1) == 28.2
+    grade = table.cell(1, 0).paragraphs[0].runs
+    assert [(run.text, run.italic) for run in grade] == [("Grade", True)]
+    assert table.cell(0, 0).paragraphs[0].runs[0].italic is not True
+
+
+def test_a_key_value_grid_with_translation_rows_stays_key_value(tmp_path):
+    """A bilingual biodata block -- 'Nama : Mr. Joel' over 'Name  Mr.
+    Joel', 'Fakultas : Pertanian' over 'Faculty  Agriculture' -- has a
+    colon on exactly half its lines and a clean label-to-value gutter
+    down all four, so the columnar gate would take it as two columns.
+    `kv_run_of` owns it, and the emitted table is the key/value one:
+    three columns with the colon in its own cell and the translation
+    dealt into the cells above it."""
+    def line(top, text, words, font=_TES5_GRID_FONT):
+        return {"block": "kv", "bbox": [words[0][0], top, words[-1][1], top + 8.0],
+                "runs": [{"text": text, "words": words, "font": font}]}
+    lines = [
+        line(67.3, "Nama : Mr. Joel", [[36.9, 56.1], [141.7, 143.9],
+                                       [150.2, 161.9], [163.7, 176.3]]),
+        line(78.6, "Name Mr. Joel", [[36.9, 56.3], [150.2, 161.9],
+                                     [163.7, 176.3]], _TES5_GRID_ITALIC),
+        line(90.0, "Fakultas : Pertanian", [[36.9, 63.7], [141.7, 143.9],
+                                            [150.2, 190.0]]),
+        line(101.3, "Faculty Agriculture", [[36.9, 60.2], [150.2, 200.0]],
+             _TES5_GRID_ITALIC),
+    ]
+    assert dl.columnar_groups(lines) is not None
+    block = {"id": "kv", "bbox": [36.9, 67.3, 200.0, 109.3], "role": "body",
+             "font": _TES5_GRID_FONT,
+             "text": "Nama : Mr. Joel\nName Mr. Joel\nFakultas : Pertanian\n"
+                     "Faculty Agriculture"}
+    pack = _manual_fidelity_pack(tmp_path, [{
+        "n": 1, "width": 595.28, "height": 841.89,
+        "blocks": [block], "lines": lines}])
+    document = Document(str(dl.to_docx_layout(pack, tmp_path / "kv.docx")))
+
+    assert len(document.tables) == 1
+    table = document.tables[0]
+    assert [cell.text for cell in table.rows[0].cells] == [
+        "Nama\nName", ":", "Mr. Joel\nMr. Joel"]
+
