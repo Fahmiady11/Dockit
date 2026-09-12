@@ -2241,6 +2241,185 @@ def test_a_box_around_one_block_is_drawn_at_the_box_s_geometry(
             == WD_ALIGN_VERTICAL.CENTER)
 
 
+def _signature_frame_tables(document):
+    """Every 1x3 parent whose middle cell holds a nested table."""
+    return [table for table in document.tables
+            if len(table.rows) == 1 and len(table.columns) == 3
+            and table.rows[0].cells[1].tables]
+
+
+def test_a_boxed_signature_block_is_one_row_with_the_frame_in_the_middle(
+        boxed_signature_pdf, tmp_path):
+    """`tes5` page 2 signs off in two centred columns with a 73.7 x
+    96.4pt photo frame standing BETWEEN them, the frame's top above the
+    labels' bottom and its bottom below the names' top. The IR reads
+    three sections -- (labels | labels), the boxed 'Foto / 3x4' alone,
+    (name | name) -- and rendered one after another the frame stood
+    between the rows: on the rendered PDF the names sat 135.6pt under
+    'Rektor / Rector' against 59.5pt in the source.
+
+    The three now go in ONE borderless 1x3 row: the boundaries at the
+    box's own x0 and x1 (257.9 and 331.6, so a grid of 229.5 | 73.7 |
+    188.1 from a 28.4pt margin), the left and right cells each holding
+    their label paragraph and name paragraph, the middle cell the
+    one-cell frame at the box's width and height with no indent, the
+    row at least the box's height. The row is preceded by a separator
+    for the gap from the thesis line to the box top (311.8 - 298.05),
+    and each label carries `space_before` from the box top down to its
+    own top (328.65 - 311.8) so it sits where the source has it; the
+    frame itself starts at the row top.
+
+    Catches: the pre-fix rendering -- no 1x3 table at all (two 1x2
+    frames with the photo frame between them as a table of its own).
+    """
+    from docx import Document
+    from docx.enum.table import WD_ROW_HEIGHT_RULE
+    from docx.oxml.ns import qn
+    from docx.shared import Emu
+
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(boxed_signature_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    box = pack.page_graphics(1)["boxes"][0]["bbox"]
+    assert [round(v, 1) for v in box] == [257.9, 311.8, 331.6, 408.2]
+    out = run(pack, "docx-layout", tmp_path / "o.docx")
+    document = Document(str(out))
+    left_margin = document.sections[0].left_margin.pt
+    right_edge = (document.sections[0].page_width.pt
+                  - document.sections[0].right_margin.pt)
+
+    frames = _signature_frame_tables(document)
+    assert len(frames) == 1, [len(t.columns) for t in document.tables]
+    frame = frames[0]
+    row = frame.rows[0]
+    assert frame._tbl.tblPr.find(qn("w:tblBorders")) is None
+    assert row._tr.trPr.find(qn("w:cantSplit")) is not None
+    grid = [col.w.pt for col in frame._tbl.tblGrid.gridCol_lst]
+    assert grid == pytest.approx(
+        [box[0] - left_margin, 73.7, right_edge - box[2]], abs=0.1)
+    assert grid == pytest.approx([229.5, 73.7, 188.1], abs=0.1)
+    assert row.height.pt == pytest.approx(96.4, abs=0.05)
+    assert row.height_rule == WD_ROW_HEIGHT_RULE.AT_LEAST
+
+    left, middle, right = row.cells
+    assert [p.text for p in left.paragraphs] == [
+        "Mengetahui / Approved by\nRektor / Rector",
+        "Dr. Brayan Hammes III, S.S., M.Hum."]
+    assert [p.text for p in right.paragraphs] == [
+        "Pekanbaru, October 07, 2021\nDekan / Dean",
+        "Dr. Dr. Sierra Wiza, M.Si."]
+    assert not left.tables and not right.tables
+
+    photo = middle.tables[0]
+    assert photo.rows[0].cells[0].text == "Foto\n3x4"
+    assert [round(col.w.pt, 1) for col in photo._tbl.tblGrid.gridCol_lst] == [
+        73.7]
+    indent = photo._tbl.tblPr.find(qn("w:tblInd"))
+    assert int(indent.get(qn("w:w"))) == 0
+    assert photo.rows[0].height.pt == pytest.approx(96.4, abs=0.05)
+    borders = photo.rows[0].cells[0]._tc.tcPr.find(qn("w:tcBorders"))
+    assert [child.tag.split("}")[1] for child in borders] == [
+        "top", "start", "bottom", "end"]
+    # The frame starts at the row top: nothing but the nested table and
+    # the 1pt paragraph a cell must end with.
+    assert [p.text for p in middle.paragraphs] == [""]
+    assert middle.paragraphs[0].paragraph_format.line_spacing == Emu(12700)
+
+    # The separator ahead of the row spans the thesis line's bottom to
+    # the box top, and the labels drop from the row top to their own.
+    body = document.element.body
+    before = frame._tbl.getprevious()
+    assert before.tag == qn("w:p")
+    spacing = before.find(qn("w:pPr")).find(qn("w:spacing"))
+    assert int(spacing.get(qn("w:line"))) / 20.0 == pytest.approx(
+        311.8 - 298.05, abs=0.1)
+    for cell in (left, right):
+        label = cell.paragraphs[0].paragraph_format.space_before.pt
+        assert label == pytest.approx(328.65 - 311.8, abs=0.1)
+    assert body.index(before) == body.index(frame._tbl) - 1
+
+
+def test_a_boxed_signature_s_names_keep_the_source_gap_under_their_labels(
+        boxed_signature_pdf, tmp_path):
+    """What the 1x3 row is FOR: the name's distance below its label is
+    the source's own 51.5pt (398.2 - 346.7), carried by the name
+    paragraph's `space_before` through `infer_gaps` in the same cell as
+    its label, so the photo frame beside them cannot push it down.
+    (Rendered through LibreOffice, `make_boxed_signature_pdf` puts
+    'Brayan' 70.0pt under 'Mengetahui' against 69.5 in the source.)
+
+    Catches: the pre-fix rendering, where each name is the first
+    paragraph of a separate 1x2 frame with `space_before` 0 and the
+    photo frame's whole height stands between it and its label.
+    """
+    from docx import Document
+
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(boxed_signature_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    lines = {line["block"]: line for line in pack.page_lines(1)}
+    out = run(pack, "docx-layout", tmp_path / "o.docx")
+    document = Document(str(out))
+
+    def paragraph_holding(text):
+        for table in document.tables:
+            for cell in table.rows[0].cells:
+                for index, paragraph in enumerate(cell.paragraphs):
+                    if paragraph.text == text:
+                        return cell, index, paragraph
+        raise AssertionError(f"{text!r} not found in any table cell")
+
+    for label, name in (("Mengetahui / Approved by\nRektor / Rector",
+                         "Dr. Brayan Hammes III, S.S., M.Hum."),
+                        ("Pekanbaru, October 07, 2021\nDekan / Dean",
+                         "Dr. Dr. Sierra Wiza, M.Si.")):
+        label_cell, label_index, _ = paragraph_holding(label)
+        name_cell, name_index, name_paragraph = paragraph_holding(name)
+        assert name_cell._tc is label_cell._tc, (
+            "the name must share a cell with its label")
+        assert name_index == label_index + 1
+        assert name_paragraph.paragraph_format.space_before.pt == (
+            pytest.approx(398.2 - 346.7, abs=0.15))
+
+
+def test_a_signature_block_without_a_box_takes_its_old_path(
+        boxless_signature_pdf, tmp_path):
+    """`tes2` page 2's 'Dekan, / Rektor,' pair has no photo frame, and
+    the 1x3 row exists only for a box straddling both rows. The same
+    page as `make_boxed_signature_pdf` minus the box is two short
+    two-column bands (28.4 - 346.7 and 398.2 - 406.2 are each under
+    `SHORT_SECTION_MAX_HEIGHT_PT`), each its own 1x2 frame with the
+    labels and the names in separate tables, as before the boxed frame
+    existed. Passes on the pre-fix code -- this is the behaviour being
+    preserved, pinned the way
+    `test_a_tall_two_column_section_keeps_native_word_columns` pins the
+    far side of its threshold, so a future 'frame every signature'
+    cannot pass silently. (`tes2` itself measured: 'Dekan,' and
+    'Rektor,' at x 154.2 / 415.6, y 398.4 before and after the change.)
+    """
+    from docx import Document
+
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(boxless_signature_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
+    document = Document(str(out))
+
+    assert _signature_frame_tables(document) == []
+    pairs = [table for table in document.tables
+             if len(table.rows) == 1 and len(table.columns) == 2]
+    assert [[cell.text for cell in table.rows[0].cells] for table in pairs] == [
+        ["Mengetahui / Approved by\nRektor / Rector",
+         "Pekanbaru, October 07, 2021\nDekan / Dean"],
+        ["Dr. Brayan Hammes III, S.S., M.Hum.",
+         "Dr. Dr. Sierra Wiza, M.Si."]]
+
+
 def test_unmatched_graphics_are_reported_not_drawn(ruled_page_pdf, tmp_path):
     """A decoration the converter cannot place must be COUNTED in the
     receipt, never approximated onto the nearest block.

@@ -261,6 +261,17 @@ def boxed_pair_pdf(tmp_path):
 
 
 @pytest.fixture
+def boxed_signature_pdf(tmp_path):
+    return fixtures.make_boxed_signature_pdf(tmp_path / "boxed_signature.pdf")
+
+
+@pytest.fixture
+def boxless_signature_pdf(tmp_path):
+    return fixtures.make_boxless_signature_pdf(
+        tmp_path / "boxless_signature.pdf")
+
+
+@pytest.fixture
 def masthead_image_pdf(tmp_path):
     return fixtures.make_masthead_image_pdf(tmp_path / "masthead_image.pdf")
 

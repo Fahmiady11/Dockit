@@ -1853,6 +1853,96 @@ def make_boxed_pair_pdf(path) -> Path:
     return _finish(pdf, path)
 
 
+def _signature_page(pdf: FPDF, *, boxed: bool) -> None:
+    """The shared body of `make_boxed_signature_pdf` and
+    `make_boxless_signature_pdf`: eight tightly-set body lines, a thesis
+    line, and `tes5` page 2's sign-off, with or without its photo frame.
+
+    The body lines are not decoration. Ingest breaks blocks on a gap
+    threshold self-calibrated from the page's own line gaps
+    (`textlayer._gap_threshold`), and a page with only the signature on
+    it has so few gaps that the 51.5pt signing gap sets the threshold
+    itself and never splits: 'Rektor / Rector' and the name below it
+    came back as one block. Eight 1.5pt gaps pin the threshold near
+    9.5pt, where the signing gap splits and the 2pt gap between a
+    label's two lines does not -- which is the texture the real
+    transcript page has.
+    """
+    pdf.set_line_width(0.57)
+    pdf.set_font("helvetica", "", 10)
+    for index in range(8):
+        pdf.text(28.4, 100.0 + 11.5 * index,
+                 f"Course {index + 1} of the academic record, 3 credits")
+    pdf.text(28.4, 296.0, "Thesis Title : Analysis of radiator failure in a "
+                          "diesel engine cooling system")
+    pdf.set_font("helvetica", "", 8)
+    pdf.text(66.0, 335.0, "Mengetahui / Approved by")
+    pdf.text(90.7, 345.0, "Rektor / Rector")
+    pdf.text(414.7, 335.0, "Pekanbaru, October 07, 2021")
+    pdf.text(439.4, 345.0, "Dekan / Dean")
+    if boxed:
+        pdf.rect(257.9, 311.8, 73.7, 96.4)
+        pdf.set_font("helvetica", "B", 7)
+        pdf.text(287.3, 358.5, "Foto")
+        pdf.text(288.9, 367.0, "3x4")
+    pdf.set_font("helvetica", "B", 8)
+    pdf.text(58.5, 404.5, "Dr. Brayan Hammes III, S.S., M.Hum.")
+    pdf.text(421.0, 404.5, "Dr. Dr. Sierra Wiza, M.Si.")
+
+
+def make_boxed_signature_pdf(path) -> Path:
+    """A two-column signature block with a portrait photo frame standing
+    BETWEEN its columns -- `example_input/tes5.pdf` page 2's sign-off,
+    at its measured geometry:
+
+        'Mengetahui / Approved by'      x  66.0   labels y 328.8-346.7
+          'Rektor / Rector'             x  90.7   (centred in the block)
+        'Pekanbaru, October 07, 2021'   x 414.7
+          'Dekan / Dean'                x 439.4
+        box [257.9, 311.8, 331.6, 408.2] around 'Foto / 3x4'
+        'Dr. Brayan Hammes III, ...'    x  58.5   names  y 398.2-406.2
+        'Dr. Dr. Sierra Wiza, M.Si.'    x 421.0
+
+    The box straddles both rows: its top (311.8) is above the labels'
+    bottom (346.7) and its bottom (408.2) below the names' top (398.2).
+    The IR reads the region as three sections (a two-column band, the
+    boxed block alone, a two-column band), and rendered in sequence the
+    frame stands between the rows instead of beside them, pushing the
+    names its full height down. The converter must draw the three as one
+    1x3 row with the frame in the middle cell.
+
+    The thesis line above ends at y 298.1, 13.7pt clear of the box top,
+    unlike `tes5` where the previous block's date line overlaps it: the
+    fixture exercises the frame's own top gap (a separator) and the
+    labels' 17.0pt `space_before` inside their cells, both of which the
+    overlap on `tes5` forces to zero.
+
+    The signature text is 8pt against 10pt body text so ingest's size
+    rule keeps the blocks apart, and the placeholder is 7pt for the same
+    reason: 'Foto' starts only 5.4pt under 'Rektor / Rector', inside the
+    page's gap threshold (see `_signature_page`), so at the labels' size
+    it would be read as their third line. The names are bold as in the
+    source.
+    """
+    pdf = _new_pdf()
+    pdf.add_page()
+    _signature_page(pdf, boxed=True)
+    return _finish(pdf, path)
+
+
+def make_boxless_signature_pdf(path) -> Path:
+    """`make_boxed_signature_pdf` without the photo frame: the two-column
+    signature block `example_input/tes2.pdf` page 2 carries ('Dekan,' /
+    'Rektor,' over the names, no box). Nothing straddles the rows, so
+    the converter must leave the block on the path it took before the
+    boxed frame existed, and never build a 1x3 row.
+    """
+    pdf = _new_pdf()
+    pdf.add_page()
+    _signature_page(pdf, boxed=False)
+    return _finish(pdf, path)
+
+
 def make_masthead_image_pdf(path) -> Path:
     """A logo-style image sitting well above the page's first text block --
     the shape C3 exists to fix.
