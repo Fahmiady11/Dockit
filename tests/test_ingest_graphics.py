@@ -187,3 +187,84 @@ def test_a_page_with_no_vectors_still_gets_a_sidecar(text_pdf, tmp_path):
     data = json.loads(
         (tmp_path / "dp" / "pages" / "0001.graphics.json").read_text())
     assert data == {"rules": [], "boxes": []}
+
+
+def _rule(bbox, direction, width=0.57):
+    return {"bbox": list(bbox), "width": width, "dir": direction}
+
+
+def test_four_rules_closing_a_rectangle_become_one_box():
+    """`tes6` page 2 draws its empty photo placeholder as four strokes,
+    not as a rect: h [255.12, 243.78 -> 306.14], h at y 311.81, and the
+    two verticals standing at those x over that same y span. Nothing in
+    the converter looks for a box in `rules`, so the frame was invisible
+    to every consumer and the receipt reported "4 rule(s) ... matched no
+    block and were not drawn".
+
+    Catches: against the stashed source this raises AttributeError --
+    `rules_to_boxes` does not exist, and the same four rules came back
+    from `extract_graphics` as four rules with `boxes` empty (corpus
+    survey against the pre-fix tree: tes6 p2, 18 rules, 1 box)."""
+    rules = [_rule([255.12, 243.78, 306.14, 243.78], "h"),
+             _rule([255.12, 311.81, 306.14, 311.81], "h"),
+             _rule([255.12, 243.78, 255.12, 311.81], "v"),
+             _rule([306.14, 243.78, 306.14, 311.81], "v")]
+    boxes, left = graphics.rules_to_boxes(rules)
+    assert left == []
+    assert boxes == [{"bbox": [255.12, 243.78, 306.14, 311.81],
+                      "width": 0.57, "stroke": True, "fill": None}]
+
+
+def test_a_table_grid_s_outer_boundary_is_not_promoted_to_a_box():
+    """The shape promotion must never take, at the SAME tolerance: a
+    table's outer boundary closes exactly as well as a photo frame does,
+    and promoting it would take the table's own four outside borders out
+    of `rules`, where `match_borders` looks for them.
+
+    `tes6` page 2's IPK table, verbatim: five h-rules 25.51..277.8 at
+    11.34pt steps and three v-rules over 148.82..194.17. Its outer four
+    close to 0.00 -- what refuses them is the ruling INSIDE.
+
+    Catches: with `_intrudes` stubbed to return False this promoted
+    [25.51, 148.82, 277.8, 194.17] and gave back 4 rules instead of 8."""
+    rules = [_rule([25.51, y, 277.8, y], "h")
+             for y in (148.82, 160.16, 171.5, 182.83, 194.17)]
+    rules += [_rule([x, 148.82, x, 194.17], "v") for x in (25.51, 82.2, 277.8)]
+    boxes, left = graphics.rules_to_boxes(rules)
+    assert boxes == []
+    assert len(left) == len(rules)
+
+
+def test_a_rectangle_whose_corners_miss_is_not_promoted():
+    """Closing is measured at all four corners: a vertical that stops
+    2pt short of the horizontal it should meet draws an open shape, and
+    an open shape is rules."""
+    rules = [_rule([255.12, 243.78, 306.14, 243.78], "h"),
+             _rule([255.12, 311.81, 306.14, 311.81], "h"),
+             _rule([255.12, 243.78, 255.12, 309.81], "v"),
+             _rule([306.14, 243.78, 306.14, 311.81], "v")]
+    assert graphics.rules_to_boxes(rules) == ([], rules)
+
+
+def test_two_rules_a_point_apart_are_not_a_box():
+    """A promoted box must be box-shaped. Two h-rules 1pt apart between
+    two 1pt verticals close a rectangle, and it is a thick rule, not a
+    frame -- `THICK_MAX` is the same line `orientation` draws."""
+    rules = [_rule([100.0, 50.0, 140.0, 50.0], "h"),
+             _rule([100.0, 51.0, 140.0, 51.0], "h"),
+             _rule([100.0, 50.0, 100.0, 51.0], "v"),
+             _rule([140.0, 50.0, 140.0, 51.0], "v")]
+    assert graphics.rules_to_boxes(rules)[0] == []
+
+
+def test_a_promoted_box_leaves_unrelated_rules_alone():
+    """Only the four sides are consumed. An underline elsewhere on the
+    page is still a rule afterwards."""
+    rules = [_rule([255.12, 243.78, 306.14, 243.78], "h"),
+             _rule([255.12, 311.81, 306.14, 311.81], "h"),
+             _rule([255.12, 243.78, 255.12, 311.81], "v"),
+             _rule([306.14, 243.78, 306.14, 311.81], "v"),
+             _rule([31.18, 178.59, 586.77, 178.59], "h")]
+    boxes, left = graphics.rules_to_boxes(rules)
+    assert len(boxes) == 1
+    assert left == [_rule([31.18, 178.59, 586.77, 178.59], "h")]

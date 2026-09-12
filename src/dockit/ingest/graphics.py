@@ -140,6 +140,107 @@ def _finish(run: list[dict], direction: str) -> dict:
             "dir": direction}
 
 
+# How close the four sides of a rule-drawn rectangle must come to closing it
+# before `rules_to_boxes` calls it a box. `tes6` page 2's photo frame closes
+# EXACTLY -- its two h-rules span 255.12..306.14 and its two v-rules stand at
+# those same two x, spanning 243.78..311.81 against h-rules at exactly those
+# two y -- so the tolerance exists only to absorb sub-point stroke jitter, not
+# to reach for a corner that misses. Kept tight on purpose: the shape this
+# must never promote is a table's outer boundary, whose corners close exactly
+# too (`tes6`'s own IPK table closes to 0.00), and what tells the two apart is
+# the interior test below, not the tolerance.
+RULE_BOX_TOL = 0.5
+
+
+def rules_to_boxes(rules: list[dict], tol: float = RULE_BOX_TOL,
+                   thick_max: float = THICK_MAX) -> tuple[list[dict], list[dict]]:
+    """``(promoted_boxes, remaining_rules)``.
+
+    A box is not always a rect primitive. `tes6` page 2 draws its empty
+    photo placeholder as FOUR separate strokes -- h [255.12, 243.78 ->
+    306.14], h at y 311.81, v [255.12, 243.78 -> 311.81], v at x 306.14
+    -- which `extract_graphics` reported as four entries in `rules` and
+    nothing at all in `boxes`. Every consumer that draws a box looks at
+    `boxes` (`kv_box_for`, `classify_decorations`, `_box_beside_section`),
+    so the frame was invisible to all of them and came out of the
+    converter as "4 rule(s) ... matched no block and were not drawn".
+
+    Promotion requires a CLOSED rectangle: exactly two h-rules and two
+    v-rules whose ends meet within `tol` on all four corners, each side
+    at least `thick_max` long so a pair of rules a point apart is never
+    read as a box.
+
+    And it requires the rectangle to be EMPTY of other rules. That is
+    the whole defence against the shape this would otherwise wreck: a
+    table's outer boundary is also four rules closing a rectangle, and
+    promoting it would take the table's own top, bottom, left and right
+    borders out of `rules` where `match_borders` looks for them. A
+    table has ruling INSIDE it -- `tes6`'s IPK table has four interior
+    h-rules -- and any rule crossing the candidate's interior disqualifies
+    it. A genuinely empty one-cell table ruled on all four sides is
+    promoted, and loses nothing by it: `_emit_table` matches cell borders
+    against ``rules + box_edges(boxes)``, so the same four edges are
+    still there to be matched.
+
+    The four rules are returned OUT of `remaining_rules`: they are the
+    box now, and leaving them behind would draw the frame twice and
+    report it twice.
+    """
+    hs = [(i, r) for i, r in enumerate(rules) if r["dir"] == "h"]
+    vs = [(i, r) for i, r in enumerate(rules) if r["dir"] == "v"]
+    promoted: list[dict] = []
+    used: set[int] = set()
+    for a, (top_i, top_r) in enumerate(hs):
+        for bottom_i, bottom_r in hs[a + 1:]:
+            if top_i in used or bottom_i in used:
+                continue
+            y0 = (top_r["bbox"][1] + top_r["bbox"][3]) / 2.0
+            y1 = (bottom_r["bbox"][1] + bottom_r["bbox"][3]) / 2.0
+            if y1 - y0 < thick_max:
+                continue
+            for c, (left_i, left_r) in enumerate(vs):
+                for right_i, right_r in vs[c + 1:]:
+                    if used & {top_i, bottom_i, left_i, right_i}:
+                        continue
+                    x0 = (left_r["bbox"][0] + left_r["bbox"][2]) / 2.0
+                    x1 = (right_r["bbox"][0] + right_r["bbox"][2]) / 2.0
+                    if x1 - x0 < thick_max:
+                        continue
+                    sides = (top_r, bottom_r, left_r, right_r)
+                    if any(abs(h["bbox"][0] - x0) > tol
+                           or abs(h["bbox"][2] - x1) > tol
+                           for h in (top_r, bottom_r)):
+                        continue
+                    if any(abs(v["bbox"][1] - y0) > tol
+                           or abs(v["bbox"][3] - y1) > tol
+                           for v in (left_r, right_r)):
+                        continue
+                    taken = {top_i, bottom_i, left_i, right_i}
+                    if any(_intrudes(rule, x0, y0, x1, y1, tol)
+                           for i, rule in enumerate(rules) if i not in taken):
+                        continue
+                    used |= taken
+                    promoted.append({
+                        "bbox": [round(x0, 2), round(y0, 2),
+                                 round(x1, 2), round(y1, 2)],
+                        "width": round(max(float(s.get("width") or 0.0)
+                                           for s in sides), 2),
+                        "stroke": True,
+                        "fill": None,
+                    })
+    return (promoted,
+            [r for i, r in enumerate(rules) if i not in used])
+
+
+def _intrudes(rule: dict, x0: float, y0: float, x1: float, y1: float,
+              tol: float) -> bool:
+    """`rule` reaches INSIDE the rectangle, rather than lying outside it
+    or running along one of its edges."""
+    rx0, rtop, rx1, rbottom = rule["bbox"]
+    return (rx1 > x0 + tol and rx0 < x1 - tol
+            and rbottom > y0 + tol and rtop < y1 - tol)
+
+
 # A pathological page (a map, a chart, a traced signature) can carry tens of
 # thousands of segments whose merge is real work for no benefit. Over the
 # cap, capture is skipped and the page is reported rather than the ingest
@@ -209,5 +310,10 @@ def extract_graphics(page, page_no: int) -> tuple[dict, list[str]]:
             "fill": (fonts.color_to_hex(item.get("non_stroking_color"))
                      if item.get("fill") else None),
         })
+    # A box drawn as four strokes is a box, not four stray rules -- see
+    # `rules_to_boxes`. Promoted after the merge, so a side assembled from
+    # several segments is one rule by the time its corners are tested.
+    promoted, rules = rules_to_boxes(merge_collinear(segments))
+    boxes.extend(promoted)
     boxes.sort(key=lambda b: (b["bbox"][1], b["bbox"][0]))
-    return {"rules": merge_collinear(segments), "boxes": boxes}, []
+    return {"rules": rules, "boxes": boxes}, []
