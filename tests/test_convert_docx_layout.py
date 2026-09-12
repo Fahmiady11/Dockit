@@ -423,11 +423,87 @@ def test_a_negative_right_margin_still_resolves_sensibly():
 def test_cell_align_tolerance_is_exactly_one_point():
     """Pins the actual value of `CELL_ALIGN_TOL` (1.0), not just "margins
     that already agree exactly are centred": a 0.9pt disagreement is
-    still within tolerance, a 1.1pt disagreement is not."""
-    within = [[145.0, 205.0, 154.1, 215.0]]   # left 45.0, right 45.9
-    outside = [[145.0, 205.0, 153.9, 215.0]]  # left 45.0, right 46.1
+    still within tolerance, a 1.1pt disagreement is not.
+
+    Both cases have to be TIGHT cells (about 6pt of slack) for the
+    fixed tolerance to be what decides them: 0.9 and 1.1pt are 15.3%
+    and 18% of that slack, over `CELL_ALIGN_SLACK_FRACTION`, whereas
+    with 45pt of margin on each side the same 1.1pt would be 1.2% of
+    the slack and centred by that rule -- rightly, since that is
+    `tes5`'s 'Nama Matakuliah'."""
+    within = [[102.5, 205.0, 196.6, 215.0]]   # left 2.5, right 3.4
+    outside = [[102.5, 205.0, 196.4, 215.0]]  # left 2.5, right 3.6
     assert dl.cell_alignment(within, _cell_box()) == "center"
     assert dl.cell_alignment(outside, _cell_box()) == "left"
+
+
+def test_a_line_slightly_off_centre_in_a_wide_cell_is_still_centred():
+    """`tes5`'s header sets its text with `-0.200 Tc` and centres it by
+    the unspaced width, so 'Nama Matakuliah' (15 characters) reads
+    54.42pt against 57.22pt in a 175.8pt cell -- 2.8pt apart, 2.5% of
+    the slack -- and was rendered flush left, 54pt from the source.
+    'Subject' is 74.26 against 75.47 (0.8%). Both are centred; the fixed
+    1.0pt tolerance alone cannot see it.
+
+    Catches: the pre-fix rule, which read both as "left"."""
+    nama = [[176.31, 300.67, 240.42, 309.67]]
+    assert dl.cell_alignment(nama, [121.89, 294.8, 297.64, 314.65]) == "center"
+    subject = [[371.9, 300.67, 397.92, 309.67]]
+    assert dl.cell_alignment(subject, [297.64, 294.8, 473.39, 314.65]) == "center"
+    # `tes6` page 2's grade column: 11.23 against 8.84 on every row, a
+    # constant 1.2pt offset that used to read "right" -- 8.8pt off once
+    # rendered flush right. At 0.119 of the slack it is the largest
+    # fraction a centred cell in the corpus needs.
+    grade = [[34.36, 161.48, 73.36, 170.48]]
+    assert dl.cell_alignment(grade, [23.13, 160.16, 82.2, 171.5]) == "center"
+
+
+def test_a_left_aligned_body_cell_stays_left():
+    """The cells the slack fraction must NOT touch. `tes5`'s course
+    names sit at the cell's left edge plus the generator's 2.83pt
+    padding with over 100pt of room to the right; and `tes` row 23's
+    'UNDANG-UNDANG DAN ETIKA KESEHATAN' is the tightest left cell in
+    the corpus -- 2.84 against 4.02 in a 156pt cell, 0.172 of its slack
+    -- so it pins the fraction's upper bound: 0.15 must stay below it."""
+    name = [[124.72, 317.17, 180.86, 324.17]]
+    assert dl.cell_alignment(name, [121.89, 314.65, 297.64, 325.98]) == "left"
+    tight = [[328.82, 545.45, 477.87, 552.45]]
+    assert dl.cell_alignment(tight, [325.98, 544.25, 481.89, 552.76]) == "left"
+
+
+def test_two_lines_sharing_only_a_centre_make_the_cell_centred():
+    """`tes5`'s bilingual header: 'Kode Matakuliah' (51.67-112.77) over
+    'Code' (75.51-91.13) in a cell spanning 45.35-121.89. The union of
+    the two lines is the first line, whose margins are 6.32 against
+    9.12 -- the `Tc` bias, 2.8pt on 15 characters -- and 18% of the
+    slack, so neither margin rule reads it centred. The lines
+    themselves do: their left edges are 23.8pt apart, their right edges
+    21.6pt apart, their centres 1.10pt apart. Two lines of different
+    widths can share only one of those, and it is the alignment.
+
+    Catches: the pre-fix rule, which reduced the two lines to their
+    union and read the cell as "left"."""
+    lines = [[51.67, 295.71, 112.77, 304.71], [75.51, 306.09, 91.13, 314.09]]
+    assert dl.cell_alignment(lines, [45.35, 294.8, 121.89, 314.65]) == "center"
+    # 'SKS' over 'Credits', edges 4.52 and 3.72pt apart, centres 0.4.
+    lines = [[482.26, 295.71, 495.3, 304.71], [477.74, 306.09, 499.02, 314.09]]
+    assert dl.cell_alignment(lines, [473.39, 294.8, 504.57, 314.65]) == "center"
+
+
+def test_two_lines_sharing_a_left_edge_make_the_cell_left():
+    """The mirror: `tes2`'s 'METODEOLOGI PENELITAN SOSIAL' over 'EKONOMI'
+    start at the same x (355.75) and end 82pt apart, so their left
+    edges alone agree -- and the cell is left-aligned whatever its
+    union's margins (2.84 against 9.99) would have said.
+
+    Lines of NEAR-EQUAL width agree on every edge and settle nothing:
+    'Nilai' over 'Grade' differ by 2.8pt, so all three spreads are
+    within `CELL_LINE_AGREE_TOL` and the margins decide -- 5.66 against
+    6.46, centred."""
+    lines = [[355.75, 512.7, 470.48, 520.7], [355.75, 522.7, 388.04, 530.7]]
+    assert dl.cell_alignment(lines, [352.91, 509.33, 480.47, 532.01]) == "left"
+    lines = [[510.23, 295.71, 526.45, 304.71], [508.82, 306.09, 527.86, 314.09]]
+    assert dl.cell_alignment(lines, [504.57, 294.8, 532.91, 314.65]) == "center"
 
 
 def test_horizontal_tolerance_boundary_is_inclusive():
@@ -5125,3 +5201,93 @@ def test_emit_table_writes_the_cell_with_its_source_spacing(tmp_path):
         "Jumlah Bobot Kredit (SKS)" + " " * 44 + ": 144")
     assert table.cell(1, 0).text == (
         "Jumlah (Kredit x Angka) : 525.3 Yudisium :")
+
+
+def _tes5_header_cell():
+    """`tes5` page 1's 'Kode Matakuliah' / 'Code' header cell, as the
+    docpack records it: one cell font (the bold 9pt of its first line)
+    and two line records whose runs carry their own faces."""
+    bold = {"name": "calibrib", "size": 9.0, "family": "Calibri",
+            "bold": True, "italic": False, "color": "#000000"}
+    italic = {"name": "calibrii", "size": 8.0, "family": "Calibri",
+              "bold": False, "italic": True, "color": "#000000"}
+    return {
+        "bbox": [45.35, 294.8, 121.89, 314.65],
+        "font": bold,
+        "lines": [[51.67, 295.71, 112.77, 304.71],
+                  [75.51, 306.09, 91.13, 314.09]],
+        "line_records": [
+            {"bbox": [51.67, 295.71, 112.77, 304.71],
+             "runs": [{"text": "Kode Matakuliah", "font": bold,
+                       "words": [[51.67, 70.2], [71.83, 112.77]]}]},
+            {"bbox": [75.51, 306.09, 91.13, 314.09],
+             "runs": [{"text": "Code", "font": italic,
+                       "words": [[75.51, 91.13]]}]},
+        ],
+    }
+
+
+def test_cell_pieces_keep_each_run_s_own_font():
+    """One piece per run, each with the font its own line record
+    carries, lines kept apart; the pieces spell exactly what
+    `cell_text_from_lines` returns once joined by one space."""
+    cell = _tes5_header_cell()
+    pieces = dl.cell_pieces_from_lines(
+        "Kode Matakuliah Code", cell["bbox"], cell["line_records"])
+    assert [[(text, font["name"]) for text, font in line]
+            for line in pieces] == [[("Kode Matakuliah", "calibrib")],
+                                    [("Code", "calibrii")]]
+    assert dl.cell_text_from_lines(
+        "Kode Matakuliah Code", cell["bbox"], cell["line_records"]) == (
+        "Kode Matakuliah Code")
+    # Same guards as the text: other words, or no line inside, is None.
+    assert dl.cell_pieces_from_lines(
+        "Kode Matakuliah Kode", cell["bbox"], cell["line_records"]) is None
+    assert dl.cell_pieces_from_lines(
+        "Kode Matakuliah Code", [500.0, 294.8, 560.0, 314.65],
+        cell["line_records"]) is None
+    assert dl.cell_pieces_from_lines("Kode Matakuliah Code", cell["bbox"],
+                                     []) is None
+
+
+def test_emit_table_writes_a_header_cell_s_runs_in_their_own_fonts():
+    """`tes5`'s header sets 'Kode Matakuliah' bold over 'Code' italic in
+    one cell, and one run in the cell's one recorded font made both
+    bold -- every English line of the header came out bold, upright.
+    The runs come from the line records, each in its own face, with a
+    single space between the lines; a cell with no line records (every
+    docpack ingested before the field existed) still writes one run in
+    the cell's font.
+
+    Catches: the pre-fix emitter, which wrote the whole cell as one
+    bold run -- 'Code' carried `w:b`, never `w:i`."""
+    from docx import Document
+
+    header = _tes5_header_cell()
+    body_font = {"name": "Calibri", "size": 7.0, "family": "Calibri",
+                 "bold": False, "italic": False, "color": "#000000"}
+    cells = [
+        [header],
+        [{"bbox": [45.35, 314.65, 121.89, 325.98], "font": body_font,
+          "lines": [[71.4, 317.17, 95.84, 324.17]]}],
+    ]
+    rows = [["Kode Matakuliah Code"], ["MKU001"]]
+
+    class _FakePack:
+        def table_cells(self, table_id):
+            return cells
+
+        def table_rows(self, table_id):
+            return rows
+
+    document = Document()
+    dl._emit_table(document, _FakePack(), {"table_id": "t01"}, [])
+    table = document.tables[0]
+    runs = table.cell(0, 0).paragraphs[0].runs
+    assert [(run.text, run.bold, run.italic) for run in runs] == [
+        ("Kode Matakuliah", True, False), (" Code", False, True)]
+    assert [run.font.size.pt for run in runs] == [9.0, 8.0]
+    assert table.cell(0, 0).text == "Kode Matakuliah Code"
+    old = table.cell(1, 0).paragraphs[0].runs
+    assert [(run.text, run.bold, run.italic) for run in old] == [
+        ("MKU001", False, False)]

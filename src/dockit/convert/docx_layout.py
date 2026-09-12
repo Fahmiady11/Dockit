@@ -82,6 +82,50 @@ BOTTOM_MARGIN_FLOOR = 20.0
 # differently.
 CELL_ALIGN_TOL = 1.0
 
+# The fixed tolerance is not enough on its own, because the ink is not
+# where the generator thinks the text is. `tes5`'s table header is set
+# with `-0.200 Tc` and centred by the UNSPACED string width, so a
+# 15-character line's ink sits (n-1) x 0.1 = 1.4pt left of the cell's
+# centre and its margins differ by 2.8pt: 'Nama Matakuliah' reads 54.42
+# against 57.22 in a 175.8pt cell and was rendered flush left, 54pt
+# from where the source drew it. `tes6` page 2's grade column has a
+# constant 1.2pt offset instead (11.23 against 8.84 on every row) and
+# rendered flush RIGHT, 8.8pt off.
+#
+# What separates those from a genuinely left-aligned cell is not the
+# size of the disagreement but its size RELATIVE TO THE SLACK -- how far
+# the text could have been moved. Left-aligned text with padding p in a
+# cell with slack s sits at (2p - s) / s from the centre, which is close
+# to -1 whenever there is room to be left-aligned in; centred text with
+# an offset b sits at 2b / s, which shrinks as the cell widens. This
+# fraction bounds the cost of a wrong call by construction: a cell
+# called centred was at most (fraction / 2) x slack from centred.
+#
+# Bounded on both sides by the corpus. Centred cells that must pass:
+# `tes6` '3.51 - 4.00' at 2.39 / 20.07 = 0.119 (the largest), 'IPK' at
+# 0.055, `tes5` 'Nama Matakuliah' at 0.025 and 'Subject' at 0.008.
+# Left-aligned cells that must fail: `tes` row 23's 'UNDANG-UNDANG DAN
+# ETIKA KESEHATAN', a 149pt name in a 156pt cell with the column's own
+# 2.84pt padding, at 1.18 / 6.86 = 0.172 (the smallest); every other
+# left cell in the corpus is at 0.49 or above. 0.15 sits between 0.119
+# and 0.172, and a left cell that DID slip under it would move by at
+# most 0.075 x its own slack -- under 0.5pt for that one.
+CELL_ALIGN_SLACK_FRACTION = 0.15
+
+# Two lines of one cell that differ in width settle the question the
+# margins cannot: their left edges agree, or their centres do, or their
+# right edges do, and only one of those can hold once the widths differ
+# by more than twice this. `tes5`'s bilingual headers are the case --
+# 'Kode Matakuliah' over 'Code' has left edges 23.8pt apart, right
+# edges 21.6pt apart and centres 1.10pt apart (the `Tc` bias above,
+# applied to a 15-character line and a 4-character one). A fixed 1.0pt
+# would miss that pair, so this is its own tolerance: 2.0 covers the
+# 1.10, and the narrowest pair that relies on it, 'SKS' over 'Credits',
+# still has its edges 4.52 and 3.72pt apart. 'Nilai' over 'Grade'
+# differ in width by only 2.8pt, so every edge agrees within 2.0 and
+# the pair falls back to the margins, which already read it centred.
+CELL_LINE_AGREE_TOL = 2.0
+
 # Vertical cannot use a fixed number. A lattice cell's box comes from
 # ruling positions that do not centre the text exactly, and this one
 # reference table holds two font sizes -- a 9pt header (14 cells) over a
@@ -238,12 +282,41 @@ def cell_alignment(lines: list[list[float]], bbox: list[float],
     edge", which is the correct reading -- clamping it to zero or taking
     its absolute value would either wash out real position or invert
     which side reads smaller.
+
+    Two readings, in order. A cell of several lines is asked which of
+    their edges AGREE -- left, centre or right -- because lines of
+    different widths can only share one of those, and that is the whole
+    answer (`CELL_LINE_AGREE_TOL`); the lines of `tes5`'s bilingual
+    headers share a centre and nothing else. Lines that agree on more
+    than one edge (near-equal widths) or on none settle nothing and fall
+    through to the margins of their union, as a single line does. There
+    the margins must agree within `tol`, OR within
+    `CELL_ALIGN_SLACK_FRACTION` of the slack they add up to: the ink of
+    centred text is not exactly centred (see that constant), and how far
+    it may be off scales with how much room it had, not with a fixed
+    number of points.
     """
     if not lines:
         return "left"
+    if len(lines) >= 2:
+        lefts = [line[0] for line in lines]
+        rights = [line[2] for line in lines]
+        centres = [(line[0] + line[2]) / 2.0 for line in lines]
+        spreads = {
+            "left": max(lefts) - min(lefts),
+            "center": max(centres) - min(centres),
+            "right": max(rights) - min(rights),
+        }
+        agreeing = [edge for edge, spread in spreads.items()
+                    if spread <= CELL_LINE_AGREE_TOL]
+        if len(agreeing) == 1:
+            return agreeing[0]
     left = min(line[0] for line in lines) - bbox[0]
     right = bbox[2] - max(line[2] for line in lines)
+    slack = left + right
     if abs(left - right) <= tol:
+        return "center"
+    if slack > 0 and abs(left - right) <= slack * CELL_ALIGN_SLACK_FRACTION:
         return "center"
     return "left" if left < right else "right"
 
@@ -489,19 +562,53 @@ def cell_text_from_lines(text: str, bbox: list[float],
     of a mismatch is a cell that keeps today's spacing; a cell's WORDS
     can never be changed by geometry.
     """
-    if not lines:
+    pieces = cell_pieces_from_lines(text, bbox, lines)
+    if pieces is None:
         return text
+    return " ".join("".join(piece for piece, _font in line)
+                    for line in pieces)
+
+
+def cell_pieces_from_lines(text: str, bbox: list[float],
+                           lines: list[dict]
+                           ) -> list[list[tuple[str, dict | None]]] | None:
+    """``[[(text, font), ...], ...]`` for a cell -- one inner list per
+    line record inside `bbox`, one piece per run of it -- or None when
+    the records cannot stand in for `text`.
+
+    The measurement `cell_text_from_lines` makes, kept per run: a cell
+    is one run in the CSV but not in the source. `tes5`'s table header
+    sets 'Kode Matakuliah' bold over 'Code' italic in every cell, and
+    one font for the whole cell made both lines bold. Each run keeps
+    the font its own line record carries; the emitter applies it per
+    piece. Runs of one line are joined by `run_lead_spaces` and carry
+    it; the lines are kept apart, so the emitter chooses what separates
+    them and `cell_text_from_lines` puts the CSV's one space there.
+
+    None, never a guess, under the same guard as `cell_text_from_lines`:
+    no line records, none inside the cell, or a respaced text whose
+    words are not `text`'s words. The caller then falls back to `text`
+    in the cell's one recorded font, the behaviour a docpack ingested
+    before line records existed still gets.
+    """
+    if not lines:
+        return None
     x0, top, x1, bottom = bbox
     inside = [line for line in lines
               if (line.get("bbox")
                   and x0 <= (line["bbox"][0] + line["bbox"][2]) / 2 <= x1
                   and top <= (line["bbox"][1] + line["bbox"][3]) / 2 <= bottom)]
     if not inside:
-        return text
-    spaced = " ".join(line_text_with_spacing(line) for line in inside)
+        return None
+    pieces = [[(lead + expand_wide_gaps(run), run.get("font"))
+               for lead, run in zip(run_lead_spaces(line),
+                                    line.get("runs") or [])]
+              for line in inside]
+    spaced = " ".join("".join(piece for piece, _font in line)
+                      for line in pieces)
     if spaced.split() != text.split():
-        return text
-    return spaced
+        return None
+    return pieces
 
 
 def _label_colon(token: str) -> str | None:
@@ -2104,8 +2211,17 @@ def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
             # words, so this can only ever change a cell's spacing.
             # Absent on a docpack ingested before the field existed,
             # which is then simply the old behaviour.
-            text = cell_text_from_lines(
+            #
+            # And the same records carry each run's own font: a header
+            # cell of `tes5` sets 'Kode Matakuliah' bold over 'Code'
+            # italic, and one run in the cell's one recorded font made
+            # both bold. One run per piece, each in its own font; a
+            # piece with no font of its own takes the cell's.
+            pieces = cell_pieces_from_lines(
                 text, record["bbox"], record.get("line_records") or [])
+            if pieces is not None:
+                text = " ".join("".join(piece for piece, _font in line)
+                                for line in pieces)
             # A blank cell (`record.get("font")` is None -- there were no
             # words to measure a face or size from) borrows the row's
             # reference instead of leaving the run/paragraph unset: see
@@ -2113,7 +2229,24 @@ def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
             font_source = record if (text.strip() or not row_reference) \
                 else row_reference
             paragraph = cell.paragraphs[0]
-            _apply_font(paragraph.add_run(text), font_source.get("font"))
+            if pieces is None:
+                _apply_font(paragraph.add_run(text), font_source.get("font"))
+            else:
+                # Lines are joined by the CSV's one space, not a line
+                # break, deliberately: a break where the source's line
+                # ended re-wraps any cell whose substitute face is wider
+                # than the source's (`tes3` page 1's 'KEPERAWATAN
+                # PALIATIF' went from two lines to three), so the wrap
+                # is left to Word as it always was. The cost is a short
+                # bilingual header -- `tes5`'s 'Bobot' over 'Point' --
+                # that fits its 45pt cell on one line.
+                for line_index, line_pieces in enumerate(pieces):
+                    for piece_index, (piece, piece_font) in enumerate(
+                            line_pieces):
+                        joiner = " " if line_index and not piece_index \
+                            else ""
+                        _apply_font(paragraph.add_run(joiner + piece),
+                                    piece_font or font_source.get("font"))
             fmt = paragraph.paragraph_format
             fmt.space_before = Pt(0)
             fmt.space_after = Pt(0)

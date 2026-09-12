@@ -58,16 +58,27 @@ _FOUNDRY_SUFFIX = re.compile(r"(mt|ps|std|pro)$")
 # italic cut at all); Trebuchet MS uses bd/it/bi. `""` is the suffix for
 # the bare stem, i.e. the regular cut.
 _WINDOWS_CORE_FONTS: dict[str, tuple[str, dict[str, tuple[bool, bool]]]] = {
+    # Windows ships the bold-italic cut of these five as `<stem>z`, but a
+    # PDF embeds whatever the generator's font converter was handed, and
+    # `<stem>bi` is the name the other core families use for that cut:
+    # `tes5.pdf` embeds its bold-italic Calibri as "calibribi" (pdffonts),
+    # the face its table header's 'Subject' is set in. Still an exact
+    # stem+suffix match, so nothing else can fire on it.
     "calibri": ("Calibri", {"": (False, False), "b": (True, False),
-                             "i": (False, True), "z": (True, True)}),
+                             "i": (False, True), "z": (True, True),
+                             "bi": (True, True)}),
     "cambria": ("Cambria", {"": (False, False), "b": (True, False),
-                             "i": (False, True), "z": (True, True)}),
+                             "i": (False, True), "z": (True, True),
+                             "bi": (True, True)}),
     "verdana": ("Verdana", {"": (False, False), "b": (True, False),
-                             "i": (False, True), "z": (True, True)}),
+                             "i": (False, True), "z": (True, True),
+                             "bi": (True, True)}),
     "georgia": ("Georgia", {"": (False, False), "b": (True, False),
-                             "i": (False, True), "z": (True, True)}),
+                             "i": (False, True), "z": (True, True),
+                             "bi": (True, True)}),
     "segoeui": ("Segoe UI", {"": (False, False), "b": (True, False),
-                              "i": (False, True), "z": (True, True)}),
+                              "i": (False, True), "z": (True, True),
+                              "bi": (True, True)}),
     "arial": ("Arial", {"": (False, False), "bd": (True, False),
                          "i": (False, True), "bi": (True, True)}),
     "times": ("Times New Roman", {"": (False, False), "bd": (True, False),

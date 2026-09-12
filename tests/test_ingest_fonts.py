@@ -78,6 +78,11 @@ def test_describe_reports_family_weight_and_slant():
     # "calibrib"). `_WINDOWS_CORE_FONTS` recovers both halves.
     ("calibrii", {"family": "Calibri", "bold": False, "italic": True}),
     ("calibriz", {"family": "Calibri", "bold": True, "italic": True}),
+    # Windows' own bold-italic stem is `calibriz`, but tes5.pdf embeds
+    # that cut as "calibribi" -- the `bi` convention Arial and Times use
+    # -- and read as a whole-name family it lost both flags AND its
+    # family, so the renderer fell back to a serif face for 'Subject'.
+    ("calibribi", {"family": "Calibri", "bold": True, "italic": True}),
     ("arialbd", {"family": "Arial", "bold": True, "italic": False}),
     ("trebucit", {"family": "Trebuchet MS", "bold": False, "italic": True}),
     # The bare stem alone, with no suffix at all, is the regular cut.
