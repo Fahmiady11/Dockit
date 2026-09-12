@@ -2437,3 +2437,180 @@ Konteks yang perlu diketahui sebelum mulai:
 - MCP `codebase-memory` sudah mengindeks repo (`var-www-project-ai`,
   auto-refresh): pakai `search_graph`/`get_code_snippet`/`trace_path`
   sebelum membaca berkas besar.
+
+---
+
+# Pembaruan Claude — 2026-09-13 (fpdf/tcpdf, tes1→tes7 selesai)
+
+User: "kamu urut ya mulai dari test 1 dulu untuk segala mode dan fpdf dan
+tcpdf, nanti kalau udah lanjut ke test 2 dan yang lain, kamu boleh cari
+refrensi dari punya word, walau beda cara implementasinya". Dikerjakan
+satu dokumen per subagent (opus untuk kerja berat/investigasi baru,
+sonnet untuk verifikasi + kemungkinan sisa kecil), berurutan, commit per
+dokumen, lembar review (`codegen_review/index.html` +
+Artifact "Audit Cetak FPDF/TCPDF") diperbarui tiap dokumen selesai.
+
+## Commit (dockit-implementation)
+
+    4b1d64b  fix: fit a cell's text to its box instead of printing straight over the next column   (tes1)
+    d873904  fix: require FPDF at the path a composer install actually puts it                      (tes1)
+    f746743  fix: split an under-tall row into sub-rows before wrapping its cells                    (tes2)
+    4810b25  fix: refresh tes3 baseline now the shared cell-wrap/row-split fixes clear it            (tes3)
+    7805298  fix: lower the run-fit floor so a script-font substitution actually fits                (tes4)
+    2447359  fix: retry a rowspan cell's wrap at a shrunk size before squashing it to one line        (tes5)
+    310b545  fix: never emit a Cell/stepper whose width rounds to the literal 0.00                   (tes6)
+    8e778ee  test: refresh tes7 baseline now shared codegen fixes clear it                           (tes7)
+
+Suite: 1091 passed (awal sesi) → **1098 passed, 1 skipped, 0 failed** (3
+test baru dari commit `310b545`). Tak ada yang menyentuh `flow` mode
+(kontrak beku, `tests/test_codegen_fpdf.py`) atau `src/dockit/convert/`
+(jalur Word, terpisah total).
+
+## Akar masalah tunggal, tiga lapis perbaikan (semua di `src/dockit/codegen/`)
+
+Sebelum sesi ini, `Cell()` FPDF/TCPDF **tidak pernah wrap** — teks
+panjang cuma dicetak menimpa kolom sebelah tanpa peringatan apa pun dari
+librarynya. Ini akar dari mayoritas `overflow_cells`/`overflow_pt` di
+seluruh korpus (16-82 sel per dokumen). Perbaikannya bertahap, tiap
+lapis ditambahkan saat dokumen berikutnya membutuhkannya:
+
+1. **`fit.py`** (baru, commit tes1) — primitif ukur-lebar lewat
+   `fpdf2.get_string_width` (dependency yang sama dipakai
+   `tests/fidelity/metrics.py`, metrik core-font-nya identik dengan PHP
+   FPDF 1.9 sampai 0.01pt): `measurable`, `width`, `wrap`,
+   `fitted_size`. `PAD`=2.835pt (cMargin FPDF/TCPDF), `TOLERANCE`=0.5pt,
+   `MIN_SCALE` — floor shrink font, **diturunkan tiga kali** saat
+   kasus baru butuh lebih: 0.9 (tes1) → 0.84 (tes4, font skrip Pristina
+   15% lebih lebar) → 0.83 (tes5, judul "TRANSKRIP AKADEMIK"). Tiap
+   penurunan diverifikasi hanya BISA memperbaiki, tak pernah meregresi
+   (teks lebih sempit = overflow lebih kecil, matematis, bukan tebakan).
+2. **`ops._fit_cells`** (tes1) — sebuah sel yang sumbernya tercetak N
+   baris SUDAH tiba di IR sebagai satu sel rowspan-N dengan baris di
+   bawahnya `[0,0]` (covered, tak digambar apa pun). Fungsi ini
+   me-wrap-ulang teks sel itu dan menyebarkannya ke baris-baris yang
+   rowspan-nya sudah menutupi — jadi sel rowspan-1 biasa per baris,
+   tepi luar (T/B border) sama seperti sebelumnya. **Tidak ada kode
+   gambar (`emit.py`/`template.py`) yang berubah** untuk perbaikan ini —
+   murni transformasi IR sebelum kode gambar yang sudah ada berjalan.
+   Diperluas (tes5): kalau rowspan yang tersedia TIDAK cukup untuk wrap
+   di ukuran asli, coba ulang wrap di ukuran yang sudah di-floor-shrink
+   dulu, baru jatuh ke "pepetkan jadi 1 baris" kalau itu pun gagal.
+3. **`ops._row_parts`/`_split_rows`** (tes2) — kasus BERBEDA: baris yang
+   di sumber rowspan-nya tetap 1 (bukan rowspan-N) tapi TINGGI baris itu
+   sendiri cukup untuk N baris teks (pdfplumber merekam 1 baris ruled
+   yang sebenarnya memuat 2 baris 8pt cetakan, mis. label dua-baris
+   "NILAI"/"HURUF"). Fungsi ini men-split baris itu jadi N sub-baris
+   DULU (setiap sel jadi rowspan-N di titik pertama) sehingga
+   `_fit_cells` (poin 2) punya tempat menaruh hasil wrap-nya — kedua
+   fungsi ini saling melengkapi, bukan duplikat. `template.py`'s baris
+   alir (`Ln()`) harus diubah agar mematahkan baris berdasar TINGGI
+   BARIS itu sendiri, bukan tinggi sel yang menjulur (rowspan) —
+   kalau tidak, grid melar.
+4. **`ops._run_size`** (tes1) — run (satu baris NYATA dari geometri
+   sumber, lihat `ops._line_runs`) yang box lebarnya diukur dari font
+   ASLI, lalu font-nya disubstitusi (`map_font`, mis. Garamond→times)
+   yang metriknya lebih lebar untuk teks sama — solusinya shrink-to-fit
+   (bukan wrap, karena run itu memang cuma 1 baris, wrap butuh
+   reposisi semua yang di bawahnya, di luar scope). Floor sama dengan
+   `fit.MIN_SCALE`.
+5. **`emit.py:steps_cursor()` + guard di `template.py`/`emit.py`**
+   (tes6) — bug **kehilangan konten sungguhan**, bukan cuma
+   piksel: `Cell(0.00, ...)` bukan lebar-nol, FPDF/TCPDF membacanya
+   sebagai "isi sisa baris" (`if($w==0) $w=$this->w-...`,
+   `fpdf.php:602`), menyulik kursor ke kanan dan mendorong SEMUA sel
+   setelahnya ke luar posisi/halaman. Ditemukan lewat footer tes6
+   ("Halaman/Page : 1/2") yang ADA di PHP tapi NOL kali muncul di
+   `pdftotext` hasil render — gap antar dua kata di sumber 0.0142pt,
+   dibulatkan `template.mm()` jadi literal `"0.00"`. Guard: skip
+   stepper/Cell kosong bila literal 2-desimal yang BENAR-BENAR sampai
+   ke PHP adalah `"0.00"` (bukan `width != 0` — itu tak menangkap kasus
+   0.004 yang tetap tercetak `0.00`). Fix ini **buta terhadap gate
+   fidelity manapun** (gate cuma baca IR, tak pernah menjalankan PHP)
+   — dipertegas 3 test regresi baru yang mengonfirmasi merah sebelum
+   guard, hijau sesudah.
+
+## Baseline `tests/baselines/*.json` — sebelum → sesudah (mode absolute)
+
+| dok | overflow_cells | overflow_pt | unencodable |
+| --- | --- | --- | --- |
+| tes | 16→**0** | 236.38→**0.0** | 0 |
+| tes2 | 82→**0** | 1073.05→**0.0** | 0 |
+| tes3 | 11→**0** | 6803.24→**0.0** | 0 |
+| tes4 | 19→**0** | 270.11→**0.0** | 0 |
+| tes5 | 41→**0** (39 pada ingest ulang) | 306.33→**0.0** | 0 |
+| tes6 | 0→0 (instrumen buta, lihat §5 di atas — diperbaiki lewat render, bukan baseline) | 0→0 | 0 |
+| tes7 | 11→**1** | 47.74→**1.19** | 1 (lihat §"Belum diputuskan" di bawah) |
+
+tes7 sengaja tak nol: `${BLOCKCODE}` (placeholder sudut, 3.12pt) butuh
+shrink 22% tapi floor `MIN_SCALE=0.83` cuma kasih ~17% — desain, bukan
+bug baru.
+
+## Similarity (`--verify`, rata² per halaman) — sebelum → sesudah
+
+| dok | fpdf-abs | fpdf-tpl | tcpdf-abs | tcpdf-tpl |
+| --- | --- | --- | --- | --- |
+| tes | 0.9505→0.9539 | 0.8934→0.8927 | 0.9278→0.9295 | 0.8878→0.8916 |
+| tes2 | 0.9669→0.9688 | 0.9647→0.9649 | 0.9665→0.9685 | 0.9624→0.9626 |
+| tes3 | 0.9665→0.9678 | 0.9637→0.9652 | 0.9655→0.9672 | 0.9605→0.9604 |
+| tes4 | 0.9733→0.9743 | 0.9713→0.9742 | 0.9688→0.9701 | 0.9638→0.9651 |
+| tes5 | 0.9712→0.9726 | 0.9624→0.9631 | 0.9699→0.9714 | 0.9273→0.9253 (lihat cacat TCPDF cellHeightRatio di bawah) |
+| tes6 | 0.9783 (tetap) | 0.9474 (tetap) | 0.9480 (tetap) | 0.9120→0.9119 (beda 0.0001, string 5.73mm tak terlihat metrik per-halaman) |
+| tes7 | 0.9846→0.9848 | 0.9818→0.9820 | 0.9807→0.9809 | 0.9749→0.9750 |
+
+Tak ada regresi berarti; `fpdf-tpl` tes/tes6 turun <0.001, dianggap
+derau geometris dari split-cell, bukan regresi visual (dikonfirmasi
+lewat render langsung, bukan cuma angka).
+
+## Belum diputuskan — perlu keputusanmu
+
+**Smart quote merusak FPDF saja.** `tes7`: "Rector's Decree..." → FPDF
+absolute & template merender `Rectorâ€™s` (mojibake); TCPDF absolute &
+template, serta jalur Word/HTML, semuanya benar. Akar: FPDF/TCPDF core
+font Latin-1, U+2019 (’) butuh transliterasi yang jalur FPDF tak
+punya. Sudah diflag di HANDOFF versi lama juga ("Petik pintar merusak
+FPDF saja") — **belum pernah disetujui**. Kalau mau diperbaiki:
+scope HARUS ke jalur emit FPDF ber-core-font saja (bukan TCPDF, bukan
+Word, bukan HTML) — transliterasi global akan merusak 3 target yang
+sekarang sudah benar demi memperbaiki 1.
+
+## Cacat lain yang diketahui, TIDAK diperbaiki sesi ini (per dokumen)
+
+- **tes/tes2**: kolom kv `label : value` tak sejajar kolom `:`-nya
+  (beda cara dari perbaikan Word `05ea414`/`4960c15` — belum
+  diadaptasi ke jalur codegen).
+- **tes2 template**: kolom nomor baris terpotong tepi kiri; tabel
+  kanan (hasil merge dua tabel bersebelahan) kosong tanpa teks;
+  margin hal.2 meleset dari hal.1.
+- **tes4/tes5/tes6/tes7 template**: paginasi lebih banyak dari sumber
+  (mode mengalir, bukan cacat baru).
+- **tes5 tcpdf-template**: TCPDF `Cell()` punya `cellHeightRatio`
+  bawaan (default 1.25× font size) yang membesarkan tinggi baris
+  TANPA sepengetahuan `template.py` (yang menghitung tinggi baris
+  sekali dari geometri PDF, model FPDF-literal) — grafis anchored
+  (garis bawah, kotak) jadi coret-tengah teks di TCPDF-template
+  khususnya. Kandidat perbaikan: `$pdf->setCellHeightRatio(1.0)` di
+  preamble tcpdf-template, tapi BELUM diverifikasi lintas korpus.
+- **tes6**: 5 sel footer (Sub Total/Jumlah/IPK dan nilainya) kehilangan
+  center+bold, jadi rata kiri semua target; template tetap 4 halaman
+  vs sumber 2.
+- **tes7 tcpdf-template**: render jadi 3 halaman fisik (landscape A4,
+  konten 207.18mm vs area cetak 209.55mm — TCPDF `SetAutoPageBreak`
+  menyisipkan halaman kosong sebelum blok "Rektor/Wakil Rektor NIDN").
+- **tes4/tes7**: font berkarakter khusus dibiarkan tanpa substitusi
+  rupa (Pristina naskah kursif → helvetica polos) — legal dan tak
+  overflow lagi, tapi gaya visualnya jauh dari sumber; tak ada
+  pengganti core-font untuk font skrip.
+
+## Cara lanjut
+
+- Lembar review: Artifact "Audit Cetak FPDF/TCPDF"
+  (`https://claude.ai/code/artifact/ce5de79f-abc2-4311-bed1-2e8987326d73`,
+  versi 9) — skrip pembuatnya
+  `/tmp/.../scratchpad/build_print_audit.py` (scratchpad session,
+  hilang lintas sesi; kalau perlu dibangun ulang, datanya ada di tabel
+  similarity/baseline di atas plus warning per commit report ini).
+- Regenerasi manual: `uv run python -m dockit ingest example_input/<doc>.pdf -o <scratch>/<doc>.docpack`
+  lalu `codegen ... --target {fpdf,tcpdf} --mode {absolute,template} --verify --source example_input/<doc>.pdf`
+  (lib-path: fpdf `vendor/setasign/fpdf/fpdf.php`, tcpdf
+  `vendor/tecnickcom/tcpdf/tcpdf.php`), lalu `rasterize ... --dpi 110`.
+- `flow` mode: JANGAN disentuh, kontrak beku (`tests/test_codegen_fpdf.py`).
