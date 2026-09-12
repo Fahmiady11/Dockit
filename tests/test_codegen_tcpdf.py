@@ -161,3 +161,48 @@ def test_a_multi_line_flow_literal_is_valid_php(tmp_path):
 def test_tcpdf_re_exports_php_string_for_its_existing_importers(tmp_path):
     from dockit.codegen import emit, tcpdf as tcpdf_module
     assert tcpdf_module.php_string is emit.php_string
+
+
+def _smart_quote_pack(tmp_path):
+    """Same fixture as `test_codegen_fpdf.py`'s -- U+2019, the character
+    that mojibakes ONLY in FPDF's output (`Rectorâ€™s`); TCPDF's own UTF-8
+    input handling already renders it correctly, and the FPDF-only fix
+    (`emit.fpdf_safe`, gated by `emit.page_ops`'s `transliterate` flag and
+    `template.py`'s `is_tcpdf`) must never reach here."""
+    from dockit.docpack import DocPack
+    pack = DocPack.create(tmp_path / "dp")
+    font = {"name": "AAAA+Calibri", "family": "Calibri", "size": 10.0,
+            "bold": False, "italic": False, "color": "#000000"}
+    text = "Rector’s Decree"
+    pack.write_page(1, "", [{"id": "p0001_b01", "page": 1, "role": "body",
+                             "bbox": [40.0, 100.0, 300.0, 114.0],
+                             "text": text, "order": 0, "font": font}])
+    pack.write_page_lines(1, [{"block": "p0001_b01",
+                               "bbox": [40.0, 100.0, 300.0, 114.0],
+                               "runs": [{"text": text,
+                                         "words": [[40.0, 90.0]],
+                                         "font": font}]}])
+    pack.write_manifest(pack.build_manifest(
+        source="x", sha256="y", kind="digital", ocr=None, toc=[],
+        pages=[{"n": 1, "chars": len(text), "est_tokens": 1, "tables": 0,
+                "images": 0, "heading": None, "ocr_conf": None,
+                "width": 595.28, "height": 841.89}],
+        tables=[]))
+    return pack
+
+
+def test_tcpdf_absolute_does_not_transliterate_a_smart_quote(tmp_path):
+    """The FPDF-only fix for `Rectorâ€™s` mojibake must not touch TCPDF:
+    TCPDF is constructed with 'UTF-8' input encoding and already renders
+    U+2019 correctly on its own."""
+    php = tcpdf.generate(common.build_ir(_smart_quote_pack(tmp_path),
+                                         mode="absolute"))
+    assert "Rector’s Decree" in php
+    assert "Rector's Decree" not in php
+
+
+def test_tcpdf_template_does_not_transliterate_a_smart_quote(tmp_path):
+    php = tcpdf.generate(common.build_ir(_smart_quote_pack(tmp_path),
+                                         mode="template"))
+    assert "Rector’s Decree" in php
+    assert "Rector's Decree" not in php

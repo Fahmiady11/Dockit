@@ -28,6 +28,37 @@ def php_string(value: str) -> str:
     return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
+# Characters a Latin-1 core font cannot encode, mapped to a Latin-1-safe
+# substitute. FPDF writes core-font text straight through with no
+# transliteration path of its own -- give it UTF-8 bytes for U+2019 and it
+# renders `Rectorâ€™s` (each UTF-8 byte reinterpreted as a separate cp1252
+# glyph). TCPDF, by contrast, is constructed with an explicit 'UTF-8' input
+# encoding (see tcpdf.py/template.py) and converts these correctly on its
+# own -- it already renders this document right, so this map must reach
+# ONLY the FPDF code path (`page_ops`/`_table_lines` below with
+# `transliterate=True`, and `template.py`'s `not is_tcpdf`). Only U+2019
+# has actually turned up -- checked across all 7 example documents with
+# `tests/fidelity/metrics.py`'s `unencodable_chars` -- so that is the only
+# entry; extend this map if and when another Latin-1-incompatible
+# character actually occurs, rather than guessing ahead of the data.
+FPDF_TRANSLITERATIONS = {
+    "’": "'",  # right single quotation mark -> apostrophe
+}
+
+
+def fpdf_safe(text: str) -> str:
+    """Replace characters an FPDF Latin-1 core font cannot encode.
+
+    Call this ONLY when generating for FPDF. Passing TCPDF-bound text
+    through here would be an unrequested behaviour change to output that
+    is already correct.
+    """
+    for char, replacement in FPDF_TRANSLITERATIONS.items():
+        if char in text:
+            text = text.replace(char, replacement)
+    return text
+
+
 def steps_cursor(width) -> bool:
     """Whether an empty stepper `Cell` this wide may be emitted at all.
 
@@ -124,11 +155,16 @@ class _State:
         return [f"$pdf->SetLineWidth({value});"]
 
 
-def page_ops(ops: list[dict]) -> list[str]:
+def page_ops(ops: list[dict], *, transliterate: bool = False) -> list[str]:
     """One page's ABSOLUTE-mode ops as PHP lines.
 
     Flow mode does not come through here -- see `flow_page_ops`, which is a
     transcription of the frozen pre-change loop.
+
+    `transliterate` runs run/cell text through `fpdf_safe` before it is
+    quoted. It must be `True` only from `fpdf.py` -- `tcpdf.py` calls this
+    with the default `False` so TCPDF's already-correct UTF-8 rendering is
+    untouched.
     """
     state = _State()
     lines: list[str] = []
@@ -138,8 +174,9 @@ def page_ops(ops: list[dict]) -> list[str]:
             lines += state.font_line(op["family"], op["style"], op["size"])
             lines += state.text_color_line(op["color"])
             lines.append(f"$pdf->SetXY({op['x']}, {op['y']});")
+            text = fpdf_safe(op["text"]) if transliterate else op["text"]
             lines.append(f"$pdf->Cell({op['w']}, {op['h']}, "
-                         f"{php_string(op['text'])}, 0, 0, "
+                         f"{php_string(text)}, 0, 0, "
                          f"{php_string(op['align'])});")
         elif kind == "rule":
             lines += state.line_width_line(op["width"])
@@ -163,11 +200,11 @@ def page_ops(ops: list[dict]) -> list[str]:
                          f"{php_string('/images/' + op['name'])}, "
                          f"{op['x']}, {op['y']}, {op['w']}, {op['h']});")
         elif kind == "table":
-            lines += _table_lines(op, state)
+            lines += _table_lines(op, state, transliterate=transliterate)
     return lines
 
 
-def _table_lines(op, state) -> list[str]:
+def _table_lines(op, state, *, transliterate: bool = False) -> list[str]:
     """An absolute-mode table grid at its measured geometry.
 
     Each row is positioned with its own `SetXY(x, tops[index])` rather
@@ -218,8 +255,9 @@ def _table_lines(op, state) -> list[str]:
             color = colors[index][column]
             lines += state.font_line(family, style, size)
             lines += state.text_color_line(color)
+            text = fpdf_safe(cell) if transliterate else cell
             lines.append(f"$pdf->Cell({width}, {cell_height}, "
-                         f"{php_string(cell)}, "
+                         f"{php_string(text)}, "
                          f"{php_string(border) if border else '0'}, 0, 'L');")
     return lines
 

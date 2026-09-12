@@ -12,7 +12,7 @@ take in points whatever unit the document was constructed with.
 import statistics
 
 from . import geometry, rows
-from .emit import php_string, steps_cursor
+from .emit import fpdf_safe, php_string, steps_cursor
 
 MM_PER_PT = 25.4 / 72
 # Both resolve against a composer install -- see `fpdf.DEFAULT_REQUIRE`.
@@ -188,10 +188,20 @@ class _Font:
                 f"{size});"]
 
 
-def _value(text: str, bindings: dict[str, str] | None) -> str:
-    """A PHP literal, or the bare variable this text is bound to."""
+def _value(text: str, bindings: dict[str, str] | None, *,
+          transliterate: bool = False) -> str:
+    """A PHP literal, or the bare variable this text is bound to.
+
+    `transliterate` must be `True` only when `class_name` is FPDF's (see
+    `generate`'s `is_tcpdf`) -- FPDF's Latin-1 core fonts cannot encode a
+    character like U+2019 straight through (`emit.fpdf_safe`), while
+    TCPDF's UTF-8 input handling already renders it correctly and must be
+    left alone.
+    """
     if bindings and text in bindings:
         return bindings[text]
+    if transliterate:
+        text = fpdf_safe(text)
     return php_string(text)
 
 
@@ -214,7 +224,8 @@ def _lead_pad(x: float, v: dict) -> float:
 
 def _row_lines(row: dict, font: _Font, r_width_expr: str,
               bindings: dict[str, str] | None = None,
-              v: dict | None = None) -> list[str]:
+              v: dict | None = None, *,
+              transliterate: bool = False) -> list[str]:
     """One visual row: a full-width Cell, or a padded chain of them."""
     out: list[str] = []
     if row["gap_before"]:
@@ -237,16 +248,16 @@ def _row_lines(row: dict, font: _Font, r_width_expr: str,
         out += font.line(cell["family"], cell["style"], cell["size"])
         width = _num(mm(cell["w"])) if pad else r_width_expr
         out.append(f"$pdf->Cell({width}, {height}, "
-                   f"{_value(cell['text'], bindings)}, $border, 1, "
-                   f"{php_string(align)});")
+                   f"{_value(cell['text'], bindings, transliterate=transliterate)}, "
+                   f"$border, 1, {php_string(align)});")
         return out
 
     for index, cell in enumerate(cells):
         out += font.line(cell["family"], cell["style"], cell["size"])
         last = index == len(cells) - 1
         out.append(f"$pdf->Cell({_num(mm(cell['w']))}, {height}, "
-                   f"{_value(cell['text'], bindings)}, $border, "
-                   f"{1 if last else 0}, {php_string(align)});")
+                   f"{_value(cell['text'], bindings, transliterate=transliterate)}, "
+                   f"$border, {1 if last else 0}, {php_string(align)});")
         if not last:
             gap = cells[index + 1]["x"] - (cell["x"] + cell["w"])
             # A gap narrower than half a hundredth of a millimetre rounds
@@ -261,7 +272,8 @@ def _row_lines(row: dict, font: _Font, r_width_expr: str,
 
 def _table_lines(row: dict, font: _Font,
                  bindings: dict[str, str] | None = None,
-                 v: dict | None = None) -> list[str]:
+                 v: dict | None = None, *,
+                 transliterate: bool = False) -> list[str]:
     """A table grid, flowing: a Cell chain per row, Ln between them.
 
     No SetX: in a flowing document the cursor is already at the left margin
@@ -333,7 +345,7 @@ def _table_lines(row: dict, font: _Font,
             # mode needs none of this: every row there is placed by its
             # own `SetXY`.
             out.append(f"$pdf->Cell({width}, {cell_height}, "
-                       f"{_value(text, bindings)}, "
+                       f"{_value(text, bindings, transliterate=transliterate)}, "
                        f"{php_string(border) if border else '0'}, "
                        f"{1 if last and not spanning else 0}, 'L');")
             if last and spanning:
@@ -362,6 +374,10 @@ def generate(ir: dict, *, lib_path: str | None = None,
              bindings: dict[str, str] | None = None,
              declarations: dict[str, str] | None = None) -> str:
     is_tcpdf = class_name.upper().startswith("TCPDF")
+    # FPDF's Latin-1 core fonts cannot encode a character like U+2019
+    # straight through (see `emit.fpdf_safe`); TCPDF's UTF-8 input handling
+    # already renders it correctly, so this must stay False for TCPDF.
+    transliterate = not is_tcpdf
     default_require = DEFAULT_REQUIRE_TCPDF if is_tcpdf else DEFAULT_REQUIRE_FPDF
     require = (f"require_once {php_string(lib_path)};" if lib_path
                else default_require)
@@ -385,7 +401,8 @@ def generate(ir: dict, *, lib_path: str | None = None,
         lines.append("")
         lines.append("// Fill these in per document:")
         for var, value in sorted(declarations.items()):
-            lines.append(f"{var} = {php_string(value)};")
+            lines.append(f"{var} = "
+                         f"{php_string(fpdf_safe(value) if transliterate else value)};")
 
     lines.append("")
 
@@ -407,9 +424,11 @@ def generate(ir: dict, *, lib_path: str | None = None,
         font = _Font(modal)
         for row in page.get("rows", []):
             if row.get("kind") == "table":
-                lines += _table_lines(row, font, bindings, v)
+                lines += _table_lines(row, font, bindings, v,
+                                      transliterate=transliterate)
             else:
-                lines += _row_lines(row, font, "$r_width", bindings, v)
+                lines += _row_lines(row, font, "$r_width", bindings, v,
+                                    transliterate=transliterate)
         lines.append("")
 
     lines += [("$pdf->Output(__DIR__ . '/output.pdf', 'F');" if is_tcpdf

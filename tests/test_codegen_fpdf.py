@@ -443,3 +443,76 @@ def test_verify_pairs_a_filtered_source_page_with_the_right_replica_page(
                                    lib_path=str(tmp_path / "fpdf" / "fpdf.php"))
     assert ("output.pdf", 1) in asked, asked
     assert ("output.pdf", 2) not in asked
+
+
+def _smart_quote_pack(tmp_path):
+    """A one-run docpack whose text carries U+2019 -- the character
+    `tes7.pdf` mojibakes to `Rectorâ€™s` in FPDF's absolute/template
+    output (see tests/fidelity/metrics.py's `unencodable_chars`, and
+    `.agents/HANDOFF.md`'s "Belum diputuskan" section)."""
+    from dockit.docpack import DocPack
+    pack = DocPack.create(tmp_path / "dp")
+    font = {"name": "AAAA+Calibri", "family": "Calibri", "size": 10.0,
+            "bold": False, "italic": False, "color": "#000000"}
+    text = "Rector’s Decree"
+    pack.write_page(1, "", [{"id": "p0001_b01", "page": 1, "role": "body",
+                             "bbox": [40.0, 100.0, 300.0, 114.0],
+                             "text": text, "order": 0, "font": font}])
+    pack.write_page_lines(1, [{"block": "p0001_b01",
+                               "bbox": [40.0, 100.0, 300.0, 114.0],
+                               "runs": [{"text": text,
+                                         "words": [[40.0, 90.0]],
+                                         "font": font}]}])
+    pack.write_manifest(pack.build_manifest(
+        source="x", sha256="y", kind="digital", ocr=None, toc=[],
+        pages=[{"n": 1, "chars": len(text), "est_tokens": 1, "tables": 0,
+                "images": 0, "heading": None, "ocr_conf": None,
+                "width": 595.28, "height": 841.89}],
+        tables=[]))
+    return pack
+
+
+def test_fpdf_absolute_transliterates_a_latin1_incompatible_smart_quote(
+        tmp_path):
+    """FPDF's core fonts are Latin-1; U+2019 is not in that range, and
+    FPDF has no transliteration path of its own -- it writes the UTF-8
+    bytes straight into the Cell call, which cp1252 then reads back as
+    `Rectorâ€™s`. `emit.fpdf_safe` (routed only from `fpdf.py`, see
+    `emit.page_ops`'s `transliterate` flag) must turn it into a plain
+    apostrophe before it reaches `php_string`."""
+    php = generate(common.build_ir(_smart_quote_pack(tmp_path), mode="absolute"))
+    assert "’" not in php
+    assert "Rector\\'s Decree" in php
+
+
+def test_fpdf_template_transliterates_a_latin1_incompatible_smart_quote(
+        tmp_path):
+    """Same defect, template mode -- which routes through
+    `template.py`'s `_value`/`is_tcpdf` gate rather than `emit.page_ops`."""
+    php = generate(common.build_ir(_smart_quote_pack(tmp_path), mode="template"))
+    assert "’" not in php
+    assert "Rector\\'s Decree" in php
+
+
+def test_fpdf_transliteration_produces_lintable_php(tmp_path):
+    php = tmp_path / "out.php"
+    php.write_text(generate(common.build_ir(_smart_quote_pack(tmp_path),
+                                            mode="absolute")),
+                   encoding="utf-8")
+    done = subprocess.run(["php", "-l", str(php)], capture_output=True, text=True)
+    assert done.returncode == 0, done.stdout
+
+
+def test_fpdf_safe_only_replaces_characters_actually_found_in_the_corpus():
+    """`emit.fpdf_safe` is deliberately a small, explicit map, not a general
+    Unicode-to-ASCII transliterator -- U+2019 is the only Latin-1-
+    incompatible character `tests/fidelity/metrics.py`'s `unencodable_chars`
+    turned up anywhere in the 7-document `example_input/` corpus, so that
+    is the only entry. A plain ASCII string, and any OTHER non-Latin-1
+    character, must pass through unchanged rather than be guessed at."""
+    from dockit.codegen.emit import fpdf_safe
+
+    assert fpdf_safe("plain ascii") == "plain ascii"
+    assert fpdf_safe("Rector’s") == "Rector's"
+    assert fpdf_safe("café") == "café"  # e-acute IS Latin-1
+    assert fpdf_safe("½ cup") == "½ cup"  # not in the map: untouched
