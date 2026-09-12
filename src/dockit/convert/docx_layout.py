@@ -3931,6 +3931,186 @@ def _box_beside_section(boxes, layout_section):
     return None
 
 
+# How much of a block's own height must lie inside a candidate page frame
+# before the frame counts as containing it. `tes6` page 2's document number
+# ('617/Faperta/AGI/Ad/2021', top 24.0) starts 10.0pt above the frame's top
+# edge at 34.02 and ends 102.5pt inside it: 91% of its 112.5pt height. A
+# frame is drawn on the page, not fitted to the text, so a block the printer
+# let overhang it by a line is still a block the frame is around.
+FRAME_BLOCK_OVERLAP = 0.8
+
+
+def _mostly_inside(box_bbox: list[float], block_bbox: list[float]) -> bool:
+    """`block_bbox` lies within `box_bbox` horizontally and overlaps it
+    vertically by at least `FRAME_BLOCK_OVERLAP` of its own height."""
+    bx0, btop, bx1, bbottom = box_bbox
+    x0, top, x1, bottom = block_bbox
+    if x0 < bx0 or x1 > bx1:
+        return False
+    overlap = min(bottom, bbottom) - max(top, btop)
+    height = bottom - top
+    return overlap >= max(0.0, height) * FRAME_BLOCK_OVERLAP
+
+
+def page_frame_box(boxes, blocks, sections):
+    """`(index, box)` for a stroked box that frames a whole run of IR
+    sections, or None.
+
+    This is the shape spec §10 calls a wrapping table and
+    `classify_decorations` still records as a `box_group` and declines to
+    draw. `tes6` page 2 has one: `[22.68, 34.02, 572.6, 347.25]`, which
+    encloses seven of the page's nine blocks -- everything in IR sections
+    0..3 (the biodata pair, the IPK table, and the two signature bands) --
+    missing only the page footer, which is outside it, and the document
+    number, which overhangs its top edge by 10pt (`_mostly_inside`).
+
+    The gate is that the box's content is WHOLE SECTIONS: every section
+    holding a block of the box holds nothing else, and those sections are
+    consecutive. That is what separates a frame from a box around a
+    couple of paragraphs in the middle of a flow -- `make_key_value_pdf`'s
+    third rectangle, `[30, 418, 560, 538]`, holds its 'Semester' row and
+    one stray paragraph, which are items 5 and 6 of a SIX-item section
+    whose other four (the masthead, biodata, JUDUL SKRIPSI, PREDIKAT) sit
+    outside it entirely. That one is refused and stays what it is today:
+    a `box_group`, warned about and not drawn.
+
+    Refused too: a box enclosing fewer than two blocks (one block is the
+    `box_bbox` decoration `_emit_boxed_paragraph` already draws), an
+    unstroked or filled box, and any box whose sections are not
+    consecutive.
+    """
+    by_section: list[set[str]] = [
+        {item.payload["block"]["id"]
+         for column in section.columns for item in column.items
+         if item.kind != "image" and item.payload.get("block")}
+        for section in sections
+    ]
+    for index, box in enumerate(boxes):
+        if not box.get("stroke") or box.get("fill"):
+            continue
+        inside = [b for b in blocks if _encloses(box["bbox"], b["bbox"])]
+        if len(inside) < 2:
+            continue
+        held = {b["id"] for b in inside}
+        by_id = {b["id"]: b for b in blocks}
+        touched = [i for i, ids in enumerate(by_section) if ids & held]
+        if not touched or touched != list(range(touched[0], touched[-1] + 1)):
+            continue
+        others = {block_id for i in touched for block_id in by_section[i]} - held
+        if any(block_id not in by_id
+               or not _mostly_inside(box["bbox"], by_id[block_id]["bbox"])
+               for block_id in others):
+            continue
+        return index, box
+    return None
+
+
+# Points per EMU, and the unit every anchored-drawing measurement is
+# written in.
+EMU_PER_PT = 12700
+
+# Where anchored-frame `wp:docPr` ids start. High enough to stand clear of
+# the ids python-docx assigns to inline images, which count up from 1.
+FRAME_SHAPE_ID_BASE = 9000
+
+_FRAME_NS = (
+    'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+    'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/'
+    'wordprocessingDrawing" '
+    'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+    'xmlns:wps="http://schemas.microsoft.com/office/word/2010/'
+    'wordprocessingShape"'
+)
+
+
+def _anchor_frame(paragraph, box: dict, shape_id: int) -> None:
+    """Draw `box` as an empty bordered rectangle at its own PAGE
+    coordinates, anchored to `paragraph`.
+
+    The two boxes that reach here -- a frame around a run of sections
+    (`page_frame_box`) and an empty placeholder no section stands beside
+    (`_box_beside_section` declined it) -- have one thing in common: no
+    single thing in the flow can carry them.
+
+    A frame around a run of sections cannot be a wrapping single-cell
+    table, and the obstacle is the FORMAT, not the design. `tes6` page
+    2's frame is around, among other things, IR section 0, which is a
+    native two-column Word section -- and a section is a property of the
+    body, written as `w:cols` on a `w:sectPr`; OOXML has no way to put
+    one inside a table cell. Wrapping that run in a cell would mean
+    giving up native columns for the biodata band and re-rendering it as
+    a nested 1x2 frame table, which is the mechanism the last three
+    commits measured it OUT of. So the frame is drawn the way the source
+    draws it: as a rectangle at fixed page coordinates, `behindDoc` and
+    `wrapNone` so it takes no part in the flow and moves nothing.
+
+    An empty placeholder is drawn the same way for the same reason once
+    `_box_beside_section` has declined it: `tes6` page 2's photo frame
+    at `[255.12, 243.78, 306.14, 311.81]` stands BETWEEN the two columns
+    of a signature band, not beside a single-column section, so there is
+    no cell in the flow to hang it in either.
+
+    Written as a DrawingML `wps` shape rather than VML: both render (a
+    probe of each through `soffice` put its rectangle within 0.05pt of
+    the requested page position), and this is the one Word writes today.
+    The stroke is the box's own, floored at 0.25pt -- a hairline in the
+    source arrives as width 0.0, and a zero-width `a:ln` draws nothing.
+    """
+    from docx.oxml import parse_xml
+
+    x0, top, x1, bottom = box["bbox"]
+    width = max(1.0, x1 - x0)
+    height = max(1.0, bottom - top)
+    stroke = max(0.25, float(box.get("width") or 0.0))
+    cx, cy = int(width * EMU_PER_PT), int(height * EMU_PER_PT)
+    paragraph._p.append(parse_xml(
+        f'<w:r {_FRAME_NS}><w:drawing>'
+        f'<wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0"'
+        f' relativeHeight="2" behindDoc="1" locked="0" layoutInCell="0"'
+        f' allowOverlap="1">'
+        f'<wp:simplePos x="0" y="0"/>'
+        f'<wp:positionH relativeFrom="page"><wp:posOffset>'
+        f'{int(x0 * EMU_PER_PT)}</wp:posOffset></wp:positionH>'
+        f'<wp:positionV relativeFrom="page"><wp:posOffset>'
+        f'{int(top * EMU_PER_PT)}</wp:posOffset></wp:positionV>'
+        f'<wp:extent cx="{cx}" cy="{cy}"/>'
+        f'<wp:effectExtent l="0" t="0" r="0" b="0"/>'
+        f'<wp:wrapNone/>'
+        f'<wp:docPr id="{shape_id}" name="frame{shape_id}"/>'
+        f'<a:graphic><a:graphicData uri="http://schemas.microsoft.com/'
+        f'office/word/2010/wordprocessingShape">'
+        f'<wps:wsp><wps:cNvSpPr/><wps:spPr>'
+        f'<a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm>'
+        f'<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>'
+        f'<a:noFill/>'
+        f'<a:ln w="{int(stroke * EMU_PER_PT)}"><a:solidFill>'
+        f'<a:srgbClr val="000000"/></a:solidFill></a:ln>'
+        f'</wps:spPr><wps:bodyPr/></wps:wsp>'
+        f'</a:graphicData></a:graphic>'
+        f'</wp:anchor></w:drawing></w:r>'))
+
+
+def _first_body_paragraph(document, start: int):
+    """The first top-level `w:p` of the body at or after child `start`,
+    or None.
+
+    Where a page's anchored frames hang. Any paragraph laid out on the
+    same page will do -- the anchor is positioned from the PAGE, not from
+    the paragraph -- and the first one the page emits is the one certain
+    to be on it. Top-level rather than the first paragraph anywhere: a
+    paragraph inside a table cell would make the frame a cell's floating
+    child, which is a different positioning question in every reader.
+    """
+    from docx.oxml.ns import qn
+    from docx.text.paragraph import Paragraph
+
+    body = document.element.body
+    for child in list(body)[start:]:
+        if child.tag == qn("w:p"):
+            return Paragraph(child, document)
+    return None
+
+
 def _emit_column_beside_box(document, pack, layout_column, border_rules,
                             kv_by_block, kv_box_by_block, decorations, box, *,
                             left: float, right: float, flow_top: float,
@@ -4382,6 +4562,8 @@ def to_docx_layout(pack, out) -> Path:
                   "text extent and per-word position data")
     manifest = pack.manifest()
     document = Document()
+    # `wp:docPr` ids must be unique across the document.
+    shape_id = FRAME_SHAPE_ID_BASE
 
     for index, page in enumerate(manifest["pages_index"]):
         width, height = page.get("width"), page.get("height")
@@ -4393,6 +4575,13 @@ def to_docx_layout(pack, out) -> Path:
 
         page_section = (document.sections[0] if index == 0
                         else document.add_section(WD_SECTION.NEW_PAGE))
+        # Where this page's own content starts in the body. python-docx
+        # keeps a sentinel `w:sectPr` as the body's LAST child and inserts
+        # every new paragraph and table in front of it, so the sentinel's
+        # index is exactly the first slot this page will fill -- and a
+        # section break adds its paragraph to the page BEFORE it, which is
+        # why this is read after `add_section`, not before.
+        body_start = len(document.element.body) - 1
 
         page_no = page["n"]
         blocks = pack.page_blocks(page_no)
@@ -4493,6 +4682,54 @@ def to_docx_layout(pack, out) -> Path:
                            if i not in consumed_boxes
                            and i not in kv_box_indices]
 
+        is_ocr_page = page.get("ocr_conf") is not None
+        if is_ocr_page:
+            warnings.warn(
+                f"docx-layout: page {page_no} uses single-column OCR fallback; "
+                "layout and stream-table inference skipped",
+                stacklevel=2,
+            )
+        stream_tables = (
+            [] if is_ocr_page
+            else _stream_table_inputs(pack, page_no, manifest.get("tables", []))
+        )
+        # Built BEFORE the decoration wiring below, which now asks the IR
+        # a question: whether a box that encloses several blocks encloses
+        # whole SECTIONS of them -- see `page_frame_box`. Nothing in the
+        # layout depends on the decorations, so the two only ever had
+        # this order by accident.
+        layout, layout_warnings = build_page_layout(
+            page=page_no,
+            width=width,
+            height=height,
+            blocks=blocks,
+            lines=page_lines,
+            images=placed_images,
+            stream_tables=stream_tables,
+            infer_layout=not is_ocr_page,
+        )
+        for message in layout_warnings:
+            warnings.warn(message, stacklevel=2)
+
+        # The page frame is looked for among ALL the page's boxes, not
+        # just the unconsumed ones: `tes6` page 2's frame stands 2.83pt
+        # outside its IPK table's left column, inside `BORDER_TOL`, so
+        # `table_consumed_box_indices` claims its left edge as that
+        # table's own border and it never reached `unconsumed_boxes` at
+        # all -- which is why the receipt reported no `box_group` there
+        # despite the frame enclosing seven blocks. It stays in
+        # `border_rules` through `box_edges`, so the table keeps whatever
+        # border it was matching; it is only held back from
+        # `classify_decorations`, which must not also record it as a
+        # `box_group` the converter declined to draw.
+        frame_found = page_frame_box(graphics["boxes"], blocks, layout.sections)
+        frame_box = (None if frame_found is None
+                     or frame_found[0] in kv_box_indices
+                     else frame_found[1])
+        if frame_box is not None:
+            unconsumed_boxes = [b for b in unconsumed_boxes
+                                if b is not frame_box]
+
         # A stroked box standing BESIDE the flow is drawn by
         # `_emit_column_beside_box`, not attached to a block, so it must
         # not also be reported as unattached. Held back from
@@ -4507,30 +4744,6 @@ def to_docx_layout(pack, out) -> Path:
             blocks, unconsumed_rules,
             [b for b in unconsumed_boxes if b not in leftover_boxes], column)
         for message in deco_warnings:
-            warnings.warn(message, stacklevel=2)
-
-        is_ocr_page = page.get("ocr_conf") is not None
-        if is_ocr_page:
-            warnings.warn(
-                f"docx-layout: page {page_no} uses single-column OCR fallback; "
-                "layout and stream-table inference skipped",
-                stacklevel=2,
-            )
-        stream_tables = (
-            [] if is_ocr_page
-            else _stream_table_inputs(pack, page_no, manifest.get("tables", []))
-        )
-        layout, layout_warnings = build_page_layout(
-            page=page_no,
-            width=width,
-            height=height,
-            blocks=blocks,
-            lines=page_lines,
-            images=placed_images,
-            stream_tables=stream_tables,
-            infer_layout=not is_ocr_page,
-        )
-        for message in layout_warnings:
             warnings.warn(message, stacklevel=2)
 
         # A signature block with something between its columns spans
@@ -4614,6 +4827,7 @@ def to_docx_layout(pack, out) -> Path:
             for index, section in enumerate(layout.sections)
         ]
 
+        drawn_beside: set[int] = set()
         for section_index, layout_section in enumerate(layout.sections):
             if section_index in consumed_sections:
                 continue
@@ -4719,7 +4933,8 @@ def to_docx_layout(pack, out) -> Path:
                 continue
 
             if beside is not None:
-                _, box = beside
+                beside_index, box = beside
+                drawn_beside.add(beside_index)
                 _emit_column_beside_box(
                     document, pack, layout_section.columns[0], border_rules,
                     kv_by_block, kv_box_by_block, decorations, box,
@@ -4779,6 +4994,26 @@ def to_docx_layout(pack, out) -> Path:
                               if len(render_bounds) > 1 and column_index == 0
                               else width - render_bounds[column_index][1]),
                 )
+
+        # Boxes the flow could not hold: the page frame, and any empty
+        # placeholder no single-column section stands beside. Drawn last,
+        # at their own page coordinates, hung off this page's first
+        # paragraph -- see `_anchor_frame`. What is left after that is a
+        # box genuinely nothing draws, and the receipt says so.
+        undrawn = [box for i, box in enumerate(leftover_boxes)
+                   if i not in drawn_beside]
+        anchored = ([] if frame_box is None else [frame_box]) + undrawn
+        if anchored:
+            host = _first_body_paragraph(document, body_start)
+            if host is None:
+                warnings.warn(
+                    f"docx-layout: page {page_no}: {len(anchored)} frame(s) "
+                    "could not be drawn -- the page emitted no paragraph to "
+                    "anchor them to", stacklevel=2)
+            else:
+                for box in anchored:
+                    shape_id += 1
+                    _anchor_frame(host, box, shape_id)
 
         for record in page_images:
             if record.get("bbox") is None:

@@ -6348,3 +6348,227 @@ def test_a_key_value_grid_with_translation_rows_stays_key_value(tmp_path):
     assert [cell.text for cell in table.rows[0].cells] == [
         "Nama\nName", ":", "Mr. Joel\nMr. Joel"]
 
+
+def _ir_item(block_id, bbox, text="x"):
+    from dockit.convert.layout_ir import LayoutItem
+
+    return LayoutItem(kind="paragraph", bbox=tuple(bbox),
+                      payload={"block": {"id": block_id, "bbox": list(bbox),
+                                         "text": text},
+                               "source_block_id": block_id, "lines": ()})
+
+
+def _ir_section(*columns):
+    from dockit.convert.layout_ir import LayoutColumn, LayoutSection
+
+    cols = []
+    for items in columns:
+        cols.append(LayoutColumn(
+            bbox=(min(i.bbox[0] for i in items), min(i.bbox[1] for i in items),
+                  max(i.bbox[2] for i in items), max(i.bbox[3] for i in items)),
+            items=tuple(items)))
+    return LayoutSection(
+        bbox=(min(c.bbox[0] for c in cols), min(c.bbox[1] for c in cols),
+              max(c.bbox[2] for c in cols), max(c.bbox[3] for c in cols)),
+        columns=tuple(cols))
+
+
+def _tes6_page2_ir():
+    """`tes6` page 2's IR and blocks, as `build_page_layout` produces them
+    (printed from the docpack: four sections inside the frame, the footer
+    outside it)."""
+    b01 = _ir_item("p0002_b01", [280.6, 24.0, 569.8, 136.5])
+    b02 = _ir_item("p0002_b02", [25.5, 35.3, 132.3, 89.7])
+    b03 = _ir_item("p0002_b03", [25.5, 116.1, 113.5, 136.5])
+    b04 = _ir_item("p0002_b04", [23.1, 148.8, 277.8, 194.2])
+    b05 = _ir_item("p0002_b05", [345.8, 218.2, 470.5, 249.8])
+    b06 = _ir_item("p0002_b06", [31.2, 240.8, 82.4, 249.8])
+    b07 = _ir_item("p0002_b07", [31.2, 314.6, 126.4, 334.9])
+    b08 = _ir_item("p0002_b08", [399.7, 314.6, 539.2, 334.9])
+    b09 = _ir_item("p0002_b09", [496.1, 800.7, 568.0, 809.7])
+    sections = [_ir_section([b02, b03], [b01]), _ir_section([b04]),
+                _ir_section([b06], [b05]), _ir_section([b07], [b08]),
+                _ir_section([b09])]
+    blocks = [item.payload["block"]
+              for item in (b01, b02, b03, b04, b05, b06, b07, b08, b09)]
+    return blocks, sections
+
+
+TES6_FRAME = {"bbox": [22.68, 34.02, 572.6, 347.25], "width": 0.57,
+              "stroke": True, "fill": None}
+
+
+def test_a_frame_around_whole_sections_is_found():
+    """`tes6` page 2's page frame encloses seven of the page's nine
+    blocks: everything in IR sections 0..3. The footer is outside it, and
+    the document number overhangs its top edge by 10.0pt of its own
+    112.5pt height -- 91% of the block is inside, which is what
+    `_mostly_inside` is for.
+
+    Catches: against the stashed source `page_frame_box` does not exist
+    (AttributeError), and the frame was drawn nowhere -- the rendered
+    tes6 output PDF carried no rectangle at 22.7, 34.0, 572.6, 347.2."""
+    blocks, sections = _tes6_page2_ir()
+    assert dl.page_frame_box([TES6_FRAME], blocks, sections) == (0, TES6_FRAME)
+
+
+def test_a_box_around_part_of_a_section_is_not_a_frame():
+    """The gate, stated as the shape it refuses. `make_key_value_pdf`'s
+    third rectangle [30, 418, 560, 538] holds its 'Semester' row and one
+    stray paragraph -- items 5 and 6 of a SIX-item section whose other
+    four (masthead, biodata, JUDUL SKRIPSI, PREDIKAT) sit outside it
+    entirely. Wrapping that is not a frame around anything; it stays a
+    `box_group`, warned about and not drawn, which is what
+    test_a_key_value_table_emits_no_new_unmatched_box_warning pins."""
+    items = [_ir_item("b1", [17.8, 43.1, 465.8, 57.1]),
+             _ir_item("b2", [52.8, 101.1, 353.5, 207.1]),
+             _ir_item("b3", [52.8, 269.1, 390.6, 295.1]),
+             _ir_item("b4", [52.8, 347.1, 293.4, 357.1]),
+             _ir_item("b5", [52.8, 431.1, 267.9, 441.1]),
+             _ir_item("b6", [52.8, 491.1, 191.8, 501.1])]
+    sections = [_ir_section(items)]
+    blocks = [item.payload["block"] for item in items]
+    box = {"bbox": [30.0, 418.0, 560.0, 538.0], "width": 0.6,
+           "stroke": True, "fill": None}
+    assert dl.page_frame_box([box], blocks, sections) is None
+
+
+def test_a_box_around_one_block_is_not_a_frame():
+    """One block inside a box is the `box_bbox` decoration
+    `_emit_boxed_paragraph` already draws, and it must keep that path."""
+    items = [_ir_item("b1", [60.0, 210.0, 500.0, 225.0])]
+    sections = [_ir_section(items)]
+    blocks = [item.payload["block"] for item in items]
+    box = {"bbox": [50.0, 200.0, 520.0, 240.0], "width": 0.6,
+           "stroke": True, "fill": None}
+    assert dl.page_frame_box([box], blocks, sections) is None
+
+
+def test_a_box_skipping_a_section_is_not_a_frame():
+    """The sections a frame holds must be consecutive: a box that
+    encloses the first and third of three, with a section of its own in
+    between that it does not enclose, frames nothing."""
+    inside_a = _ir_item("b1", [60.0, 100.0, 500.0, 120.0])
+    outside = _ir_item("b2", [60.0, 200.0, 500.0, 220.0])
+    inside_b = _ir_item("b3", [60.0, 300.0, 500.0, 320.0])
+    sections = [_ir_section([inside_a]), _ir_section([outside]),
+                _ir_section([inside_b])]
+    blocks = [item.payload["block"] for item in (inside_a, outside, inside_b)]
+    box = {"bbox": [50.0, 90.0, 520.0, 330.0], "width": 0.6,
+           "stroke": True, "fill": None}
+    # The middle section IS enclosed here, so the frame holds all three:
+    assert dl.page_frame_box([box], blocks, sections) == (0, box)
+    # Move it out of the box horizontally and the run is broken.
+    outside.payload["block"]["bbox"] = [530.0, 200.0, 590.0, 220.0]
+    assert dl.page_frame_box([box], blocks, sections) is None
+
+
+def test_an_unstroked_or_filled_box_is_not_a_frame():
+    blocks, sections = _tes6_page2_ir()
+    unstroked = {**TES6_FRAME, "stroke": False}
+    shaded = {**TES6_FRAME, "fill": "#eeeeee"}
+    assert dl.page_frame_box([unstroked], blocks, sections) is None
+    assert dl.page_frame_box([shaded], blocks, sections) is None
+
+
+def _anchors(document):
+    """Every anchored drawing in the document, as
+    ``(x_pt, y_pt, w_pt, h_pt)``."""
+    from docx.oxml.ns import qn
+
+    found = []
+    wp = ("{http://schemas.openxmlformats.org/drawingml/2006/"
+          "wordprocessingDrawing}")
+    for anchor in document.element.body.iter(f"{wp}anchor"):
+        h = anchor.find(f"{wp}positionH/{wp}posOffset")
+        v = anchor.find(f"{wp}positionV/{wp}posOffset")
+        extent = anchor.find(f"{wp}extent")
+        found.append((round(int(h.text) / 12700.0, 2),
+                      round(int(v.text) / 12700.0, 2),
+                      round(int(extent.get("cx")) / 12700.0, 2),
+                      round(int(extent.get("cy")) / 12700.0, 2)))
+    assert qn  # the import is what registers the w: prefix
+    return found
+
+
+def test_the_page_frame_and_an_empty_placeholder_are_drawn_at_their_own_geometry(
+        tmp_path):
+    """`tes6` page 2, reduced: the page frame around two bands, and the
+    empty photo placeholder standing between the columns of the lower
+    one. Neither can be held by the flow -- the frame is around a run of
+    sections, one of which is a native two-column Word section, and OOXML
+    has no way to put a section inside a table cell; the placeholder
+    stands between two columns, not beside a single-column section, so
+    `_box_beside_section` declines it. Both are drawn as anchored
+    rectangles at the page coordinates the source gives them.
+
+    Catches: against the stashed source the output carries no anchored
+    drawing at all and the receipt reported the placeholder as a rule
+    that "matched no block and was not drawn" -- and the rendered tes6
+    PDF had neither rectangle (pdfplumber: 8 lines, 0 rects, 0 curves on
+    the page; after: the same 8 lines plus the two frames at
+    [22.7, 33.95, 572.6, 347.2] and [255.1, 243.75, 306.1, 311.8])."""
+    from dockit.docpack import DocPack
+
+    top_left = _fidelity_block("b1", (31.2, 240.8, 82.4, 249.8),
+                               "Ketua Jurusan")
+    top_right = _fidelity_block("b2", (345.8, 240.8, 470.5, 249.8),
+                                "Ditetapkan di Pekanbaru")
+    low_left = _fidelity_block("b3", (31.2, 314.6, 126.4, 334.9),
+                               "Dr. Sierra Wiza")
+    low_right = _fidelity_block("b4", (399.7, 314.6, 539.2, 334.9),
+                                "Dr. Brayan Hammes")
+    blocks = [top_left, top_right, low_left, low_right]
+    lines = [_fidelity_line(b["id"], b["bbox"], b["text"]) for b in blocks]
+    pack = _manual_fidelity_pack(
+        tmp_path, [{"n": 1, "width": 595.3, "height": 841.9,
+                    "blocks": blocks, "lines": lines}])
+    pack.write_page_graphics(1, {
+        "rules": [],
+        "boxes": [{"bbox": [22.68, 34.02, 572.6, 347.25], "width": 0.57,
+                   "stroke": True, "fill": None},
+                  {"bbox": [255.12, 243.78, 306.14, 311.81], "width": 0.57,
+                   "stroke": True, "fill": None}]})
+
+    document = Document(str(dl.to_docx_layout(
+        DocPack.open(tmp_path / "manual-dp"), tmp_path / "frames.docx")))
+
+    assert _anchors(document) == [(22.68, 34.02, 549.92, 313.23),
+                                  (255.12, 243.78, 51.02, 68.03)]
+
+
+def test_a_scattered_box_group_is_still_only_reported(tmp_path):
+    """The fallback, end to end: a box around two blocks that are part of
+    a longer section is not drawn, and the receipt still says so.
+
+    This one passes before AND after -- deliberately. It pins the
+    behaviour the new gate must leave alone, which is the same thing
+    test_a_box_around_several_blocks_is_reported_not_applied pins at the
+    classification level and
+    test_a_key_value_table_emits_no_new_unmatched_box_warning pins on the
+    `make_key_value_pdf` fixture; both still pass unchanged, because the
+    gate is narrower than "any box_group"."""
+    import warnings as warnings_mod
+
+    from dockit.docpack import DocPack
+
+    blocks = [_fidelity_block("b1", (52.8, 43.1, 465.8, 57.1), "Masthead"),
+              _fidelity_block("b2", (52.8, 101.1, 353.5, 115.1), "Biodata"),
+              _fidelity_block("b3", (52.8, 431.1, 267.9, 441.1), "Semester"),
+              _fidelity_block("b4", (52.8, 491.1, 191.8, 501.1), "Catatan")]
+    lines = [_fidelity_line(b["id"], b["bbox"], b["text"]) for b in blocks]
+    pack = _manual_fidelity_pack(
+        tmp_path, [{"n": 1, "width": 595.3, "height": 841.9,
+                    "blocks": blocks, "lines": lines}])
+    pack.write_page_graphics(1, {
+        "rules": [],
+        "boxes": [{"bbox": [30.0, 418.0, 560.0, 538.0], "width": 0.6,
+                   "stroke": True, "fill": None}]})
+
+    with warnings_mod.catch_warnings(record=True) as caught:
+        warnings_mod.simplefilter("always")
+        document = Document(str(dl.to_docx_layout(
+            DocPack.open(tmp_path / "manual-dp"), tmp_path / "group.docx")))
+
+    assert _anchors(document) == []
+    assert any("enclose multiple blocks" in str(w.message) for w in caught)
