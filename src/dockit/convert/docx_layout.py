@@ -2580,7 +2580,7 @@ def _kv_rows(lines: list[dict],
 def _emit_kv_table(document, block: dict, lines: list[dict], colon_x: float,
                    box: dict | None, column_origin_pt: float,
                    column_right_pt: float | None = None,
-                   confined: bool = False) -> None:
+                   confined: bool = False, overhang: float = 0.0) -> None:
     """One key/value block -> one three-column table.
 
     No `prev_block` parameter, deliberately. `_emit_paragraph` takes one to
@@ -2610,6 +2610,10 @@ def _emit_kv_table(document, block: dict, lines: list[dict], colon_x: float,
     block and nothing else. A frame around this block AND other content
     is not this table's border -- it stays with `classify_decorations`,
     which records it as a `box_group` and warns that it was not drawn.
+
+    `overhang` is how far past `column_right_pt` an unboxed value column
+    may run when the measured values leave it no room -- see the
+    comment at the clamp.
     """
     from docx.shared import Pt
 
@@ -2619,8 +2623,9 @@ def _emit_kv_table(document, block: dict, lines: list[dict], colon_x: float,
     if not rows:
         return
 
+    measured_right = max(l["bbox"][2] for l in lines)
     left = box["bbox"][0] if box else min(l["bbox"][0] for l in lines)
-    right = box["bbox"][2] if box else max(l["bbox"][2] for l in lines)
+    right = box["bbox"][2] if box else measured_right
     # Without a box, the measured `right` is just where the LONGEST value
     # happens to end -- and a value column sized to exactly its own text
     # wraps the moment the text is one point wider than measured, which
@@ -2652,6 +2657,24 @@ def _emit_kv_table(document, block: dict, lines: list[dict], colon_x: float,
         left = max(left, column_origin_pt)
         if column_right_pt is not None:
             right = min(right, column_right_pt)
+    # The column's right edge is itself measured from text: the page's
+    # right margin from the widest line on the page, a native left
+    # column's edge from its widest line. A value that ends AT that edge
+    # is the line that set it, and "the rest of the line" above is then
+    # exactly nothing: the value column is its own text's width, with
+    # the clamp making sure of it. On `tes7` page 1 the right column's
+    # '${noskyudisium} / ${tglskyudisium}' ends at 767.79 and the page's
+    # right margin starts at 767.8; set in Liberation Sans at 9pt it is
+    # 138.1pt against the 127.7pt measured, and wrapped after '/ $',
+    # pushing the four rows under it 10.7pt down. `overhang` is the room
+    # that really exists past the edge -- the page's right margin, or
+    # the left column's half of the gutter (`native_column_widths`) --
+    # and a value at the edge takes it, the borderless table extending
+    # over blank paper. A value that ends short of the edge keeps the
+    # grid it had: the column already offers it that slack.
+    if (box is None and column_right_pt is not None and overhang > 0
+            and measured_right >= column_right_pt - ALIGN_TOL):
+        right = max(right, column_right_pt + overhang)
     value_x = min((x for x in (line_value_x(k) for k, _ in rows)
                    if x is not None), default=colon_x)
 
@@ -3324,6 +3347,7 @@ def _render_ir_column(
     confined: bool = False,
     slack: float = 0.0,
     lead_gap_as_spacer: bool = False,
+    overhang: float = 0.0,
 ) -> None:
     """Render one IR column through the existing native Word emitters.
 
@@ -3351,6 +3375,11 @@ def _render_ir_column(
     and 40, and the `tes6` label its 11.3pt down. The right column's
     first paragraph is not the section's first, and its `space_before`
     is honoured as written, so it is left alone.
+
+    `overhang` is the blank room past `render_bounds[1]` -- the page's
+    right margin, or the slack -- that a key/value table's value column
+    may take when the measured values end at the edge; see
+    `_emit_kv_table`.
     """
     prev_block = {"bbox": [render_bounds[0], flow_top, render_bounds[1], flow_top]}
     prev_emitted_table = False
@@ -3433,6 +3462,7 @@ def _render_ir_column(
                 render_bounds[0],
                 render_bounds[1],
                 confined,
+                overhang=overhang,
             )
             prev_block = block
             prev_emitted_table = True
@@ -4629,6 +4659,12 @@ def to_docx_layout(pack, out) -> Path:
                     slack=column_slack if column_index == 0 else 0.0,
                     lead_gap_as_spacer=(len(render_bounds) > 1
                                         and column_index == 0),
+                    # Past a native left column's edge lies its half of
+                    # the gutter; past the last column's, the page's
+                    # right margin.
+                    overhang=(column_slack
+                              if len(render_bounds) > 1 and column_index == 0
+                              else width - render_bounds[column_index][1]),
                 )
 
         for record in page_images:

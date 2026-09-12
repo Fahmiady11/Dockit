@@ -5560,6 +5560,93 @@ def test_right_column_key_value_table_is_indented_from_column_origin(tmp_path):
     assert int(indent.get(qn("w:w"))) == 0
 
 
+def test_a_value_column_ending_at_its_column_s_edge_takes_the_room_past_it(
+        placeholder_signature_pdf, tmp_path):
+    """`tes7` page 1's right-hand key/value band: '${noskyudisium} /
+    ${tglskyudisium}' ends at x 767.79, and the page's right margin is
+    measured from the widest line on the page -- this one -- so the
+    native right column ends at 767.8 and the value column, extended
+    to the column's edge and clamped to it, is exactly the measured
+    127.7pt. Set in Liberation Sans at 9pt the value is 138.1pt and
+    wrapped after '/ $', pushing the four rows under it 10.7pt down.
+    The column's edge is not a limit the source drew; it is this text.
+
+    A value at its column's edge now takes the room that really lies
+    past it: the page's right margin for the last column (the grid runs
+    to the paper's edge, 841.9 - 640.1 = 201.8), the left column's half
+    of the gutter for the first (`native_column_widths`: the gutter
+    310.3-448.8 gives it 69.2, so 379.6 - 271.4 = 108.2). Rendered on
+    `tes7`, '${tglskyudisium}' follows its '/' on one line at x 713.0
+    (source 707.2), the rows under it back at their source y.
+
+    Catches: the pre-fix grids -- 130.1 and 38.9, the values' own
+    measured widths.
+    """
+    from docx import Document
+
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(placeholder_signature_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    lines = pack.page_lines(1)
+    blocks = {block["id"]: block for block in pack.page_blocks(1)}
+    left_band = blocks[next(line["block"] for line in lines
+                            if line["runs"][0]["text"].startswith("Nomor Induk"))]
+    right_band = blocks[next(line["block"] for line in lines
+                             if line["runs"][0]["text"].startswith("Nomor SK"))]
+    page_right = max(block["bbox"][2] for block in blocks.values())
+    assert right_band["bbox"][2] == page_right == pytest.approx(770.18, abs=0.05)
+    out = run(pack, "docx-layout", tmp_path / "o.docx")
+    document = Document(str(out))
+    width = document.sections[0].page_width.pt
+
+    tables = {table.rows[0].cells[0].text: table for table in document.tables
+              if len(table.columns) == 3 and len(table.rows) == 4}
+    left = tables["Nomor Induk Mahasiswa"]
+    right = tables["Nomor SK & Tanggal Yudisium"]
+    left_grid = [col.w.pt for col in left._tbl.tblGrid.gridCol_lst]
+    right_grid = [col.w.pt for col in right._tbl.tblGrid.gridCol_lst]
+
+    gutter_middle = (left_band["bbox"][2] + right_band["bbox"][0]) / 2.0
+    assert left_grid[2] == pytest.approx(gutter_middle - 271.4, abs=0.1)
+    assert left_grid[2] == pytest.approx(108.2, abs=0.1)
+    assert right_grid[2] == pytest.approx(width - 640.1, abs=0.1)
+    assert right_grid[2] == pytest.approx(201.8, abs=0.1)
+    assert left_grid[:2] == pytest.approx([257.3 - 108.2, 271.4 - 257.3], abs=0.1)
+    assert right_grid[:2] == pytest.approx([625.9 - 448.8, 640.1 - 625.9], abs=0.1)
+
+
+def test_a_value_column_short_of_its_column_s_edge_keeps_its_grid(tmp_path):
+    """The control for the test above: a value that ends 10pt short of
+    the column's right edge (a wider line below sets the page's margin
+    at 190 on a 240pt page) is extended to that edge as before and no
+    further -- the 50pt of paper past the margin is not its. (`tes2`
+    page 2's key/value grids, measured before and after: identical.)
+    Passes on the pre-fix code.
+    """
+    left = _fidelity_block("left", (10, 30, 85, 60), "left body")
+    right = _fidelity_block(
+        "right", (115, 30, 180, 60), "Name : Alice\nRole : Engineer")
+    footer = _fidelity_block("footer", (10, 100, 190, 110), "a wider footer line")
+    lines = [
+        _fidelity_line("left", (10, 30, 85, 60), "left body"),
+        _fidelity_line("right", (115, 30, 180, 42), "Name : Alice"),
+        _fidelity_line("right", (115, 46, 180, 58), "Role : Engineer"),
+        _fidelity_line("footer", (10, 100, 190, 110), "a wider footer line"),
+    ]
+    pack = _manual_fidelity_pack(
+        tmp_path, [{"n": 1, "width": 240.0, "blocks": [left, right, footer],
+                    "lines": lines}])
+
+    document = Document(str(dl.to_docx_layout(pack, tmp_path / "kv-short.docx")))
+
+    assert document.sections[0].page_width.pt == pytest.approx(240.0)
+    assert len(document.tables) == 1
+    grid = [col.w.pt for col in document.tables[0]._tbl.tblGrid.gridCol_lst]
+    assert sum(grid) == pytest.approx(190 - 115, abs=0.1)
+
+
 def test_first_paragraphs_preserve_section_and_column_vertical_offsets(tmp_path):
     """The left column's 85pt is a SPACER paragraph ahead of 'left body',
     not its `space_before`: LibreOffice hoists the first paragraph of a
