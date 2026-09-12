@@ -5385,6 +5385,17 @@ def test_right_column_key_value_table_is_indented_from_column_origin(tmp_path):
 
 
 def test_first_paragraphs_preserve_section_and_column_vertical_offsets(tmp_path):
+    """The left column's 85pt is a SPACER paragraph ahead of 'left body',
+    not its `space_before`: LibreOffice hoists the first paragraph of a
+    native two-column section's space-before onto the section, so it
+    moved both columns (probe: left 20 / right 40 rendered 20 / 60) and
+    at the top of a new page dropped it (`tes6` page 2, 'Nama Mahasiswa'
+    a row above its value). The right column's first paragraph is not
+    the section's first and keeps its `space_before`.
+
+    Catches: pre-fix, 'left body' carried `space_before` 85 and no
+    spacer preceded it (observed by running against the stashed source).
+    """
     heading = _fidelity_block("heading", (10, 0, 190, 15), "heading")
     left = _fidelity_block("left", (10, 100, 85, 130), "left body")
     right = _fidelity_block("right", (115, 110, 190, 140), "right body")
@@ -5397,12 +5408,52 @@ def test_first_paragraphs_preserve_section_and_column_vertical_offsets(tmp_path)
     )
 
     document = Document(str(dl.to_docx_layout(pack, tmp_path / "vertical.docx")))
-    paragraphs = {p.text: p for p in document.paragraphs if p.text}
+    paragraphs = list(document.paragraphs)
+    by_text = {p.text: i for i, p in enumerate(paragraphs) if p.text}
 
-    assert paragraphs["left body"].paragraph_format.space_before.pt == pytest.approx(
-        85.0, abs=0.05)
-    assert paragraphs["right body"].paragraph_format.space_before.pt == pytest.approx(
-        95.0, abs=0.05)
+    left_body = paragraphs[by_text["left body"]]
+    assert left_body.paragraph_format.space_before.pt == 0.0
+    spacer = paragraphs[by_text["left body"] - 1]
+    assert spacer.text == ""
+    assert spacer.paragraph_format.line_spacing.pt == pytest.approx(85.0, abs=0.05)
+    assert spacer.paragraph_format.space_before.pt == 0.0
+    assert paragraphs[by_text["right body"]].paragraph_format.space_before.pt == (
+        pytest.approx(95.0, abs=0.05))
+
+
+def test_a_short_band_s_lower_column_keeps_its_offset_from_the_band_top(tmp_path):
+    """A 1x2 frame flows both cells from the BAND's top. `tes2` page 2's
+    'Dekan,' (top 336.9) and 'Rektor,' (top 337.1) are the real shape,
+    scaled up here to 8pt so the reading is unambiguous: the right
+    cell's first paragraph carries the 8pt as `space_before`, which a
+    table cell honours; the left cell's carries 0.
+
+    Catches: pre-fix, each cell flowed from its OWN column's top, so the
+    right paragraph's `space_before` was 0 and the offset was lost
+    (observed by running against the stashed source).
+    """
+    boxes = [(36.9, 34.2, 184.6, 43.2), (413.9, 42.2, 547.3, 51.2)]
+    texts = ["Dekan,", "Rektor,"]
+    blocks = [_fidelity_block(f"b{i}", box, text)
+              for i, (box, text) in enumerate(zip(boxes, texts))]
+    lines = [_fidelity_line(block["id"], block["bbox"], block["text"])
+             for block in blocks]
+    pack = _manual_fidelity_pack(
+        tmp_path,
+        [{"n": 1, "width": 595.3, "height": 841.9,
+          "blocks": blocks, "lines": lines}],
+    )
+
+    document = Document(str(dl.to_docx_layout(pack, tmp_path / "band.docx")))
+
+    assert len(document.tables) == 1
+    row = document.tables[0].rows[0]
+    left_fmt = row.cells[0].paragraphs[0].paragraph_format
+    right_fmt = row.cells[1].paragraphs[0].paragraph_format
+    assert row.cells[0].paragraphs[0].text == "Dekan,"
+    assert row.cells[1].paragraphs[0].text == "Rektor,"
+    assert left_fmt.space_before.pt == 0.0
+    assert right_fmt.space_before.pt == pytest.approx(8.0, abs=0.05)
 
 
 def test_raw_mixed_columns_pdf_becomes_three_native_word_sections(

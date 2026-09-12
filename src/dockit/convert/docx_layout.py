@@ -3323,6 +3323,7 @@ def _render_ir_column(
     page_center: float,
     confined: bool = False,
     slack: float = 0.0,
+    lead_gap_as_spacer: bool = False,
 ) -> None:
     """Render one IR column through the existing native Word emitters.
 
@@ -3336,11 +3337,33 @@ def _render_ir_column(
     still runs against the measured bounds; only `_emit_paragraph` sees
     the slack, to hand it back as a right indent where the alignment
     needs the measured edge.
+
+    `lead_gap_as_spacer`: the gap from `flow_top` down to the FIRST item
+    is a spacer paragraph, not the item's own `space_before`. For the
+    first column of a native two-column section that is the only way
+    the gap survives: LibreOffice hoists the section's first paragraph's
+    space-before onto the section itself, so it moves BOTH columns (a
+    left column 20pt down and a right one 40pt down rendered 20 and 60,
+    measured), and at the top of a new page it drops it outright -- on
+    `tes6` page 2 'Nama Mahasiswa' lost its 11.3pt and sat a row above
+    ': Mr. Joel Denesik PhD'. A spacer is an ordinary paragraph and is
+    laid out where it stands: with one, the same two probes rendered 20
+    and 40, and the `tes6` label its 11.3pt down. The right column's
+    first paragraph is not the section's first, and its `space_before`
+    is honoured as written, so it is left alone.
     """
     prev_block = {"bbox": [render_bounds[0], flow_top, render_bounds[1], flow_top]}
     prev_emitted_table = False
     column_bounds = list(render_bounds)
-    for item in column.items:
+    for index, item in enumerate(column.items):
+        if index == 0 and lead_gap_as_spacer:
+            gap = infer_gaps(prev_block, {"bbox": list(item.bbox)})
+            if gap > 0:
+                _emit_table_separator(document, gap)
+            # The spacer owns the gap now: measure the item from its
+            # own top so nothing below adds it a second time.
+            prev_block = {"bbox": [render_bounds[0], item.bbox[1],
+                                   render_bounds[1], item.bbox[1]]}
         if item.kind == "image":
             gap = infer_gaps(prev_block, {"bbox": list(item.bbox)})
             if gap > 0:
@@ -3844,15 +3867,22 @@ def _emit_short_two_columns(document, pack, columns, border_rules,
     exactly where the label/value grids and the boxed headings live.
     Each cell hands its OWN edges down as the render bounds, for the
     same reason as there -- what a cell contains indents from the cell.
+
+    Both cells flow from the BAND's top, not each from its own column's
+    top: the row is one shape, and a column that starts lower than the
+    other in the source keeps that offset as its first paragraph's
+    `space_before` (honoured inside a table cell, unlike the first
+    paragraph of a native column -- see `_render_ir_column`).
     """
     row, edges = _open_two_column_frame(
         document, columns, left, right,
         boundary=_column_left_edge(columns[1], decorations))
+    band_top = min(layout_column.bbox[1] for layout_column in columns)
     for index, layout_column in enumerate(columns):
         _render_ir_column(
             row.cells[index], pack, layout_column, border_rules,
             kv_by_block, kv_box_by_block, decorations,
-            edges[index], layout_column.bbox[1], (left + right) / 2.0,
+            edges[index], band_top, (left + right) / 2.0,
             confined=True,
         )
 
@@ -4382,6 +4412,8 @@ def to_docx_layout(pack, out) -> Path:
                     width / 2.0,
                     confined=len(render_bounds) > 1,
                     slack=column_slack if column_index == 0 else 0.0,
+                    lead_gap_as_spacer=(len(render_bounds) > 1
+                                        and column_index == 0),
                 )
 
         for record in page_images:
