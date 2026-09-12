@@ -2176,3 +2176,137 @@ Gambar terbaru: `codegen_review/tes5/{src_1,src_2,out_1..3}.png`,
   sama lewat SendMessage, jangan mulai dari nol.
 - Scratchpad sesi (`/tmp/claude-1000/.../scratchpad`) bisa TERHAPUS antar
   sesi — docpack kerja harus di-ingest ulang, jangan dianggap ada.
+
+---
+
+# Pembaruan Claude — 2026-09-12 (lanjutan: lima catatan user di `tes5`)
+
+User memasang `fonts-crosextra-carlito` + `caladea` (Calibri→Carlito,
+Cambria→Caladea, metrik identik) — verifikasi LibreOffice kini memakai
+lebar glif sumber. Lalu user memberi lima catatan `tes5`; semuanya
+selesai, tiap perbaikan lewat subagent opus dengan brief bergeometri,
+diverifikasi dengan menjalankan.
+
+## Commit
+
+    d25b674  fix: give an empty table cell its row's own font and line spacing
+    7cf79e6  fix: draw a heading's underline the rule's own width, not the column's
+    7824660  fix: set a table header cell's runs in their own fonts, centred as drawn
+    6811803  fix: seat a signature block's photo frame between its columns
+    c14bf12  fix: set a columnar prose block as the borderless grid the source drew
+
+Suite 1026 → **1050 passed**, 1 skipped, 0 failed. Halaman korpus tak
+berubah (tes=1 tes2=3 tes3=2 tes4=2 tes5=3 tes6=4 tes7=3); enam dokumen
+selain tes5 bergeser 0.00pt di setiap commit kecuali `7824660` yang
+memusatkan 5 sel `tes6` ('MATA KULIAH', kolom IPK) — memang tengah di
+sumbernya.
+
+### `d25b674` — sel kosong (ditemukan sendiri, bukan dari user)
+Pitch tabel `tes5` 13.25pt lawan 11.34 sumber. Docx-nya benar (trHeight
+227, sel terisi sz 14 + exact 140) KECUALI sel kosong (kolom 'Subject'):
+paragraf default python-docx tanpa run/ukuran → jatuh ke docDefaults
+11pt Cambria spasi auto ≈ 13.25 → menentukan tinggi tiap baris. Fix: sel
+kosong meminjam font/lines sel terisi pertama di barisnya. Hasil 37 → 41
+baris hal 1, pitch 11.95 (sisa 0.6pt/baris masih ada). Catatan user:
+**tabel luber ke halaman 2 dibiarkan** — jangan kejar jumlah halaman
+tes5.
+
+### `7cf79e6` — garis judul (catatan 1)
+`w:pBdr` membentang selebar kotak paragraf; paragraf tengah tak punya
+indent. Kini `classify_decorations` merekam `underline_bbox`;
+`underline_indents()` mengindent paragraf ke rentang rule. Guard
+`UNDERLINE_COVER_TOL = 0.5`: rule yang lebih pendek dari teksnya (masthead
+`tes2`, 2.88pt lebih pendek) tak di-indent supaya judul tak membungkus.
+Hasil: rule 25.5–578.2 → 245.4–349.9 (sumber sama persis).
+
+### `7824660` — header tabel (catatan 2)
+Tiga sebab: (a) emitter memakai satu font per sel → semua bold; kini
+`cell_pieces_from_lines` memberi (teks, font) per baris dari
+`line_records`, fallback satu-font untuk docpack lama tetap dikunci test.
+(b) `cell_alignment` menjawab left untuk sel yang jelas tengah — sumber
+memakai `-0.2 Tc` sehingga tinta bergeser (n−1)×0.1pt kiri dari pusat
+(2.8pt pada 15 huruf); kini baris-baris yang sepakat pada tepat satu
+tepi (`CELL_LINE_AGREE_TOL` 2.0) menentukan, atau margin dalam
+`CELL_ALIGN_SLACK_FRACTION` 0.15 dari slack (batas dari data: sel tengah
+butuh ≤0.119, sel kiri tersempit 0.172). (c) `calibribi` tak dikenal
+`fonts.describe` (stem Windows aslinya `calibriz`) — sufiks `bi`
+ditambahkan ke lima keluarga `z`.
+Yang TIDAK bisa: 'Bobot / Point' tetap satu baris di selnya — `add_break`
+antar line record membungkus ulang 'KEPERAWATAN PALIATIF' `tes3`,
+dibatalkan.
+
+### `6811803` — tanda tangan 3 kolom (catatan 5, usul user)
+Kotak foto [257.9–331.6]×[311.8–408.2] mengangkangi baris label (y 328.8)
+dan baris nama (y 398.2), tapi dirender sebagai section sendiri DI ANTARA
+keduanya → nama turun 135.6pt. Kini `_boxed_signature_sections` (gerbang
+ketat: band 2 kolom / satu blok berkotak / band 2 kolom; kotak tumpang
+tindih vertikal dengan kedua band dan horizontal di antara kelompok) →
+`_emit_boxed_signature_frame`: tabel induk 1×3 (`_open_column_frame`
+N-sel; `_open_two_column_frame` jadi pembungkusnya), sel luar via
+`_render_ir_column` dengan `flow_top` = puncak baris, sel tengah via
+`_emit_boxed_paragraph`. `space_before` di dalam sel BEKERJA di
+LibreOffice (tak perlu tcMar/spacer). Jarak nama→label: sumber 69.4,
+sebelumnya 145.5, kini 69.9. `tes2` (tanda tangan tanpa foto) tak
+bergeser.
+Yang TIDAK bisa: 'Rektor / Rector' dan 'Dekan / Dean' rata kiri (sumber
+tengah di bawah labelnya) — di ingest baris itu centred terhadap lebar
+bloknya sendiri, `infer_alignment` membacanya left. 'Foto' ~15pt lebih
+rendah karena ingest menempelkan baris tanggal 'Pekanbaru, 07 Oktober
+2021' ke blok 'Judul Skripsi'.
+
+### `c14bf12` — grid skala nilai (catatan 4)
+Blok `p0002_b07` (4 baris, 3 kolom tanpa garis, stream tak menemukannya).
+Gerbang `columnar_groups(lines)`: gabungkan rentang kata semua baris jadi
+span; celah ≥ `COLUMNAR_GUTTER_MIN_PT = 18` antar span = gutter yang tak
+dilintasi kata mana pun; N ≥ 2, ≥ `COLUMNAR_MIN_LINES = 3` baris, tiap
+baris punya kata di ≥ 2 kelompok, titik dua ≤ separuh baris. Batas dari
+data: gutter b07 35.4/44.5pt; blok non-kv ≥3 baris lain di korpus tak
+punya celah bersih >3.7pt. **Survei korpus (105 blok non-tabel, 15 dengan
+≥3 baris): menyala HANYA di b07**, bahkan pada ambang 4pt. kv menang
+duluan (b09 tes5 lolos geometri tapi sudah diklaim `kv_by_block`).
+`_emit_columnar_table`: tabel tanpa border, batas kolom di tengah gutter,
+kolom luar diperluas ke render bounds, alignment per kolom, baris pada
+pitch median blok (pitch exact per baris diukur LEBIH BURUK — LibreOffice
+mendudukkan glif berbeda saat tinggi exact berubah; dibatalkan).
+`split_at_xs` baru; `split_at_x` jadi pembungkus dua-arahnya. Pusat sel
+semua dalam 1.4pt dari sumber.
+
+## Lembar koreksi user
+`codegen_review/index.html` — per dokumen: semua halaman sumber ditumpuk
+kiri, semua halaman hasil kanan, satu textarea catatan, blok warning,
+plus `compare_<n>.png` per indeks di bagian terlipat. Dirender dari kode
+terbaru dengan Carlito. (Skrip pembuatnya milik subagent, tidak
+di-commit — kalau perlu dibuat ulang, lihat transkrip sesi atau tulis
+ulang: pdftoppm 110 dpi + PIL, kiri sumber, kanan hasil, gutter 24px,
+strip judul 40px.)
+
+# YANG BELUM SELESAI — mulai dari sini
+
+1. **`tes6`** belum diperiksa ulang setelah commit hari ini selain
+   pergeseran 0.00 — buka `codegen_review/tes6/` dan bandingkan.
+2. Sisa `tes5` yang kecil: 'Rektor / Rector' + 'Dekan / Dean' harus
+   tengah di bawah labelnya; 'Foto' 15pt terlalu rendah (pengelompokan
+   blok ingest: baris tanggal menempel ke blok skripsi); 'Bobot / Point'
+   satu baris.
+3. **Tabel `tes5`/`tes6` luber** — user bilang BIARKAN untuk tes5. tes6
+   (4 vs 2 halaman) belum dibahas; sisa pitch 0.6pt/baris.
+4. Baris label pertama `tes6` p2 12pt terlalu tinggi (`space_before`
+   paragraf pertama kolom native dibuang LibreOffice — tapi di dalam SEL
+   tabel `space_before` bekerja, lihat `6811803`; mungkin rute band itu
+   lewat frame juga).
+5. `tes6` p2: blok 'Ditetapkan di' digambar berkotak (sumber: kotaknya
+   bingkai halaman) dan bingkai halaman tak digambar.
+6. Sisa lama: tab stop untuk perataan sel tabel; label 'Nomor Pokok
+   Perguruan Tinggi' `tes2` membungkus; halaman ke-3 `tes2` watermark
+   TCPDF; tanggal cetak `tes2` 6.5pt; `docx-exact` memotong teks.
+
+## Aturan kerja (tidak berubah — lihat bagian sebelumnya)
+Tambahan hari ini:
+- Batas sesi API (429) bisa memutus subagent sebelum ia berbuat apa pun;
+  cek `git status` dulu — kalau tree bersih, lanjutkan agent yang sama
+  lewat SendMessage dengan ringkasan brief, jangan spawn baru.
+- Brief subagent yang efektif memuat: geometri terukur (bbox blok, x0/x1
+  token per baris), target angka, daftar verifikasi yang HARUS dijalankan
+  (page count 7 dokumen, max |dx|+|dy| per dokumen, suite), dan perintah
+  eksplisit "laporkan apa yang tidak berhasil". Semua laporan hari ini
+  memuat bagian "could not make work" yang jujur.
