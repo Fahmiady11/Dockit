@@ -2310,3 +2310,130 @@ Tambahan hari ini:
   (page count 7 dokumen, max |dx|+|dy| per dokumen, suite), dan perintah
   eksplisit "laporkan apa yang tidak berhasil". Semua laporan hari ini
   memuat bagian "could not make work" yang jujur.
+
+---
+
+# Pembaruan Claude — 2026-09-12 sore (`tes6` + `tes7` Word; siap pindah ke fpdf/tcpdf)
+
+User: "tes6 dan tes7 masih berantakan". Diukur dulu, lalu dibagi ke
+subagent (fonts → sonnet; layout → opus, diarahkan pakai MCP
+`codebase-memory` project `var-www-project-ai` untuk navigasi kode).
+
+## Commit
+
+    6411927  fix: strip trailing Monotype MT/PSMT/PS so ArialMT resolves to Arial
+    6e7dadd  fix: give a native left column the gutter's near half so a full-width line stops wrapping
+    481b15a  fix: take a key/value block's box only when it encloses that block alone
+    5ab000a  fix: carry a native left column's first gap as a spacer, and flow a short band's cells from the band top
+    48b782e  fix: frame a signature block whose middle is an unboxed placeholder
+    4960c15  fix: let a key/value value column at its column's edge take the room past it
+
+Suite 1050 → **1075 passed**, 1 skipped, 0 failed. Halaman: tes=1 tes2=3
+tes3=2 tes4=2 tes5=3 tes6=4 **tes7=2** (sumber 1/2/2/2/2/2/2). Lembar
+koreksi `codegen_review/index.html` dirender ulang dari `4960c15`.
+
+### `tes7` — akar masalah FONT, bukan layout (`6411927`)
+Sumber pakai `ArialMT`/`Arial-BoldMT`/`Arial-ItalicMT`. Bold/italic terbaca
+(family Arial), tapi face reguler `ArialMT` tanpa pemisah → family
+`'ArialMT'` → LibreOffice jatuh ke Noto Serif (18 run). Kini
+`_MONOTYPE_STEMS` (tabel CamelCase tertutup: Arial, ArialNarrow,
+TimesNewRoman, CourierNew, …) + `_strip_monotype_suffix` (PSMT/MT/PS,
+hanya bila sisa stem ada di tabel). `pdffonts`: Liberation Sans.
+Catatan: entry CLI yang benar `python -m dockit` (cli.py tak punya guard
+`__main__`).
+
+### `tes6` p2 — tiga cacat, dua dugaan saya SALAH (terukur oleh agent)
+Band itu kolom Word **native** (112.5pt > `SHORT_SECTION_MAX_HEIGHT_PT`),
+bukan frame 1×2; paragraf label memang tak punya indent kanan.
+- `6e7dadd` — kolom Word kiri diukur ke tepi kanan blok: 109.15pt untuk
+  teks 106.8 + indent 2.4 → kurang 0.05pt setelah pembulatan twip →
+  'Praktek Kerja Lapangan / di' membungkus. `native_column_widths()`
+  memperluas kolom kiri ke tengah gutter; `paragraph_indents(…, slack=)`
+  memberi indent kanan hanya untuk right/center/justify.
+- `481b15a` — `kv_box_for(block, blocks, boxes)`: kotak kv hanya bila
+  blok itu SATU-SATUNYA yang dilingkupi (aturan `box_group`). Bingkai
+  halaman tes6 melingkupi 7 blok. Kotak kv yang harus bertahan ada di
+  **`tes` p1** ('JUDUL SKRIPSI' 14 stroke, 'PREDIKAT' 11) — identik
+  sebelum/sesudah. (`tes2` p2 TIDAK punya kv berkotak — kotaknya sel
+  tabel.)
+- `5ab000a` — **temuan penting**: LibreOffice MENGANGKAT `space_before`
+  paragraf pertama sebuah section ke section-nya (kedua kolom ikut
+  bergeser) dan MEMBUANGNYA di puncak halaman (diprobe docx minimal).
+  Fix: `_render_ir_column(lead_gap_as_spacer=True)` untuk kolom pertama
+  section 2-kolom native → spacer bertinggi exact. Juga
+  `_emit_short_two_columns` kini mengalirkan kedua sel dari puncak BAND
+  (sebelumnya tiap sel dari puncaknya sendiri → offset diam-diam nol).
+  'Nama' 25.0 → 35.0 (sumber 36.2), 'Ditetapkan' 271.9 → 226.6 (sumber
+  219.1), tes7 p2 '${namarektor}' y 2.1 → 68.2 (sumber sejajar 69.2).
+
+### `tes7` p1 tanda tangan (`48b782e`)
+Ingest MELEBUR baris kota '${university_city}, ${tglijasah}' (x 571–720,
+y 449–461) dengan placeholder '${fotomhs}' (x 295–352, y 458–471) jadi
+satu blok `p0001_b26` — band tumpang tindih 2.9pt. Tiga bagian:
+(a) `layout_ir.split_side_by_side` memecah blok jadi `__partN` bila dua
+baris berurutan disjoint horizontal DAN saling di dalam band — TIDAK
+dipasang global (`tes6` p1 footer bentuknya sama dan akan mengalir
+ulang; survei: hanya tes6 p1 b03 dan tes7 p1 b26 yang lolos), hanya
+dipakai gerbang. (b) `_unboxed_signature_sections` membaca item mentah
+section 1-kolom (pilihan atas `_classify_row` 3-kelompok: baris 3 kolom
+tak punya konsumen, `_builder_section` meruntuhkannya). Aturan bawah
+halaman dipertahankan. (c) `_emit_signature_frame` menggeneralisasi
+emitter berkotak; tepi sel simetris terhadap pusat kolom
+(`_signature_cell_boundaries`) → `infer_alignment` menjawab CENTER.
+Frame ≤48pt dari dasar halaman menolkan margin bawah (aturan paired
+grid) — tanpa itu baris 129.1pt meleset 0.8pt ke halaman 2.
+Hasil: 'Rektor' 478.3 → 462.7 (sumber 461.7); nama kembali ke halaman 1
+(553.8 vs sumber 551.5); tes7 3 → 2 halaman.
+
+### `4960c15` — nilai kv membungkus di tepi kolom
+Dugaan saya salah dua-duanya: band kv tes7 kolom native, dan kolom nilai
+SUDAH sampai tepi kolom — tapi tepi itu (767.8) = margin kanan halaman
+yang DIUKUR dari nilai ini sendiri → slack nol; Liberation Sans 9pt
+138.1pt vs 127.7 → bungkus. Fix: parameter `overhang` (`_render_ir_column`
+→ `_emit_kv_table`): nilai tanpa kotak yang berada di tepi kolomnya
+(dalam ALIGN_TOL) meluas sejauh ruang di baliknya (margin kanan untuk
+kolom terakhir, setengah gutter untuk kolom kiri). Diprobe: LibreOffice
+merender tabel overhang satu baris. Efek samping baik di `tes5` p1:
+'1993' kembali bergabung ke 'Eleanoraberg, 02 April'.
+
+## Sisa `tes6`/`tes7` yang diketahui (kecil)
+- `tes6`: 'Direktur' vs 'Ketua Jurusan' terpaut 3.4pt (sumber sejajar);
+  bingkai halaman tak digambar (ditandai table-consumed oleh
+  `table_consumed_box_indices` — tepi kirinya cocok tepi sel dalam
+  `BORDER_TOL`); tabel p1 luber (4 vs 2 halaman) — sisa pitch 0.6pt/baris.
+- `tes7`: 'NSIN : ${pin}' kehilangan jarak lebarnya; x nama −2.5pt
+  (metrik Liberation). Ingest `_starts_new_block` mengabaikan
+  disjoint horizontal — dibiarkan, split hanya lokal gerbang.
+- `tes5`: 'Rektor / Rector' + 'Dekan / Dean' rata kiri; 'Foto' 15pt
+  rendah; 'Bobot / Point' satu baris; tabel luber DIBIARKAN (user).
+- Lama: tab stop sel tabel; label `tes2` membungkus; halaman ke-3 `tes2`
+  watermark; tanggal cetak `tes2` 6.5pt; `docx-exact` memotong teks.
+
+# LANGKAH BERIKUT (perintah user): fpdf dan tcpdf, `tes` … `tes7`
+
+User: "fokus ke yang versi fpdf dan tcpdf mulai dari tes1 sampai tes7".
+Konteks yang perlu diketahui sebelum mulai:
+- Tiga mode codegen: `flow` (frozen, byte-identical contract — JANGAN
+  diubah), `absolute` (replika, points, SetXY+Cell), `template` (mengalir,
+  mm). Berkas: `src/dockit/codegen/{emit,template,common}.py`.
+- Hasil lama ada di `codegen_review/<nama>/{fpdf,tcpdf}_{absolute,flow,template}.{php,pdf}`
+  — dibuat sebelum semua perbaikan ingest hari ini (baris tabel tanpa
+  pagar `tes3`, font Monotype/Windows, pemecahan band bilingual, kotak
+  kv). Ingest ulang dulu; docpack lama di scratchpad sudah TERHAPUS.
+- PHP: `php8.5-cli` dipin ke `8.5.4-0ubuntu1.2` (libxml2 issue) — lihat
+  bagian sesi sebelumnya; jangan `apt upgrade`.
+- Verifikasi codegen sama dengan Word: jalankan PHP → PDF → `pdftotext
+  -bbox` lawan sumber, anchor kata unik ≥5 huruf; jangan percaya klaim.
+- `tests/baselines/*.json` = harness fidelity untuk IR absolute-mode
+  (`codegen.common.build_ir`); segarkan hanya bila metrik memang membaik
+  dan sebutkan.
+- Lembar koreksi: perluas `codegen_review/index.html` dengan kolom
+  fpdf/tcpdf (render PHP→PDF→PNG) supaya user bisa koreksi seperti Word.
+
+## Aturan kerja — lihat bagian sebelumnya, ditambah:
+- Batas sesi API memutus subagent 3× hari ini; selalu `git status` dulu,
+  lalu lanjutkan agent yang SAMA via SendMessage (konteks brief utuh).
+- Jangan stage `.codebase-memory/*` (artefak indeks MCP, berubah terus).
+- MCP `codebase-memory` sudah mengindeks repo (`var-www-project-ai`,
+  auto-refresh): pakai `search_graph`/`get_code_snippet`/`trace_path`
+  sebelum membaca berkas besar.
