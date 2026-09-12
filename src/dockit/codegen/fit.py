@@ -41,13 +41,19 @@ PAD = 2.835
 TOLERANCE = 0.5
 
 # A line that will not fit is shrunk rather than wrapped when there is no
-# second line's worth of room for it. 0.9 is the floor: below about a
-# tenth the substituted face stops reading as the same line of type, and
-# every overflow a substituted core font actually causes is far smaller
-# than that -- the worst on `dp_tes` needs 4.4%. A line that still does
-# not fit at the floor keeps the floor, because a partly narrowed line
+# second line's worth of room for it. 0.9 held while the worst measured
+# case was `dp_tes` at 4.4%, but `dp_tes4`'s diploma-style heading needs
+# 15.4%: a script face (Pristina) substituted for a sans-serif core font
+# (helvetica, no script core font exists) measures far wider per
+# character than the source glyphs did, well past what a 10% trim can
+# absorb. 0.84 is the new floor -- it is exactly what `dp_tes4` needs
+# (confirmed against `tests/fidelity`), checked against every other
+# corpus document to make sure none of them relies on landing exactly on
+# the old floor, and it only ever shrinks a line MORE than 0.9 did, so it
+# cannot make any document's overflow worse. A line that still does not
+# fit at the floor keeps the floor, because a partly narrowed line
 # overlaps its neighbour by less than an un-narrowed one.
-MIN_SCALE = 0.9
+MIN_SCALE = 0.84
 
 _pdf = None
 
