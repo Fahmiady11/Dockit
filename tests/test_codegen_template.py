@@ -846,3 +846,63 @@ def test_a_same_row_colspan_does_not_double_count_the_columns_it_covers(
     assert "$pdf->Cell(21.17, 8.82, '384', 0, 1, 'L');" in php
     footer = php[php.index("'Sub Total'"):]
     assert "$pdf->Cell(21.17, 8.82, '', 0, 0, 'L');" not in footer
+
+
+def _gap_row(gap: float):
+    """One flowing row of three runs, the first gap `gap` points wide.
+
+    Geometry copied from `tes6`'s page-number footer, the row the defect
+    was found on: `Halaman/` at x=496.06 w=34.99, `Page` at 531.06 w=18.49,
+    `: 1/2` at 551.80 w=16.25 -- a 0.01pt first gap and a 2.25pt second.
+    """
+    def cell(x, w, text):
+        return {"x": x, "w": w, "text": text, "family": "times",
+                "style": "", "size": 9.0}
+
+    first = cell(496.06, 34.99, "Halaman/")
+    second = cell(first["x"] + first["w"] + gap, 18.49, "Page")
+    third = cell(second["x"] + second["w"] + 2.25, 16.25, ": 1/2")
+    return {"cells": [first, second, third], "align": "left",
+            "gap_before": 0.0, "top": 552.99, "bottom": 562.35}
+
+
+def test_a_gap_too_narrow_to_measure_emits_no_stepper_cell_at_all():
+    """`Cell(0.00, ...)` is not a zero-wide cell to either library: FPDF's
+    `Cell` and TCPDF's `getCellCode` both read `w == 0` as "stretch to the
+    right margin". So a filler for a gap that rounded away to 0.00mm did
+    not step the cursor by nothing -- it threw the cursor to the right
+    margin, and every cell chained after it in that row was drawn past the
+    page edge, where neither a reader nor `pdftotext` can find it.
+
+    `tes6`'s page-number footer is the real instance: a 0.01pt gap between
+    `Halaman/` and `Page` (0.0035mm -> 0.00) put `: 1/2` at x=593.32pt on
+    a 595.28pt page. The string was emitted into the PHP exactly once and
+    never appeared in the render -- the content loss no IR-level metric
+    can see, because in the IR it is present and inside its own box.
+
+    A 2.25pt gap still steps, so the fix drops only what measures nothing.
+
+    Catches: emitting the filler whenever the raw gap is positive, which
+    is what `if gap > 0` alone did -- the rounding to millimetres happens
+    after that test, so a sub-0.0142pt gap sailed straight through it."""
+    font = template._Font(("times", 9.0))
+    lines = template._row_lines(_gap_row(0.01), font, "$r_width")
+    assert not any("Cell(0.00," in line for line in lines)
+    assert "$pdf->Cell(0.79, 3.30, '', $border, 0, 'L');" in lines
+    # the run after the dropped filler still carries its own width, so the
+    # chain reaches `: 1/2` at the same offset the source measured.
+    assert "$pdf->Cell(6.52, 3.30, 'Page', $border, 0, 'L');" in lines
+    assert "$pdf->Cell(5.73, 3.30, ': 1/2', $border, 1, 'L');" in lines
+
+
+def test_a_measurable_gap_still_steps_the_cursor():
+    """The other side of the same boundary: only a gap that rounds to
+    nothing is dropped. 0.02pt is 0.01mm, which `Cell` steps normally, and
+    the footer's real 2.25pt gap is untouched.
+
+    Catches: skipping every filler, or widening the threshold so that real
+    sub-millimetre spacing is silently swallowed too."""
+    font = template._Font(("times", 9.0))
+    lines = template._row_lines(_gap_row(0.02), font, "$r_width")
+    assert "$pdf->Cell(0.01, 3.30, '', $border, 0, 'L');" in lines
+    assert "$pdf->Cell(0.79, 3.30, '', $border, 0, 'L');" in lines

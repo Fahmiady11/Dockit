@@ -1285,3 +1285,29 @@ def test_an_exact_core_font_is_not_reported_as_a_substitution():
     family, _, warning = fonts.map_font({"family": "Times New Roman"})
     assert family == "times"
     assert warning is None
+
+
+def test_a_stepper_cell_that_measures_nothing_is_never_emitted():
+    """`w == 0` is the one width neither library takes literally: FPDF's
+    `Cell` runs `if($w==0) $w=$this->w-$this->rMargin-$this->x;` and
+    TCPDF's `getCellCode` does the same, so a zero-width filler jumps the
+    cursor to the right margin instead of stepping over nothing. Every
+    cell chained after it in that row is then drawn off the page -- emitted
+    into the PHP, absent from the render, invisible to any metric read off
+    the IR.
+
+    Both grid emitters step a rowspan-covered column with an empty `Cell`,
+    so both ask here first. The boundary is the two-decimal literal that
+    actually reaches the PHP, not the float: 0.004 prints as `0.00` and
+    must be dropped, 0.005 prints as `0.01` and must not be.
+
+    Catches: testing the float against zero (`width != 0`), which lets a
+    0.004 width through as the literal `0.00` -- exactly the value that
+    triggers the stretch."""
+    from dockit.codegen import emit
+    assert emit.steps_cursor(21.17) is True
+    assert emit.steps_cursor(0.01) is True
+    assert emit.steps_cursor(0.005) is True
+    assert emit.steps_cursor(0.004) is False
+    assert emit.steps_cursor(0.0) is False
+    assert emit.steps_cursor(0) is False

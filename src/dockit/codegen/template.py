@@ -12,7 +12,7 @@ take in points whatever unit the document was constructed with.
 import statistics
 
 from . import geometry, rows
-from .emit import php_string
+from .emit import php_string, steps_cursor
 
 MM_PER_PT = 25.4 / 72
 # Both resolve against a composer install -- see `fpdf.DEFAULT_REQUIRE`.
@@ -249,7 +249,11 @@ def _row_lines(row: dict, font: _Font, r_width_expr: str,
                    f"{1 if last else 0}, {php_string(align)});")
         if not last:
             gap = cells[index + 1]["x"] - (cell["x"] + cell["w"])
-            if gap > 0:
+            # A gap narrower than half a hundredth of a millimetre rounds
+            # to 0.00, and `Cell(0.00, ...)` stretches to the right margin
+            # rather than stepping nothing -- it would push every cell
+            # after it off the page. See `emit.steps_cursor`.
+            if gap > 0 and steps_cursor(mm(gap)):
                 out.append(f"$pdf->Cell({_num(mm(gap))}, {height}, '', "
                            "$border, 0, 'L');")
     return out
@@ -295,7 +299,16 @@ def _table_lines(row: dict, font: _Font,
                 # Covered by a rowspan from an EARLIER row: no text, no
                 # border, but the column still has to be stepped over --
                 # see emit._table_lines for the same reasoning.
-                out.append(f"$pdf->Cell({_num(mm(op['widths'][column]))}, "
+                width = mm(op["widths"][column])
+                if not steps_cursor(width):
+                    # Measures nothing, so `Cell` would stretch it to the
+                    # right margin instead of stepping over it (see
+                    # `emit.steps_cursor`). The row still owes its line
+                    # break if this was the last column.
+                    if last:
+                        out.append(f"$pdf->Cell(0, {height}, '', 0, 1, 'L');")
+                    continue
+                out.append(f"$pdf->Cell({_num(width)}, "
                            f"{height}, '', 0, {1 if last else 0}, 'L');")
                 continue
             covered_until = column + colspan

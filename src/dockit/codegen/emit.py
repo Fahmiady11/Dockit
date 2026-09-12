@@ -28,6 +28,32 @@ def php_string(value: str) -> str:
     return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
+def steps_cursor(width) -> bool:
+    """Whether an empty stepper `Cell` this wide may be emitted at all.
+
+    `w == 0` does NOT mean "zero wide" to either library. FPDF's `Cell`
+    reads it as "stretch to the right margin" --
+    `if($w==0) $w=$this->w-$this->rMargin-$this->x;` (fpdf.php) -- and
+    TCPDF's `getCellCode` does the same. So a filler whose measured width
+    rounded away to nothing does not step the cursor by nothing: it jumps
+    the cursor to the right margin, and every cell chained after it in
+    that row is drawn off the page, where it is neither visible to a
+    reader nor extractable by `pdftotext`. The text is emitted and never
+    seen -- the failure mode no IR-level metric can observe, because at
+    the IR the string is present and inside its own box.
+
+    The reference document's page-number footer is one: a 0.01pt gap
+    between `Halaman/` and `Page` rounds to 0.00mm, and the `: 1/2` two
+    cells further along the chain was drawn at x=593.32pt on a 595.28pt
+    page.
+
+    A filler that measures zero has nothing to step over, so the fix is to
+    emit no `Cell` for it at all. Only the EMPTY stepper cells go through
+    here; a cell carrying text is never dropped.
+    """
+    return f"{float(width):.2f}" != "0.00"
+
+
 def constructor_args(page: dict, mode: str) -> str:
     """The orientation and size arguments for one document's constructor.
 
@@ -175,7 +201,11 @@ def _table_lines(op, state) -> list[str]:
                 # page has no text and no border here, but `Cell` is what
                 # advances the cursor, so the column still has to be
                 # stepped over or every cell after it in this row lands a
-                # column too far left.
+                # column too far left -- unless it measures nothing, where
+                # a `Cell` would stretch to the right margin instead of
+                # stepping nothing. See `steps_cursor`.
+                if not steps_cursor(widths[column]):
+                    continue
                 lines.append(f"$pdf->Cell({widths[column]}, {height}, "
                              "'', 0, 0, 'L');")
                 continue
