@@ -1166,11 +1166,52 @@ def infer_indent(block_bbox: list[float], line_bboxes: list[list[float]],
     return (left, first)
 
 
+def native_column_widths(
+        render_bounds: list[tuple[float, float]],
+) -> tuple[tuple[float, float], float, float]:
+    """``(widths, gutter, slack)`` for a native two-column Word section
+    whose measured columns are `render_bounds`.
+
+    The measured left column ends at its widest line's right edge, so a
+    Word column exactly that wide has NO room: on `tes6` page 2 the
+    label column is 2183 twips (109.15pt) and 'Praktek Kerja Lapangan
+    di' is 106.8pt behind a 2.4pt left indent -- 0.05pt too wide once
+    the column width is rounded to twips, and the line wrapped at 'di',
+    dragging every label under it a row off its value. The right column
+    never had this problem: its right edge is the page margin.
+
+    Where the boundary between two columns lies is not observable from
+    the text -- any x between the left column's last glyph and the right
+    column's first is consistent -- so the left Word column is extended
+    to the gutter's midpoint, the same split `columnar_groups` uses for
+    a borderless grid, and the gutter shrinks by the same amount so the
+    right column still starts where it did. The extra width is returned
+    as `slack`: a paragraph anchored to the column's RIGHT edge (right,
+    centred, justified) must give it back as a right indent, or it would
+    be set against the wider box -- see `paragraph_indents`.
+    """
+    (left_x0, left_x1), (right_x0, right_x1) = render_bounds
+    mid = (left_x1 + right_x0) / 2.0
+    slack = round(max(0.0, mid - left_x1), 2)
+    return ((max(1.0, mid - left_x0), max(1.0, right_x1 - right_x0)),
+            max(0.0, right_x0 - mid), slack)
+
+
 def paragraph_indents(alignment: str, block_bbox: list[float],
                       line_bboxes: list[list[float]],
-                      column: list[float] | None) -> tuple[float, float, float]:
+                      column: list[float] | None,
+                      *, slack: float = 0.0) -> tuple[float, float, float]:
     """``(left_indent, right_indent, first_line_indent)`` -- SAFE to write
     as ``w:ind`` regardless of `alignment`.
+
+    `slack` is how much wider the Word column is than `column`, the
+    measured one -- see `native_column_widths`. A LEFT-aligned paragraph
+    never reaches its right edge in the source, so the right edge carries
+    no layout information for it and it gets no right indent: that is
+    what lets a line the exact width of the measured column stop
+    wrapping. Right, centred and justified paragraphs ARE placed by that
+    edge, so they take the slack back as a right indent and land where
+    the measured column would have put them.
 
     Indent-vs-centring composition bug: `infer_indent`'s `left` is `block.x0 -
     column.x0`. That is a real left indent only for a block anchored to
@@ -1195,15 +1236,16 @@ def paragraph_indents(alignment: str, block_bbox: list[float],
     """
     if column is None:
         return (0.0, 0.0, 0.0)
+    slack = round(max(0.0, slack), 2)
     if alignment in ("left", "justify"):
         left, first = infer_indent(block_bbox, line_bboxes, column)
-        return (left, 0.0, first)
+        return (left, slack if alignment == "justify" else 0.0, first)
     if alignment == "right":
-        right = round(max(0.0, column[1] - block_bbox[2]), 2)
+        right = round(max(0.0, column[1] - block_bbox[2]) + slack, 2)
         return (0.0, right, 0.0)
     # "center": infer_indent's number is half the centring gap, not a
     # margin -- see the docstring above.
-    return (0.0, 0.0, 0.0)
+    return (0.0, slack, 0.0)
 
 
 def infer_gaps(prev_block: dict | None, block: dict) -> float:
@@ -1795,8 +1837,13 @@ def cell_spans(cells: list[list[dict | None]],
 
 def _emit_paragraph(document, block: dict, lines: list[dict],
                     column: list[float] | None, prev_block: dict | None,
-                    *, page_center: float | None = None):
-    """One block -> one real Word paragraph carrying inferred properties."""
+                    *, page_center: float | None = None,
+                    slack: float = 0.0):
+    """One block -> one real Word paragraph carrying inferred properties.
+
+    `slack`: how much wider the Word column is than `column` -- see
+    `native_column_widths` and `paragraph_indents`.
+    """
     from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.shared import Pt
 
@@ -1816,7 +1863,8 @@ def _emit_paragraph(document, block: dict, lines: list[dict],
     size = (block.get("font") or {}).get("size")
     fmt = paragraph.paragraph_format
     fmt.line_spacing = line_spacing_value(infer_spacing(bboxes, size), size)
-    left, right, first = paragraph_indents(alignment, block["bbox"], bboxes, column)
+    left, right, first = paragraph_indents(alignment, block["bbox"], bboxes,
+                                           column, slack=slack)
     # A zero is left UNSET here, not written as `Pt(0)`. python-docx writes
     # a `w:ind` attribute for a literal zero exactly as it would a real
     # value, so a centred block -- which `paragraph_indents` always answers
@@ -3265,6 +3313,7 @@ def _render_ir_column(
     flow_top: float,
     page_center: float,
     confined: bool = False,
+    slack: float = 0.0,
 ) -> None:
     """Render one IR column through the existing native Word emitters.
 
@@ -3272,6 +3321,12 @@ def _render_ir_column(
     native Word column narrower than the page -- rather than the page's
     own text column. Only then may a key/value table be clamped to them;
     see `_emit_kv_table`.
+
+    `slack` is how much wider the Word column really is than
+    `render_bounds` -- see `native_column_widths`. Every inference here
+    still runs against the measured bounds; only `_emit_paragraph` sees
+    the slack, to hand it back as a right indent where the alignment
+    needs the measured edge.
     """
     prev_block = {"bbox": [render_bounds[0], flow_top, render_bounds[1], flow_top]}
     prev_emitted_table = False
@@ -3324,7 +3379,7 @@ def _render_ir_column(
                 head = _sub_block(block, leading)
                 paragraph = _emit_paragraph(
                     document, head, leading, column_bounds, prev_block,
-                    page_center=page_center,
+                    page_center=page_center, slack=slack,
                 )
                 _apply_decorations(paragraph, decorations.get(source_id, {}),
                                    bounds=column_bounds,
@@ -3353,7 +3408,7 @@ def _render_ir_column(
                 tail = _sub_block(block, trailing)
                 _emit_paragraph(
                     document, tail, trailing, column_bounds, prev_block,
-                    page_center=page_center,
+                    page_center=page_center, slack=slack,
                 )
                 prev_block = tail
                 prev_emitted_table = False
@@ -3395,7 +3450,7 @@ def _render_ir_column(
 
         paragraph = _emit_paragraph(
             document, block, lines, column_bounds, prev_block,
-            page_center=page_center,
+            page_center=page_center, slack=slack,
         )
         _apply_decorations(paragraph, deco, bounds=column_bounds,
                            block_bbox=block["bbox"])
@@ -4190,6 +4245,7 @@ def to_docx_layout(pack, out) -> Path:
                 word_section = document.add_section(WD_SECTION.CONTINUOUS)
             _apply_page_geometry(word_section, width, height, margins)
             available_right = width - right_margin
+            column_slack = 0.0
             if signature is not None or paired is not None:
                 _set_word_columns(
                     word_section,
@@ -4210,13 +4266,16 @@ def to_docx_layout(pack, out) -> Path:
                 render_bounds = [(left_margin, available_right)]
             elif len(layout_section.columns) == 2:
                 # Word starts at the page margin. Extend the outer columns
-                # to those margins while retaining the measured gutter.
+                # to those margins; the LEFT column also takes half the
+                # gutter as slack (see `native_column_widths`), while the
+                # bounds every inference runs against stay as measured.
                 render_bounds = [
                     (left_margin, layout_section.columns[0].bbox[2]),
                     (layout_section.columns[1].bbox[0], width - right_margin),
                 ]
-                widths = tuple(right - left for left, right in render_bounds)
-                _set_word_columns(word_section, widths, layout_section.gutter)
+                widths, gutter, column_slack = native_column_widths(
+                    render_bounds)
+                _set_word_columns(word_section, widths, gutter)
             else:
                 _set_word_columns(
                     word_section,
@@ -4314,6 +4373,7 @@ def to_docx_layout(pack, out) -> Path:
                     flow_top,
                     width / 2.0,
                     confined=len(render_bounds) > 1,
+                    slack=column_slack if column_index == 0 else 0.0,
                 )
 
         for record in page_images:

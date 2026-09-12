@@ -5017,15 +5017,100 @@ def test_inset_columns_use_margin_anchored_widths_and_matching_paragraph_indents
     assert section.left_margin.pt == 10
     assert section.right_margin.pt == 10
     cols = section._sectPr.xpath("./w:cols")[0]
-    assert cols.get(qn("w:space")) == "1600"
+    # The outer edges are the margins (10 and 590); the inner boundary
+    # is the gutter's midpoint, 300 -- see `native_column_widths`. Left
+    # 10..300 = 290pt, gutter 300..340 = 40pt, right 340..590 = 250pt.
+    assert cols.get(qn("w:space")) == "800"
     assert [col.get(qn("w:w")) for col in cols.findall(qn("w:col"))] == [
-        "5000", "5000"]
+        "5800", "5000"]
     left = next(p for p in document.paragraphs if p.text == "left inset column")
     right = next(p for p in document.paragraphs if p.text == "right inset column")
     anchor = next(p for p in document.paragraphs if p.text == "right column anchor")
     assert left.paragraph_format.left_indent.pt == 50
     assert right.paragraph_format.left_indent.pt == 50
     assert anchor.paragraph_format.left_indent is None
+
+
+def test_native_column_widths_split_the_gutter_and_report_the_left_slack():
+    """`tes6` page 2: labels end at 132.3, values start at 280.6, page
+    text area 23.1..586.7. The left Word column reaches the gutter's
+    midpoint 206.45 and the gutter shrinks to the other half, so the
+    right column still starts at 280.6."""
+    widths, gutter, slack = dl.native_column_widths(
+        [(23.1, 132.3), (280.6, 586.7)])
+    assert widths == pytest.approx((183.35, 306.1), abs=0.01)
+    assert gutter == pytest.approx(74.15, abs=0.01)
+    assert slack == pytest.approx(74.15, abs=0.01)
+    # Touching columns: nothing to give.
+    assert dl.native_column_widths([(0.0, 100.0), (100.0, 200.0)])[2] == 0.0
+
+
+def test_paragraph_indents_give_the_column_slack_back_only_where_the_right_edge_places_text():
+    """A left-aligned line never reaches the column's right edge, so a
+    wider Word column changes nothing for it and it takes no right
+    indent -- which is exactly what stops a line the measured column's
+    full width from wrapping. Right, centred and justified paragraphs
+    are placed BY that edge and take the slack back."""
+    block = [90.0, 10.0, 500.0, 40.0]
+    lines = [[90.0, 10.0, 500.0, 22.0], [90.0, 24.0, 480.0, 36.0]]
+    column = [60.0, 540.0]
+    assert dl.paragraph_indents("left", block, lines, column, slack=74.15) == (
+        30.0, 0.0, 0.0)
+    assert dl.paragraph_indents("justify", block, lines, column, slack=74.15) == (
+        30.0, 74.15, 0.0)
+    assert dl.paragraph_indents("right", block, lines, column, slack=74.15) == (
+        0.0, 114.15, 0.0)
+    assert dl.paragraph_indents("center", block, lines, column, slack=74.15) == (
+        0.0, 74.15, 0.0)
+    # No slack: the answers are unchanged from before the parameter existed.
+    assert dl.paragraph_indents("center", block, lines, column) == (0.0, 0.0, 0.0)
+
+
+def test_left_native_column_line_of_the_column_s_full_width_gets_no_right_indent(tmp_path):
+    """`tes6` page 2, reduced: the label column's widest line ends at
+    132.3 and the value column starts at 280.6. Before, the left Word
+    column was exactly the labels' width, and 'Praktek Kerja Lapangan
+    di' -- 106.8pt behind a 2.4pt indent in a 109.15pt column -- wrapped
+    at 'di' (measured: 'di' fell from y 62.5 to 73.9 and every label
+    below it drifted a row off its value). Now the column takes half
+    the gutter and the left-aligned label paragraph carries no right
+    indent, while a justified block in the same column gives the slack
+    back so it still fills the measured column, not the wider one."""
+    from docx.oxml.ns import qn
+
+    boxes = [(25.5, 35.3, 132.3, 89.7), (280.6, 24.0, 569.8, 136.5),
+             (25.5, 100.0, 132.3, 134.0)]
+    texts = ["Nama Mahasiswa\nPraktek Kerja Lapangan di",
+             "617/Faperta\n: Mr. Joel Denesik PhD",
+             "justified one\njustified two\nshort"]
+    blocks = [_fidelity_block(f"b{i}", box, text)
+              for i, (box, text) in enumerate(zip(boxes, texts))]
+    lines = [
+        _fidelity_line("b0", (25.5, 35.3, 90.0, 46.6), "Nama Mahasiswa"),
+        _fidelity_line("b0", (25.5, 78.4, 132.3, 89.7), "Praktek Kerja Lapangan di"),
+        _fidelity_line("b1", (280.6, 24.0, 569.8, 136.5),
+                       "617/Faperta : Mr. Joel Denesik PhD"),
+        _fidelity_line("b2", (25.5, 100.0, 132.3, 111.3), "justified one"),
+        _fidelity_line("b2", (25.5, 111.3, 132.3, 122.6), "justified two"),
+        _fidelity_line("b2", (25.5, 122.6, 80.0, 134.0), "short"),
+    ]
+    pack = _manual_fidelity_pack(
+        tmp_path, [{"n": 1, "width": 595.3, "height": 841.9,
+                    "blocks": blocks, "lines": lines}])
+
+    document = Document(str(dl.to_docx_layout(pack, tmp_path / "labels.docx")))
+
+    cols = document.sections[0]._sectPr.xpath("./w:cols")[0]
+    widths = [int(col.get(qn("w:w"))) / 20.0 for col in cols.findall(qn("w:col"))]
+    # Left column 25.5 .. (132.3 + 280.6) / 2 = 206.45; gutter to 280.6.
+    assert widths[0] == pytest.approx(206.45 - 25.5, abs=0.05)
+    assert int(cols.get(qn("w:space"))) / 20.0 == pytest.approx(74.15, abs=0.05)
+    labels = next(p for p in document.paragraphs if p.text.startswith("Nama"))
+    assert labels.paragraph_format.right_indent is None
+    justified = next(p for p in document.paragraphs
+                     if p.text.startswith("justified"))
+    assert justified.paragraph_format.right_indent.pt == pytest.approx(
+        74.15, abs=0.05)
 
 
 def test_each_internal_section_repeats_page_size_and_margins(tmp_path):
