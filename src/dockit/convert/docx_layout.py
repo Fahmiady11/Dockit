@@ -1201,6 +1201,28 @@ SPAN_FRACTION = 0.8
 DOUBLE_RULE_MIN_GAP = 1.0
 DOUBLE_RULE_MAX_GAP = 4.0
 
+# Points of slack when `_apply_decorations` asks whether an underline rule
+# COVERS the block it sits under, i.e. whether the text can be trusted to
+# fit inside a paragraph box narrowed to the rule's own extent.
+#
+# The rule is drawn as the paragraph's bottom border, and that border
+# spans the paragraph's box. Narrowing the box to the rule is only safe
+# when the text fits in it, and the render cannot know: the text is set
+# in a substitute face whose widths are not the source's. What CAN be
+# known is whether the source's own text fitted -- and `tes2`'s masthead
+# is the case that fails it: "TRANSKRIP AKADEMIK" spans 192.71-416.75
+# while its rule spans 195.59-416.69, 2.88pt SHORT on the left, and the
+# substitute face there sets the same text 272pt wide over a 221pt rule.
+# Indenting that paragraph to its rule wraps the heading onto a second
+# line. `tes5`'s title, the case this exists for, sits at 245.4-349.9
+# under a rule at exactly 245.4-349.9 (0.00pt short at either end) in a
+# metric-compatible face, and comes out its own width.
+#
+# So the window is [0.00, 2.88): 0.5 admits every rule whose ends the
+# ingest merely rounded differently from the text's, and refuses one
+# genuinely shorter than its text.
+UNDERLINE_COVER_TOL = 0.5
+
 # Roles that can carry an underline. `table` is excluded deliberately: a
 # table draws its borders from its own cell geometry, and the rules that
 # belong to it are consumed before decorations are classified, so a rule
@@ -1220,8 +1242,12 @@ def classify_decorations(blocks: list[dict], rules: list[dict],
     """Rules and boxes that no table consumed -> per-block decorations.
 
     Returns ``(decorations, warnings)``. `decorations` maps a block id to
-    some of ``{"underline": width, "box": width, "box_bbox": [x0, top,
-    x1, bottom], "box_group": [ids]}``.
+    some of ``{"underline": width, "underline_bbox": [x0, top, x1,
+    bottom], "box": width, "box_bbox": [x0, top, x1, bottom],
+    "box_group": [ids]}``. `underline_bbox` is the rule's OWN geometry,
+    kept for the same reason `box_bbox` is: a paragraph border spans the
+    paragraph's box, and the rule the source drew usually does not -- see
+    `_apply_decorations`.
 
     Deliberately conservative: anything that does not match one of the
     three shapes the design names is COUNTED and warned about rather than
@@ -1300,10 +1326,12 @@ def classify_decorations(blocks: list[dict], rules: list[dict],
                 # only one bottom border: keep the thicker, and say so.
                 if width > existing:
                     decorations[block_id]["underline"] = width
+                    decorations[block_id]["underline_bbox"] = list(rule["bbox"])
                     underline_y[block_id] = rtop
                 discarded_rules += 1
         else:
             decorations.setdefault(block_id, {})["underline"] = width
+            decorations[block_id]["underline_bbox"] = list(rule["bbox"])
             underline_y[block_id] = rtop
         used_rules.add(index)
 
@@ -2506,8 +2534,68 @@ def _emit_boxed_paragraph(document, block: dict, lines: list[dict],
     return {"bbox": [left, btop, right, bbottom]}
 
 
-def _apply_decorations(paragraph, deco: dict) -> None:
+def underline_indents(rule_bbox: list[float], block_bbox: list[float],
+                      bounds: tuple[float, float] | list[float],
+                      left_indent: float, right_indent: float,
+                      alignment: str) -> tuple[float, float] | None:
+    """``(left, right)`` indents that shrink a paragraph's box to its
+    underline rule's own extent, or None to leave the indents alone.
+
+    A paragraph's bottom border spans the paragraph's box, which for a
+    centred heading is the whole column: `tes5`'s "TRANSKRIP AKADEMIK"
+    is 104.5pt wide over a 104.5pt rule, and rendered with a line the
+    full 552.7pt of the page. The rule's own x-extent is what the border
+    must span, and indents are how a paragraph's box is narrowed.
+
+    Two guards, both measured in the source:
+
+    - The rule must be NARROWER than the box the paragraph has now
+      (`bounds` less the indents it already carries, by more than
+      `UNDERLINE_COVER_TOL`). A rule as wide as the box, or wider, is
+      already drawn right by the border it has, and an indent computed
+      from a rule that overhangs the box would be negative.
+    - The rule must COVER the block (`UNDERLINE_COVER_TOL` of slack at
+      either end), because the render cannot know whether the text fits
+      a box narrowed to the rule -- see that constant for `tes2`'s
+      masthead, whose rule is 2.88pt short of its text and whose
+      substituted text would wrap.
+
+    Only a centred paragraph takes BOTH indents: its text is placed by
+    the box's centre, and the rule's centre is where the source put it.
+    A left- or justified paragraph keeps the left indent that places its
+    text and takes only the right; a right-aligned one the mirror --
+    moving the text to make a border line up is the wrong trade, and
+    with the covering guard the border then starts at most
+    `UNDERLINE_COVER_TOL` from where the rule did.
+    """
+    rx0, _rtop, rx1, _rbottom = rule_bbox
+    bx0, _btop, bx1, _bbottom = block_bbox
+    box_x0 = bounds[0] + left_indent
+    box_x1 = bounds[1] - right_indent
+    if (rx1 - rx0) >= (box_x1 - box_x0) - UNDERLINE_COVER_TOL:
+        return None
+    if rx0 > bx0 + UNDERLINE_COVER_TOL or rx1 < bx1 - UNDERLINE_COVER_TOL:
+        return None
+    left = round(max(0.0, rx0 - bounds[0]), 2)
+    right = round(max(0.0, bounds[1] - rx1), 2)
+    if alignment == "center":
+        return (left, right)
+    if alignment == "right":
+        return (left, right_indent)
+    return (left_indent, right)
+
+
+def _apply_decorations(paragraph, deco: dict, *,
+                       bounds: tuple[float, float] | list[float] | None = None,
+                       block_bbox: list[float] | None = None) -> None:
     """Draw a heading's underline or a box around one paragraph.
+
+    `bounds` is the paragraph's own box -- the render bounds the emitter
+    laid it out in -- and `block_bbox` the source block's extent; given
+    both, an underline whose rule (`underline_bbox`) is narrower than
+    that box indents the paragraph to the rule's extent, see
+    `underline_indents`. Without them the border spans the box as it
+    always has.
 
     A `box` reaches this function only from `_emit_paired_grid`'s
     signature cells now: in the flow, `_render_ir_column` draws a boxed
@@ -2543,6 +2631,31 @@ def _apply_decorations(paragraph, deco: dict) -> None:
         style = "single"
     if not sides:
         return
+    if (deco.get("box") is None and deco.get("underline_bbox") is not None
+            and bounds is not None and block_bbox is not None):
+        from docx.enum.text import WD_ALIGN_PARAGRAPH
+        from docx.shared import Pt
+
+        fmt = paragraph.paragraph_format
+        current_left = (fmt.left_indent.pt if fmt.left_indent is not None
+                        else 0.0)
+        current_right = (fmt.right_indent.pt if fmt.right_indent is not None
+                         else 0.0)
+        alignment = {
+            WD_ALIGN_PARAGRAPH.CENTER: "center",
+            WD_ALIGN_PARAGRAPH.RIGHT: "right",
+        }.get(paragraph.alignment, "left")
+        indents = underline_indents(
+            deco["underline_bbox"], block_bbox, bounds,
+            current_left, current_right, alignment)
+        if indents is not None:
+            left, right = indents
+            # A zero stays UNSET, as in `_emit_paragraph`: python-docx
+            # writes `w:ind` for a literal zero too.
+            if left != current_left:
+                fmt.left_indent = Pt(left) if left else None
+            if right != current_right:
+                fmt.right_indent = Pt(right) if right else None
     p_pr = paragraph._p.get_or_add_pPr()
     borders = OxmlElement("w:pBdr")
     for side, width in sides:
@@ -2823,7 +2936,9 @@ def _render_ir_column(
                     document, head, leading, column_bounds, prev_block,
                     page_center=page_center,
                 )
-                _apply_decorations(paragraph, decorations.get(source_id, {}))
+                _apply_decorations(paragraph, decorations.get(source_id, {}),
+                                   bounds=column_bounds,
+                                   block_bbox=head["bbox"])
                 # `_emit_paragraph` forces `space_after` to 0 -- one owner
                 # per gap -- and a table cannot carry `space_before`, so
                 # without this the gap between the prose and the run just
@@ -2873,7 +2988,8 @@ def _render_ir_column(
             document, block, lines, column_bounds, prev_block,
             page_center=page_center,
         )
-        _apply_decorations(paragraph, deco)
+        _apply_decorations(paragraph, deco, bounds=column_bounds,
+                           block_bbox=block["bbox"])
         prev_block = block
         prev_emitted_table = False
 
@@ -3198,6 +3314,7 @@ def _emit_paired_grid(document, columns, *, left: float, right: float,
             label_paragraph,
             decorations.get(label.payload.get("source_block_id",
                                                label_block.get("id")), {}),
+            bounds=bounds, block_bbox=label_block["bbox"],
         )
 
         detail_block = detail.payload["block"]
@@ -3209,6 +3326,7 @@ def _emit_paired_grid(document, columns, *, left: float, right: float,
             detail_paragraph,
             decorations.get(detail.payload.get("source_block_id",
                                                 detail_block.get("id")), {}),
+            bounds=bounds, block_bbox=detail_block["bbox"],
         )
 
 

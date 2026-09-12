@@ -917,6 +917,104 @@ def test_a_plain_underline_is_still_a_single_border():
     assert 'w:val="double"' not in xml
 
 
+def test_an_underline_records_the_rule_s_own_geometry():
+    """`tes5` page 1: the rule under 'TRANSKRIP AKADEMIK' spans
+    245.4-349.9, the title's own width, and the width alone cannot say
+    so. Kept the way `box_bbox` is kept for boxes.
+
+    Catches: the pre-fix record, which carried only the stroke width."""
+    blocks = [_blk("b5", "heading", [245.4, 146.7, 349.9, 157.7])]
+    rules = [_h(245.4, 155.9, 349.9)]
+    deco, _ = dl.classify_decorations(blocks, rules, [], [25.51, 578.27])
+    assert deco["b5"]["underline_bbox"] == [245.4, 155.9, 349.9, 155.9]
+
+
+def test_a_centred_heading_s_underline_indents_the_paragraph_to_the_rule():
+    """A paragraph's bottom border spans the paragraph's box, and a
+    centred paragraph carries no indents, so `tes5`'s 104.5pt rule
+    rendered 552.7pt wide -- the full column (25.51-578.27). The
+    indents that shrink the box to the rule are the rule's own distance
+    from each column edge: 245.4 - 25.51 and 578.27 - 349.9.
+
+    Catches: the pre-fix `_apply_decorations`, which took no `bounds`
+    (TypeError here) and never touched an indent, so the border was
+    drawn column-wide."""
+    from docx import Document
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+
+    paragraph = Document().add_paragraph("TRANSKRIP AKADEMIK")
+    paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    dl._apply_decorations(
+        paragraph,
+        {"underline": 0.57, "underline_bbox": [245.4, 155.9, 349.9, 156.9]},
+        bounds=(25.51, 578.27), block_bbox=[245.4, 146.7, 349.9, 157.7])
+    fmt = paragraph.paragraph_format
+    assert fmt.left_indent.pt == pytest.approx(219.89, abs=0.05)  # twips
+    assert fmt.right_indent.pt == pytest.approx(228.37, abs=0.05)
+    assert paragraph.alignment == WD_ALIGN_PARAGRAPH.CENTER
+    assert "<w:pBdr>" in paragraph._p.xml
+
+
+def test_an_underline_wider_than_the_paragraph_box_leaves_the_indents_alone():
+    """A rule that already spans the box -- or overhangs it -- is drawn
+    right by the border as it is, and an indent computed from an
+    overhanging rule would be negative. `underline_indents` answers
+    None and the paragraph keeps whatever indents it had."""
+    from docx import Document
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+
+    assert dl.underline_indents(
+        [20.0, 155.9, 590.0, 156.9], [245.4, 146.7, 349.9, 157.7],
+        (25.51, 578.27), 0.0, 0.0, "center") is None
+    paragraph = Document().add_paragraph("x")
+    paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    dl._apply_decorations(
+        paragraph,
+        {"underline": 0.57, "underline_bbox": [20.0, 155.9, 590.0, 156.9]},
+        bounds=(25.51, 578.27), block_bbox=[245.4, 146.7, 349.9, 157.7])
+    fmt = paragraph.paragraph_format
+    assert fmt.left_indent is None
+    assert fmt.right_indent is None
+    assert "<w:pBdr>" in paragraph._p.xml
+
+
+def test_an_underline_short_of_its_text_does_not_narrow_the_box():
+    """`tes2`'s masthead: "TRANSKRIP AKADEMIK" spans 192.71-416.75 and
+    its rule 195.59-416.69, 2.88pt short on the left. The text renders
+    in a substitute face 272pt wide, and a box narrowed to the 221pt
+    rule would wrap the heading. A rule that does not cover its block
+    (`UNDERLINE_COVER_TOL`) leaves the indents alone, so that masthead
+    renders exactly as it did."""
+    assert dl.underline_indents(
+        [195.59, 126.38, 416.69, 126.38], [192.71, 102.46, 416.75, 126.46],
+        (192.71, 476.09), 0.0, 0.0, "center") is None
+    # 0.00pt short at either end (tes5) is inside the tolerance ...
+    assert dl.underline_indents(
+        [245.4, 155.9, 349.9, 156.9], [245.4, 146.7, 349.9, 157.7],
+        (25.51, 578.27), 0.0, 0.0, "center") == (219.89, 228.37)
+    # ... and so is a rule the ingest rounded 0.4pt inside the text.
+    assert dl.underline_indents(
+        [245.8, 155.9, 349.5, 156.9], [245.4, 146.7, 349.9, 157.7],
+        (25.51, 578.27), 0.0, 0.0, "center") == (220.29, 228.77)
+
+
+def test_an_underline_never_moves_a_left_or_right_aligned_paragraph_s_text():
+    """A left paragraph's text is placed by its left indent, so only the
+    right indent follows the rule; a right-aligned one the mirror. A
+    centred paragraph takes both, since its text is placed by the box's
+    centre and the rule's centre is where the source put it."""
+    rule = [90.0, 150.0, 300.0, 151.0]
+    block = [100.0, 140.0, 300.0, 149.0]
+    assert dl.underline_indents(rule, block, (50.0, 500.0), 50.0, 0.0,
+                                "left") == (50.0, 200.0)
+    assert dl.underline_indents(rule, block, (50.0, 500.0), 50.0, 0.0,
+                                "justify") == (50.0, 200.0)
+    assert dl.underline_indents(rule, block, (50.0, 500.0), 0.0, 200.0,
+                                "right") == (40.0, 200.0)
+    assert dl.underline_indents(rule, block, (50.0, 500.0), 0.0, 0.0,
+                                "center") == (40.0, 200.0)
+
+
 def test_a_box_is_never_drawn_double():
     """`underline_double` describes the bottom rule only. A block that
     somehow carried both must not get four doubled sides -- the box's
