@@ -2708,3 +2708,211 @@ harness fidelity mengukur IR absolute.
 - **tcpdf-template tes6 hal. 2**: sisa hanyutan ~1mm di kaki halaman
   (baris NIP menyentuh garis bawah bingkai) — model tinggi sel TCPDF,
   jauh lebih kecil dari 47mm sebelumnya.
+
+---
+
+# Pembaruan Claude — 2026-09-13 malam (feedback visual user, `feedback/feedback_user2.md`)
+
+User memberi `feedback/feedback_user2.md` — 62 poin cek visual manual per
+dokumen/target/mode (ditulis SEBELUM commit `74cf195`/`310b545`, jadi
+sebagian sudah basi). Instruksi: "per-isu lintas dokumen" (bukan per
+dokumen), satu isu satu subagent, verifikasi tiap isu sebelum dikerjakan
+(banyak ternyata sudah beres via fix sebelumnya). Ditutup dengan
+perbaikan padding cMargin yang diminta eksplisit user meski sempat
+diflag "beresiko besar".
+
+## Triase awal (fork, baca-saja) — buang kerja ulang
+
+Sebelum menyentuh kode: tes6 biodata 2-kolom + footer halaman (sudah
+beres duluan lewat `74cf195`/`310b545`), tes2 italic "rusak" (tak
+tereproduksi), tes5 header EN row-2, tes3 MK nabrak, tes2-template
+header wrap — semua sudah basi, dicoret dari antrian. Sisa yang
+terverifikasi via `pdftotext -bbox` (bukan tebak-tebak visual — triase
+sendiri sempat salah baca alignment dari mata telanjang, baru ketahuan
+salah setelah ukur bbox):
+
+1. Kolom kv biodata (prose, bukan tabel) tak sejajar — paling sering
+   diulang (tes/tes2/tes3/tes5/tes7).
+2. Header tabel rata kiri, harusnya center.
+3. Isi tabel rata kiri, harusnya center kecuali kolom Mata Kuliah.
+4. tes6 template: kotak/dekorasi rusak parah (kotak kosong mengambang).
+5. tes2 template: tabel kanan kosong lalu loncat halaman sendirian.
+6. tes5: value wrap baris-2 ke-indent salah; legenda nilai tanpa kolom.
+7. tes7: indikasi teks dobel di nomor SK/registrasi (ternyata bukan).
+8. Halaman template kebanyakan (banyak dokumen).
+9. tes7 "Dengan ini memberikan kepada" tak center (dianggap awalnya
+   bukan bug — posisi sumbernya sendiri memang tak center — TERNYATA
+   salah baca, lihat commit `c099169` di bawah).
+
+## Commit (dockit-implementation), berurutan
+
+    e554c5f  fix: pin a biodata block's colons to one column in generated PHP
+    de9db6f  fix: align a table's cells the way the source drew them, not always left
+    e026d21  fix: land a template page's flow where its anchored boxes were drawn   (lihat bagian sebelumnya)
+    1ca45cb  fix: flow two side-by-side tables abreast instead of one under the other
+    d0d6347  fix: draw a line's columns and a wrapped value where the source put them
+    c099169  fix: centre a template row whose centred line is set in two faces
+    bc900b2  fix: stop a line that fills its own column from being called centred
+    86c3172  fix: deal a wide table cell at the grid edge inside its column gap
+    9ca11b9  fix: shrink a split table cell to its widest line, not just a squashed one
+    632b3a0  fix: draw a run's ink at its own x, not a cell margin to the right of it
+
+Suite 1098 → **1178 passed, 1 skipped, 0 failed** (+80 test baru
+tersebar di seluruh commit di atas). `flow` mode tak tersentuh
+sepanjang pass ini (kontrak beku, `tests/test_codegen_fpdf.py`
+diverifikasi ulang tiap commit); `src/dockit/convert/` (Word) nol
+perubahan.
+
+## 1. `e554c5f` — kolom kv biodata sejajar (isu #1, paling berdampak)
+
+Solusi Word (`docx_layout.line_colon_x`/`colon_columns`/`KV_COLON_TOL`)
+**diimpor langsung** ke `ops.py` (persis prinsip `common.py` sudah
+lakukan untuk `infer_alignment`/`text_column`) — bukan ditulis ulang.
+Semua kode baru murni di `ops.py`: `_colon_columns` (bangun
+`lines_by_block` dari baris yang benar-benar dirender, bukan sel
+tabel), `_colon_token` (bawa aturan `line_colon_x` balik ke indeks
+run/token), `_colon_shift` (cluster terdekat dalam `KV_COLON_TOL`),
+`_run_pieces` (belah run di titik colon). Kotak label diperlebar
+sampai TITIK COLON YANG DIPINDAH (bukan tinta labelnya sendiri) —
+percobaan pertama pakai lebar tinta malah meregresi `overflow_cells` di
+4 dokumen, karena `fit.py` mengukur run terhadap `w`-nya.
+
+Hasil (`pdftotext -bbox`, fpdf-absolute): tes 7 baris tersebar 83–168 →
+**208.46 ×7** (sumber 205.62); tes2 10 baris tersebar → **178.59 ×10**
+(sumber 175.75). tes5 dua kolom sisi-sisian (kiri+kanan) terbukti
+independen, tak saling tabrak. Bonus: tes2 `overflow_cells` 2→0.
+
+## 2. `de9db6f` — header/isi tabel center, kecuali kolom Mata Kuliah (isu #2/#3)
+
+Sumber data alignment: `pack.table_cells()`'s `lines` (extent teks di
+dalam sel) + `docx_layout.cell_alignment(lines, bbox)` — diimpor,
+BUKAN heuristik "kolom terlebar tetap kiri" (rawan salah generalisasi).
+Ditambah `_column_aligns`: bila SEMUA sel satu-kolom sepakat satu tepi
+(dalam toleransi), tepi itu menang untuk seluruh kolom — perlu karena
+per-sel saja salah baca tes6 "Nomor Pokok Mahasiswa" (margin kiri/kanan
+tak simetris) sebagai rata-kanan. `ALIGN_CODE` dipindah ke `emit.py`
+supaya absolute & template tak bisa berselisih. tes6 fpdf-absolute
+`--verify` 0.9689→**0.9946**.
+
+## 3. `1ca45cb` — dua tabel sisi-sisian di template mode (isu #5, tes2)
+
+Root cause: grid SELALU benar (`Rect` per sel di lapisan anchored, di
+koordinat sumber) — yang salah TEKS-nya: `_template_rows` mengurutkan
+op tabel by `top`, dua tabel dengan `top` sama diserialkan bukan
+diparalelkan, jadi teks tabel kanan ter-`Ln()` satu-tabel-tinggi DI
+BAWAH grid-nya sendiri. Fix: `_side_by_side_bands`/`_merge_band` di
+`common.py`, memakai flag `adjacent` yang SUDAH ADA dari
+`ingest.tables.detect_adjacent` (bukan heuristik geometri baru — versi
+pertama pakai overlap sendiri malah menggabung `grade_legend_beside_courses`
+yang justru sengaja DITOLAK `detect_adjacent`). Dua tabel jadi satu
+grid (kiri+gutter+kanan), union baris jadi rowspan bila tinggi baris
+tak sama. tes2 template 4→**2 halaman**.
+
+## 4. `d0d6347` — value wrap sejajar + legenda nilai berkolom (isu #6, tes5)
+
+Dua bug beda:
+- **Value wrap**: `e554c5f` sudah mengoreksi 24.5pt → 1.55pt (mode
+  absolute) dengan menjepit COLON, bukan valuenya — jadi baris
+  kelanjutan `Cell`-nya sendiri sudah lurus, sisa 1.55pt datang dari
+  metrik font pengganti pada teks ": ". Template mode malah −6.95pt,
+  sebab beda: `_lead_pad` cuma menggeser MASUK dari `$mar_side`, padahal
+  tes5 hal.2 margin-nya lebih kecil dari config (dari hal.1). Fix:
+  `ops._value_cut` (versi run-level `docx_layout.hanging_value_lines`)
+  + `template._document_side_margin` (margin config = margin TERKECIL
+  yang dibutuhkan semua halaman, bukan cuma hal.1).
+- **Legenda "Nilai Huruf / Bobot Nilai / Level"**: BUKAN cacat ingest
+  (memang prose, bukan tabel — sesuai desain). Cacatnya di ekstraksi
+  teks: satu spasi per gap berapa pun lebarnya, lalu satu `Cell` per
+  baris. Fix: `ops._gap_cuts`, belah run di gap ≥ `WIDE_GAP_FACTOR`
+  (2.5×) lebar spasi FONT GAMBAR (bukan gap median run — baris legenda
+  separuh isinya memang gap kolom).
+
+Semua 4 kombo tes5: value & continuation → x IDENTIK (selisih 0.00).
+
+## 5–8. Sisa kecil (`c099169`, `bc900b2`, `86c3172`, `9ca11b9`)
+
+- **tes7 template**: "Dengan ini memberikan kepada," rata kiri padahal
+  `infer_alignment` sudah benar bilang center — baris itu 2 font (bold
+  + romawi) jadi `rows.group` bikin RANTAI 2 sel, dan `template.py` tak
+  punya jalur pemusatan untuk rantai (tiap sel dipusatkan sendiri-sendiri
+  di kotaknya, bukan rantainya). Fix: `_chain_pieces`/`_centre_pad` —
+  padding pembuka dihitung dari total lebar rantai, sebagai EKSPRESI
+  (`($r_width - <rantai>) / 2`) bukan angka mati.
+- **tes3**: sepasang nomor ijazah/transkrip yang harusnya satu
+  rata-kiri satu rata-kanan malah dipusatkan keduanya — `infer_alignment`
+  salah baca "center" karena blok itu KEBETULAN mepet dua tepi kolom
+  sekaligus (margin kiri=kanan=0 lolos tes center trivial). Fix:
+  `rows.resolve_full_width()`, mendemote center→left HANYA bila blok
+  mepet KEDUA tepi kolom — tak pernah menyentuh left/right/justify.
+- **tes3 hal.2 "Jumlah Bobot Kredit... : 144"**: colon di dalam SEL
+  TABEL (bukan prose), `e554c5f` tak menjangkaunya. Fix: `_cell_cuts`/
+  `_deal_cell`/`_deal_wide_cells` — sel lebar dibelah jadi beberapa sel
+  asli di celah kata yang kebetulan berhimpit garis grid asli (bukan
+  mekanisme baru untuk sel — semua downstream, `_grid`/`_cell_border`/
+  `_cell_aligns`, tetap jalan tanpa berubah).
+- **tes2 KODE nabrak** ("AGR3610" dsb): `fit.wrap` sengaja tak memecah
+  satu kata, jadi "AGR42 01" jadi `["AGR42","01"]` — pas 2 baris
+  rowspan-nya — tapi jalur SPLIT nulis di ukuran asli TANPA diukur
+  (cuma jalur single-line yang lewat `fitted_size`). Fix: jalur split
+  kini menyusut ke baris TERLEBARNYA dulu.
+
+## 9. `632b3a0` — padding cMargin (diminta eksplisit user, sempat diflag beresiko)
+
+Root-cause sebelum dikerjakan (dicek manual): FPDF `cMargin`
+`protected` tanpa setter (harus subclass); TCPDF `cell_padding` di-set
+nonzero di constructor tapi `setCellPaddings()` PUBLIC (tak perlu
+subclass). **Temuan yang mengubah rencana**: bukan "matikan semua
+padding" — sel TABEL absolute mode SUDAH PAS (border tabel = garis
+ruled sumber, padding 1mm situ memang tinta sumber berada 1mm dari
+garis). Yang salah CUMA run bebas (di luar tabel): tes +2.840pt, tes2
++2.842pt, tes5 +2.830pt — seragam persis `cMargin`. Fix: padding
+dimatikan untuk SELURUH dokumen, dinyalakan lagi HANYA di sekitar grid
+tabel (`emit._table_lines` membungkus `setCellPaddings(2.835,0,2.835,0)`
+…`setCellPaddings(0,0,0,0)`). `fit.PAD` (dipakai `_row_parts`/
+`_fit_cells` untuk mengukur ruang SEL TABEL) sengaja TAK diubah — sel
+tabel memang masih berpadding, itu realitanya.
+
+Hasil: kotak "PREDIKAT" tes — dulu "MEMUASKAN" nongol 1.34pt DI LUAR
+border (FPDF & TCPDF sama), sekarang 1.49pt di DALAM (sumber: 1.41pt
+di dalam). Titik kv-colon (`e554c5f`) & gap-cut (`d0d6347`) dicek ulang
+di 4 dokumen — semua masih presisi, tak tergeser fix ini. `--verify`
+similarity naik di 31/52 halaman, 20 tetap, 1 turun 0.0002 (derau
+raster). Baseline `tests/*.json` tak tersentuh (gate baca IR, bukan
+emission).
+
+## Sisa yang diketahui, TIDAK diperbaiki (dicatat, bukan lupa)
+
+- **tes6 template**: border atas/bawah kolom IPK kiri masih hilang
+  (lihat bagian sebelumnya — beresiko bikin garis dobel bila
+  diperlonggar begitu saja).
+- **tes2 template**: tetap 2 halaman sekarang (BUKAN 4 lagi — regenerasi
+  akhir pass ini menunjukkan padding-fix `632b3a0` mengencangkan
+  posisi cukup untuk pas 2 halaman; catatan lama "tetap 4 halaman" di
+  atas sudah BASI, jangan dipakai).
+- **tes3 hal.2 "Yudisium :"**: pindah ke tepi grid TERDEKAT (310.39),
+  bukan posisi sumber persis (380.87) — sel dealing memang cari tepi
+  grid terdekat, bukan posisi arbitrer.
+- **tes3 "JUDUL :" spacing**: sekarang KELIHATAN beda dari font
+  substitusi (colon 57.49 vs sumber 59.67) — dulu KEBETULAN ketutup
+  offset +2.835 yang baru saja dihapus `632b3a0`. Beda kelas masalah
+  (metrik font, bukan posisi), belum digarap.
+- **tes5 tcpdf-template**: residu drift TCPDF cell-height ~kecil,
+  bukan cacat baru.
+- Font skrip (Pristina dsb) tak disubstitusi rupa, tetap helvetica
+  polos — tak ada pengganti core-font untuk font kursif.
+
+## Lembar review
+
+Artifact "Audit Cetak FPDF/TCPDF"
+(`https://claude.ai/code/artifact/ce5de79f-abc2-4311-bed1-2e8987326d73`,
+**versi 12**, kondisi akhir pass ini) — skrip pembuat
+`/tmp/.../scratchpad/build_print_audit.py` (scratchpad session, hilang
+lintas sesi; datanya ada di tabel similarity di atas + hasil
+`--verify` tiap commit report bila perlu dibangun ulang). **Perhatian
+regenerasi**: `dockit rasterize -o <dir>` TIDAK membersihkan `<dir>`
+lebih dulu — kalau jumlah halaman berkurang dari run sebelumnya, file
+lama (`000N.png` bernomor lebih besar dari halaman baru) TERTINGGAL dan
+jumlah file jadi menyesatkan (ketemu sendiri: `p-N.png` basi ikut
+kehitung sampai kelihatan tes2 "4 halaman" padahal sudah 2 — selalu
+`rm -rf <dir>` dulu atau hitung dari `similarity` array `--verify`,
+bukan `ls | wc -l`, sebelum dipercaya).
