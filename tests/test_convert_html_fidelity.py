@@ -1,8 +1,22 @@
+import re
+
 import pytest
 
 from dockit import convert
 from dockit.docpack import DocPack
 from dockit.errors import DockitError
+
+# A font name out of a PDF is never a font a browser is guaranteed to have,
+# so `convert/html.py` emits the whole fallback stack `convert/webfonts.py`
+# holds for it, not the bare name. Spelled out once here, HTML-escaped
+# exactly as it lands in the attribute, because the POINT of these
+# assertions is that the bare `font-family:"Garamond"` -- which silently
+# resolved to a face 5.4% wider than Garamond, wrapped the title and
+# overprinted the line below it -- can never come back.
+GARAMOND = ('font-family:&quot;Garamond&quot;,&quot;Garamond MT&quot;,'
+            '&quot;EB Garamond&quot;,&quot;Adobe Garamond Pro&quot;,'
+            '&quot;Cormorant Garamond&quot;,&quot;Times New Roman&quot;,'
+            '&quot;Liberation Serif&quot;,&quot;Nimbus Roman&quot;,serif')
 
 
 def _html_pack(tmp_path, blocks, *, tables=(), images=(), graphics=None,
@@ -127,7 +141,7 @@ def test_page_and_block_visual_metadata_become_safe_css(tmp_path):
     assert ('<section class="page" id="page-1" '
             'style="--page-width:200pt;--page-height:300pt">') in markup
     assert ('<div class="block align-center" '
-            'style="font-family:&quot;Garamond&quot;;font-size:14pt;'
+            f'style="{GARAMOND};font-size:14pt;'
             'font-weight:700;font-style:italic;color:#123456;'
             'position:absolute;left:50pt;top:20pt;width:100pt;'
             'min-height:20pt">'
@@ -170,11 +184,11 @@ def test_table_uses_measured_column_widths_and_fonts(tmp_path):
     markup = convert.to_html(pack, tmp_path / "out.html").read_text()
 
     assert ('<div class="table-wrap" '
-            'style="font-family:&quot;Garamond&quot;;font-size:7pt;'
+            f'style="{GARAMOND};font-size:7pt;'
             'color:#000000;position:absolute;left:10pt;top:40pt;'
             'width:180pt;min-height:50pt">') in markup
     assert '<col style="width:25%"><col style="width:75%">' in markup
-    assert ('<thead style="font-family:&quot;Garamond&quot;;font-size:9pt;'
+    assert (f'<thead style="{GARAMOND};font-size:9pt;'
             'font-weight:700;color:#000000">') in markup
 
 
@@ -448,6 +462,96 @@ def test_source_geometry_is_not_shifted_by_synthetic_spacing(tmp_path):
     assert "figure { margin: 0; text-align: center; }" in markup
 
 
+def test_every_font_family_ends_in_a_generic_css_keyword(tmp_path):
+    """No `font-family` may end on a named face.
+
+    A named face can be absent, and when the last one is, the browser falls
+    back to its own default -- which is how a Garamond block came to be
+    rendered in a face 5.4% wider than Garamond. A generic keyword is the
+    one entry that is guaranteed to resolve, so every stack has to end in
+    one and no stack may consist of the PDF's own name alone.
+    """
+    blocks = [_block("b1", "body", "Body", (10, 10, 190, 24)),
+              _block("b2", "heading", "Head", (10, 30, 190, 44))]
+    blocks[0]["font"] = {"family": "Metropolis", "size": 9.0}
+    # A family no table entry covers: the generic still has to be there.
+    blocks[1]["font"] = {"family": "Wholly Unknown", "size": 9.0}
+    pack = _html_pack(tmp_path, blocks)
+
+    markup = convert.to_html(pack, tmp_path / "out.html").read_text()
+
+    families = re.findall(r"font-family:(.*?);font-size", markup)
+    assert len(families) == 2
+    for family in families:
+        assert family.split(",")[-1] in {
+            "serif", "sans-serif", "monospace", "cursive"}, family
+        assert family.count(",") >= 1, family
+    assert families[1].startswith("&quot;Wholly Unknown&quot;,")
+
+
+def test_font_family_leads_with_the_source_face_then_metric_substitutes(
+        tmp_path):
+    """The PDF's own face first, a metric clone of it straight after.
+
+    Leading with the embedded name is what keeps this a fallback rather
+    than a substitution: a viewer who really has Calibri still gets
+    Calibri. Carlito has to come next specifically, not merely some sans --
+    it is a metric clone (measured 0.9999 of Calibri's own advance widths
+    over tes5.pdf's 1678-glyph run), so a block laid out from a Calibri
+    bbox keeps its line breaks in it.
+    """
+    block = _block("b1", "body", "Body", (10, 10, 190, 24))
+    block["font"] = {"family": "Calibri", "size": 9.0}
+    pack = _html_pack(tmp_path, [block])
+
+    markup = convert.to_html(pack, tmp_path / "out.html").read_text()
+
+    assert ('font-family:&quot;Calibri&quot;,&quot;Carlito&quot;,'
+            '&quot;Lato&quot;,&quot;Segoe UI&quot;,'
+            '&quot;Liberation Sans&quot;,sans-serif;font-size:9pt') in markup
+
+
+def test_a_v1_font_record_is_read_through_its_embedded_name(tmp_path):
+    """A pack that carries only the raw PDF name still gets a family.
+
+    `AAAAAN+Garamond-Bold` is not a CSS family and is not even accepted by
+    the attribute sanitiser (the '+' is out of its allowed set), so such a
+    record used to emit no `font-family` at all. Running it through the
+    same `ingest/fonts.describe` every other converter uses recovers the
+    family `Garamond` -- prefix, style suffix and all.
+    """
+    block = _block("b1", "body", "Body", (10, 10, 190, 24))
+    block["font"] = {"name": "AAAAAN+Garamond-Bold", "size": 9.0}
+    pack = _html_pack(tmp_path, [block])
+
+    markup = convert.to_html(pack, tmp_path / "out.html").read_text()
+
+    assert f"{GARAMOND};font-size:9pt" in markup
+
+
+def test_block_text_never_rewraps_over_the_block_below_it(tmp_path):
+    """Block text is `white-space: nowrap`.
+
+    Each block is `position:absolute` at its own bbox, so it does not push
+    its siblings: a line that re-wraps grows the block DOWNWARD and
+    overprints whatever is positioned under it. The bbox is the ink extent
+    with no slack, so a substitute font that is a fraction of a percent
+    wide is enough to trigger it -- `UNIVERSITAS SEMBILANBELAS NOVEMBER
+    KOLAKA` (tes.pdf, one line in the source, a 498.1pt box) needs 505.7pt
+    in the nearest substitute for Garamond that exists, and its tail landed
+    on the address line below. The source's own line breaks survive because
+    ingest stores them in the text and `_text_html` emits them as <br>,
+    which nowrap does not suppress.
+    """
+    block = _block("b1", "body", "first line\nsecond line", (10, 10, 40, 24))
+    pack = _html_pack(tmp_path, [block])
+
+    markup = convert.to_html(pack, tmp_path / "out.html").read_text()
+
+    assert "white-space: nowrap; }" in markup
+    assert "<p>first line<br>second line</p>" in markup
+
+
 def test_block_without_geometry_uses_normal_document_flow(tmp_path):
     block = _block("b1", "body", "No geometry", (0, 0, 0, 0))
     block["bbox"] = None
@@ -494,6 +598,6 @@ def test_a_manifest_table_without_a_stub_is_still_placed_from_its_bbox(tmp_path)
 
     assert markup.count('<div class="table-wrap"') == 1
     assert ('<div class="table-wrap" '
-            'style="font-family:&quot;Garamond&quot;;font-size:7pt;'
+            f'style="{GARAMOND};font-size:7pt;'
             'color:#000000;position:absolute;left:20pt;top:30pt;'
             'width:160pt;min-height:80pt">') in markup

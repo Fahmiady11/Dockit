@@ -7,6 +7,8 @@ from pathlib import Path
 
 from ..docpack import table_with_header
 from ..errors import DockitError
+from ..ingest import fonts as ingest_fonts
+from . import webfonts
 
 _CSS = """
 :root { color-scheme: light; background: #e9e5dc; }
@@ -18,7 +20,22 @@ body { margin: 0; padding: 2rem 1rem; overflow-x: auto; color: #111;
         box-shadow: 0 1rem 3rem #302b221f; }
 .page-content.native-layout { position: absolute; inset: 0; }
 .block { margin: 0; }
-.block h2, .block p { margin: 0; font: inherit; }
+/* A block's line breaks are already in its text: ingest stores one line
+   per source line and _text_html turns each newline into a <br>. So an
+   AUTOMATIC break can only ever contradict the source, and in this
+   absolute layout it is the expensive kind of wrong -- a block is a
+   fixed-width box at its own bbox with no effect on its siblings, so a
+   line that re-wraps grows the block downward and overprints whatever is
+   positioned below it instead of pushing it down. The bbox is the ink
+   extent with no slack at all, so this fires on an error of a fraction of
+   a percent: `UNIVERSITAS SEMBILANBELAS NOVEMBER KOLAKA` (tes.pdf, one
+   line in the source) is 498.1pt wide and needs 505.7pt in the nearest
+   substitute for Garamond that exists -- 1.5% over, one extra line, and
+   `KOLAKA` lands on the address line below it. Nowrap turns that 1.5%
+   into 1.5% of horizontal overhang, which `.page`'s overflow:hidden
+   bounds and which no longer moves anything vertically. <br> still
+   breaks, so multi-line blocks keep every line the source gave them. */
+.block h2, .block p { margin: 0; font: inherit; white-space: nowrap; }
 .align-center { text-align: center; }
 .table-wrap { margin: 0; overflow: hidden; }
 table { border-collapse: collapse; table-layout: fixed; width: 100%; height: 100%; }
@@ -59,6 +76,25 @@ def _safe_family(value) -> str | None:
                          for char in family):
         return None
     return family
+
+
+def _family_of(font: dict) -> str | None:
+    """The family name to render `font` in, cleaned of PDF spellings.
+
+    A v2 pack's `family` is already `ingest/fonts.py:describe`'s output and
+    is used as-is. Only a v1 record, which carries the raw embedded `name`
+    and nothing else, is put through `describe` here -- and it has to be:
+    `_safe_family` rejects "AAAAAN+Garamond" outright (the '+' is not in
+    its allowed set), so such a record used to render with no font-family
+    at all, and the subset prefix would name a face no system has even if
+    it were let through. `describe` strips the prefix, the style suffix and
+    any Monotype "MT"/"PS" tail, which is the same normalisation every
+    other converter already reads a font record through.
+    """
+    family = font.get("family")
+    if not family:
+        family = ingest_fonts.describe(str(font.get("name") or ""))["family"]
+    return _safe_family(family)
 
 
 def _safe_color(value) -> str | None:
@@ -131,9 +167,13 @@ def _copy_asset(pack, out: Path, source: Path) -> None:
 def _font_style(font: dict | None) -> str:
     font = font or {}
     styles = []
-    family = _safe_family(font.get("family") or font.get("name"))
-    if family:
-        styles.append(f'font-family:"{family}"')
+    # A bare `font-family:"Garamond"` is not a font the browser has -- see
+    # webfonts.py for the measured width error that substituting silently
+    # for it costs, and why it lands as overlapping text in this
+    # converter's absolute layout specifically.
+    stack = webfonts.stack_for(_family_of(font))
+    if stack:
+        styles.append(f"font-family:{stack}")
     size = font.get("size")
     if isinstance(size, (int, float)) and size > 0:
         styles.append(f"font-size:{_number(size)}pt")
