@@ -2916,3 +2916,120 @@ jumlah file jadi menyesatkan (ketemu sendiri: `p-N.png` basi ikut
 kehitung sampai kelihatan tes2 "4 halaman" padahal sudah 2 — selalu
 `rm -rf <dir>` dulu atau hitung dari `similarity` array `--verify`,
 bukan `ls | wc -l`, sebelum dipercaya).
+
+---
+
+# Pembaruan Claude — 2026-09-14 (`--to html`: font fallback + tabel suspect)
+
+User: "coba tampilkan hasil dari convert ke html dari tes1 sampai 7" →
+"Hasilnya berantakan semua, aku ingin kamu perbaiki". Jalur `html.py`
+BELUM pernah disentuh sesi-sesi sebelumnya (fokus selalu fpdf/tcpdf/docx)
+— bug pertama kali ditemukan di sini. Alat verifikasi BARU:
+`google-chrome --headless --disable-gpu --no-sandbox --screenshot=out.png
+--window-size=W,H file://path.html` (chrome terpasang di
+`/usr/bin/google-chrome`, headless jalan normal di environment ini) —
+dipakai persis seperti `dockit rasterize`+Read dipakai untuk PDF.
+
+## Commit (dockit-implementation)
+
+    62cc5dd  fix: give html's font-family a fallback so a block stops re-wrapping
+    3ffe550  fix: skip a suspect low_token_reality table in html output too
+
+Suite 1178 → **1184 passed, 1 skipped, 0 failed**.
+
+## 1. `62cc5dd` — akar masalah utama: `font-family` tanpa fallback sama sekali
+
+`_font_style()`/`_safe_family()` di `html.py` menulis nama font PDF
+MENTAH sebagai satu-satunya nilai CSS: `font-family:"Garamond"` — tanpa
+`,serif` pun. Browser mana pun yang tak punya font itu (hampir semua —
+Garamond/Calibri/Metropolis/Pristina bukan font yang ikut OS) diam-diam
+mengganti font sendiri, LEBIH LEBAR dari aslinya (diukur pakai fontTools,
+advance width run glyph asli vs pengganti diam-diam browser): Calibri
++20.7%, SourceSansPro +18.5%, ArialMT +10.6%, Garamond +5.4%, Times +4.0%.
+Karena tiap blok `position:absolute` independen (tak menggeser sibling),
+blok yang tadinya 1 baris jadi 2 baris menimpa blok DI BAWAHNYA — itulah
+"berantakan": judul menimpa nomor dokumen, PREDIKAT menimpa JUDUL SKRIPSI,
+dst.
+
+Fix: modul baru `src/dockit/convert/webfonts.py` — tiap font PDF dapat
+STACK CSS (nama asli dulu, lalu pengganti terverifikasi/mirip, tutup
+dengan keyword generik `serif`/`sans-serif`/`cursive`). Contoh: Calibri
+→ Calibri, **Carlito** (metrik identik, dipasang sesi sebelumnya untuk
+Word), Lato, Segoe UI, Liberation Sans, sans-serif. Cambria → Caladea
+serupa. Font tak dikenal dapat tebakan kelas dari kata kunci
+(mono/script/sans/serif), default ke sans (semua kandidatnya lebih
+SEMPIT dari serif browser, jadi hanya bisa memperbaiki, tak pernah
+memperparah). Ditambah `white-space: nowrap` pada teks blok — aman
+karena ingest sudah menyimpan pemutusan baris ASLI sebagai `<br>`
+eksplisit; wrap otomatis browser cuma bisa bertentangan dengan sumber.
+
+**Catatan penting**: mesin sesi ini KEBETULAN sudah punya alias
+fontconfig Calibri→Carlito, Arial/Times→Liberation (efek samping
+instalasi font Word/FPDF sebelumnya) — jadi tes/tes5/tes6/tes7 render
+BYTE-IDENTIK sebelum/sesudah fix font DI MESIN INI. tes2/tes3 berubah
+seketika (SourceSansPro/Metropolis tak ter-alias). Viewer lain TANPA
+alias itu akan merasakan perbaikan di ketujuh dokumen — jangan
+menyimpulkan dari mesin ini bahwa fixnya "tak berpengaruh" ke 4 dokumen.
+
+Blok yang lebih tinggi dari bbox-nya sendiri: **29 → 2** across korpus.
+
+## 2. `3ffe550` — tabel hantu tes4 (bug KEDUA, ditemukan manual setelah #1)
+
+Setelah fix font, `tes4` masih paling berantakan: grid 5-kolom PENUH
+HALAMAN menimpa SETIAP blok prosa di ijazah. Akar: `to_html` (kedua
+tempat ia menggambar tabel — jalur stub-block DAN loop fallback tanpa
+stub) TIDAK PERNAH mengecek `entry.get("suspect")` sama sekali —
+padahal `codegen/common.py` DAN `convert/docx.py` sudah lama menolak
+menggambar tabel yang ditandai `low_token_reality` (sel-nya bukan kata
+halaman sungguhan, lihat `ingest/tables.py`) justru dengan alasan
+persis ini: "table skipped to avoid drawing a garbage grid over prose".
+`html.py` satu-satunya target yang belum punya gerbang ini.
+
+Fix: `entry.get("suspect") == "low_token_reality"` dicek di kedua
+tempat, `warnings.warn(...)` dengan kalimat sama seperti codegen/docx
+(masuk ke `warnings` receipt CLI, sudah ada mekanismenya di
+`_cmd_convert`). 2 test regresi baru (satu per jalur — stub & no-stub —
+supaya dua gerbang itu tak diam-diam berbeda perilaku).
+
+Hasil tes4: dari kacau total → ijazah bersih, "Sarjana Pertanian(S.P)"
+render sebagai font skrip (Pristina, lewat stack `cursive` fix #1).
+
+## Sisa yang diketahui, BELUM diperbaiki (dicatat untuk lanjutan)
+
+- **`tes`: tabel dua-panel (`p0001_t01`) tingginya 331pt di bbox 299.1pt**
+  — docpack CSV punya ~4 baris lebih banyak dari tabel sumber (baris
+  kosong terselip, mis. antara "FISIKA DASAR I" dan "PENGANTAR ILMU
+  FARMASI"). Tabelnya jadi lebih tinggi dari kotaknya sendiri, menimpa
+  blok "JUDUL SKRIPSI" di bawahnya. Akar ingest, kemungkinan terkait
+  peringatan lama "may be two side-by-side tables merged into one" —
+  BELUM diinvestigasi, cuma diverifikasi gejalanya lewat screenshot.
+- **`tes4`: fix #2 baru menyembunyikan SATU tabel palsu**, tapi warning
+  ingest asli untuk dokumen ini tetap ada (stream-table false positive)
+  — sudah pre-existing, tak makin buruk, cuma sekarang tak menimpa apa
+  pun karena disembunyikan, bukan diperbaiki akarnya.
+- **`body { font: 11pt/1.15 ... }` global**: line-height 1.15 sedikit
+  membesarkan tinggi tiap blok satu-baris dari bbox aslinya (geser tinta
+  turun ~0.075em). Halus, tak kelihatan (blok tak berbackground), tapi
+  bukan 1:1. Perbaikan benar butuh pitch per-blok (`bbox_height/n_baris`
+  untuk blok multi-baris), bukan angka konstan — pass tersendiri.
+- **`tes6`/`tes7`, 1 blok masing-masing**: jumlah `<br>` di dalam blok
+  lebih banyak dari yang muat di bbox-nya (under-measurement bbox saat
+  ingest, bukan soal wrap — `nowrap` tak menolong `<br>` eksplisit).
+  Tak kelihatan sebagai tumpang-tindih, cuma dicatat.
+- Font skrip/dekoratif tanpa padanan asli (Pristina dst.) tetap
+  memakai stack `cursive` generik — tak ada cara embed font asli tanpa
+  lisensinya.
+
+## Cara lanjut
+
+- Lembar review: Artifact "Hasil Konversi HTML"
+  (`https://claude.ai/code/artifact/a7e56676-7b3e-48ac-ae34-5fdd6caf18d6`,
+  versi 2) — tab per dokumen, tiap tab me-render file HTML ASLI hasil
+  `dockit convert --to html --embed-images` di dalam `<iframe>` (bukan
+  screenshot) supaya user bisa scroll & inspeksi langsung.
+- Regenerasi manual: `uv run python -m dockit ingest example_input/<doc>.pdf -o <scratch>/<doc>.docpack`
+  lalu `convert <scratch>/<doc>.docpack --to html -o <scratch>/<doc>.html --embed-images`.
+- Verifikasi visual: `google-chrome --headless --disable-gpu --no-sandbox
+  --screenshot=<out>.png --window-size=1000,1400 file://<path>.html`, lalu
+  baca PNG-nya — JANGAN percaya HTML mentah tanpa screenshot, sama
+  seperti tak pernah percaya PHP mentah tanpa render.
