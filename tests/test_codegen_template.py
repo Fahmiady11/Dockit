@@ -1022,6 +1022,97 @@ def test_a_centred_chain_wider_than_the_column_gets_no_pad():
     assert template._centre_pad(240.0, _tes7_vars()) == 0.0
 
 
+class _FakePack:
+    """The three reads `common._template_rows` makes, and nothing else.
+
+    A real docpack cannot be built for this shape: tes3's top line is ONE
+    block holding both the national diploma number and the transcript
+    number, and the ingest block grouper splits a synthetic pair drawn that
+    far apart into two blocks, which is a different shape entirely. The
+    geometry below is tes3 page 1's own, read off
+    `pages/0001.{blocks,lines}.json`.
+    """
+
+    def __init__(self, blocks, lines, width):
+        self._blocks, self._lines, self._width = blocks, lines, width
+
+    def page_blocks(self, n):
+        return self._blocks
+
+    def page_lines(self, n):
+        return self._lines
+
+    def manifest(self):
+        return {"pages_index": [{"n": 1, "width": self._width}]}
+
+
+def _tes3_header_pack():
+    """tes3 page 1 reduced to the blocks that decide the two verdicts.
+
+    `b01` is the header line at 31.18-586.05 and `b05` the biodata block at
+    31.18-337.67; both are body, so `text_column` takes its min and max
+    from them and the column IS 31.18-586.05. `b01` therefore fills the
+    column exactly -- the circular evidence `infer_alignment` reads as
+    centred, because two margins of zero agree.
+
+    `b02` is the masthead, a HEADING and so no part of the column, genuinely
+    centred inside it at 190.23-419.21 against a column centre of 308.62.
+    """
+    blocks = [
+        {"id": "p0001_b01", "role": "body",
+         "bbox": [31.18, 31.47, 586.05, 39.47]},
+        {"id": "p0001_b02", "role": "heading",
+         "bbox": [190.23, 99.86, 419.21, 112.86]},
+        {"id": "p0001_b05", "role": "body",
+         "bbox": [31.18, 201.55, 337.67, 209.55]},
+    ]
+    lines = [{"block": b["id"], "bbox": b["bbox"]} for b in blocks]
+    return _FakePack(blocks, lines, 609.45)
+
+
+def _prose_run(x, y, w, text):
+    return {"op": "run", "x": x, "y": y, "w": w, "h": 8.0, "text": text,
+            "family": "helvetica", "style": "B", "size": 8.0,
+            "color": "#000000", "align": "L"}
+
+
+def test_a_full_width_header_pair_keeps_its_measured_offsets():
+    """tes3 page 1's top line: the national diploma number at the left
+    margin and the transcript number out at the right, one line of two runs
+    spanning 31.18-586.05 of a column measured at 31.18-586.05.
+
+    `infer_alignment` called the block centred -- two margins of zero pass
+    its centre test -- and template mode then re-centred each run inside
+    its own measured box, starting the left one at x=112.35pt instead of
+    31.18. Absolute mode, which pins each run at its own x, was already
+    right; template was the mode that disagreed with it.
+
+    Catches: the 'C' pair, and any future promotion that re-centres a row
+    whose own edges are the ones the column was measured from."""
+    ops = [_prose_run(31.18, 31.47, 348.66,
+                      "Nomor Ijazah Nasional : 041087142012025100009"),
+           _prose_run(379.84, 31.47, 206.21,
+                      "Nomor Transkrip :FIKes/Transkrip/2025/02/000260")]
+    built = common._template_rows(_tes3_header_pack(), 1, ops)
+    assert len(built) == 1
+    assert built[0]["align"] == "left"
+    assert len(built[0]["cells"]) == 2
+
+
+def test_a_masthead_inset_from_both_column_edges_is_still_centred():
+    """The other side of the boundary, on the same page. tes3's masthead is
+    a heading, so it is no part of the column, and it sits at 190.23-419.21
+    with margins of 159.05 and 166.84 against a column of 31.18-586.05 --
+    inset from both edges and centred on the page.
+
+    Catches: demoting every centred block, which would pin the masthead to
+    its measured x and stop it re-centring when a bound value changes
+    length -- the whole reason template mode has a 'C' path."""
+    ops = [_prose_run(190.23, 99.86, 228.98, "UNIVERSITAS 'AISYIYAH BANDUNG")]
+    built = common._template_rows(_tes3_header_pack(), 1, ops)
+    assert built[0]["align"] == "center"
+
+
 def test_a_template_grid_emits_each_cells_measured_align_code(tmp_path):
     """Template mode reads the same `aligns` matrix absolute mode reads,
     through the same `emit.cell_align`, so one grid cannot come out

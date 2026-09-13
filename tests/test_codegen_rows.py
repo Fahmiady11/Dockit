@@ -143,6 +143,53 @@ def test_resolve_align_without_a_column_returns_the_block_alignment():
     assert rows.resolve_align(row, "left", None) == "left"
 
 
+def test_a_line_filling_its_own_column_is_not_centred():
+    """tes3 page 1's top line runs 31.18-586.05 against a column measured
+    at 31.18-586.05 -- because that line's own block is one of the two body
+    blocks `text_column` measured the column FROM. `infer_alignment` calls
+    it centred on the strength of two margins of zero, which is circular.
+
+    In template mode that verdict made its two runs -- the national diploma
+    number at the left margin and the transcript number at the right -- each
+    re-centre inside its own measured box, and the left one started at
+    x=112.35pt, 81pt inside the margin the source set it at.
+
+    Catches: leaving the circular verdict in place, which centres every
+    full-width line's runs inside their own boxes."""
+    column = [31.18, 586.05]
+    assert rows.resolve_full_width(
+        [[31.18, 31.47, 586.05, 39.47]], "center", column, 6.0) == "left"
+
+
+def test_a_line_reaching_only_one_column_edge_stays_centred():
+    """The demotion needs BOTH edges. A line flush left but short of the
+    right edge has one real margin and one zero one, which is evidence
+    about the line rather than about the column.
+
+    Catches: widening the rule to "touches an edge", which would demote
+    every centred block that happens to start at the margin."""
+    column = [31.18, 586.05]
+    assert rows.resolve_full_width(
+        [[31.18, 31.47, 480.0, 39.47]], "center", column, 6.0) == "center"
+
+
+def test_resolve_full_width_narrows_center_and_nothing_else():
+    """It only ever takes "center" away. A block `infer_alignment` called
+    left, right or justify reached that verdict on evidence this function
+    is not in a position to second-guess, and a page with no measurable
+    column has nothing to be flush WITH.
+
+    Catches: a rule that rewrites a justified block -- which is the same
+    full-width shape -- into a left-aligned one, or a None-column crash."""
+    box = [[31.18, 31.47, 586.05, 39.47]]
+    column = [31.18, 586.05]
+    assert rows.resolve_full_width(box, "justify", column, 6.0) == "justify"
+    assert rows.resolve_full_width(box, "right", column, 6.0) == "right"
+    assert rows.resolve_full_width(box, "left", column, 6.0) == "left"
+    assert rows.resolve_full_width(box, "center", None, 6.0) == "center"
+    assert rows.resolve_full_width([], "center", column, 6.0) == "center"
+
+
 def test_group_on_the_real_reference_page_finds_the_signature_chain_rows():
     """End-to-end against the real docpack: ijazah1 page 1 has 23 runs which
     must collapse to 20 rows -- three of them chain rows (DEKAN/REKTOR, the

@@ -110,6 +110,40 @@ def resolve_align(row: dict, block_align: str,
     return "right" if hugs_right and clear_of_left else block_align
 
 
+def resolve_full_width(bboxes: list[list[float]], block_align: str,
+                       column: list[float] | None, tol: float) -> str:
+    """"center" demoted to "left" for a block that fills its own column.
+
+    `infer_alignment` calls a block centred when every line's two margins
+    against the column agree. A line flush with BOTH column edges satisfies
+    that with two margins of zero -- and a BODY block flush with both edges
+    is one of the blocks `text_column` measured the column FROM, so the
+    test is circular there: it proves nothing about the block and
+    everything about itself.
+
+    `infer_alignment` already knows this shape and has a name for it --
+    "justify" -- but reaches it only from two lines up, because one line
+    cannot show that the lines before it were stretched to the margins.
+    A single full-width line falls through to the centre test instead.
+
+    tes3 page 1's top line is the instance: "Nomor Ijazah Nasional : ..."
+    at the left margin and "Nomor Transkrip : ..." at the right, one line
+    spanning 31.18-586.05 of a column measured at 31.18-586.05. Called
+    centred, its two runs were each re-centred inside their own measured
+    boxes in template mode and the left one started at x=112.35 -- 81pt
+    inside the margin the source set it at.
+
+    Only ever narrows "center"; a "left", "right" or "justify" verdict is
+    returned untouched, and so is a block that reaches only one edge.
+    """
+    if block_align != "center" or column is None or not bboxes:
+        return block_align
+    col_x0, col_x1 = column
+    fills = all(abs(box[0] - col_x0) <= tol and abs(box[2] - col_x1) <= tol
+                for box in bboxes)
+    return "left" if fills else block_align
+
+
 def resolve_center(bboxes: list[list[float]], block_align: str,
                    column: list[float] | None, page_center: float | None,
                    tol: float) -> str:

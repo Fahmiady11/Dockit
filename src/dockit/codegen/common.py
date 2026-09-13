@@ -430,11 +430,24 @@ def _template_rows(pack, n, page_ops) -> list[dict]:
         lines_by_block: dict[str, list[list[float]]] = {}
         for line in lines:
             lines_by_block.setdefault(line.get("block"), []).append(line["bbox"])
-        align_by_block = {
-            block_id: rows.resolve_center(
-                bboxes, infer_alignment(bboxes, column), column,
-                page_center, ALIGN_TOL)
-            for block_id, bboxes in lines_by_block.items()}
+        def _align(bboxes):
+            """One block's alignment: inferred, then narrowed, then widened.
+
+            `resolve_full_width` runs FIRST and only ever narrows "center"
+            to "left"; `resolve_center` runs second and only ever promotes
+            "left" to "center". They cannot fight over the same block --
+            `resolve_center` refuses a line that touches either column
+            edge, which is the only shape `resolve_full_width` acts on --
+            but the order still says which reading wins if one is ever
+            relaxed: the source's own margins beat a page-centre guess.
+            """
+            inferred = rows.resolve_full_width(
+                bboxes, infer_alignment(bboxes, column), column, ALIGN_TOL)
+            return rows.resolve_center(bboxes, inferred, column,
+                                       page_center, ALIGN_TOL)
+
+        align_by_block = {block_id: _align(bboxes)
+                          for block_id, bboxes in lines_by_block.items()}
 
         def _line_for(run):
             """The line a run was built from, by (top, x-range) -- exact.
