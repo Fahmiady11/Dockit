@@ -1,4 +1,5 @@
 import re
+import warnings
 
 import pytest
 
@@ -601,3 +602,75 @@ def test_a_manifest_table_without_a_stub_is_still_placed_from_its_bbox(tmp_path)
             f'style="{GARAMOND};font-size:7pt;'
             'color:#000000;position:absolute;left:20pt;top:30pt;'
             'width:160pt;min-height:80pt">') in markup
+
+
+def test_a_low_token_reality_table_stub_is_skipped_not_garbled(tmp_path):
+    """The `tes4`/ijazah1 defect, isolated: a STREAM-strategy table
+    flagged `low_token_reality` means its own cells are not page words
+    at all (see ingest/tables.py) -- on the real document this rendered
+    a phantom five-column grid on top of every prose block on the
+    certificate. `to_html` had no gate at all for this flag (codegen's
+    `common.py` and docx's `to_docx` already did, for the same reason),
+    so it drew the garbage grid unconditionally.
+
+    A real table-stub block is present here (so the OTHER, independent
+    no-stub gate stays quiet), isolating `suspect` as the only reason
+    this table gets skipped.
+
+    Catches: rendering the table regardless of `suspect`, which would
+    still produce a `<table>` here."""
+    blocks = [
+        _block("b1", "table", "[table t1]", (20, 30, 180, 60),
+               table_id="t1"),
+    ]
+    pack = _html_pack(
+        tmp_path,
+        blocks,
+        tables=[{
+            "id": "t1",
+            "page": 1,
+            "strategy": "stream",
+            "suspect": "low_token_reality",
+            "header": ["DEK A N"],
+            "rows": [["DEK A N", "", "", "", ""]],
+        }],
+    )
+
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        markup = convert.to_html(pack, tmp_path / "out.html").read_text()
+
+    assert "<table>" not in markup
+    assert "DEK A N" not in markup
+    assert any("low_token_reality" in str(w.message) for w in record)
+
+
+def test_a_low_token_reality_stub_less_table_is_skipped_not_garbled(tmp_path):
+    """The same defect, but through the fallback loop that renders a
+    table with no owning stub block (see
+    `test_table_uses_its_own_bbox_when_it_has_no_stub_block` above) --
+    that loop has its own `entry.get("suspect")` check, added alongside
+    the stub-block one, and needs its own regression so the two gates
+    cannot silently drift apart."""
+    pack = _html_pack(
+        tmp_path,
+        [_block("b1", "body", "Prose already holding the words",
+                (20, 10, 180, 24))],
+        tables=[{
+            "id": "t1",
+            "page": 1,
+            "bbox": [20, 30, 180, 60],
+            "strategy": "stream",
+            "suspect": "low_token_reality",
+            "header": ["DEK A N"],
+            "rows": [["DEK A N", "", "", "", ""]],
+        }],
+    )
+
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        markup = convert.to_html(pack, tmp_path / "out.html").read_text()
+
+    assert "<table>" not in markup
+    assert "DEK A N" not in markup
+    assert any("low_token_reality" in str(w.message) for w in record)

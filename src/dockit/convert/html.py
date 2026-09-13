@@ -3,6 +3,7 @@
 import base64
 import html
 import shutil
+import warnings
 from pathlib import Path
 
 from ..docpack import table_with_header
@@ -437,13 +438,19 @@ def to_html(pack, out, *, embed_images: bool = False) -> Path:
                 table_id = block.get("table_id")
                 entry = tables_by_id.get(table_id)
                 if entry is not None:
-                    parts.append(_table_html(
-                        entry,
-                        pack.table_rows(entry["id"]),
-                        pack.table_cells(entry["id"]),
-                        layout_style,
-                    ))
                     emitted_tables.add(entry["id"])
+                    if entry.get("suspect") == "low_token_reality":
+                        warnings.warn(
+                            f"html: table {entry['id']}: flagged suspect "
+                            "(low_token_reality); table skipped to avoid "
+                            "drawing a garbage grid over prose")
+                    else:
+                        parts.append(_table_html(
+                            entry,
+                            pack.table_rows(entry["id"]),
+                            pack.table_cells(entry["id"]),
+                            layout_style,
+                        ))
                 continue
             text = _text_html(block["text"])
             classes, style = _block_presentation(
@@ -456,6 +463,12 @@ def to_html(pack, out, *, embed_images: bool = False) -> Path:
                 parts.append(f"{open_block}<p>{text}</p></div>")
         for entry in tables_by_page.get(page["n"], []):
             if entry["id"] in emitted_tables:
+                continue
+            if entry.get("suspect") == "low_token_reality":
+                warnings.warn(
+                    f"html: table {entry['id']}: flagged suspect "
+                    "(low_token_reality); table skipped to avoid drawing "
+                    "a garbage grid over prose")
                 continue
             # A table with no stub block never entered the loop above, so
             # its position has to come from the manifest entry rather than
