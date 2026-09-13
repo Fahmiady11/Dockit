@@ -8,7 +8,8 @@ behind whatever the docpack turns out to be missing.
 """
 
 from . import fit, geometry
-from ..convert.docx_layout import KV_COLON_TOL, colon_columns, line_colon_x
+from ..convert.docx_layout import (CELL_LINE_AGREE_TOL, KV_COLON_TOL,
+                                   cell_alignment, colon_columns, line_colon_x)
 from .fonts import map_font
 
 DEFAULT_SIZE = 11.0
@@ -431,6 +432,150 @@ def _ragged_grid(cells, ncols: int):
     return x, y, widths, heights, tops, spans
 
 
+def _lattice_edges(cells, ncols: int) -> tuple[list[float], list[float]] | None:
+    """The table's `(x_edges, y_edges)` when its cells share boundaries.
+
+    None when they do not. Reconstruction is only meaningful for a
+    lattice table, where every bbox is a ruled cell. A stream table's
+    bboxes are text extents that stop wherever the text does, so two
+    cells in one column end at different x and every such mismatch would
+    become its own column. The declared shape is the check: `ncols`
+    columns and `len(cells)` rows must come back out.
+
+    Split out of `_grid` because `_cell_aligns` needs the same answer,
+    and for the same underlying reason -- whether a cell's measured bbox
+    is the box it will actually be drawn in. One test, so the two cannot
+    disagree about a table.
+    """
+    xs = [value for row in cells for cell in row if cell
+          for value in (cell["bbox"][0], cell["bbox"][2])]
+    ys = [value for row in cells for cell in row if cell
+          for value in (cell["bbox"][1], cell["bbox"][3])]
+    x_edges, y_edges = _edges(xs), _edges(ys)
+    if len(x_edges) - 1 != ncols or len(y_edges) - 1 != len(cells):
+        return None
+    return x_edges, y_edges
+
+
+def _cell_aligns(cells, ncols: int) -> list[list[str]]:
+    """Each cell's horizontal alignment, read from the source's own ink.
+
+    `Cell` was emitted 'L' for every cell of every table, but the source
+    documents centre nearly all of theirs: the column headings ("No",
+    "SKS", "Nilai", "Huruf"...) and every short body value, leaving only
+    the course-name column ("Mata Kuliah" / "Nama Matakuliah") ranged
+    left, because it is prose. That is not a rule to hardcode -- "the
+    widest column stays left" is a guess that misfires the first time a
+    document puts a long column anywhere else -- so it is MEASURED,
+    per cell, from where the ingest recorded the cell's text lines
+    inside the cell's own box.
+
+    `cell_alignment` is the convert pipeline's reader for exactly this
+    question and is reused unchanged, the same way `common.py` reuses
+    `infer_alignment`/`text_column`. It already handles what makes this
+    hard on real PDFs: several lines are asked which edge they AGREE on,
+    and a single line's margins are allowed to disagree in proportion to
+    the slack they sit in, because centred ink is not exactly centred
+    (`tes5`'s header is centred by its UNSPACED width and sits 1.4pt
+    left of centre; `tes6`'s grade column is a constant 1.2pt off).
+
+    A cell is not asked on its own where its column has ALREADY answered
+    -- see `_column_aligns`. One cell's margins are genuinely ambiguous
+    when its text nearly fills the box, and a column of them is not:
+    `tes6`'s biodata grid puts "Nomor Pokok Mahasiswa" 12.73pt from its
+    cell's left edge and 2.94pt from its right, which reads right-aligned
+    and rendered 10pt right of the three labels it is stacked with, while
+    all four of them start at exactly x=263.62.
+
+    ONLY for a lattice table. A ragged table's cell bbox is a text
+    extent, not the box the cell is drawn in -- `_ragged_grid` gives the
+    column the WIDEST cell's width -- so a margin measured against it
+    says nothing about where the text sits in the drawn column, and
+    re-aligning inside that wider box would move text the source never
+    moved. `tes4`, whose certificate body is read as one 20x6 stream
+    table, is the case: its cells read left/centre/right from what are
+    really line fragments. Those keep 'L', which is where they render
+    today.
+    """
+    edges = _lattice_edges(cells, ncols)
+    if edges is None:
+        return [["left" for _ in row] for row in cells]
+    x_edges = edges[0]
+    by_column = _column_aligns(cells, x_edges)
+    out = []
+    for row in cells:
+        row_out = []
+        for column, cell in enumerate(row):
+            if not cell:
+                row_out.append("left")
+            elif column in by_column and _in_column(cell, x_edges, column):
+                row_out.append(by_column[column])
+            else:
+                row_out.append(
+                    cell_alignment(cell.get("lines") or [], cell["bbox"]))
+        out.append(row_out)
+    return out
+
+
+def _in_column(cell, x_edges: list[float], column: int) -> bool:
+    """Whether this cell occupies exactly column `column` and no other.
+
+    A cell that spans columns is drawn across their combined width, so
+    its text sits at a different centre from the single-column cells
+    below it and belongs to no column's consensus. `tes`'s "Nilai"
+    heading, spanning "Huruf" and "Angka", is one.
+    """
+    return (column + 1 < len(x_edges)
+            and abs(cell["bbox"][0] - x_edges[column]) <= BORDER_TOL
+            and abs(cell["bbox"][2] - x_edges[column + 1]) <= BORDER_TOL)
+
+
+def _column_aligns(cells, x_edges: list[float]) -> dict[int, str]:
+    """The columns whose cells AGREE on an edge, and which edge it is.
+
+    The column-level counterpart of `cell_alignment`'s several-lines
+    branch, and the same rule for the same reason: cells of different
+    widths stacked in one column can share their left edge, their centre
+    or their right edge, but not two of them, so whichever one they do
+    share is the alignment -- and it is evidence a single cell's own
+    margins cannot provide. Sharing all three (equal widths) or none (a
+    centred heading over a ranged-left body, which is most of this
+    corpus's course-name columns) settles nothing, and those columns are
+    left to `cell_alignment` cell by cell, where a heading reads centre
+    and the prose under it reads left, which is what the sources print.
+
+    A column of one cell is no agreement either: one extent trivially
+    agrees with itself on all three edges.
+
+    Keyed by column, absent where there is no single answer.
+    """
+    extents: dict[int, list[tuple[float, float]]] = {}
+    for row in cells:
+        for column, cell in enumerate(row):
+            lines = (cell or {}).get("lines") or []
+            if not lines or not _in_column(cell, x_edges, column):
+                continue
+            extents.setdefault(column, []).append(
+                (min(line[0] for line in lines),
+                 max(line[2] for line in lines)))
+
+    answers: dict[int, str] = {}
+    for column, spans in extents.items():
+        if len(spans) < 2:
+            continue
+        spreads = {
+            "left": max(lo for lo, _ in spans) - min(lo for lo, _ in spans),
+            "center": (max((lo + hi) / 2.0 for lo, hi in spans)
+                       - min((lo + hi) / 2.0 for lo, hi in spans)),
+            "right": max(hi for _, hi in spans) - min(hi for _, hi in spans),
+        }
+        agreeing = [edge for edge, spread in spreads.items()
+                    if spread <= CELL_LINE_AGREE_TOL]
+        if len(agreeing) == 1:
+            answers[column] = agreeing[0]
+    return answers
+
+
 def _grid(cells, ncols: int):
     """`(x, y, widths, heights, tops, spans)` -- the geometry the grid is
     drawn at, reconstructed from the cells' own boundaries.
@@ -454,24 +599,10 @@ def _grid(cells, ncols: int):
     A row with no measured cell keeps the previous behaviour: its top
     follows the row above, so `tops` is always exactly `len(cells)` long.
     """
-    xs = [value for row in cells for cell in row if cell
-          for value in (cell["bbox"][0], cell["bbox"][2])]
-    ys = [value for row in cells for cell in row if cell
-          for value in (cell["bbox"][1], cell["bbox"][3])]
-    x_edges, y_edges = _edges(xs), _edges(ys)
-
-    # Reconstruction is only meaningful when the cells actually share their
-    # boundaries -- a lattice table, where every bbox is a ruled cell. A
-    # stream table's bboxes are text extents that stop wherever the text
-    # does, so two cells in one column end at different x and every such
-    # mismatch would become its own column. The declared shape is the
-    # check: `ncols` columns and `len(cells)` rows must come back out. When
-    # they do not, the cells are ragged and the per-column/per-row maximum
-    # -- which is what shipped before, and is right for that shape -- is
-    # used unchanged.
-    aligned = (len(x_edges) - 1 == ncols and len(y_edges) - 1 == len(cells))
-    if not aligned:
+    edges = _lattice_edges(cells, ncols)
+    if edges is None:
         return _ragged_grid(cells, ncols)
+    x_edges, y_edges = edges
 
     widths = [round(x_edges[i + 1] - x_edges[i], 2)
               for i in range(len(x_edges) - 1)]
@@ -548,7 +679,8 @@ def _row_parts(row, widths, height, row_spans, row_faces) -> int:
     return max(1, min(wanted, int(height // tallest)))
 
 
-def _split_rows(rows, widths, heights, tops, spans, faces, borders, colors):
+def _split_rows(rows, widths, heights, tops, spans, faces, borders, colors,
+                aligns):
     """Give a row the sub-rows its cells were really set over.
 
     `_fit_cells` re-distributes a wrapped cell down the rows it ALREADY
@@ -570,13 +702,13 @@ def _split_rows(rows, widths, heights, tops, spans, faces, borders, colors):
     one-line cell keeps the whole span and is drawn at the row's full
     height, unchanged.
 
-    Mutates all seven lists in place, by slice assignment, because
+    Mutates all eight lists in place, by slice assignment, because
     `_measured_table` holds its own references to them. They are left
     untouched unless they all agree about the table's shape --
     `table_rows` and `table_cells` are two independent readings and a
     malformed pack can disagree.
     """
-    lists = (rows, heights, tops, spans, faces, borders, colors)
+    lists = (rows, heights, tops, spans, faces, borders, colors, aligns)
     if len({len(each) for each in lists}) != 1:
         return
 
@@ -606,12 +738,17 @@ def _split_rows(rows, widths, heights, tops, spans, faces, borders, colors):
             out[5].append(list(borders[index]) if first
                           else [""] * len(borders[index]))
             out[6].append(list(colors[index]))
+            # A sub-row is the same cells set over more lines, so every
+            # one of them keeps the column's measured alignment -- like
+            # the colours above, and unlike the borders, whose edges are
+            # split between the first sub-row and the last.
+            out[7].append(list(aligns[index]))
 
     for target, source in zip(lists, out):
         target[:] = source
 
 
-def _fit_cells(rows, widths, tops, spans, faces, borders, colors):
+def _fit_cells(rows, widths, tops, spans, faces, borders, colors, aligns):
     """Make every cell's text fit the box its column and row give it.
 
     `Cell` never wraps, so a string wider than its column prints straight
@@ -693,6 +830,7 @@ def _fit_cells(rows, widths, tops, spans, faces, borders, colors):
                 borders[target][column] = edges
                 faces[target][column] = [family, style, size]
                 colors[target][column] = colors[index][column]
+                aligns[target][column] = aligns[index][column]
 
 
 def _measured_table(entry, rows, cells, rules) -> tuple[list[dict], list[str]]:
@@ -704,6 +842,7 @@ def _measured_table(entry, rows, cells, rules) -> tuple[list[dict], list[str]]:
     rows = [list(row) for row in rows]
 
     warnings: list[str] = []
+    aligns = _cell_aligns(cells, ncols)
     faces, borders, colors = [], [], []
     for row in cells:
         row_default = next((cell["font"] for cell in row
@@ -723,12 +862,14 @@ def _measured_table(entry, rows, cells, rules) -> tuple[list[dict], list[str]]:
         borders.append(border_row)
         colors.append(color_row)
 
-    _split_rows(rows, widths, heights, tops, spans, faces, borders, colors)
-    _fit_cells(rows, widths, tops, spans, faces, borders, colors)
+    _split_rows(rows, widths, heights, tops, spans, faces, borders, colors,
+                aligns)
+    _fit_cells(rows, widths, tops, spans, faces, borders, colors, aligns)
 
     return ([{"op": "table", "x": x, "y": y, "rows": rows, "widths": widths,
               "heights": heights, "fonts": faces, "borders": borders,
-              "tops": tops, "colors": colors, "spans": spans}],
+              "tops": tops, "colors": colors, "spans": spans,
+              "aligns": aligns}],
             warnings)
 
 
@@ -753,7 +894,11 @@ def _uniform_table(entry, rows) -> tuple[list[dict], list[str]]:
               "fonts": faces,
               "borders": [["LTRB" for _ in row] for row in rows],
               "tops": tops,
-              "colors": [[None for _ in row] for row in rows]}],
+              "colors": [[None for _ in row] for row in rows],
+              # No cell geometry at all, so nothing to read an alignment
+              # from -- the same "left" the generators emitted before
+              # any of this was measured.
+              "aligns": [["left" for _ in row] for row in rows]}],
             [f"table {entry['id']}: no cell geometry; emitted with "
              "uniform widths"])
 

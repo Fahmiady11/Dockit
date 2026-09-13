@@ -325,11 +325,19 @@ def _table_pack(tmp_path, rows, cells=None, entry_bbox=None, name="tp"):
     return pack, entry
 
 
-def _cell(x0, top, x1, bottom, *, size=10.0, bold=False):
+def _cell(x0, top, x1, bottom, *, size=10.0, bold=False, lines=None):
+    """One `table_cells` record. `lines` are the text extents INSIDE the
+    cell, which is what `ops._cell_aligns` reads an alignment from; the
+    default of none is the v2-docpack shape, where there are none."""
     return {"bbox": [x0, top, x1, bottom],
             "font": {"name": "AAAA+Times", "family": "Times", "size": size,
                      "bold": bold, "italic": False, "color": "#000000"},
-            "lines": []}
+            "lines": list(lines or [])}
+
+
+def _ink(x0, top, x1, bottom):
+    """One line extent, for `_cell(lines=...)`."""
+    return [x0, top, x1, bottom]
 
 
 def test_table_ops_takes_widths_and_heights_from_the_cell_geometry(tmp_path):
@@ -1311,3 +1319,231 @@ def test_a_stepper_cell_that_measures_nothing_is_never_emitted():
     assert emit.steps_cursor(0.004) is False
     assert emit.steps_cursor(0.0) is False
     assert emit.steps_cursor(0) is False
+
+
+# --- measured cell alignment ------------------------------------------
+#
+# Geometry throughout is a 3-column, 3-row lattice on a 20pt row pitch:
+#
+#   col 0  x  40..100   a "No"-style column, text centred
+#   col 1  x 100..300   a "Mata Kuliah" column, headed centre, body left
+#   col 2  x 300..360   a "SKS"-style column, text centred
+#
+# which is the shape every grade table in the corpus has, reduced.
+
+
+def _row_of(top, specs):
+    """One lattice row. Each spec is `(x0, x1, ink_x0, ink_x1)`."""
+    return [_cell(x0, top, x1, top + 20.0,
+                  lines=[_ink(ink0, top + 4.0, ink1, top + 16.0)])
+            for x0, x1, ink0, ink1 in specs]
+
+
+def _grade_cells():
+    """A heading row centred throughout, over two body rows whose middle
+    column is ranged left and whose outer columns are centred."""
+    return [
+        _row_of(200.0, [(40.0, 100.0, 62.0, 78.0),     # "No", centred
+                        (100.0, 300.0, 170.0, 230.0),  # "Mata Kuliah", centred
+                        (300.0, 360.0, 316.0, 344.0)]),  # "SKS", centred
+        _row_of(220.0, [(40.0, 100.0, 67.0, 73.0),
+                        (100.0, 300.0, 104.0, 250.0),  # body: flush left
+                        (300.0, 360.0, 327.0, 333.0)]),
+        _row_of(240.0, [(40.0, 100.0, 66.0, 74.0),
+                        (100.0, 300.0, 104.0, 190.0),  # body: flush left
+                        (300.0, 360.0, 327.0, 333.0)]),
+    ]
+
+
+def test_a_table_cells_alignment_is_read_from_the_source_geometry(tmp_path):
+    """Every grid cell was emitted `Cell(..., 'L')`, header and body
+    alike, while the sources centre nearly all of them -- the column
+    headings and every short value, leaving only the course-name column
+    ranged left because it is prose. The alignment is measured from where
+    the ingest recorded each cell's text inside its own box, not guessed
+    from a rule like "the widest column stays left", which would misfire
+    the first time a document put a long column somewhere else.
+
+    Catches: emitting a constant align code; and centring the whole table,
+    which would centre the course names too."""
+    rows = [["No", "Mata Kuliah", "SKS"],
+            ["1", "KIMIA DASAR 1", "3"],
+            ["2", "FISIKA DASAR I", "2"]]
+    pack, entry = _table_pack(tmp_path, rows, _grade_cells(), name="ta1")
+    table = ops.table_ops(pack, entry, [])[0][0]
+    assert table["aligns"] == [["center", "center", "center"],
+                               ["center", "left", "center"],
+                               ["center", "left", "center"]]
+
+
+def test_a_heading_over_a_ranged_left_column_keeps_its_own_alignment(tmp_path):
+    """The course-name column is the one place header and body disagree,
+    so its alignment cannot be a single per-column answer: its cells share
+    no edge -- not their lefts, not their centres, not their rights -- and
+    each is read on its own, which gives the centred heading its centre
+    and the prose under it its left.
+
+    Catches: pooling a whole column's cells unconditionally, which reads
+    the union's margins instead and centres the course names."""
+    rows = [["No", "Mata Kuliah", "SKS"],
+            ["1", "KIMIA DASAR 1", "3"],
+            ["2", "FISIKA DASAR I", "2"]]
+    pack, entry = _table_pack(tmp_path, rows, _grade_cells(), name="ta2")
+    table = ops.table_ops(pack, entry, [])[0][0]
+    assert [row[1] for row in table["aligns"]] == ["center", "left", "left"]
+
+
+def test_a_column_that_agrees_on_an_edge_overrules_one_cells_own_margins(
+        tmp_path):
+    """One cell's margins are ambiguous when its text nearly fills the
+    box; a column of them is not. `tes6`'s biodata grid is the real case:
+    "Nomor Pokok Mahasiswa" sits 12.73pt from its cell's left edge and
+    2.94pt from its right, reads right-aligned entirely on its own, and
+    rendered 10pt right of the three labels it is stacked with -- all four
+    of which start at exactly x=263.62.
+
+    The geometry here is that column, to the point: four labels sharing a
+    left edge, the second long enough to crowd the right one.
+
+    Catches: reading every cell in isolation, which right-aligns the long
+    label; and reading none of them, which leaves the column at 'L' only
+    by luck."""
+    rows = [["Nomor Pokok Perguruan Tinggi"], ["Nomor Pokok Mahasiswa"],
+            ["Nama Mahasiswa"], ["Program Studi"]]
+    cells = [[_cell(250.0, top, 366.0, top + 13.0,
+                    lines=[_ink(263.6, top + 2.0, ink1, top + 11.0)])]
+             for top, ink1 in ((168.0, 350.0), (181.0, 362.6),
+                               (194.0, 331.9), (207.0, 320.9))]
+    pack, entry = _table_pack(tmp_path, rows, cells, name="ta3")
+    table = ops.table_ops(pack, entry, [])[0][0]
+    assert table["aligns"] == [["left"], ["left"], ["left"], ["left"]]
+
+
+def test_a_spanning_cell_is_not_counted_in_its_columns_consensus(tmp_path):
+    """A cell drawn across two columns sits at a different centre from the
+    single-column cells below it, so it is evidence about no column.
+    `tes`'s "Nilai" heading, spanning "Huruf" and "Angka", is the shape.
+
+    Here the two body columns are centred and would agree on their own;
+    the spanning heading's centre falls between them. Counting it would
+    break that agreement and drop both columns back to per-cell readings.
+
+    Catches: pooling every cell at an index regardless of its width."""
+    rows = [["No", "Nilai", ""], ["1", "A", "4.00"], ["2", "AB", "3.50"]]
+    cells = [
+        [_cell(40.0, 200.0, 100.0, 220.0,
+               lines=[_ink(62.0, 204.0, 78.0, 216.0)]),
+         # "Nilai" spans columns 1 and 2 (100..220), centred over both.
+         _cell(100.0, 200.0, 220.0, 220.0,
+               lines=[_ink(148.0, 204.0, 172.0, 216.0)]),
+         None],
+        _row_of(220.0, [(40.0, 100.0, 67.0, 73.0),
+                        (100.0, 160.0, 126.0, 134.0),
+                        (160.0, 220.0, 176.0, 204.0)]),
+        _row_of(240.0, [(40.0, 100.0, 66.0, 74.0),
+                        (100.0, 160.0, 124.0, 136.0),
+                        (160.0, 220.0, 176.0, 204.0)]),
+    ]
+    pack, entry = _table_pack(tmp_path, rows, cells, name="ta4")
+    table = ops.table_ops(pack, entry, [])[0][0]
+    assert [row[1] for row in table["aligns"]] == ["center"] * 3
+    assert [row[2] for row in table["aligns"]][1:] == ["center", "center"]
+
+
+def test_a_ragged_table_keeps_every_cell_left(tmp_path):
+    """A stream table's cell bbox is a text extent, not the box the cell
+    is drawn in -- `_ragged_grid` gives the column the WIDEST cell's width
+    -- so a margin measured against it says nothing about where the text
+    sits in the drawn column. `tes4`, whose certificate body is read as
+    one stream table, reads left/centre/right off what are really line
+    fragments; re-aligning inside the wider drawn column would move text
+    the source never moved.
+
+    Catches: measuring alignment for every table with cell records,
+    regardless of whether its cells share their boundaries."""
+    rows = [["KEMENTERIAN", "PENDIDIKAN"], ["UNIVERSITAS", "SEMBILAN"]]
+    cells = [[_cell(40.0, 200.0, 120.0, 214.0,
+                    lines=[_ink(40.0, 201.0, 120.0, 213.0)]),
+              _cell(150.0, 200.0, 260.0, 214.0,
+                    lines=[_ink(150.0, 201.0, 260.0, 213.0)])],
+             [_cell(44.0, 220.0, 118.0, 234.0,
+                    lines=[_ink(44.0, 221.0, 118.0, 233.0)]),
+              _cell(155.0, 220.0, 300.0, 234.0,
+                    lines=[_ink(155.0, 221.0, 300.0, 233.0)])]]
+    pack, entry = _table_pack(tmp_path, rows, cells, name="ta5")
+    table = ops.table_ops(pack, entry, [])[0][0]
+    assert table["aligns"] == [["left", "left"], ["left", "left"]]
+
+
+def test_a_table_with_no_cell_geometry_keeps_every_cell_left(tmp_path):
+    """The uniform fallback has no bbox to measure anything against, so it
+    keeps the 'L' both generators emitted before alignment was measured
+    rather than inventing a position."""
+    rows = [["A", "B"], ["1", "2"]]
+    pack, entry = _table_pack(tmp_path, rows, cells=None, name="ta6")
+    table = ops.table_ops(pack, entry, [])[0][0]
+    assert table["aligns"] == [["left", "left"], ["left", "left"]]
+
+
+def test_a_cell_split_down_its_rows_carries_its_alignment_with_it(tmp_path):
+    """`_fit_cells` hands a wrapped cell's lines back to the rows its span
+    covers, and `_split_rows` gives a crowded row sub-rows before that.
+    Both rebuild the per-cell lists, and a line that lands in a new row
+    with the column's face and colour but the default 'L' would be the one
+    line of a centred heading printed flush left.
+
+    The heading here is a rowspan-2 cell holding two lines' worth of text
+    in a column too narrow for one, which is `tes2`'s "NILAI HURUF" and
+    `tes5`'s "Kode Matakuliah Code".
+
+    Catches: rebuilding `faces`/`borders`/`colors` without `aligns`."""
+    rows = [["NILAI HURUF", "x"], ["", "y"]]
+    cells = [[_cell(40.0, 200.0, 76.0, 240.0, size=8.0,
+                    lines=[_ink(48.0, 202.0, 68.0, 212.0),
+                           _ink(46.0, 222.0, 70.0, 232.0)]),
+              _cell(76.0, 200.0, 276.0, 220.0, size=8.0,
+                    lines=[_ink(80.0, 204.0, 126.0, 216.0)])],
+             [None,
+              _cell(76.0, 220.0, 276.0, 240.0, size=8.0,
+                    lines=[_ink(80.0, 224.0, 136.0, 236.0)])]]
+    pack, entry = _table_pack(tmp_path, rows, cells, name="ta7")
+    table = ops.table_ops(pack, entry, [])[0][0]
+    wrapped = [row[0] for row in table["rows"]]
+    assert wrapped == ["NILAI", "HURUF"], wrapped
+    assert [row[0] for row in table["aligns"]] == ["center", "center"]
+
+
+def test_an_absolute_grid_emits_each_cells_measured_align_code(tmp_path):
+    """The IR's answer has to reach the PHP: the same row carries a
+    centred heading cell and a ranged-left course name, so one align code
+    per row -- let alone per table -- cannot express it.
+
+    Catches: emitting the op's alignment only for the first cell of a row,
+    and dropping it on the rowspan/colspan paths."""
+    from dockit.codegen import common, fpdf
+    rows = [["No", "Mata Kuliah", "SKS"],
+            ["1", "KIMIA DASAR 1", "3"],
+            ["2", "FISIKA DASAR I", "2"]]
+    pack, _entry = _table_pack(tmp_path, rows, _grade_cells(), name="ta8")
+    php = fpdf.generate(common.build_ir(pack, mode="absolute"))
+    assert "'No', 0, 0, 'C');" in php
+    assert "'Mata Kuliah', 0, 0, 'C');" in php
+    assert "'SKS', 0, 0, 'C');" in php
+    assert "'KIMIA DASAR 1', 0, 0, 'L');" in php
+    assert "'1', 0, 0, 'C');" in php
+
+
+def test_cell_align_falls_back_to_L_outside_the_measured_matrix():
+    """Both emitters read `aligns` through one helper so the two modes
+    cannot align the same grid differently, and every step out of it is
+    the 'L' they emitted before any of this was measured: an op built
+    before `aligns` existed, an index the matrix does not reach (the
+    docpack's two readings of a table can disagree about its shape), and
+    a word the code table does not know."""
+    from dockit.codegen import emit
+    assert emit.cell_align(None, 0, 0) == "L"
+    assert emit.cell_align([], 0, 0) == "L"
+    assert emit.cell_align([["center"]], 1, 0) == "L"
+    assert emit.cell_align([["center"]], 0, 1) == "L"
+    assert emit.cell_align([["sideways"]], 0, 0) == "L"
+    assert emit.cell_align([["center", "right"]], 0, 1) == "R"

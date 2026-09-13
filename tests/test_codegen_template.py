@@ -906,3 +906,30 @@ def test_a_measurable_gap_still_steps_the_cursor():
     lines = template._row_lines(_gap_row(0.02), font, "$r_width")
     assert "$pdf->Cell(0.01, 3.30, '', $border, 0, 'L');" in lines
     assert "$pdf->Cell(0.79, 3.30, '', $border, 0, 'L');" in lines
+
+
+def test_a_template_grid_emits_each_cells_measured_align_code(tmp_path):
+    """Template mode reads the same `aligns` matrix absolute mode reads,
+    through the same `emit.cell_align`, so one grid cannot come out
+    aligned two ways by the two modes. It is a per-CELL answer here,
+    unlike a flowing text row's single `row["align"]`: the sources centre
+    a table's headings and its short values but range the course-name
+    column left, and one row has to carry both.
+
+    Catches: keeping the flowing grid on the constant 'L' after absolute
+    mode learned the measured alignment, which leaves the two modes
+    disagreeing about the same table."""
+    import sys
+    sys.path.insert(0, "tests")
+    from test_codegen_ops import _grade_cells, _table_pack
+    rows = [["No", "Mata Kuliah", "SKS"],
+            ["1", "KIMIA DASAR 1", "3"],
+            ["2", "FISIKA DASAR I", "2"]]
+    pack, _entry = _table_pack(tmp_path, rows, _grade_cells(), name="tpl_align")
+    php = template.generate(common.build_ir(pack, mode="template"))
+    assert "'No', 0, 0, 'C');" in php
+    grid = php[php.index("'No'"):]
+    heading = grid[:grid.index("'KIMIA DASAR 1'")]
+    assert "'Mata Kuliah', 0, 0, 'C');" in heading
+    assert "'KIMIA DASAR 1', 0, 0, 'L');" in grid
+    assert "'1', 0, 0, 'C');" in grid

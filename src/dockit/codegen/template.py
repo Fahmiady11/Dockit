@@ -12,17 +12,13 @@ take in points whatever unit the document was constructed with.
 import statistics
 
 from . import geometry, rows
-from .emit import fpdf_safe, php_string, steps_cursor
+from .emit import (ALIGN_CODE, cell_align, fpdf_safe, php_string,
+                   steps_cursor)
 
 MM_PER_PT = 25.4 / 72
 # Both resolve against a composer install -- see `fpdf.DEFAULT_REQUIRE`.
 DEFAULT_REQUIRE_FPDF = "require_once __DIR__ . '/vendor/autoload.php';"
 DEFAULT_REQUIRE_TCPDF = "require_once __DIR__ . '/vendor/autoload.php';"
-
-# `resolve_align`/`infer_alignment` speak the full word; TCPDF/FPDF's `Cell`
-# takes the one-letter code. Kept as a mapping, not a `[0].upper()` slice, so
-# an unrecognised word still falls back to 'L' instead of raising.
-ALIGN_CODE = {"left": "L", "center": "C", "right": "R"}
 
 # The ops this module lifts out of the flow. It is `geometry.GRAPHIC_OPS`
 # -- box and rule, the background layer `order_ops` sorts ahead of every
@@ -280,8 +276,16 @@ def _table_lines(row: dict, font: _Font,
     after each Ln, and an indented grid gets there with an empty leading
     Cell -- on EVERY grid row, because each row's `ln=1` returns the cursor
     to the margin again.
+
+    A cell's align code comes from `emit.cell_align` reading the same
+    `aligns` matrix absolute mode reads, so one grid cannot be aligned
+    two ways by the two modes. It is a per-CELL answer here, unlike a
+    flowing text row's single `row["align"]`: the source centres a
+    table's headings and its short values but ranges the course-name
+    column left, and the grid has to reproduce both in one row.
     """
     op = row["op"]
+    aligns = op.get("aligns")
     out: list[str] = []
     if row["gap_before"]:
         out.append(f"$pdf->Ln({_num(mm(row['gap_before']))});")
@@ -347,7 +351,8 @@ def _table_lines(row: dict, font: _Font,
             out.append(f"$pdf->Cell({width}, {cell_height}, "
                        f"{_value(text, bindings, transliterate=transliterate)}, "
                        f"{php_string(border) if border else '0'}, "
-                       f"{1 if last and not spanning else 0}, 'L');")
+                       f"{1 if last and not spanning else 0}, "
+                       f"{php_string(cell_align(aligns, index, column))});")
             if last and spanning:
                 out.append(f"$pdf->Cell(0, {height}, '', 0, 1, 'L');")
     return out

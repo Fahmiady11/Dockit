@@ -11,6 +11,14 @@ kinds are not written twice.
 from . import geometry
 from .ops import HAIRLINE
 
+# `resolve_align`/`infer_alignment`/`cell_alignment` speak the full word;
+# TCPDF/FPDF's `Cell` takes the one-letter code. Kept as a mapping, not a
+# `[0].upper()` slice, so an unrecognised word still falls back to 'L'
+# instead of raising. Lives here rather than in `template.py`, which used
+# to own it, because both emitters need it and `template.py` already
+# imports from this module.
+ALIGN_CODE = {"left": "L", "center": "C", "right": "R"}
+
 
 def php_string(value: str) -> str:
     """Single-quoted PHP literal: only backslash and quote need escaping.
@@ -83,6 +91,23 @@ def steps_cursor(width) -> bool:
     here; a cell carrying text is never dropped.
     """
     return f"{float(width):.2f}" != "0.00"
+
+
+def cell_align(aligns, index: int, column: int) -> str:
+    """One table cell's `Cell` align code, from the measured matrix.
+
+    Shared by both emitters so absolute and template mode cannot end up
+    aligning the same grid differently. Every step out is 'L', the code
+    both emitted unconditionally before alignment was measured: a `None`
+    matrix (an op from before `ops._cell_aligns`), a row or column the
+    matrix does not reach (`table_rows` and `table_cells` are two
+    independent readings of one table and a malformed pack can disagree
+    about the shape -- the same reason `_fit_cells` checks every index),
+    and a word `ALIGN_CODE` does not know.
+    """
+    if not aligns or index >= len(aligns) or column >= len(aligns[index]):
+        return "L"
+    return ALIGN_CODE.get(aligns[index][column], "L")
 
 
 def constructor_args(page: dict, mode: str) -> str:
@@ -213,6 +238,12 @@ def _table_lines(op, state, *, transliterate: bool = False) -> list[str]:
     and accumulating it drifts cumulatively over a tall table. Nothing
     after a row depends on the cursor -- every op positions itself -- so
     there is no trailing `Ln()`.
+
+    A cell's alignment is the one `ops._cell_aligns` measured from where
+    the source put the text inside the cell. `aligns` is read with a
+    default rather than indexed outright: an op built before it existed
+    (a pickled IR, a hand-written test op) still emits the 'L' it always
+    did instead of raising.
     """
     lines = [f"$pdf->SetXY({op['x']}, {op['y']});"]
     faces = op["fonts"]
@@ -222,6 +253,7 @@ def _table_lines(op, state, *, transliterate: bool = False) -> list[str]:
     tops = op["tops"]
     colors = op["colors"]
     spans = op.get("spans")
+    aligns = op.get("aligns")
     for index, row in enumerate(op["rows"]):
         height = heights[index]
         lines.append(f"$pdf->SetXY({op['x']}, {tops[index]});")
@@ -256,9 +288,11 @@ def _table_lines(op, state, *, transliterate: bool = False) -> list[str]:
             lines += state.font_line(family, style, size)
             lines += state.text_color_line(color)
             text = fpdf_safe(cell) if transliterate else cell
+            align = cell_align(aligns, index, column)
             lines.append(f"$pdf->Cell({width}, {cell_height}, "
                          f"{php_string(text)}, "
-                         f"{php_string(border) if border else '0'}, 0, 'L');")
+                         f"{php_string(border) if border else '0'}, 0, "
+                         f"{php_string(align)});")
     return lines
 
 
