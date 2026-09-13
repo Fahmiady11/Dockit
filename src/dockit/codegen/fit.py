@@ -29,6 +29,16 @@ from fpdf import FPDF
 # its width. Measuring against the full width is what let "KOMUNIKASI,
 # INFORMASI DAN EDUKASI OBAT" sit one line deep here while the source
 # printed it over two.
+#
+# Absolute mode now turns that padding OFF for the document and back on
+# only around a table grid (`emit.cell_padding`), because a run's box is
+# the extent of its own ink and the inset drew every left-aligned line a
+# millimetre to the right of the source. This constant is unchanged by
+# that and is still the number both sides of it need: it is what the
+# table emitter switches the padding back ON to, and so it is still the
+# room a table cell really has -- the only place anything here measures
+# against. A run is measured against its full `w` and always was; see
+# `ops._run_size`.
 PAD = 2.835
 
 # Two independent measurements of one edge agree to about a point, and

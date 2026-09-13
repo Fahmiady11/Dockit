@@ -44,8 +44,15 @@ def generate(ir: dict, *, lib_path: str | None = None,
         "$pdf->SetPrintFooter(false);",
     ]
     if mode == "absolute":
+        # `setCellPaddings(0, ...)`: a run's box is the extent of its own
+        # ink, so TCPDF's constructor-set cell padding drew every
+        # left-aligned line a millimetre right of the source. The table
+        # emitter switches it back on for a grid, which is the one box on
+        # the page that really is a millimetre wider than its text. See
+        # `emit.cell_padding`.
         lines += ["$pdf->SetMargins(0, 0, 0);",
-                  "$pdf->SetAutoPageBreak(false);", ""]
+                  "$pdf->SetAutoPageBreak(false);",
+                  emit.cell_padding(0), ""]
     else:
         lines += ["$pdf->SetMargins(40, 40, 40);",
                   "$pdf->SetAutoPageBreak(true, 40);", ""]

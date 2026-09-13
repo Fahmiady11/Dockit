@@ -18,6 +18,10 @@ from tests import fixtures
 # just that the string looks right).
 FPDF_STUB = """<?php
 class FPDF {
+    // Real FPDF sets this in its constructor and keeps it protected; the
+    // generated absolute-mode subclass reaches it, so the stand-in has to
+    // have it or that subclass writes a dynamic property instead.
+    protected $cMargin = 2.835;
     public function __construct($orientation = 'P', $unit = 'pt', $size = 'A4') {}
     public function SetMargins($l, $t, $r) {}
     public function SetAutoPageBreak($auto, $margin = 0) {}
@@ -229,7 +233,7 @@ def test_absolute_mode_opens_the_real_page_size(tmp_path):
     page break, under coordinates that are already page-absolute."""
     ir = common.build_ir(_landscape_pack(tmp_path), mode="absolute")
     php = generate(ir)
-    assert "new FPDF('L', 'pt', array(935.52, 609.6))" in php
+    assert "new DockitFPDF('L', 'pt', array(935.52, 609.6))" in php
     assert "$pdf->SetMargins(0, 0, 0);" in php
     assert "$pdf->SetAutoPageBreak(false);" in php
     assert "SetMargins(40, 40, 40)" not in php
@@ -380,6 +384,68 @@ def test_absolute_table_rows_are_positioned_absolutely_not_accumulated(tmp_path)
     assert "$pdf->SetXY(40.0, 140.0);" in php
     assert "$pdf->SetXY(40.0, 180.0);" in php
     assert "$pdf->Ln(" not in php
+
+
+def test_absolute_mode_zeroes_the_cell_margin_through_a_subclass(tmp_path):
+    """FPDF draws a left-aligned `Cell`'s text at `x + $cMargin` -- one
+    millimetre, fixed in its constructor -- but absolute mode hands every
+    run the x its own ink starts at, so that inset drew the whole page
+    2.835pt to the right. Measured against the source's own
+    `pdftotext -bbox` on `tes`: every left-aligned run was +2.83pt out, far
+    enough that the final "N" of "SANGAT MEMUASKAN" rendered 1.34pt
+    OUTSIDE the box drawn around it.
+
+    `$cMargin` is `protected` and FPDF ships no setter, so `$pdf->cMargin`
+    from generated code is a fatal error and the vendored library is
+    composer-pinned and must not be edited: a subclass is the only way in.
+
+    Catches: instantiating FPDF itself again, dropping the zeroing call,
+    and emitting a `$pdf->cMargin = 0;` that would not even parse as a
+    reachable assignment.
+    """
+    php = generate(common.build_ir(_landscape_pack(tmp_path), mode="absolute"))
+    assert "class DockitFPDF extends FPDF" in php
+    assert "$this->cMargin = $left;" in php
+    assert "$pdf->setCellPaddings(0, 0, 0, 0);" in php
+    assert "$pdf->cMargin" not in php
+    # The class must be declared after the require and before the instance.
+    assert php.index("require_once") < php.index("class DockitFPDF")
+    assert php.index("class DockitFPDF") < php.index("$pdf = new DockitFPDF")
+    assert php.index("$pdf = new DockitFPDF") < php.index("setCellPaddings(0")
+
+
+def test_a_table_grid_gets_the_cell_padding_back_and_gives_it_up_after(
+        tmp_path):
+    """The grid is the one box in absolute mode that really is wider than
+    its text: a cell's box here is the ruled rectangle the source drew and
+    the text inside it sat a millimetre in from that rule. Measured on the
+    source's own `pdftotext -bbox`, table cells were already landing dead
+    on (tes 0.000pt, tes2 0.002pt, tes5 0.010pt), so zeroing the padding
+    for the whole document without giving it back here would have moved
+    every one of them 2.835pt LEFT to fix the runs.
+
+    Catches: a blanket zero with no restore, and a restore with no matching
+    zero after the table -- which would put the inset back on every run
+    drawn below it.
+    """
+    php = generate(common.build_ir(_measured_table_pack(tmp_path, name="mt3"),
+                                   mode="absolute"))
+    restore = "$pdf->setCellPaddings(2.835, 0, 2.835, 0);"
+    assert restore in php
+    assert php.index(restore) < php.index("$pdf->SetXY(40.0, 100.0);")
+    assert php.rindex("$pdf->setCellPaddings(0, 0, 0, 0);") > php.index(restore)
+
+
+def test_flow_mode_carries_no_subclass_and_no_padding_call(text_pdf, tmp_path):
+    """flow mode is the template seed and is byte-identical by contract, so
+    none of the padding work may leak into it. Its `Cell`s are a plain
+    18pt-high lattice at no measured position -- there is no ink extent for
+    a cell margin to be wrong about."""
+    ingest(text_pdf, tmp_path / "dp")
+    php = generate(common.build_ir(DocPack.open(tmp_path / "dp"), mode="flow"))
+    assert "DockitFPDF" not in php
+    assert "setCellPaddings" not in php
+    assert "cMargin" not in php
 
 
 def test_table_cell_colour_reaches_settextcolor(tmp_path):

@@ -8,8 +8,12 @@ own preamble. Everything between `AddPage` and `Output` -- `SetFont`,
 kinds are not written twice.
 """
 
-from . import geometry
+from . import fit, geometry
 from .ops import HAIRLINE
+
+# The subclass the FPDF generators instantiate instead of FPDF itself.
+# See `fpdf_subclass_lines` for why one is needed at all.
+FPDF_SUBCLASS = "DockitFPDF"
 
 # `resolve_align`/`infer_alignment`/`cell_alignment` speak the full word;
 # TCPDF/FPDF's `Cell` takes the one-letter code. Kept as a mapping, not a
@@ -108,6 +112,63 @@ def cell_align(aligns, index: int, column: int) -> str:
     if not aligns or index >= len(aligns) or column >= len(aligns[index]):
         return "L"
     return ALIGN_CODE.get(aligns[index][column], "L")
+
+
+def cell_padding(value: float) -> str:
+    """`setCellPaddings` with only the horizontal pair set.
+
+    Both libraries inset a `Cell`'s text from the box they are handed:
+    FPDF by `$cMargin`, TCPDF by `cell_padding['L']`/`['R']`, each a tenth
+    of the 1cm page margin their constructors set -- `fit.PAD`, 2.835pt,
+    one millimetre.
+
+    That inset is RIGHT for a table cell, whose box is the ruled grid the
+    source drew and whose text really does sit a millimetre inside it
+    (measured against the source's own `pdftotext -bbox` on tes, tes2 and
+    tes5: 0.000, 0.002 and 0.010pt out). It is WRONG for a run, whose box
+    is the extent of the ink itself -- `ops._line_runs` gives a run the x
+    its first glyph starts at -- so the inset drew every left-aligned run
+    2.835pt right of where the source put it. On `tes` that is what pushed
+    the final "N" of "SANGAT MEMUASKAN" 1.34pt through the right edge of
+    its own box. So absolute mode turns the inset off for the document and
+    back on around each table.
+
+    Top and bottom stay 0, exactly the shape TCPDF's own constructor uses
+    (`setCellPaddings($cpadding, 0, $cpadding, 0)`): a vertical padding
+    would move a cell's text off the centre line, and FPDF has no vertical
+    cell padding to match it with anyway.
+    """
+    return f"$pdf->setCellPaddings({value}, 0, {value}, 0);"
+
+
+def fpdf_subclass_lines(base: str) -> list[str]:
+    """The padding-zeroable FPDF subclass, as PHP source lines.
+
+    FPDF's `$cMargin` is `protected` and the library ships no setter for
+    it, so `$pdf->cMargin = 0` from generated code is a fatal error. A
+    subclass is the only way to reach it -- the vendored library is
+    composer-managed and pinned, and must not be edited.
+
+    The method takes TCPDF's `setCellPaddings` name and signature so
+    `cell_padding` above emits ONE call that both generators can use.
+    FPDF's cell margin is horizontal only and is ONE value for both sides,
+    so `$top` and `$bottom` are accepted and ignored, and `$right` is too
+    -- `cell_padding` only ever emits it equal to `$left`.
+    """
+    return [
+        "// FPDF insets a left-aligned `Cell`'s text by `$cMargin` -- one",
+        "// millimetre, fixed in its constructor -- and has no setter for it.",
+        "// Absolute mode places every run at the x its own ink starts at, so",
+        "// that inset would draw the whole page 2.835pt to the right.",
+        f"class {FPDF_SUBCLASS} extends {base}",
+        "{",
+        "    public function setCellPaddings($left = 0, $top = 0, "
+        "$right = 0, $bottom = 0)",
+        "    {",
+        "        $this->cMargin = $left;",
+        "    }",
+        "}",
+    ]
 
 
 def constructor_args(page: dict, mode: str) -> str:
@@ -244,8 +305,16 @@ def _table_lines(op, state, *, transliterate: bool = False) -> list[str]:
     default rather than indexed outright: an op built before it existed
     (a pickled IR, a hand-written test op) still emits the 'L' it always
     did instead of raising.
+
+    The grid is the ONE place in absolute mode that wants the libraries'
+    cell padding: a cell's box here is the ruled rectangle the source
+    drew, and the text inside it sat a millimetre in from that rule. Every
+    other box on the page is an ink extent, which is why the preamble
+    turns the padding off -- see `cell_padding`. So it is switched back on
+    for the table and off again after it, rather than left on and
+    subtracted from every run.
     """
-    lines = [f"$pdf->SetXY({op['x']}, {op['y']});"]
+    lines = [cell_padding(fit.PAD), f"$pdf->SetXY({op['x']}, {op['y']});"]
     faces = op["fonts"]
     borders = op["borders"]
     heights = op["heights"]
@@ -293,6 +362,7 @@ def _table_lines(op, state, *, transliterate: bool = False) -> list[str]:
                          f"{php_string(text)}, "
                          f"{php_string(border) if border else '0'}, 0, "
                          f"{php_string(align)});")
+    lines.append(cell_padding(0))
     return lines
 
 

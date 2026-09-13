@@ -37,10 +37,11 @@ def _run_size(text, family, style, size, width) -> float:
 
     Measured against the run's own `w` rather than `w - 2*fit.PAD`: `w` is
     the extent the line really covered on the page, and it is what
-    `tests/fidelity/metrics.py` scores an overflow against. A `Cell`'s
-    padding still shifts the whole line right by `fit.PAD`; that offset
-    applies to every run, overflowing or not, and is not this function's
-    to correct.
+    `tests/fidelity/metrics.py` scores an overflow against. A `Cell` used
+    to shift the whole line right by `fit.PAD` on top of that; absolute
+    mode now zeroes that padding for everything but a table grid
+    (`emit.cell_padding`), so the ink starts at the run's own x and this
+    width is the whole of the room it has.
     """
     if not width or not text.strip():
         return size

@@ -91,7 +91,7 @@ def test_template_output_contains_no_setxy_and_no_points():
 def test_the_document_opens_in_millimetres_at_the_measured_size():
     """Catches: emitting 'A4', or the pt page size, or the wrong orientation."""
     php = template.generate(_ir())
-    assert "$pdf = new FPDF('L', 'mm', array(330.03, 215.05));" in php
+    assert "$pdf = new DockitFPDF('L', 'mm', array(330.03, 215.05));" in php
 
 
 def test_a_single_cell_row_emits_one_full_width_cell():
@@ -648,7 +648,7 @@ def test_a_page_of_a_different_size_gets_a_sized_add_page():
     ir = {"source": "x.pdf", "pages": [_page(1, 595.28, 841.89, "P", 71.04),
                                        _page(2, 841.89, 595.28, "L", 71.04)]}
     php = template.generate(ir)
-    assert "$pdf = new FPDF('P', 'mm', array(210.00, 297.00));" in php
+    assert "$pdf = new DockitFPDF('P', 'mm', array(210.00, 297.00));" in php
     assert php.count("$pdf->AddPage();") == 1
     assert "$pdf->AddPage('L', array(297.00, 210.00));" in php
 
@@ -1365,16 +1365,25 @@ def test_a_tcpdf_template_flattens_its_cell_padding_and_height_floor():
     the anchored boxes by the foot of a 60-row page and spilled onto two
     pages the source never had.
 
-    Catches: emitting these for FPDF too -- FPDF has neither setting and
-    the generated file would die on an undefined method."""
+    FPDF reaches the same flat cell through its own subclass (see
+    `emit.fpdf_subclass_lines`); what it must NOT be handed is either of
+    TCPDF's own method names, neither of which it defines --
+    `SetCellPadding` takes one argument and `setCellHeightRatio` does not
+    exist at all, so the generated file would die on an undefined method.
+
+    Catches: emitting TCPDF's calls for FPDF, and dropping the padding
+    call from the FPDF branch, which left the two targets a millimetre
+    apart on every left-aligned cell."""
     ir = _two_page_ir()
     tcpdf = template.generate(ir, class_name="TCPDF")
     assert "$pdf->SetCellPadding(0);" in tcpdf
     assert "$pdf->setCellHeightRatio(1);" in tcpdf
     assert tcpdf.index("SetCellPadding") < tcpdf.index("$pdf->AddPage();")
     fpdf = template.generate(ir)
-    assert "SetCellPadding" not in fpdf
+    assert "SetCellPadding(" not in fpdf
     assert "setCellHeightRatio" not in fpdf
+    assert "$pdf->setCellPaddings(0, 0, 0, 0);" in fpdf
+    assert fpdf.index("setCellPaddings(0") < fpdf.index("$pdf->AddPage();")
 
 
 # --- two tables side by side in the source -------------------------------

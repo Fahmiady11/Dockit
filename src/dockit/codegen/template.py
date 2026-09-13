@@ -17,8 +17,8 @@ import math
 import statistics
 
 from . import geometry, rows
-from .emit import (ALIGN_CODE, cell_align, fpdf_safe, php_string,
-                   steps_cursor)
+from .emit import (ALIGN_CODE, FPDF_SUBCLASS, cell_align, cell_padding,
+                   fpdf_safe, fpdf_subclass_lines, php_string, steps_cursor)
 
 MM_PER_PT = 25.4 / 72
 # Both resolve against a composer install -- see `fpdf.DEFAULT_REQUIRE`.
@@ -664,7 +664,21 @@ def generate(ir: dict, *, lib_path: str | None = None,
         lines.append("$pdf->SetCellPadding(0);")
         lines.append("$pdf->setCellHeightRatio(1);")
     else:
-        lines.append(f"$pdf = new {class_name}({ctor});")
+        # The same flattening for FPDF, which needs a subclass to reach
+        # `$cMargin` at all (see `emit.fpdf_subclass_lines`). Without it
+        # the two targets disagree about every left-aligned cell on the
+        # page by one millimetre: template mode's grid columns are the
+        # text extents the source set, not the rules around them, so the
+        # library's own inset is a millimetre of drift, not an inset --
+        # measured on `tes`, the "PANCASILA" cell landed at x=53.86
+        # against the source's 51.02 while TCPDF's own template put it at
+        # 51.31. FPDF has no `cell_height_ratio`, so there is nothing here
+        # to match `setCellHeightRatio(1)`: its `Cell` already advances by
+        # exactly the height it is given.
+        lines += fpdf_subclass_lines(class_name)
+        lines.append("")
+        lines.append(f"$pdf = new {FPDF_SUBCLASS}({ctor});")
+        lines.append(cell_padding(0))
     lines += ["$pdf->SetMargins($mar_side, $mar_top, $mar_side);",
               "$pdf->SetAutoPageBreak(true, $mar_bot);", ""]
 

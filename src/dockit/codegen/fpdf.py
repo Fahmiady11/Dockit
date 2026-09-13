@@ -40,16 +40,33 @@ def generate(ir: dict, *, lib_path: str | None = None,
         "// Regenerate rather than hand-editing; edits are lost on the next run.",
         require,
         "",
-        f"$pdf = new {class_name}({emit.constructor_args(first, mode)});",
     ]
     if mode == "absolute":
-        # Every coordinate below is already page-absolute, so a margin or
-        # an automatic break would shift all of them.
-        lines += ["$pdf->SetMargins(0, 0, 0);",
-                  "$pdf->SetAutoPageBreak(false);", ""]
+        # A padding-zeroed subclass, not FPDF itself: a run's box is the
+        # extent of its own ink, so FPDF's built-in cell margin drew every
+        # left-aligned line a millimetre right of the source. See
+        # `emit.cell_padding`. Flow mode keeps `new FPDF(...)` exactly as
+        # it was -- its output is byte-identical by contract.
+        lines += emit.fpdf_subclass_lines(class_name)
+        # `SetMargins`/`SetAutoPageBreak`: every coordinate below is
+        # already page-absolute, so a margin or an automatic break would
+        # shift all of them.
+        lines += [
+            "",
+            f"$pdf = new {emit.FPDF_SUBCLASS}("
+            f"{emit.constructor_args(first, mode)});",
+            "$pdf->SetMargins(0, 0, 0);",
+            "$pdf->SetAutoPageBreak(false);",
+            emit.cell_padding(0),
+            "",
+        ]
     else:
-        lines += ["$pdf->SetMargins(40, 40, 40);",
-                  "$pdf->SetAutoPageBreak(true, 40);", ""]
+        lines += [
+            f"$pdf = new {class_name}({emit.constructor_args(first, mode)});",
+            "$pdf->SetMargins(40, 40, 40);",
+            "$pdf->SetAutoPageBreak(true, 40);",
+            "",
+        ]
 
     for page in pages:
         lines.append(emit.page_break(page, first, mode))

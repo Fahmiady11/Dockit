@@ -112,6 +112,46 @@ def test_tcpdf_absolute_mode_opens_the_real_page_size_and_zero_margins(tmp_path)
     assert "$pdf->SetAutoPageBreak(false);" in php
 
 
+def test_tcpdf_absolute_zeroes_its_cell_padding_and_restores_it_for_a_grid(
+        tmp_path):
+    """TCPDF's constructor runs `setCellPaddings($cpadding, 0, $cpadding, 0)`
+    with a tenth of its 1cm page margin, so a left-aligned `Cell` draws its
+    text 2.835pt in from the box -- the same inset FPDF's `$cMargin` adds,
+    measured at exactly +2.83pt on every run of `tes` against the source's
+    own `pdftotext -bbox`. No subclass is needed here: `setCellPaddings` is
+    public.
+
+    Top and bottom stay 0 in both calls, which is the shape TCPDF's own
+    constructor uses -- a vertical padding would move a cell's text off the
+    centre line, and FPDF has no vertical cell padding to match it with.
+
+    Catches: using the one-argument `SetCellPadding`, which would set the
+    top and bottom too, and zeroing the grid along with everything else.
+    """
+    from tests.test_codegen_fpdf import _landscape_pack, _measured_table_pack
+    php = tcpdf.generate(common.build_ir(_landscape_pack(tmp_path),
+                                         mode="absolute"))
+    assert "$pdf->setCellPaddings(0, 0, 0, 0);" in php
+    assert php.index("$pdf = new TCPDF") < php.index("setCellPaddings(0")
+
+    grid = tcpdf.generate(common.build_ir(
+        _measured_table_pack(tmp_path, name="mt_tc"), mode="absolute"))
+    restore = "$pdf->setCellPaddings(2.835, 0, 2.835, 0);"
+    assert restore in grid
+    assert grid.index(restore) < grid.index("$pdf->SetXY(40.0, 100.0);")
+    assert grid.rindex("$pdf->setCellPaddings(0, 0, 0, 0);") > grid.index(restore)
+
+
+def test_tcpdf_flow_mode_carries_no_padding_call(text_pdf, tmp_path):
+    """flow mode is byte-identical by contract; none of the padding work
+    may leak into it."""
+    ingest(text_pdf, tmp_path / "dp")
+    php = tcpdf.generate(common.build_ir(DocPack.open(tmp_path / "dp"),
+                                         mode="flow"))
+    assert "setCellPaddings" not in php
+    assert "SetCellPadding" not in php
+
+
 def test_tcpdf_flow_mode_preamble_is_unchanged(text_pdf, tmp_path):
     ingest(text_pdf, tmp_path / "dp")
     php = tcpdf.generate(common.build_ir(DocPack.open(tmp_path / "dp"),
