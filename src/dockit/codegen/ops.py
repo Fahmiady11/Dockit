@@ -369,8 +369,17 @@ def table_ops(pack, entry: dict, rules: list[dict]) -> tuple[list[dict], list[st
 
     cells = pack.table_cells(entry["id"])
     if not cells or not any(cell for row in cells for cell in row):
-        return _uniform_table(entry, rows)
-    return _measured_table(entry, rows, cells, rules)
+        built, warnings = _uniform_table(entry, rows)
+    else:
+        built, warnings = _measured_table(entry, rows, cells, rules)
+    # The manifest entry's own identity, carried onto the op. Nothing in
+    # `absolute` reads it; `common._side_by_side_bands` does, so that
+    # template mode can honour the `adjacent` link ingest already
+    # measured instead of re-deriving the same geometry a second way.
+    for op in built:
+        op["id"] = entry["id"]
+        op["adjacent"] = entry.get("adjacent")
+    return built, warnings
 
 
 def _edges(values: list[float]) -> list[float]:

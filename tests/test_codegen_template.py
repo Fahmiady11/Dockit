@@ -1173,3 +1173,183 @@ def test_a_tcpdf_template_flattens_its_cell_padding_and_height_floor():
     fpdf = template.generate(ir)
     assert "SetCellPadding" not in fpdf
     assert "setCellHeightRatio" not in fpdf
+
+
+# --- two tables side by side in the source -------------------------------
+
+
+def _side_by_side_ir(tmp_path, maker):
+    from dockit.ingest import ingest
+    src = maker(tmp_path / "t.pdf")
+    ingest(src, tmp_path / "dp")
+    return common.build_ir(DocPack.open(tmp_path / "dp"), mode="template")
+
+
+def _table_rows(ir):
+    return [row for page in ir["pages"] for row in page["rows"]
+            if row.get("kind") == "table"]
+
+
+def test_two_side_by_side_tables_become_one_grid(tmp_path):
+    """Template mode flows: a row is a Cell chain ended by Ln, so two table
+    ops emitted one after the other STACK, and the second one's text lands
+    a whole table-height below the grid the anchored layer drew for it.
+    tes2 rendered its right-hand course column as an empty 21-row box on
+    page 1 with the rows' text alone on page 2, and took four pages for a
+    two-page source.
+
+    The only thing this vocabulary can put side by side is one row running
+    all the way across, so the band becomes one grid: both members'
+    columns, a gutter column between them, both members' text on the SAME
+    grid row.
+
+    Catches: emitting the band as two ops again."""
+    from tests import fixtures
+    ir = _side_by_side_ir(tmp_path, fixtures.make_side_by_side_tables_pdf)
+    grids = _table_rows(ir)
+    assert len(grids) == 1
+    op = grids[0]["op"]
+    truth = fixtures.GROUND_TRUTH["side_by_side_tables"]
+    # 3 + gutter + 3
+    assert len(op["widths"]) == 7
+    assert op["rows"][0] == truth["left_header"] + [""] + truth["right_header"]
+    for index, (left, right) in enumerate(
+            zip(truth["left_rows"], truth["right_rows"]), start=1):
+        assert op["rows"][index] == left + [""] + right
+
+
+def test_the_gutter_between_two_side_by_side_tables_is_a_real_column(tmp_path):
+    """The two halves are 100pt apart in the fixture. Without a column of
+    that width the right half slides left into the left half's grid, which
+    is a text-over-rules mismatch rather than a missing one and so much
+    harder to see.
+
+    Catches: concatenating the two members' columns edge to edge."""
+    from tests import fixtures
+    ir = _side_by_side_ir(tmp_path, fixtures.make_side_by_side_tables_pdf)
+    op = _table_rows(ir)[0]["op"]
+    assert op["widths"][3] == 100.0
+    assert all(row[3] == "" for row in op["rows"])
+
+
+def test_the_shorter_half_is_padded_and_the_taller_half_keeps_its_rows(tmp_path):
+    """The right half has one data row against the left half's three. The
+    merged grid is as tall as the taller member; the shorter member's
+    missing rows are empty cells, not dropped rows of the taller one.
+
+    Catches: truncating the band to the shorter member's row count."""
+    from tests import fixtures
+    ir = _side_by_side_ir(tmp_path,
+                          fixtures.make_side_by_side_uneven_tables_pdf)
+    op = _table_rows(ir)[0]["op"]
+    truth = fixtures.GROUND_TRUTH["side_by_side_uneven_tables"]
+    assert len(op["rows"]) == 1 + len(truth["left_rows"])
+    assert [row[:3] for row in op["rows"]] == (
+        [truth["left_header"]] + truth["left_rows"])
+    assert op["rows"][1][4:] == truth["right_rows"][0]
+    assert [row[4:] for row in op["rows"][2:]] == [["", "", ""], ["", "", ""]]
+
+
+def test_two_stacked_tables_are_not_merged(tmp_path):
+    """The false-positive guard. Two tables on one page with real vertical
+    margin between them are two tables, and flowing them one after the
+    other is already right.
+
+    Catches: merging on 'more than one table op' alone."""
+    from tests import fixtures
+    ir = _side_by_side_ir(tmp_path, fixtures.make_stacked_tables_pdf)
+    assert len(_table_rows(ir)) == 2
+
+
+def test_a_summary_box_beside_a_tall_table_is_not_merged(tmp_path):
+    """The band comes from `ingest.tables.detect_adjacent`'s `adjacent`
+    link, not from a second geometry rule written here, so template mode
+    inherits that detector's calibration -- including its rejection of a
+    short box parked inside a tall table's vertical band.
+
+    Catches: re-deriving side-by-side-ness from op geometry, where a
+    contained box scores a 1.0 overlap against its own height."""
+    from tests import fixtures
+    ir = _side_by_side_ir(tmp_path,
+                          fixtures.make_summary_box_beside_tall_table_pdf)
+    assert len(_table_rows(ir)) == 2
+
+
+def test_a_grade_legend_beside_a_course_list_is_not_merged(tmp_path):
+    """The other calibrated false positive: same column count, same
+    geometry band, different header text.
+
+    Catches: merging on geometry and column count without the header
+    check `detect_adjacent` makes."""
+    from tests import fixtures
+    ir = _side_by_side_ir(tmp_path,
+                          fixtures.make_grade_legend_beside_courses_pdf)
+    assert len(_table_rows(ir)) == 2
+
+
+def test_a_side_by_side_band_emits_both_halves_between_one_line_break(tmp_path):
+    """The point of the merge, in the emitted PHP: one grid row's cells
+    run left half, gutter, right half, and only the LAST of them carries
+    ln=1. Two ops would put an ln=1 at the end of every left-half row and
+    the right half would begin a table-height lower.
+
+    Catches: a merge that reaches the IR but not the Cell chain."""
+    from tests import fixtures
+    ir = _side_by_side_ir(tmp_path, fixtures.make_side_by_side_tables_pdf)
+    php = template.generate(ir)
+    lines = [line for line in php.splitlines() if line.startswith("$pdf->Cell(")]
+    first = next(index for index, line in enumerate(lines) if "'A1'" in line)
+    same_row = lines[first:]
+    breaks = [index for index, line in enumerate(same_row)
+              if line.rstrip().endswith("1, 'L');")
+              or line.rstrip().endswith("1, 'C');")]
+    assert breaks, "no line break after the row holding 'A1'"
+    assert any("'B1'" in line for line in same_row[:breaks[0] + 1])
+
+
+def test_a_taller_row_in_one_half_spans_the_boundaries_of_the_other(tmp_path):
+    """tes2's left course column wraps four names into double-height rows
+    where the right column does not, so the two halves do NOT share a row
+    grid. The merged grid is laid on the UNION of both halves' boundaries
+    and a source row covering two of them becomes a rowspan -- machinery
+    `_table_lines` already has.
+
+    Measured on the real document rather than a fixture: the synthetic
+    side-by-side fixtures are deliberately row-for-row alike, which is the
+    case this does not exercise."""
+    band = [
+        {"op": "table", "id": "t01", "adjacent": None, "x": 0.0, "y": 0.0,
+         "rows": [["a"], ["b"]], "widths": [50.0], "heights": [20.0, 10.0],
+         "tops": [0.0, 20.0], "fonts": [[["helvetica", "", 8.0]]] * 2,
+         "borders": [[""]] * 2, "colors": [[None]] * 2,
+         "aligns": [["left"]] * 2, "spans": [[[1, 1]]] * 2},
+        {"op": "table", "id": "t02", "adjacent": "t01", "x": 60.0, "y": 0.0,
+         "rows": [["x"], ["y"], ["z"]], "widths": [50.0],
+         "heights": [10.0, 10.0, 10.0], "tops": [0.0, 10.0, 20.0],
+         "fonts": [[["helvetica", "", 8.0]]] * 3, "borders": [[""]] * 3,
+         "colors": [[None]] * 3, "aligns": [["left"]] * 3,
+         "spans": [[[1, 1]]] * 3},
+    ]
+    merged = common._merge_band(band)
+    assert merged["heights"] == [10.0, 10.0, 10.0]
+    assert merged["rows"] == [["a", "", "x"], ["", "", "y"], ["b", "", "z"]]
+    # "a" covers two of the union's rows; the row it covers is marked as
+    # spanned-over so the grid steps past it exactly once.
+    assert merged["spans"][0][0] == [1, 2]
+    assert merged["spans"][1][0] == [0, 0]
+    assert merged["spans"][2][0] == [1, 1]
+
+
+def test_a_merged_band_is_disclosed_on_the_receipt(tmp_path):
+    """Merging two tables into one grid changes STRUCTURE, and `codegen`
+    can run against a docpack built in another session where nobody saw
+    ingest's own side-by-side warning. The reader of THIS receipt is the
+    one who has to check the two halves' columns line up.
+
+    Catches: a silent merge, and a warning on `absolute`, which emits each
+    table at its own SetXY and merges nothing."""
+    from tests import fixtures
+    ir = _side_by_side_ir(tmp_path, fixtures.make_side_by_side_tables_pdf)
+    assert any("sit side-by-side" in warning for warning in ir["warnings"])
+    absolute = common.build_ir(DocPack.open(tmp_path / "dp"), mode="absolute")
+    assert not any("sit side-by-side" in w for w in absolute["warnings"])

@@ -66,6 +66,7 @@ def build_ir(pack, *, pages=None, mode: str = "flow") -> dict:
                  "orient": orient, "ops": page_ops}
         if mode == "template":
             entry["rows"] = _template_rows(pack, page["n"], page_ops)
+            warnings.extend(_band_warnings(page["n"], page_ops))
         out_pages.append(entry)
 
     if mode == "template":
@@ -207,6 +208,190 @@ def _flow_ops(pack, n, entries) -> tuple[list[dict], list[str]]:
     return built, warnings
 
 
+# Row boundaries from two different tables this close together (points)
+# are the same boundary. tes2's two columns are ruled to the same 11.34pt
+# grid and their measured tops agree to the hundredth; a whole point of
+# slack still cannot merge two boundaries that are a row apart.
+BOUNDARY_TOL = 1.5
+
+# A gutter narrower than this measures 0.00mm once converted, and
+# `Cell(0.00, ...)` stretches to the right margin instead of stepping
+# nothing -- see `emit.steps_cursor`. Such a gutter gets no column at all.
+GUTTER_MIN_PT = 0.05
+
+
+def _table_tops(op: dict) -> list[float]:
+    """A table's row tops, measured or derived from its own heights."""
+    tops = op.get("tops")
+    if tops:
+        return list(tops)
+    out, y = [], op["y"]
+    for height in op["heights"]:
+        out.append(y)
+        y += height
+    return out
+
+
+def _side_by_side_bands(tables: list[dict]) -> list[list[dict]]:
+    """The page's table ops grouped into bands, each ordered left to right.
+
+    A band of one is the ordinary case and stays a band of one.
+
+    The grouping is NOT re-derived here. `ingest.tables.detect_adjacent`
+    already decides which tables are two columns of one printed table, on
+    four calibrated signals -- vertical overlap against the TALLER table,
+    a real gutter, equal column counts, identical header text -- and its
+    verdict is on the receipt as a warning and on the manifest entry as
+    `adjacent`. `ops.table_ops` carries that link onto the op. Measuring
+    the same thing a second way here would be a second calibration to keep
+    in step, and a looser one would re-admit exactly the false positives
+    that comment enumerates (a grade-scale legend or a semester summary
+    parked beside a long course list).
+
+    `adjacent` links point leftward and each table is claimed at most once
+    on each side, so following them builds left-to-right chains.
+    """
+    by_id = {op["id"]: op for op in tables if op.get("id")}
+    linked: dict[int, list[dict]] = {}
+    bands: list[list[dict]] = []
+    # Left to right, so a link's target is always already in a band. A
+    # table with no measured x sorts first and never joins one.
+    for op in sorted(tables, key=lambda op: (op.get("x") is not None,
+                                             op.get("x") or 0.0)):
+        band = None
+        if op.get("x") is not None and op.get("heights"):
+            left = by_id.get(op.get("adjacent"))
+            band = linked.get(id(left)) if left is not None else None
+        if band is None:
+            band = []
+            bands.append(band)
+        band.append(op)
+        linked[id(op)] = band
+    return bands
+
+
+def _band_warnings(n: int, page_ops: list[dict]) -> list[str]:
+    """Every side-by-side band this page's flow will emit as one grid.
+
+    A structure change, so it is disclosed on codegen's own receipt rather
+    than left to the ingest warning: `codegen` runs against a docpack that
+    may have been built in another session, and the reader of THIS receipt
+    is the one who has to check that the two halves' columns line up.
+    """
+    out = []
+    for band in _side_by_side_bands(
+            [op for op in page_ops if op["op"] == "table"]):
+        if len(band) > 1:
+            names = ", ".join(op.get("id") or "?" for op in band)
+            out.append(f"page {n}: tables {names} sit side-by-side; the "
+                       "flow emits them as one grid with a gutter column, "
+                       "since a flowing row cannot place two tables abreast")
+    return out
+
+
+def _nearest(boundaries: list[float], value: float) -> int:
+    return min(range(len(boundaries)),
+               key=lambda index: abs(boundaries[index] - value))
+
+
+def _merge_band(band: list[dict]) -> dict:
+    """Two or more side-by-side tables as ONE grid, columns concatenated.
+
+    Template mode's whole vocabulary is a flowing `Cell` chain ended by
+    `Ln()`, so it has no way to put one table beside another: emitted as
+    two ops they stack, the second one's text lands a table-height below
+    the grid the anchored layer drew for it, and tes2's two 21-course
+    columns take four pages instead of two. The only representation the
+    flow can actually place side by side is a single row whose cells run
+    all the way across, which is also what ingest already warns the docx
+    path will build ("will be merged into one wider table").
+
+    The two tables are NOT row-for-row alike -- tes2's left column wraps
+    four course names into double-height rows where the right column does
+    not -- so the merged grid is laid on the UNION of both tables' row
+    boundaries, and a source row that now covers two of them becomes a
+    rowspan. That is machinery `_table_lines` already has, for a source
+    rowspan; nothing about the emission side needs to change.
+    """
+    if len(band) == 1:
+        return band[0]
+
+    marks: list[float] = []
+    for op in band:
+        tops = _table_tops(op)
+        marks.extend(tops)
+        marks.append(tops[-1] + op["heights"][-1])
+    boundaries: list[float] = []
+    for value in sorted(marks):
+        if not boundaries or value - boundaries[-1] > BOUNDARY_TOL:
+            boundaries.append(round(value, 2))
+    nrows = len(boundaries) - 1
+    if nrows < 1:
+        return band[0]
+
+    widths: list[float] = []
+    offsets: list[int] = []
+    for index, op in enumerate(band):
+        if index:
+            previous = band[index - 1]
+            gap = op["x"] - (previous["x"] + sum(previous["widths"]))
+            if gap > GUTTER_MIN_PT:
+                widths.append(round(gap, 2))
+        offsets.append(len(widths))
+        widths.extend(op["widths"])
+    ncols = len(widths)
+
+    face = band[0]["fonts"][0][0] if band[0].get("fonts") else None
+    out_rows = [["" for _ in range(ncols)] for _ in range(nrows)]
+    borders = [["" for _ in range(ncols)] for _ in range(nrows)]
+    aligns = [["left" for _ in range(ncols)] for _ in range(nrows)]
+    colors = [[None for _ in range(ncols)] for _ in range(nrows)]
+    fonts = [[list(face) if face else None for _ in range(ncols)]
+             for _ in range(nrows)]
+    spans = [[[1, 1] for _ in range(ncols)] for _ in range(nrows)]
+
+    for op, offset in zip(band, offsets):
+        tops = _table_tops(op)
+        op_spans = op.get("spans")
+        for index, cells in enumerate(op["rows"]):
+            start = _nearest(boundaries, tops[index])
+            if start >= nrows:
+                continue
+            for column, text in enumerate(cells):
+                if column >= len(op["widths"]):
+                    # A ragged row with more cells than the grid has
+                    # columns: its overflow has no width here and would
+                    # otherwise land in the NEXT table's columns.
+                    break
+                target = offset + column
+                colspan, rowspan = (tuple(op_spans[index][column])
+                                    if op_spans else (1, 1))
+                if not colspan:
+                    # Covered by a rowspan from an earlier row: the
+                    # covering cell below marks every row it now spans,
+                    # so this only has to not overwrite that marking.
+                    continue
+                end = min(index + max(rowspan, 1) - 1, len(tops) - 1)
+                stop = _nearest(boundaries, tops[end] + op["heights"][end])
+                out_rows[start][target] = text
+                borders[start][target] = op["borders"][index][column]
+                aligns[start][target] = op["aligns"][index][column]
+                if op.get("colors"):
+                    colors[start][target] = op["colors"][index][column]
+                if op.get("fonts"):
+                    fonts[start][target] = op["fonts"][index][column]
+                spans[start][target] = [colspan, max(stop - start, 1)]
+                for covered in range(start + 1, min(stop, nrows)):
+                    spans[covered][target] = [0, 0]
+
+    heights = [round(boundaries[index + 1] - boundaries[index], 2)
+               for index in range(nrows)]
+    return {"op": "table", "x": band[0]["x"], "y": boundaries[0],
+            "rows": out_rows, "widths": widths, "heights": heights,
+            "tops": boundaries[:-1], "fonts": fonts, "borders": borders,
+            "colors": colors, "spans": spans, "aligns": aligns}
+
+
 def _template_rows(pack, n, page_ops) -> list[dict]:
     """The page's runs as aligned visual rows.
 
@@ -226,7 +411,8 @@ def _template_rows(pack, n, page_ops) -> list[dict]:
     or "justify" verdict is left exactly as returned.
     """
     runs = [op for op in page_ops if op["op"] == "run"]
-    tables = [op for op in page_ops if op["op"] == "table"]
+    tables = [_merge_band(band) for band in _side_by_side_bands(
+        [op for op in page_ops if op["op"] == "table"])]
     if not runs and not tables:
         return []
 
