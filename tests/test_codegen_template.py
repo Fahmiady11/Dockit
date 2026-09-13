@@ -941,6 +941,87 @@ def test_a_measurable_gap_still_steps_the_cursor():
     assert "$pdf->Cell(0.79, 3.30, '', $border, 0, 'L');" in lines
 
 
+def _centred_chain_row(align="center", width=154.35):
+    """tes7 page 1's `b04`: one centred line set in two faces.
+
+    'Dengan ini memberikan kepada' is bold and the ',' after it is roman,
+    so the line arrives as two runs and `rows.group` makes them one row of
+    two cells. The source draws it at x 351.05-508.05 on an 841.92pt
+    landscape page; the two runs abut, so no stepper cell separates them.
+    """
+    def cell(x, w, text, style):
+        return {"x": x, "w": w, "text": text, "family": "helvetica",
+                "style": style, "size": 10.08}
+
+    first = cell(351.05, width, "Dengan ini memberikan kepada", "B")
+    second = cell(first["x"] + first["w"], 2.81, ",", "")
+    return {"cells": [first, second], "align": align,
+            "gap_before": 0.0, "top": 156.46, "bottom": 166.54}
+
+
+def _tes7_vars():
+    """tes7 page 1's layout block: a 841.92pt landscape page, margin 89.04pt."""
+    return {"mar_side": 31.41, "mar_side_pt": 89.04, "r_width": 234.19}
+
+
+def test_a_centred_chain_row_is_padded_to_the_middle_of_the_column():
+    """A centred row of ONE cell is emitted `$r_width` wide and 'C' centres
+    it for free. A CHAIN cannot use that path -- each cell is measured tight
+    around its own text, so 'C' inside one only centres that text in its own
+    box and the chain as a whole starts at the left margin.
+
+    tes7 page 1's "Dengan ini memberikan kepada," is exactly that row, and
+    it rendered at x=90.58pt against the source's 351.05 -- 260pt left,
+    measured centre 274.7 against every other centred row's 420.96.
+
+    54.45mm + 0.99mm of chain in a 234.19mm column leaves 178.75mm of
+    slack, so the pad is half of it. It is emitted as an EXPRESSION, not
+    the measured 89.38mm, so the row re-centres when `$mar_side` is edited
+    -- the same property a single-cell centred row gets from `$r_width`.
+
+    Catches: leaving a multi-cell centred row flush to the left margin."""
+    font = template._Font(("times", 9.0))
+    lines = template._row_lines(_centred_chain_row(), font, "$r_width",
+                                v=_tes7_vars())
+    pad = lines.index("$pdf->Cell(($r_width - 55.44) / 2, 3.56, '', "
+                      "$border, 0, 'L');")
+    assert lines[pad + 1] == "$pdf->SetFont('helvetica', 'B', 10.08);"
+    assert lines[pad + 2] == ("$pdf->Cell(54.45, 3.56, "
+                              "'Dengan ini memberikan kepada', $border, 0, "
+                              "'C');")
+    assert lines[-1] == "$pdf->Cell(0.99, 3.56, ',', $border, 1, 'C');"
+
+
+def test_a_left_aligned_chain_row_keeps_its_measured_indent():
+    """The negative half: the centring pad fires on 'C' only. A left-aligned
+    chain is held where the source measured it by `_lead_pad`, which is a
+    different number -- 92.43mm, the row's own x, not half the slack.
+
+    Catches: centring every chain row, which would drag tes6's page-number
+    footer and ijazah1's DEKAN/REKTOR pair off their measured positions."""
+    font = template._Font(("times", 9.0))
+    lines = template._row_lines(_centred_chain_row(align="left"), font,
+                                "$r_width", v=_tes7_vars())
+    assert lines[0] == "$pdf->Cell(92.43, 3.56, '', $border, 0, 'L');"
+    assert not any("$r_width -" in line for line in lines)
+
+
+def test_a_centred_chain_wider_than_the_column_gets_no_pad():
+    """There is no slack to centre in, and half a negative slack is a pad
+    that pushes the row off the left edge of the page. `_centre_pad` returns
+    0.0 and nothing is emitted -- the row starts at the margin, which is as
+    close to centred as a chain that wide can be.
+
+    Catches: emitting `Cell(-12.34, ...)`, or a `Cell(0.00, ...)` that both
+    libraries read as "stretch to the right margin"."""
+    font = template._Font(("times", 9.0))
+    row = _centred_chain_row(width=680.0)
+    lines = template._row_lines(row, font, "$r_width", v=_tes7_vars())
+    assert lines[0] == "$pdf->SetFont('helvetica', 'B', 10.08);"
+    assert not any("$r_width -" in line for line in lines)
+    assert template._centre_pad(240.0, _tes7_vars()) == 0.0
+
+
 def test_a_template_grid_emits_each_cells_measured_align_code(tmp_path):
     """Template mode reads the same `aligns` matrix absolute mode reads,
     through the same `emit.cell_align`, so one grid cannot come out

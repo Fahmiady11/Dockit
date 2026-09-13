@@ -398,6 +398,50 @@ def _lead_pad(x: float, v: dict) -> float:
     return round(mm(x) - v["mar_side"], 2)
 
 
+def _chain_pieces(cells: list[dict]) -> list[tuple[str, float, dict | None]]:
+    """A multi-cell row's emitted chain as `(kind, width_mm, cell)` pieces.
+
+    Measured before a single line is written, because a centred chain has
+    to know its own total width before it knows how far in to start. The
+    gap rule is `emit.steps_cursor`'s: a gap that rounds away to 0.00mm is
+    never emitted, so it must not count toward the total either.
+    """
+    pieces: list[tuple[str, float, dict | None]] = []
+    for index, cell in enumerate(cells):
+        pieces.append(("cell", mm(cell["w"]), cell))
+        if index == len(cells) - 1:
+            continue
+        gap = cells[index + 1]["x"] - (cell["x"] + cell["w"])
+        # A gap narrower than half a hundredth of a millimetre rounds to
+        # 0.00, and `Cell(0.00, ...)` stretches to the right margin rather
+        # than stepping nothing -- it would push every cell after it off
+        # the page. See `emit.steps_cursor`.
+        if gap > 0 and steps_cursor(mm(gap)):
+            pieces.append(("gap", mm(gap), None))
+    return pieces
+
+
+def _centre_pad(chain: float, v: dict | None) -> float:
+    """The indent, in mm, that centres a `chain`-wide row in the column.
+
+    A centred row of ONE cell is emitted `$r_width` wide and 'C' does the
+    centring for free. A chain cannot use that path: every cell is
+    measured tight around its own text, so 'C' inside one only centres
+    that text in its own box and the chain as a whole starts at the left
+    margin. tes7 page 1's "Dengan ini memberikan kepada" + "," is one such
+    row -- a bold run and a roman comma, two faces on one line -- and it
+    rendered 340pt left of where the source drew it.
+
+    0.0 -- emit nothing -- when the chain is as wide as the column or
+    wider: there is no slack to centre it in, and a negative pad would
+    push the row off the left edge of the page.
+    """
+    if v is None:
+        return 0.0
+    slack = v["r_width"] - chain
+    return round(slack / 2, 2) if slack > 0 else 0.0
+
+
 def _row_lines(row: dict, font: _Font, r_width_expr: str,
               bindings: dict[str, str] | None = None,
               v: dict | None = None, *,
@@ -428,21 +472,25 @@ def _row_lines(row: dict, font: _Font, r_width_expr: str,
                    f"$border, 1, {php_string(align)});")
         return out
 
-    for index, cell in enumerate(cells):
+    pieces = _chain_pieces(cells)
+    chain = sum(width for _kind, width, _cell in pieces)
+    if align == "C" and _centre_pad(chain, v):
+        # Written as an expression, not the measured number, so the chain
+        # re-centres when `$mar_side` is edited -- the same reason a
+        # single-cell centred row is emitted against `$r_width`.
+        out.append(f"$pdf->Cell(({r_width_expr} - {_num(chain)}) / 2, "
+                   f"{height}, '', $border, 0, 'L');")
+
+    for index, (kind, width, cell) in enumerate(pieces):
+        if kind == "gap":
+            out.append(f"$pdf->Cell({_num(width)}, {height}, '', "
+                       "$border, 0, 'L');")
+            continue
         out += font.line(cell["family"], cell["style"], cell["size"])
-        last = index == len(cells) - 1
-        out.append(f"$pdf->Cell({_num(mm(cell['w']))}, {height}, "
+        last = index == len(pieces) - 1
+        out.append(f"$pdf->Cell({_num(width)}, {height}, "
                    f"{_value(cell['text'], bindings, transliterate=transliterate)}, "
                    f"$border, {1 if last else 0}, {php_string(align)});")
-        if not last:
-            gap = cells[index + 1]["x"] - (cell["x"] + cell["w"])
-            # A gap narrower than half a hundredth of a millimetre rounds
-            # to 0.00, and `Cell(0.00, ...)` stretches to the right margin
-            # rather than stepping nothing -- it would push every cell
-            # after it off the page. See `emit.steps_cursor`.
-            if gap > 0 and steps_cursor(mm(gap)):
-                out.append(f"$pdf->Cell({_num(mm(gap))}, {height}, '', "
-                           "$border, 0, 'L');")
     return out
 
 
