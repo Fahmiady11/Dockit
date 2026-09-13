@@ -1547,3 +1547,145 @@ def test_cell_align_falls_back_to_L_outside_the_measured_matrix():
     assert emit.cell_align([["center"]], 0, 1) == "L"
     assert emit.cell_align([["sideways"]], 0, 0) == "L"
     assert emit.cell_align([["center", "right"]], 0, 1) == "R"
+
+
+def _summary_cell(x0, top, x1, bottom, text, words, *, size=6.5):
+    """One full-width summary cell of tes3 page 2's lattice.
+
+    `line_records` carries the source's own word boxes -- the geometry the
+    deal reads -- alongside the flat `lines` extent `_cell_aligns` reads.
+    """
+    font = {"name": "AAAA+Metropolis", "family": "Metropolis", "size": size,
+            "bold": True, "italic": False, "color": "#000000"}
+    ink = [float(words[0][0]), top + 2.7, float(words[-1][1]), bottom - 2.2]
+    return {"bbox": [x0, top, x1, bottom], "font": font, "lines": [ink],
+            "line_records": [{"bbox": ink,
+                              "runs": [{"text": text, "words": words,
+                                        "font": font}]}]}
+
+
+def _tes3_summary_table():
+    """tes3 page 2's lattice, cut down to the shape that carried the defect.
+
+    Two ruled columns (31.18-198.43-583.94) over a header row, then two
+    summary rows the source draws as ONE full-width cell each -- there is
+    no vertical rule under the course table -- with the label at x=34.02
+    and the colon at 201.26, 82pt of white between them.
+    """
+    rows = [["Mata Kuliah", "Kredit"],
+            ["Jumlah Bobot Kredit (SKS) : 144", ""],
+            ["Indeks Prestasi Kumulatif (IPK) : 3,65", ""]]
+    cells = [
+        [_summary_cell(31.18, 42.52, 198.43, 59.52, "Mata Kuliah",
+                       [[96.33, 111.99], [113.83, 133.27]]),
+         _summary_cell(198.43, 42.52, 583.94, 59.52, "Kredit",
+                       [[202.92, 222.27]])],
+        [_summary_cell(31.18, 59.52, 583.94, 70.91,
+                       "Jumlah Bobot Kredit (SKS) : 144",
+                       [[34.02, 56.83], [58.67, 78.17], [80.01, 99.36],
+                        [101.2, 118.67], [201.26, 203.06], [204.9, 215.78]]),
+         None],
+        [_summary_cell(31.18, 70.91, 583.94, 82.81,
+                       "Indeks Prestasi Kumulatif (IPK) : 3,65",
+                       [[34.02, 54.72], [56.56, 81.72], [83.56, 113.9],
+                        [115.74, 131.08], [201.26, 203.06], [204.9, 218.74]]),
+         None],
+    ]
+    return rows, cells
+
+
+def test_a_wide_cell_is_dealt_at_the_grid_edge_inside_its_column_gap(tmp_path):
+    """tes3 page 2's summary rows are single full-width cells of the
+    lattice, each holding a label at the cell's left edge and a colon 82pt
+    further in, at 201.26 -- one column, three rows. Drawn as one string
+    from the cell's left edge, the substituted face put those colons at
+    119.25, 110.59 and 132.27: the run-together the user reported as
+    "jumlah bobot kredit sampai indeks prestasi kumulatif harusnya ':'
+    sejajar".
+
+    The gap is `WIDE_GAP_FACTOR` spaces wide AND the grid's own 198.43
+    edge falls inside it, so the cell is dealt there: two cells, the
+    second starting at a boundary the grid already had, which is why no
+    column moves and no other cell is touched.
+
+    Catches: leaving the cell whole, and dealing at the FIRST edge in the
+    gap rather than the last, which would put the piece further from the
+    x the source drew it at than the grid requires."""
+    rows, cells = _tes3_summary_table()
+    pack, entry = _table_pack(tmp_path, rows, cells, name="tc1")
+    built, _ = ops.table_ops(pack, entry, [])
+    table = built[0]
+    assert table["rows"][1] == ["Jumlah Bobot Kredit (SKS)", ": 144"]
+    assert table["rows"][2] == ["Indeks Prestasi Kumulatif (IPK)", ": 3,65"]
+    # Each half is a cell in its own right, so the second one starts at the
+    # 198.43 edge -- which is where both colons now land.
+    assert table["widths"] == [167.25, 385.51]
+    assert table["spans"][1] == [[1, 1], [1, 1]]
+
+
+def test_dealing_a_wide_cell_leaves_the_lattice_it_draws_unchanged(tmp_path):
+    """The deal must not draw a rule the source did not. Borders are asked
+    of the page's own rules per cell edge, so the inner boundary -- which
+    has no rule under the course table -- carries none, and the two halves
+    still draw exactly the one box the whole cell drew.
+
+    Catches: hardcoding 'LTRB' on the pieces, which would rule the summary
+    block into columns the source never printed."""
+    rows, cells = _tes3_summary_table()
+    pack, entry = _table_pack(tmp_path, rows, cells, name="tc2")
+    rules = [{"op": "rule", "dir": "v", "x": 31.18, "y": 42.52, "w": 0.0,
+              "h": 40.29, "width": 0.5},
+             {"op": "rule", "dir": "v", "x": 583.94, "y": 42.52, "w": 0.0,
+              "h": 40.29, "width": 0.5}]
+    built, _ = ops.table_ops(pack, entry, rules)
+    left, right = built[0]["borders"][1]
+    assert "R" not in left and "L" not in right
+    assert "L" in left and "R" in right
+
+
+def test_a_cell_with_no_wide_gap_is_never_dealt(tmp_path):
+    """The negative half. "JUDUL :" has its colon 3.68pt after the label --
+    ordinary word spacing, no grid edge in it -- so the cell stays whole
+    however many columns it spans.
+
+    Catches: dealing at every grid edge a spanning cell crosses, which
+    would cut a centred caption into a left-aligned fragment and an empty
+    one."""
+    rows = [["Mata Kuliah", "Kredit"], ["JUDUL :", ""]]
+    cells = [
+        [_summary_cell(31.18, 42.52, 198.43, 59.52, "Mata Kuliah",
+                       [[96.33, 111.99], [113.83, 133.27]]),
+         _summary_cell(198.43, 42.52, 583.94, 59.52, "Kredit",
+                       [[202.92, 222.27]])],
+        [_summary_cell(31.18, 59.52, 583.94, 70.91, "JUDUL :",
+                       [[34.02, 55.99], [59.67, 61.47]]), None],
+    ]
+    pack, entry = _table_pack(tmp_path, rows, cells, name="tc3")
+    built, _ = ops.table_ops(pack, entry, [])
+    assert built[0]["rows"][1] == ["JUDUL :", ""]
+
+
+def test_a_multi_line_cell_is_never_dealt(tmp_path):
+    """A cut is a cell boundary for the WHOLE cell, and two lines of one
+    cell can want it in different places -- so a cell with more than one
+    line record is left whole even when one of its lines has a wide gap
+    over an edge.
+
+    Catches: dealing on the first line's geometry and silently moving the
+    second line's text into a column it was never in."""
+    rows = [["Mata Kuliah", "Kredit"], ["Jumlah Bobot Kredit (SKS) : 144", ""]]
+    wide = _summary_cell(31.18, 59.52, 583.94, 70.91,
+                         "Jumlah Bobot Kredit (SKS) : 144",
+                         [[34.02, 56.83], [58.67, 78.17], [80.01, 99.36],
+                          [101.2, 118.67], [201.26, 203.06], [204.9, 215.78]])
+    wide["line_records"].append(dict(wide["line_records"][0]))
+    cells = [
+        [_summary_cell(31.18, 42.52, 198.43, 59.52, "Mata Kuliah",
+                       [[96.33, 111.99], [113.83, 133.27]]),
+         _summary_cell(198.43, 42.52, 583.94, 59.52, "Kredit",
+                       [[202.92, 222.27]])],
+        [wide, None],
+    ]
+    pack, entry = _table_pack(tmp_path, rows, cells, name="tc4")
+    built, _ = ops.table_ops(pack, entry, [])
+    assert built[0]["rows"][1][0] == "Jumlah Bobot Kredit (SKS) : 144"

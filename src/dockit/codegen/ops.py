@@ -953,8 +953,157 @@ def _fit_cells(rows, widths, tops, spans, faces, borders, colors, aligns):
                 aligns[target][column] = aligns[index][column]
 
 
+def _cell_cuts(cell, text, x_edges, space) -> list[tuple[int, float]]:
+    """`(token index, edge x)` a wide cell is dealt at, in reading order.
+
+    A cell that spans columns can hold a line the source laid out ACROSS
+    those columns. tes3 page 2's summary rows are the instance: each is
+    one full-width cell of the lattice -- the source draws no vertical
+    rule under the course table -- holding "Jumlah Bobot Kredit (SKS)" at
+    x=34.02 and ": 144" at x=201.26, 82pt of deliberate white between
+    them. Emitted as one string from the cell's left edge, the three
+    summary colons came out at 119.25, 110.59 and 132.27 against one
+    column at 201.26 in the source.
+
+    The rule is `_gap_cuts`' -- `WIDE_GAP_FACTOR` spaces of the
+    SUBSTITUTED face -- plus one more condition that keeps this off every
+    other spanning cell in the corpus: a GRID EDGE has to fall inside the
+    gap. That is what says the white is the table's own column structure
+    rather than wide word spacing, and it is also what gives the piece
+    after the gap somewhere to be drawn: the edge is a boundary the grid
+    already has, so dealing there adds no column and moves no other cell.
+
+    The LAST edge in the gap, not the first: it is the one nearest the
+    ink the source put after the gap, so the piece lands as close to its
+    own x as the grid can put it. A centred caption spanning a whole
+    table has no wide gap in it and is never dealt.
+    """
+    records = cell.get("line_records") or []
+    if len(records) != 1:
+        # A multi-line cell's lines can want different cuts, and a cut
+        # is a cell boundary for the WHOLE cell. Left whole.
+        return []
+    runs = records[0].get("runs") or []
+    if len(runs) != 1:
+        return []
+    words = runs[0].get("words") or []
+    tokens = text.split(" ")
+    # The same parallelism guard `_run_pieces` states: without it the
+    # token and the box beside it are not the same piece of type.
+    if len(tokens) != len(words) or len(tokens) < 2 or space <= 0:
+        return []
+    x0, x1 = cell["bbox"][0], cell["bbox"][2]
+    inner = [edge for edge in x_edges if x0 + BORDER_TOL < edge < x1 - BORDER_TOL]
+    if not inner:
+        return []
+    wide = space * WIDE_GAP_FACTOR
+    cuts: list[tuple[int, float]] = []
+    for index in range(1, len(tokens)):
+        if not tokens[index]:
+            continue
+        low, high = float(words[index - 1][1]), float(words[index][0])
+        if high - low < wide:
+            continue
+        inside = [edge for edge in inner if low <= edge <= high]
+        if inside:
+            cuts.append((index, max(inside)))
+    return cuts
+
+
+def _deal_cell(cell, text, cuts, x1):
+    """One cell -> the `(column x, cell, text)` pieces `cuts` deals it into.
+
+    Each piece is a cell in its own right, with its own box running to the
+    next cut and its own words, so everything downstream reads it the way
+    it reads any other cell: `_grid` gives it a colspan from its box,
+    `_cell_border` asks the page's rules which of ITS edges were drawn --
+    the inner ones were not, so the halves still draw one box between them
+    -- and `_cell_aligns` measures where its own ink sits inside it.
+    """
+    records = cell["line_records"]
+    run = records[0]["runs"][0]
+    tokens, words = text.split(" "), run["words"]
+    top, bottom = cell["bbox"][1], cell["bbox"][3]
+    starts = [0] + [index for index, _edge in cuts]
+    bounds = [cell["bbox"][0]] + [edge for _index, edge in cuts] + [x1]
+    out = []
+    for order, start in enumerate(starts):
+        stop = starts[order + 1] if order + 1 < len(starts) else len(tokens)
+        piece_text = " ".join(tokens[start:stop])
+        box = [bounds[order], top, bounds[order + 1], bottom]
+        piece_run = {**run, "text": piece_text, "words": words[start:stop]}
+        out.append((bounds[order], {
+            **cell, "bbox": box,
+            "lines": [[float(words[start][0]), records[0]["bbox"][1],
+                       float(words[stop - 1][1]), records[0]["bbox"][3]]],
+            "line_records": [{"bbox": [float(words[start][0]),
+                                       records[0]["bbox"][1],
+                                       float(words[stop - 1][1]),
+                                       records[0]["bbox"][3]],
+                              "runs": [piece_run]}],
+        }, piece_text))
+    return out
+
+
+def _deal_wide_cells(rows, cells, ncols):
+    """`(rows, cells)` with every wide cell dealt at its own column gaps.
+
+    Lattice tables only: the cut has to land on a real grid edge, and a
+    stream table's "edges" are wherever its text happened to stop. The
+    inputs are never mutated -- `rows` is the docpack's own table reading
+    and `cells` is the pack's -- so a table with nothing to deal comes
+    back as the same two objects it went in as.
+    """
+    edges = _lattice_edges(cells, ncols)
+    if edges is None:
+        return rows, cells
+    x_edges, _y_edges = edges
+    if len(x_edges) - 1 != ncols:
+        return rows, cells
+
+    dealt_rows, dealt_cells, changed = [], [], False
+    for index, row in enumerate(cells):
+        new_row = list(row)
+        new_text = list(rows[index]) if index < len(rows) else [""] * ncols
+        new_text += [""] * (ncols - len(new_text))
+        for column, cell in enumerate(row):
+            if not cell or column >= len(new_text):
+                continue
+            text = new_text[column]
+            if not text:
+                continue
+            font = cell.get("font") or {}
+            family, style, _warning = map_font(font)
+            size = round(float(font.get("size") or FALLBACK_CELL_FONT[1]), 2)
+            cuts = _cell_cuts(cell, text, x_edges, _space_width(family, style,
+                                                                size))
+            if not cuts:
+                continue
+            pieces = _deal_cell(cell, text, cuts, cell["bbox"][2])
+            placed = []
+            for bound, piece, piece_text in pieces:
+                target = next((i for i in range(ncols)
+                               if abs(x_edges[i] - bound) <= BORDER_TOL), None)
+                # Every piece must land on a free column of its own, or
+                # the deal would overwrite a cell that is really there.
+                if target is None or (target != column and new_row[target]):
+                    placed = []
+                    break
+                placed.append((target, piece, piece_text))
+            if not placed:
+                continue
+            for target, piece, piece_text in placed:
+                new_row[target] = piece
+                new_text[target] = piece_text
+            changed = True
+        dealt_rows.append(new_text)
+        dealt_cells.append(new_row)
+    return (dealt_rows, dealt_cells) if changed else (rows, cells)
+
+
 def _measured_table(entry, rows, cells, rules) -> tuple[list[dict], list[str]]:
     ncols = max((len(row) for row in cells), default=0) or len(rows[0])
+    rows, cells = _deal_wide_cells(rows, cells, ncols)
     x, y, widths, heights, tops, spans = _grid(cells, ncols)
     # Copied before `_fit_cells` rewrites a wrapped cell's text into the
     # rows below it: `rows` is the docpack's own table reading, and the
