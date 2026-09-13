@@ -170,10 +170,11 @@ def _document_bottom_margin(pages: list[dict], fallback: float) -> float:
     """The break trigger every page can live under: the SMALLEST clearance.
 
     The rest of the config block is page 1's and deliberately so -- one
-    editable surface, and `common._margin_drift_warnings` reports a later
-    page that disagrees rather than growing a second block for it. The
-    bottom margin cannot be settled that way, because the two failures are
-    not the same size. A top margin that is wrong for a page displaces that
+    editable surface, and `common._margin_drift_warnings` reports a page
+    that disagrees rather than growing a second block for it. The bottom
+    margin cannot be settled that way, and neither can the side margin
+    (`_document_side_margin`), because those failures are not the same
+    size as a top margin's. A top margin that is wrong for a page displaces that
     page, and `_page_top_lines` now puts it back; a bottom margin that is
     wrong for ANY page tears that page in half at a row boundary and
     invents a page that was never in the source.
@@ -184,6 +185,36 @@ def _document_bottom_margin(pages: list[dict], fallback: float) -> float:
     """
     measured = [value for value in (_bottom_margin(page) for page in pages)
                 if value is not None]
+    return min(measured) if measured else fallback
+
+
+def _document_side_margin(pages: list[dict], fallback: float) -> float:
+    """The left margin every page can flow from: the SMALLEST, in points.
+
+    A flowing row starts at `$mar_side` and `_lead_pad` walks it further
+    in with an empty leading `Cell`. That works in one direction only, so
+    a page laid out LEFT of page 1's margin cannot be placed at all: its
+    rows pile up against the margin while a row indented past the margin
+    keeps its true x, and the page comes apart internally. `tes5` page 2
+    starts at 10.00mm where page 1 starts at 13.00mm, so its whole left
+    column was drawn 8.45pt right of the source while the wrapped
+    continuation of its thesis title -- the one row indented past 13mm --
+    stayed where the source drew it, 8.45pt left of the value it
+    continues.
+
+    Taking the minimum keeps the config block a single editable surface
+    (the same answer `_document_bottom_margin` gives, for the same
+    reason: a margin that is wrong for ANY page breaks that page) and
+    costs the pages above it nothing but a lead cell they can already
+    carry.
+
+    Points, not millimetres: `_lead_pad` compares against `mar_side_pt`
+    and rounding the comparison to 2dp millimetres first would move an
+    edge by up to 0.014pt for nothing.
+    """
+    measured = [min(op["x"] for op in page["ops"] if op["op"] == "run")
+                for page in pages
+                if any(op["op"] == "run" for op in page["ops"])]
     return min(measured) if measured else fallback
 
 
@@ -541,6 +572,9 @@ def generate(ir: dict, *, lib_path: str | None = None,
                                     "height": 841.89, "ops": [], "rows": []}
     v = layout_vars(first)
     v["mar_bot"] = _document_bottom_margin(pages, v["mar_bot"])
+    v["mar_side_pt"] = _document_side_margin(pages, v["mar_side_pt"])
+    v["mar_side"] = mm(v["mar_side_pt"])
+    v["r_width"] = v["p_width"] - v["mar_side"] * 2
 
     lines = [
         "<?php",

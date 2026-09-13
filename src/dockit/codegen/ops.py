@@ -9,7 +9,8 @@ behind whatever the docpack turns out to be missing.
 
 from . import fit, geometry
 from ..convert.docx_layout import (CELL_LINE_AGREE_TOL, KV_COLON_TOL,
-                                   cell_alignment, colon_columns, line_colon_x)
+                                   WIDE_GAP_FACTOR, cell_alignment,
+                                   colon_columns, line_colon_x)
 from .fonts import map_font
 
 DEFAULT_SIZE = 11.0
@@ -69,7 +70,8 @@ def _line_runs(lines, blocks, n) -> tuple[list[dict], list[str]]:
             if warning:
                 warnings.append(warning)
             size = round(float(font.get("size") or DEFAULT_SIZE), 2)
-            pieces = _run_pieces(text, words, index, shift)
+            pieces = _run_pieces(text, words, index, shift,
+                                 _space_width(family, style, size))
             # `room` is the width this piece REALLY had on the page, in
             # the font the page used. `map_font` may have had to
             # substitute a core font for it, and the substitute's advance
@@ -81,11 +83,13 @@ def _line_runs(lines, blocks, n) -> tuple[list[dict], list[str]]:
             # just enough to put the line back inside the width it had.
             #
             # One size for the whole run, the SMALLEST its pieces allow.
-            # A run dealt in two at its colon is still one stretch of type
-            # and must not print its label a size away from its value; and
-            # the label's room is now measured to where the colon is
-            # pinned, so a label that would overprint the column shrinks
-            # instead of colliding with it.
+            # A run dealt at its colon or at a column gap is still one
+            # stretch of type the source set at one size, and must not
+            # print its label a size away from its value or one column of
+            # a legend a size away from the next; and every piece's room
+            # is measured to where the piece beside it is pinned, so a
+            # piece that would overprint its neighbour shrinks instead of
+            # colliding with it.
             fitted = min(_run_size(piece, family, style, size, room)
                          for piece, _x0, _x1, room in pieces)
             for piece, x0, x1, _room in pieces:
@@ -177,59 +181,166 @@ def _colon_shift(line, columns):
     return run_index, token_index, column["x"] - x
 
 
-def _whole(text, words, delta=0.0):
-    x0 = float(words[0][0]) + delta
-    x1 = float(words[-1][1]) + delta
+def _whole(text, words):
+    x0 = float(words[0][0])
+    x1 = float(words[-1][1])
     return (text, x0, x1, round(x1 - x0, 2))
 
 
-def _run_pieces(text, words, index, shift):
+def _space_width(family, style, size) -> float:
+    """One space of the face the page will really be drawn in, in points.
+
+    The gap rule has to be stated in the SUBSTITUTED face's spaces, not
+    the source's: it decides whether printing a gap as one space loses
+    the layout, and the space that gets printed is this one. It is also
+    the only space width available -- the embedded face is gone by the
+    time `map_font` has answered -- and it errs the safe way, because a
+    core font's space (0.278em in helvetica) is wider than the Calibri
+    and Times the corpus sets these pages in.
+    """
+    if size <= 0:
+        return 0.0
+    return fit.width(" ", family, style, size)
+
+
+def _gap_cuts(tokens, words, space) -> set[int]:
+    """The token indices a deliberately wide gap starts a new piece at.
+
+    Extraction writes ONE space between two words however far apart they
+    were, so a line laid out as columns arrives as a sentence:
+    `tes5` page 2's grade legend is recorded as "Nilai Huruf Bobot Nilai
+    Level" over "A 4 Coba", three columns 35 to 66pt apart, and both
+    generators printed it as one `Cell` -- one string, one space per gap
+    -- which is the run-together "Nilai Huruf Bobot Nilai Level" the user
+    reported. The positions that say otherwise are in the record; a piece
+    with its own `Cell` at its own x is the only thing that can use them.
+
+    `WIDE_GAP_FACTOR` spaces, the constant `convert.docx_layout` already
+    calls a deliberate gap by (`expand_wide_gaps`, `run_lead_spaces`),
+    measured here against `_space_width` rather than against the run's
+    own MEDIAN gap: a legend row is half column gaps, so its median IS a
+    column gap and no gap in it ever looks wide. A page's space width
+    does not have that problem -- it is the same however the line is laid
+    out.
+
+    Never at an empty token: `text.split(" ")` yields one for every
+    double space, its recorded box is degenerate, and a piece starting
+    there would be placed by a position that measures nothing.
+    """
+    if space <= 0:
+        return set()
+    wide = space * WIDE_GAP_FACTOR
+    return {index for index in range(1, len(tokens))
+            if tokens[index]
+            and float(words[index][0]) - float(words[index - 1][1]) >= wide}
+
+
+def _value_cut(tokens, words, token_index, colon_x, space) -> int | None:
+    """The token index `line`'s VALUE starts at, or None.
+
+    The colon is pinned to its column, but a value left glued to it is
+    still placed by the substituted face: `tes5` page 2 draws ": " 1.55pt
+    narrower than the source did, so "Efektivitas" landed at 106.16 while
+    the wrapped continuation the source set under it ("Lifeskill ...",
+    its own line and so its own `Cell`) landed at 107.71. A value that
+    starts its own piece is placed by the source's own measurement, and
+    the two agree by construction -- which is the run-level form of the
+    hanging indent `convert.docx_layout.hanging_value_lines` gives the
+    same shape of block on the Word path.
+
+    None when the value's x is simply not in the record -- a colon fused
+    to its value (`_label_colon`'s ":A") carries one x, the colon's --
+    and None when the colon would be left less than a space of room,
+    since a piece narrower than its own glyph only makes `_run_size`
+    shrink the whole run to fit it.
+    """
+    if tokens[token_index] != ":":
+        return None
+    for index in range(token_index + 1, len(tokens)):
+        if not tokens[index]:
+            continue
+        return index if float(words[index][0]) - colon_x >= space else None
+    return None
+
+
+def _cut_points(tokens, words, index, shift, space):
+    """``(cuts, pinned)`` for the run at `index`: where it is dealt, and
+    the x any piece is moved to rather than drawn at its own."""
+    cuts = _gap_cuts(tokens, words, space)
+    pinned: dict[int, float] = {}
+    if shift is None or index != shift[0]:
+        return cuts, pinned
+    _run_index, token_index, delta = shift
+    cuts.add(token_index)
+    colon_x = float(words[token_index][0]) + delta
+    pinned[token_index] = colon_x
+    value_index = _value_cut(tokens, words, token_index, colon_x, space)
+    if value_index is not None:
+        cuts.add(value_index)
+    return cuts, pinned
+
+
+def _run_pieces(text, words, index, shift, space):
     """``(text, x0, x1, room)`` for each piece the run at `index` is drawn as.
 
-    One piece, the run itself, unless `shift` says this line belongs to a
-    colon column -- then the run holding the colon is dealt in two, the
-    label ending before the colon and the value starting AT it, and every
-    piece from the colon rightwards carries the column's correction.
+    Both libraries draw a run as one `Cell` at an explicit `x`, so every
+    position INSIDE it is surrendered to the substituted face's advance
+    widths: `tes` page 1's seven biodata colons, one x in the source,
+    came out at seven different x from 83.03 to 168.01, and `tes5` page
+    2's three-column grade legend came out as one run of words. A piece
+    with its own `Cell` is the only thing a position can be held by, so
+    the run is dealt at every x the source put something at and could not
+    otherwise keep: a colon column (`_colon_shift`), the value beside it
+    (`_value_cut`) and a deliberately wide gap (`_gap_cuts`).
 
-    Splitting at the colon rather than at the value is what makes the
-    column real. Both libraries draw a run as one `Cell` at an explicit
-    `x`, so everything inside it lands wherever the SUBSTITUTED face's
-    advance widths put it: `tes` page 1's seven biodata colons, one x in
-    the source, came out at seven different x from 83.03 to 168.01.
-    Only a piece with its own `SetXY` can be pinned, and the piece that
-    has to be pinned is the colon.
+    Every piece is drawn at the x the SOURCE measured for it. Only the
+    colon moves, by `_colon_shift`'s correction onto its column's median;
+    a wrapped continuation line is a line of its own and so already a
+    `Cell` of its own, so a value pinned at its own x lands under its
+    continuation without either being told about the other.
 
-    The label's `room` runs to where the colon is now pinned, not to the
-    label's own ink: that is the space it really has before it would
-    overprint the column. The value keeps its own measured width -- it is
-    the same string over the same stretch of page, only moved.
+    A piece's `room` runs to where the NEXT piece is pinned, not to its
+    own ink -- that is the space it really has before it would overprint
+    the piece beside it, it is what `tests/fidelity/metrics.py` scores it
+    against, and in template mode it is the `Cell` width that walks the
+    cursor to the next piece with no gap cell in between. The last piece
+    keeps its own measured width, which is where the run ends.
     """
-    if shift is None:
-        return [_whole(text, words)]
-    run_index, token_index, delta = shift
-    if index < run_index:
-        return [_whole(text, words)]
-    if index > run_index:
-        return [_whole(text, words, delta)]
-
     tokens = text.split(" ")
     if len(tokens) != len(words):
         # `_colon_shift` already refused a line with a run like this, so
-        # this is unreachable through it; keeping the run whole rather
-        # than indexing anyway is the same answer `_colon_token` gives.
+        # the colon path is unreachable through it; keeping the run whole
+        # rather than indexing anyway is the same answer `_colon_token`
+        # gives, and the gap rule needs the same parallelism.
         return [_whole(text, words)]
 
-    value = _whole(" ".join(tokens[token_index:]), words[token_index:], delta)
-    if not token_index:
-        return [value]
-    label_x0 = float(words[0][0])
-    # The label's box runs to where the colon is now pinned, not to the
-    # label's own ink. That is the room it really has before it would
-    # overprint the column, it is what `tests/fidelity/metrics.py` scores
-    # the label against, and in template mode it is the `Cell` width that
-    # brings the cursor to the value with no gap cell in between.
-    return [(" ".join(tokens[:token_index]), label_x0, value[1],
-             round(value[1] - label_x0, 2)), value]
+    cuts, pinned = _cut_points(tokens, words, index, shift, space)
+    # A cut at token 0 starts no new piece -- the run already starts
+    # there -- but it can still PIN that piece, which is the case of a
+    # colon that opens its run because the label ran out in the one
+    # before it. Dropping the index without keeping the pin would leave
+    # that colon off its column.
+    starts = sorted({0} | {cut for cut in cuts if 0 < cut < len(tokens)})
+
+    pieces = []
+    for order, start in enumerate(starts):
+        stop = starts[order + 1] if order + 1 < len(starts) else len(tokens)
+        x0 = pinned.get(start, float(words[start][0]))
+        if order + 1 < len(starts):
+            nxt = starts[order + 1]
+            edge = pinned.get(nxt, float(words[nxt][0]))
+        else:
+            # The run's own end, carried by however far this piece was
+            # pinned: a piece that is MOVED keeps the width it measured,
+            # the same string over the same stretch of page. Reading the
+            # unmoved ink edge here instead shrank `tes` page 1's pinned
+            # colon from 2.60pt to 1.51pt -- under the 2.76pt the
+            # substituted face needs for it -- and overprinted the value
+            # beside it.
+            edge = float(words[stop - 1][1]) + x0 - float(words[start][0])
+        pieces.append((" ".join(tokens[start:stop]), x0, edge,
+                       round(max(edge - x0, 0.0), 2)))
+    return pieces
 
 
 def _block_runs(blocks, n) -> tuple[list[dict], list[str]]:

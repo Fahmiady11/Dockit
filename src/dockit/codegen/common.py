@@ -515,13 +515,15 @@ MARGIN_DRIFT_MM = 1.0
 
 
 def _margin_drift_warnings(out_pages: list[dict]) -> list[str]:
-    """Pages whose own derived left margin disagrees with page 1's.
+    """Pages whose own derived left margin disagrees with the document's.
 
-    The generated config block is derived from page 1 and is deliberately
+    The generated config block carries ONE `$mar_side` and is deliberately
     the only one: per-page layout variables would destroy the single
-    editable surface that is the point of this mode. So a later page that
-    was laid out to a different margin flows against the wrong `$mar_side`,
-    and the receipt has to say so.
+    editable surface that is the point of this mode. It is the smallest
+    any page needs (`template._document_side_margin`), so a page laid out
+    further in is held at its own x by `template._lead_pad`'s leading cell
+    and is not misplaced -- but it is still a page laid out to a different
+    grid than the one a reader will edit, and the receipt says so.
     """
     from . import template
 
@@ -530,18 +532,20 @@ def _margin_drift_warnings(out_pages: list[dict]) -> list[str]:
         # a measurement, not a disagreement with one.
         return any(op["op"] == "run" for op in page["ops"])
 
-    # The reference is page 1 unconditionally, because page 1 is what the
-    # config block was derived from -- that is the value later pages
-    # actually flow against.
-    first = template.layout_vars(out_pages[0])["mar_side"]
-    out: list[str] = []
-    for page in [p for p in out_pages[1:] if has_text(p)]:
-        mar = template.layout_vars(page)["mar_side"]
-        if abs(mar - first) > MARGIN_DRIFT_MM:
-            out.append(f"page {page['n']}: derived left margin {mar:.2f}mm "
-                       f"differs from page 1's {first:.2f}mm; the config "
-                       "block uses page 1's")
-    return out
+    pages = [p for p in out_pages if has_text(p)]
+    if not pages:
+        return []
+    # The reference is the config block's own value -- the smallest margin
+    # over the pages that place something -- because that is what every
+    # page really flows against.
+    document = template.mm(template._document_side_margin(pages, 0.0))
+    return [f"page {page['n']}: derived left margin "
+            f"{template.layout_vars(page)['mar_side']:.2f}mm differs from "
+            f"the document's {document:.2f}mm; the config block uses the "
+            "document's and indents this page to it"
+            for page in pages
+            if abs(template.layout_vars(page)["mar_side"] - document)
+            > MARGIN_DRIFT_MM]
 
 
 def _dedupe(warnings: list[str]) -> list[str]:

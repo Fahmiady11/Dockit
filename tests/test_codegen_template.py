@@ -1,4 +1,4 @@
-from dockit.codegen import common, template
+from dockit.codegen import common, rows, template
 from dockit.docpack import DocPack
 
 
@@ -664,25 +664,55 @@ def test_a_same_sized_page_still_gets_a_bare_add_page():
     assert "array(210.00, 297.00));" not in php.split("AddPage", 1)[1]
 
 
-def test_a_later_page_whose_margin_differs_is_reported():
-    """The config block is derived from page 1 and stays single -- one
-    editable surface is the point of the mode -- so a page laid out to a
-    different margin flows against the wrong `$mar_side` and must say so.
-    x=141.73pt is 50.00mm against page 1's 25.06mm.
-    Catches: silently applying page 1's layout to every page, which is what
-    a reader of the generated file cannot see."""
+def test_a_page_whose_margin_differs_is_reported():
+    """The config block stays single -- one editable surface is the point
+    of the mode -- so a page laid out to a different grid than the one a
+    reader will edit must say so. x=141.73pt is 50.00mm against the
+    document's 25.06mm.
+    Catches: silently applying one page's layout to every page, which is
+    what a reader of the generated file cannot see."""
     pages = [_page(1, 595.28, 841.89, "P", 71.04),
              _page(2, 595.28, 841.89, "P", 141.73)]
     assert common._margin_drift_warnings(pages) == [
-        "page 2: derived left margin 50.00mm differs from page 1's "
-        "25.06mm; the config block uses page 1's"]
+        "page 2: derived left margin 50.00mm differs from the document's "
+        "25.06mm; the config block uses the document's and indents this "
+        "page to it"]
+
+
+def test_the_config_margin_is_the_smallest_any_page_needs():
+    """A flowing row starts at `$mar_side` and `_lead_pad` only ever walks
+    it FURTHER in, so a page left of the config margin cannot be placed:
+    its rows pile up against the margin while a row indented past the
+    margin keeps its true x, and the page comes apart internally. `tes5`
+    page 2 starts at 10.00mm where page 1 starts at 13.00mm, and its whole
+    left column was drawn 8.45pt right of the source while the one row
+    indented past 13mm -- the thesis title's wrapped continuation -- was
+    not, which is the mis-indent the user reported.
+
+    So the config takes the SMALLEST, and the page above it is indented to
+    its own x by a leading cell.
+
+    Catches: deriving `$mar_side` from page 1, which is what left page 2
+    unplaceable; and forgetting `$r_width`, which is defined against it."""
+    pages = [_page(1, 595.28, 841.89, "P", 141.73),
+             _page(2, 595.28, 841.89, "P", 71.04)]
+    for page in pages:
+        page["rows"] = rows.group(page["ops"], tol=2.0)
+        for row in page["rows"]:
+            row["align"] = "left"
+    php = template.generate({"source": "x.pdf", "pages": pages})
+    assert "$mar_side  = 25.06;   // mm" in php
+    # Page 1 is 70.69pt = 24.94mm further in, and says so with a lead cell
+    # rather than losing the indent to the margin.
+    assert "$pdf->Cell(24.94," in php
 
 
 def test_a_margin_agreeing_within_a_millimetre_is_not_reported():
     """Two pages laid out to the same grid still differ by a fraction of a
     millimetre in their measured minimum x; 71.04pt vs 73.70pt is 0.94mm.
     Catches: an exact-equality check, which would warn on every real
-    multi-page document."""
+    multi-page document -- and, now the reference is the document's own
+    smallest margin, on page 1 of every one of them."""
     pages = [_page(1, 595.28, 841.89, "P", 71.04),
              _page(2, 595.28, 841.89, "P", 73.70)]
     assert common._margin_drift_warnings(pages) == []
