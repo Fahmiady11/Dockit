@@ -1,5 +1,5 @@
 from dockit.codegen import fonts
-from dockit.codegen import ops
+from dockit.codegen import fit, ops
 from dockit.docpack import DocPack
 
 
@@ -1689,3 +1689,63 @@ def test_a_multi_line_cell_is_never_dealt(tmp_path):
     pack, entry = _table_pack(tmp_path, rows, cells, name="tc4")
     built, _ = ops.table_ops(pack, entry, [])
     assert built[0]["rows"][1][0] == "Jumlah Bobot Kredit (SKS) : 144"
+
+
+def test_a_split_cell_is_shrunk_to_its_widest_line(tmp_path):
+    """`fit.wrap` never breaks a single word, so a word wider than the
+    cell's room comes back as a line of its own that still overflows. The
+    split path used to take that at face value: enough lines for the
+    rowspan, so it wrote them out at the recorded size.
+
+    tes2's KODE column is the instance. "AGR42 01" wraps to exactly the
+    two rows it spans, but "AGR42" in the helvetica substituted for the
+    source face measures 26.23pt in 22.67pt of room (a 28.34pt column
+    less `fit.PAD` on each side), so the code printed hard against the
+    rule and into the MATA KULIAH column beside it -- it ran 40.74-66.97
+    in a 39.69-68.03 cell, 1.05pt clear on each side against the source's
+    3.29pt. Shrunk to the widest line it measures 22.65 and renders
+    42.53-65.19.
+
+    The geometry below is tes2 page 1's own column -- 28.34pt wide over
+    two 11.34pt rows -- in the times this fixture's cells are set in,
+    where the same string measures 24.89 and floors at 7.28.
+
+    Catches: shrinking only on the single-line fallback, which is where
+    this was handled and is the branch a two-line code never reaches."""
+    rows = [["AGR42 01", "PENGANTAR"], ["", ""]]
+    cells = [[_cell(39.69, 441.3, 68.03, 463.98, size=8.0,
+                    lines=[_ink(42.98, 443.0, 64.74, 451.0),
+                           _ink(48.0, 454.0, 59.0, 462.0)]),
+              _cell(68.03, 441.3, 195.59, 463.98, size=8.0,
+                    lines=[_ink(70.87, 443.0, 130.0, 451.0)])],
+             [None, None]]
+    pack, entry = _table_pack(tmp_path, rows, cells, name="td1")
+    table = ops.table_ops(pack, entry, [])[0][0]
+    assert [row[0] for row in table["rows"]][:2] == ["AGR42", "01"]
+    # Both lines take the shrunk size -- a code set half a point smaller
+    # on its second line reads as a different code.
+    assert table["fonts"][0][0] == ["times", "", 7.28]
+    assert table["fonts"][1][0] == ["times", "", 7.28]
+    room = table["widths"][0] - 2 * fit.PAD
+    assert fit.width("AGR42", "times", "", 7.28) <= room + fit.TOLERANCE
+
+
+def test_a_split_cell_whose_lines_already_fit_keeps_its_size(tmp_path):
+    """The negative half: the shrink is driven by the widest line, so a
+    cell that wraps into lines which already fit is left at the size the
+    source set it in.
+
+    Catches: shrinking every split cell by the ratio of its WHOLE text to
+    the room, which would re-size most of a transcript to fix nothing."""
+    rows = [["AB CD", "x"], ["", "y"]]
+    cells = [[_cell(39.69, 441.3, 100.0, 463.98, size=8.0,
+                    lines=[_ink(42.98, 443.0, 60.0, 451.0),
+                           _ink(42.98, 454.0, 60.0, 462.0)]),
+              _cell(100.0, 441.3, 227.56, 463.98, size=8.0,
+                    lines=[_ink(103.0, 443.0, 130.0, 451.0)])],
+             [None,
+              _cell(100.0, 452.64, 227.56, 463.98, size=8.0,
+                    lines=[_ink(103.0, 454.0, 130.0, 462.0)])]]
+    pack, entry = _table_pack(tmp_path, rows, cells, name="td2")
+    table = ops.table_ops(pack, entry, [])[0][0]
+    assert table["fonts"][0][0] == ["times", "", 8.0]

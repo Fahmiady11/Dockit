@@ -932,6 +932,20 @@ def _fit_cells(rows, widths, tops, spans, faces, borders, colors, aligns):
                 faces[index][column][2] = fit.fitted_size(
                     text, family, style, size, room)
                 continue
+            # Splitting found enough lines, but `fit.wrap` will not break
+            # a single word: a word wider than `room` comes back as a line
+            # of its own that still overflows, and the split path used to
+            # take it at face value. tes2's KODE column is the instance --
+            # "AGR42 01" wraps to exactly the two rows it spans, but
+            # "AGR42" measures 26.23pt in 22.67pt of room, so the code was
+            # drawn hard against the rule and into the MATA KULIAH column
+            # beside it. Shrunk to the widest line, it measures 22.65.
+            #
+            # The line breaks are kept rather than re-wrapped: they are
+            # the source's own, and they already fit the rowspan.
+            widest = max(lines, key=lambda line: fit.width(line, family,
+                                                           style, size))
+            size = fit.fitted_size(widest, family, style, size, room)
             border = borders[index][column]
             for offset, line in enumerate(lines):
                 last = offset == len(lines) - 1
