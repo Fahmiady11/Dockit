@@ -2629,3 +2629,82 @@ review versi 10 sudah mencerminkan ini.
   (lib-path: fpdf `vendor/setasign/fpdf/fpdf.php`, tcpdf
   `vendor/tecnickcom/tcpdf/tcpdf.php`), lalu `rasterize ... --dpi 110`.
 - `flow` mode: JANGAN disentuh, kontrak beku (`tests/test_codegen_fpdf.py`).
+
+## Update — lapisan anchored template mode akhirnya sejajar dengan alirannya
+
+Pemicunya laporan tes6 template: kotak bingkai halaman mengambang kosong
+di puncak halaman, isinya menggantung di bawahnya, plus garis "kait"
+nyasar. Akar masalahnya BUKAN kotaknya — kotaknya digambar persis di
+koordinat sumber. Yang salah adalah alirannya.
+
+**1. `$mar_top` halaman 1 dipakai untuk SEMUA halaman.** `layout_vars`
+mengukur `mar_top` dari halaman 1 (tes6: 55.71mm), `SetMargins`
+memasangnya ke setiap `AddPage`. Halaman 2 tes6 diukur mulai 8.47mm, jadi
+teksnya mengalir 47.24mm di bawah tempat ia diukur, sementara
+`_graphic_lines` tetap menggambar kotak/garis halaman itu di koordinat
+sumber. Selisih 47.24mm itulah "kotak kosong + isi di luar kotak".
+Perbaikannya `template._page_top_lines`: satu `$pdf->SetY(<mm>)` tepat
+setelah `AddPage`, hanya bila halaman itu memang diukur di tempat lain.
+Itu kembar vertikal dari `_lead_pad` (yang sudah menutup lubang yang sama
+di sumbu horizontal dengan `Cell` kosong). `SetX`/`SetXY` tetap haram;
+`SetY` di puncak halaman tidak mengunci apa pun di dalam halaman.
+
+**2. `SetAutoPageBreak(true, $mar_top)` — margin atas dipakai sebagai
+margin bawah.** Pemicu break tes6 jadi 55.71mm di atas tepi kertas, jadi
+transkrip 49 baris terbelah 8mm sebelum benar-benar habis. Ganti
+`$mar_bot` baru di config block, dihitung dari BAWAH ALIRAN
+(`_flow_bottom`/`_row_advance`), bukan dari geometri sumber: tiap `Cell`
+menulis satu milimeter 2dp dan kursor PHP menjumlahkan semuanya, jadi
+di tes6 halaman 1 aliran berakhir 0.36mm DI BAWAH baseline terakhir
+sumber — margin dari geometri sumber masih memotong satu baris. Diambil
+MINIMUM lintas halaman (bukan halaman 1 saja): margin atas yang salah
+cuma menggeser halaman dan sekarang dikembalikan `_page_top_lines`,
+margin bawah yang salah merobek halaman jadi dua.
+
+**3. TCPDF: `SetCellPadding(0)` + `setCellHeightRatio(1)`** di preamble
+template (kandidat yang dicatat di §sebelumnya, sekarang SUDAH
+diverifikasi lintas korpus). Default TCPDF menaikkan tiap baris yang
+lebih pendek dari satu baris berspasi (tes6: 3.17mm vs lantai 3.97mm),
+jadi teks berjalan ~48mm menjauh dari lapisan anchored di kaki halaman
+60 baris. Absolute mode tak butuh keduanya — tiap sel di sana dipasang
+`SetXY` sendiri.
+
+### Hasil (halaman render vs sumber, fpdf/tcpdf template)
+
+| dok | sebelum fpdf | sesudah fpdf | sebelum tcpdf | sesudah tcpdf | sumber |
+|-----|---|---|---|---|---|
+| tes  | 1 | 1 | 2 | **1** | 1 |
+| tes2 | 4 | 4 | 4 | 4 | 2 |
+| tes3 | 2 | 2 | 3 | **2** | 2 |
+| tes4 | 3 | **2** | 3 | **2** | 2 |
+| tes5 | 3 | **2** | 3 | **2** | 2 |
+| tes6 | 4 | **2** | 4 | **2** | 2 |
+| tes7 | 2 | 2 | 3 | **2** | 2 |
+
+tes6 template `--verify` similarity 0.9313/0.9696 → **0.9357/0.9875**.
+`absolute` mode: `.php` byte-identik untuk 7 dokumen × 2 target
+(diverifikasi diff), jadi `tests/baselines/*.json` tak disentuh —
+harness fidelity mengukur IR absolute.
+
+### Yang SENGAJA tidak diperbaiki di pass ini
+
+- **tes6: garis atas/bawah kolom IPK hilang (template saja).** Bug
+  TERPISAH, bukan akar yang sama, dan sudah ada sebelum pass ini.
+  Mekanismenya: bbox sel kolom-0 grid IPK mulai di x=23.13pt (ter-snap ke
+  garis bingkai halaman di 22.68pt) sedangkan garis grid yang sebenarnya
+  di 25.51pt. Selisih 2.38pt > `ops.BORDER_TOL` (1.0), jadi `_cell_border`
+  tidak memberi kode `T`/`B` pada sel kolom-0. Lalu `ops.table_owned_rules`
+  (khusus template) tetap MENGKLAIM ke-5 garis horizontalnya karena
+  masing-masing menyentuh tepi sel kolom-1, dan menghapusnya dari lapisan
+  anchored — jadi ruas 25.51→82.2pt tidak digambar siapa pun. Absolute
+  mode bersih karena `consumed_rules` jauh lebih ketat dan membiarkan
+  garis-garis itu terbit sebagai `Line`. Memperlonggar `table_owned_rules`
+  secara global berisiko: garis vertikal 25.51pt akan hidup berdampingan
+  dengan border `L` grid di 23.13pt (garis dobel 0.84mm), dan tes6 hal. 1
+  saja mengklaim 62 garis.
+- **tes2 template masih 4 halaman vs sumber 2** (kedua target, tak
+  berubah oleh pass ini): `$mar_bot` sudah 0.00, artinya alirannya
+  sendiri memang melewati tepi kertas — luapan konten, bukan pemicu break.
+- **tcpdf-template tes6 hal. 2**: sisa hanyutan ~1mm di kaki halaman
+  (baris NIP menyentuh garis bawah bingkai) — model tinggi sel TCPDF,
+  jauh lebih kecil dari 47mm sebelumnya.

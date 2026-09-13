@@ -1,14 +1,19 @@
 """Template mode: rows -> PHP in the `example_report` idiom.
 
-Fully flowing. There is no `SetXY` here at all: vertical position comes from
-`Ln()` gaps between rows, horizontal from each row's alignment against
-`$r_width`. That is what lets a longer value re-centre itself, and it is the
-whole difference from `absolute`, which pins every run.
+Fully flowing. There is no `SetXY` and no `SetX` here at all: vertical
+position comes from `Ln()` gaps between rows, horizontal from each row's
+alignment against `$r_width`. That is what lets a longer value re-centre
+itself, and it is the whole difference from `absolute`, which pins every run.
+
+The one exception is `_page_top_lines`' single `SetY` per page, which sets
+where a page's flow STARTS and pins nothing inside it -- see that function
+for why a page has to be able to disagree with `$mar_top`.
 
 Everything emitted is millimetres EXCEPT a font size, which both libraries
 take in points whatever unit the document was constructed with.
 """
 
+import math
 import statistics
 
 from . import geometry, rows
@@ -61,6 +66,14 @@ def layout_vars(page: dict) -> dict:
     `d_font`/`d_size` are the MODAL family and size, not the mean: the point
     is that most `SetFont` calls can then be written against the variables,
     which is what makes the face editable in one place.
+
+    `mar_bot` is what is left under the page's own flow. It used to not
+    exist and `generate` passed `mar_top` to `SetAutoPageBreak`, which is a
+    different measurement entirely: tes6 page 1's first line sits 55.71mm
+    down, so the break fired 55.71mm above the paper's bottom edge and tore
+    a 49-row transcript in half 8mm before it had actually ended. Deriving
+    it from the content means the source's own pages fit on one page each,
+    which is the only pagination a faithful template can claim.
     """
     runs = [op for op in page["ops"] if op["op"] == "run"]
     if runs:
@@ -78,16 +91,107 @@ def layout_vars(page: dict) -> dict:
         mar_side = mar_top = linesize = 0.0
         family, size = "helvetica", 11.0
     return {"mar_side": mar_side, "mar_top": mar_top,
+            "mar_bot": _bottom_margin(page) or 0.0,
             "mar_side_pt": mar_side_pt,
             "p_width": mm(page["width"]), "p_height": mm(page["height"]),
             "r_width": mm(page["width"]) - mar_side * 2,
             "linesize": linesize, "d_font": family, "d_size": size}
 
 
+def _row_advance(row: dict) -> float:
+    """The millimetres one emitted row moves the flowing cursor.
+
+    The gap `_row_lines`/`_table_lines` open with, plus the height of every
+    `Cell` in the row that carries `ln=1`. A text row emits exactly one
+    such cell, its own measured height; a grid emits one per grid row, and
+    a rowspan's taller cell is followed by an empty `Cell` that breaks by
+    the ROW's height instead (see `_table_lines`), so the sum is the same
+    either way. A leading pad cell carries `ln=0` and moves nothing.
+
+    Converted row by row, NOT summed in points and converted once: the
+    generated file holds one 2dp millimetre per `Cell` and the PHP cursor
+    really does accumulate those. Over tes6 page 1's 49-row transcript
+    they add up 0.36mm BELOW the source's own last baseline, which is
+    exactly the margin by which a trigger derived from the source geometry
+    would fire one row early -- the reason this is measured off the
+    emitted arithmetic rather than read off the ops.
+    """
+    advance = mm(row["gap_before"]) if row["gap_before"] else 0.0
+    if row.get("kind") == "table":
+        return advance + sum(mm(height) for height in row["op"]["heights"])
+    return advance + mm(row["bottom"] - row["top"])
+
+
+def _flow_bottom(page: dict) -> float | None:
+    """Where the page's last emitted row really ends, in mm down the page.
+
+    `None` when the page places nothing -- the absence of a measurement,
+    not a page whose content reaches the paper's edge.
+
+    The start is `min(row["top"])`, which is where the page's flow begins
+    whether or not `_page_top_lines` had to say so: when it matches
+    `$mar_top` the page already opens there, and when it does not, that is
+    the `SetY` that function emits.
+    """
+    page_rows = page.get("rows") or []
+    if not page_rows:
+        return None
+    y = mm(min(row["top"] for row in page_rows))
+    for row in page_rows:
+        y = round(y + _row_advance(row), 2)
+    return y
+
+
+# A hair of clearance under the last row, so the page-break trigger cannot
+# land exactly ON it. `SetAutoPageBreak`'s trigger is `pageHeight - margin`
+# in PHP floats while the cursor is an independent sum of 2dp millimetres;
+# the two agreeing to the last bit is not something to bet a spurious page
+# on. A tenth of a millimetre is four orders of magnitude above that noise
+# and still well under half a printer dot.
+BREAK_SLACK_MM = 0.1
+
+
+def _bottom_margin(page: dict) -> float | None:
+    """The margin that leaves this page's own flow un-broken.
+
+    Floored, never rounded, to 2dp: rounding could hand back a margin a
+    hundredth of a millimetre LARGER than the clearance measured, which is
+    a trigger above the last row and so the page break this exists to
+    prevent.
+    """
+    bottom = _flow_bottom(page)
+    if bottom is None:
+        return None
+    clearance = mm(page["height"]) - bottom - BREAK_SLACK_MM
+    return max(0.0, math.floor(clearance * 100) / 100)
+
+
+def _document_bottom_margin(pages: list[dict], fallback: float) -> float:
+    """The break trigger every page can live under: the SMALLEST clearance.
+
+    The rest of the config block is page 1's and deliberately so -- one
+    editable surface, and `common._margin_drift_warnings` reports a later
+    page that disagrees rather than growing a second block for it. The
+    bottom margin cannot be settled that way, because the two failures are
+    not the same size. A top margin that is wrong for a page displaces that
+    page, and `_page_top_lines` now puts it back; a bottom margin that is
+    wrong for ANY page tears that page in half at a row boundary and
+    invents a page that was never in the source.
+
+    So: the minimum over the pages that place something. A page that places
+    nothing reports `None` and is skipped -- a blank final page would
+    otherwise pull the whole document's trigger to the paper's edge.
+    """
+    measured = [value for value in (_bottom_margin(page) for page in pages)
+                if value is not None]
+    return min(measured) if measured else fallback
+
+
 def _config_block(v: dict) -> list[str]:
     return [
         f"$mar_side  = {_num(v['mar_side'])};   // mm",
         f"$mar_top   = {_num(v['mar_top'])};   // mm",
+        f"$mar_bot   = {_num(v['mar_bot'])};   // mm",
         f"$p_width   = {_num(v['p_width'])};  // mm",
         f"$p_height  = {_num(v['p_height'])};  // mm",
         "$r_width   = $p_width - ($mar_side * 2);",
@@ -96,6 +200,51 @@ def _config_block(v: dict) -> list[str]:
         f"$d_font    = {php_string(v['d_font'])};",
         f"$d_size    = {_num(v['d_size'])};   // POINTS, not mm",
     ]
+
+
+def _page_top_lines(page: dict, v: dict) -> list[str]:
+    """`SetY` restoring a page's OWN first line, when it is not page 1's.
+
+    The vertical twin of `_lead_pad`, and it closes the same kind of hole.
+    `$mar_top` is measured off page 1, and `SetMargins` then applies it to
+    every page the document opens, so a later page laid out to a different
+    top starts its flow that far from where it was measured. Meanwhile
+    `_graphic_lines` goes on drawing THAT page's boxes and rules at their
+    true source coordinates, because an anchored graphic has no flow to
+    move with. The two layers then disagree by exactly the difference --
+    on tes6 page 2 by 47.24mm, which is what floated the page frame clear
+    of the biodata it is supposed to enclose and left the frame empty with
+    its content hanging below it.
+
+    Restoring the page's own top brings the flow back onto the graphics
+    rather than dragging the graphics after the flow, and the two stay
+    together for the whole page: a row's y is its predecessor's plus a gap
+    and a height, both measured, so the flow reproduces the source's
+    spacing exactly once its starting point agrees.
+
+    `SetY` is the only vertical placement this module emits and this is the
+    only place it emits one: before a page's first row, where it chooses
+    where the flow begins and pins nothing within it. Every row after it
+    still flows, so a longer bound value still pushes the rest of the page
+    down. `SetX`/`SetXY` stay forbidden -- those would freeze a row's
+    horizontal position against the re-centring that is the point of the
+    mode (see `_lead_pad`).
+
+    Compared at emitted precision, not raw: both sides reach the file as
+    2dp millimetres, so a difference that rounds away is not a difference
+    the generated document could express, and emitting a `SetY` for it
+    would be noise in a file meant to be read.
+    """
+    page_rows = page.get("rows") or []
+    if not page_rows:
+        return []
+    top = mm(min(row["top"] for row in page_rows))
+    if _num(top) == _num(v["mar_top"]):
+        return []
+    return [f"// this page starts at {_num(top)}mm, not $mar_top -- its "
+            "anchored",
+            "// layer below is drawn at those same source coordinates.",
+            f"$pdf->SetY({_num(top)});"]
 
 
 def _graphic_lines(page: dict) -> list[str]:
@@ -391,6 +540,7 @@ def generate(ir: dict, *, lib_path: str | None = None,
     first = pages[0] if pages else {"orient": "P", "width": 595.28,
                                     "height": 841.89, "ops": [], "rows": []}
     v = layout_vars(first)
+    v["mar_bot"] = _document_bottom_margin(pages, v["mar_bot"])
 
     lines = [
         "<?php",
@@ -417,14 +567,29 @@ def generate(ir: dict, *, lib_path: str | None = None,
         lines.append(f"$pdf = new {class_name}({ctor}, true, 'UTF-8', false);")
         lines.append("$pdf->SetPrintHeader(false);")
         lines.append("$pdf->SetPrintFooter(false);")
+        # Make a TCPDF `Cell` advance the cursor by the millimetres it was
+        # given, which is what FPDF does and what every height in this file
+        # assumes. TCPDF's defaults do neither: `cell_padding` is derived
+        # from the font size and added around the content, and
+        # `cell_height_ratio` (1.25) raises any height below one leaded
+        # line to that line. A flowing page then grows a little at every
+        # row -- tes6's 9pt rows are 3.17mm where TCPDF's floor is 3.97mm
+        # -- and by the foot of a 60-row page the text has walked some
+        # 48mm clear of the boxes and rules `_graphic_lines` drew at the
+        # source's own coordinates, and off the page's end besides.
+        # Absolute mode needs neither call: every cell there is placed by
+        # its own `SetXY`, so nothing accumulates.
+        lines.append("$pdf->SetCellPadding(0);")
+        lines.append("$pdf->setCellHeightRatio(1);")
     else:
         lines.append(f"$pdf = new {class_name}({ctor});")
     lines += ["$pdf->SetMargins($mar_side, $mar_top, $mar_side);",
-              "$pdf->SetAutoPageBreak(true, $mar_top);", ""]
+              "$pdf->SetAutoPageBreak(true, $mar_bot);", ""]
 
     modal = (v["d_font"], v["d_size"])
     for page in pages:
         lines.append(_add_page(page, first))
+        lines += _page_top_lines(page, v)
         lines += _graphic_lines(page)
         font = _Font(modal)
         for row in page.get("rows", []):

@@ -58,11 +58,14 @@ def test_layout_vars_derive_from_the_measured_page():
 
 def test_the_config_block_is_emitted_verbatim():
     """The whole block, asserted line for line -- this is the file's contract
-    with whoever edits it.
+    with whoever edits it. `$mar_bot` is page 1's own bottom clearance,
+    measured off the flow rather than the source (`template._flow_bottom`):
+    the last row ends 201.85mm down a 215.05mm page.
     Catches: a reordered or renamed variable, and a missing points comment."""
     php = template.generate(_ir())
     for line in ("$mar_side  = 25.06;   // mm",
                  "$mar_top   = 18.90;   // mm",
+                 "$mar_bot   = 13.10;   // mm",
                  "$p_width   = 330.03;  // mm",
                  "$p_height  = 215.05;  // mm",
                  "$r_width   = $p_width - ($mar_side * 2);",
@@ -933,3 +936,240 @@ def test_a_template_grid_emits_each_cells_measured_align_code(tmp_path):
     assert "'Mata Kuliah', 0, 0, 'C');" in heading
     assert "'KIMIA DASAR 1', 0, 0, 'L');" in grid
     assert "'1', 0, 0, 'C');" in grid
+
+
+# --- the anchored layer and the flow must agree ------------------------
+#
+# Template mode draws boxes, rules and images at the source's own
+# millimetre coordinates (`_graphic_lines`) and then flows the text past
+# them. Nothing moves an anchored graphic, so the only way the two layers
+# can line up is for the flow to start where the page was measured. These
+# cover both halves of that: the page's own top (`_page_top_lines`) and a
+# break trigger that does not fire inside a page the source held in one
+# (`_bottom_margin`).
+
+BODY_H = 15.12          # pt, one line -> 5.33mm
+PAGE_W, PAGE_H = 595.28, 841.89   # pt -> 210.00 x 297.00mm
+
+
+def _flow_row(top, height=BODY_H, x=71.04, text="x"):
+    """One measured visual row, shaped as `common._template_rows` leaves it."""
+    cell = {"op": "run", "x": x, "y": top, "w": 50.0, "h": height,
+            "text": text, "family": "helvetica", "style": "", "size": 15.12,
+            "color": "#000000", "align": "L"}
+    return {"top": top, "bottom": top + height, "cells": [cell],
+            "gap_before": 0.0, "align": "left", "anchor": False,
+            "block": None, "kind": "text"}
+
+
+def _flowing_page(n, tops, *, box=None, height=BODY_H, page_height=PAGE_H):
+    """A page of measured rows, optionally framed by an anchored box.
+
+    `box` is `(x, y, w, h)` in points, the geometry `_graphic_lines` turns
+    into a `Rect` -- the decoration whose agreement with the flow is the
+    thing under test.
+    """
+    built = []
+    previous = None
+    for top in tops:
+        row = _flow_row(top, height=height)
+        if previous is not None:
+            gap = top - previous
+            row["gap_before"] = round(gap, 2) if gap >= 1.0 else 0.0
+        previous = row["bottom"]
+        built.append(row)
+    ops = [cell for row in built for cell in row["cells"]]
+    if box:
+        ops = [{"op": "box", "x": box[0], "y": box[1], "w": box[2],
+                "h": box[3], "stroke": "#000000", "fill": None,
+                "width": 0.5}] + ops
+    return {"n": n, "width": PAGE_W, "height": page_height, "orient": "P",
+            "ops": ops, "rows": built}
+
+
+def _two_page_ir():
+    """Page 1 starts 200pt down; page 2 starts 34.02pt down inside a box.
+
+    The shape tes6 has and the shape that broke: `$mar_top` is page 1's
+    70.56mm, page 2 was measured at 12.00mm, and page 2's frame is drawn
+    at 10.00mm whatever the flow does.
+    """
+    return {"source": "x.pdf", "pages": [
+        _flowing_page(1, [200.0, 220.0]),
+        _flowing_page(2, [34.02, 54.02], box=(22.68, 28.35, 549.92, 60.0))]}
+
+
+def test_a_page_measured_above_page_ones_top_is_put_back_there():
+    """34.02pt is 12.00mm; `$mar_top` is page 1's 200pt -> 70.56mm. Without
+    the `SetY` page 2's first row flows 58.56mm below where it was
+    measured, while `_graphic_lines` keeps drawing that page's frame at
+    10.00mm -- an empty box at the top of the page and its content below
+    it, which is exactly what tes6 page 2 rendered.
+
+    Catches: applying page 1's top margin to every page, which is what
+    `SetMargins($mar_side, $mar_top, $mar_side)` does on its own."""
+    php = template.generate(_two_page_ir())
+    assert "$mar_top   = 70.56;   // mm" in php
+    page_two = php[php.rindex("$pdf->AddPage();"):]
+    assert "$pdf->SetY(12.00);" in page_two
+
+
+def test_the_restored_top_lands_the_first_row_inside_its_own_box():
+    """The defect stated as the relation it broke. The frame is drawn at
+    10.00mm and the first row was measured at 12.00mm, 2.00mm inside it;
+    the emitted file has to reproduce that 2.00mm, not 60.56mm of it.
+
+    Asserted on the emitted numbers rather than a rendered page because
+    that is where the two layers meet: `Rect` takes the box's own y and
+    the cursor takes `SetY`'s.
+
+    Catches: a `SetY` computed from anything but the page's own first row
+    -- page 1's margin, the box's y, or the page's first GRAPHIC."""
+    php = template.generate(_two_page_ir())
+    page_two = php[php.rindex("$pdf->AddPage();"):]
+    assert "$pdf->Rect(8.00, 10.00, 194.00, 21.17, 'D');" in page_two
+    assert "$pdf->SetY(12.00);" in page_two
+    # and the flow starts before the frame is drawn, so re-reading the
+    # file top to bottom the two are stated together.
+    assert page_two.index("$pdf->SetY(") < page_two.index("$pdf->Rect(")
+
+
+def test_a_page_that_starts_where_page_one_does_gets_no_set_y():
+    """The negative half. A document whose pages share a top margin is the
+    common case and must not gain a redundant `SetY` on every page -- this
+    file is meant to be read and edited.
+
+    Catches: emitting the call unconditionally, or comparing floats that
+    agree to more places than the 2dp the file can express."""
+    ir = {"source": "x.pdf", "pages": [_flowing_page(1, [200.0, 220.0]),
+                                       _flowing_page(2, [200.0, 220.0])]}
+    php = template.generate(ir)
+    assert "$pdf->SetY(" not in php
+
+
+def test_the_mode_still_emits_no_set_x_or_set_xy():
+    """`SetY` is the one vertical placement this mode may emit and only at
+    a page's top. The horizontal ban is unchanged: a `SetX` would freeze a
+    row against the re-centring that is the point of the mode.
+
+    Catches: reaching for `SetXY` to place the page top, which would pin
+    the row's x as well."""
+    php = template.generate(_two_page_ir())
+    assert "SetXY(" not in php
+    assert "SetX(" not in php
+    assert php.count("$pdf->SetY(") == 1
+
+
+# --- the break trigger --------------------------------------------------
+
+
+def test_the_break_trigger_is_the_bottom_margin_not_the_top_one():
+    """`SetAutoPageBreak` used to be handed `$mar_top`, which is the
+    distance from the paper's top edge to the first line -- on tes6,
+    55.71mm, so the break fired 55.71mm above the bottom edge and split a
+    49-row transcript across two pages it never occupied.
+
+    Catches: restoring `$mar_top` here, and dropping `$mar_bot` from the
+    config block, which would leave the emitted file referencing an
+    undefined variable."""
+    php = template.generate(_two_page_ir())
+    assert "$pdf->SetAutoPageBreak(true, $mar_bot);" in php
+    assert "$pdf->SetAutoPageBreak(true, $mar_top);" not in php
+    assert "$mar_bot   = " in php
+
+
+def test_no_page_flows_past_its_own_break_trigger():
+    """The invariant the whole calculation exists for, stated once and
+    checked against a real document: the last row of every page ends above
+    `$p_height - $mar_bot`, so nothing the generator emitted can trip the
+    break it also emitted.
+
+    Catches: a trigger derived from the source's geometry instead of the
+    flow's -- see `_row_advance` for the 0.36mm those two differ by."""
+    ir = _two_page_ir()
+    php = template.generate(ir)
+    variables = template.layout_vars(ir["pages"][0])
+    variables["mar_bot"] = template._document_bottom_margin(ir["pages"], 0.0)
+    trigger = variables["p_height"] - variables["mar_bot"]
+    for page in ir["pages"]:
+        assert template._flow_bottom(page) <= trigger
+    assert f"$mar_bot   = {variables['mar_bot']:.2f};   // mm" in php
+
+
+def test_the_trigger_clears_the_flows_bottom_and_not_the_sources():
+    """60 rows of 10.00pt: each is emitted as 3.53mm, a 0.0022mm ROUNDING
+    UP of the 3.5278mm it was measured at, and the cursor accumulates
+    every one of them. The flow therefore ends at 221.80mm while the
+    source's own last baseline is 221.67mm -- 0.13mm higher. A trigger set
+    from the source geometry would sit between the two and break the page
+    on its last row.
+
+    This is the same arithmetic that put tes6's `NA : Nilai Angka` alone
+    on a page of its own after the first attempt at this fix.
+
+    Catches: `mm(max(y + h))` in place of a measured flow, and rounding
+    the margin to 2dp instead of flooring it."""
+    page = _flowing_page(1, [28.35 + 10.0 * i for i in range(60)], height=10.0)
+    source_bottom = template.mm(28.35 + 10.0 * 60)
+    flow_bottom = template._flow_bottom(page)
+    assert source_bottom == 221.67
+    assert flow_bottom == 221.80
+    trigger = template.mm(PAGE_H) - template._bottom_margin(page)
+    assert flow_bottom <= trigger
+
+
+def test_the_bottom_margin_is_the_tightest_page_not_page_ones():
+    """Unlike `$mar_side` and `$mar_top`, this one cannot be page 1's. A
+    top margin that is wrong for a page displaces it and `_page_top_lines`
+    puts it back; a trigger that is wrong for a page tears that page in
+    half. Page 2 here reaches 60pt lower than page 1, so page 2 sets it.
+
+    Catches: `layout_vars(first)["mar_bot"]` reaching the config block
+    unmodified."""
+    ir = {"source": "x.pdf", "pages": [
+        _flowing_page(1, [200.0, 220.0]),
+        _flowing_page(2, [200.0, 280.0])]}
+    php = template.generate(ir)
+    assert template._bottom_margin(ir["pages"][0]) == 213.96
+    assert template._bottom_margin(ir["pages"][1]) == 192.79
+    assert "$mar_bot   = 192.79;   // mm" in php
+
+
+def test_a_page_that_places_nothing_does_not_drag_the_trigger_down():
+    """ijazah1's page 2 has no runs at all. A blank page measures no
+    clearance rather than a clearance of zero, and taking the minimum over
+    a 0.00 would put the trigger on the paper's bottom edge for the whole
+    document.
+
+    Catches: returning 0.0 from `_bottom_margin` for an empty page and
+    letting the minimum swallow it."""
+    blank = {"n": 2, "width": PAGE_W, "height": PAGE_H, "orient": "P",
+             "ops": [], "rows": []}
+    assert template._bottom_margin(blank) is None
+    ir = {"source": "x.pdf", "pages": [_flowing_page(1, [200.0, 220.0]),
+                                       blank]}
+    assert "$mar_bot   = 213.96;   // mm" in template.generate(ir)
+
+
+# --- TCPDF's own cell model ---------------------------------------------
+
+
+def test_a_tcpdf_template_flattens_its_cell_padding_and_height_floor():
+    """Every height in this file is a measured millimetre and the flow
+    depends on a `Cell` advancing by exactly that. TCPDF's defaults do
+    not: `cell_padding` is derived from the font size and `cell_height_ratio`
+    (1.25) raises anything shorter than a leaded line. tes6's 9pt rows are
+    3.17mm against TCPDF's 3.97mm floor, so the text walked ~48mm clear of
+    the anchored boxes by the foot of a 60-row page and spilled onto two
+    pages the source never had.
+
+    Catches: emitting these for FPDF too -- FPDF has neither setting and
+    the generated file would die on an undefined method."""
+    ir = _two_page_ir()
+    tcpdf = template.generate(ir, class_name="TCPDF")
+    assert "$pdf->SetCellPadding(0);" in tcpdf
+    assert "$pdf->setCellHeightRatio(1);" in tcpdf
+    assert tcpdf.index("SetCellPadding") < tcpdf.index("$pdf->AddPage();")
+    fpdf = template.generate(ir)
+    assert "SetCellPadding" not in fpdf
+    assert "setCellHeightRatio" not in fpdf
