@@ -1,6 +1,6 @@
 {
-  "overflow_cells": 2,
-  "overflow_pt": 18.33,
+  "overflow_cells": 0,
+  "overflow_pt": 0.0,
   "row_overruns": 0,
   "tables_past_page": 0,
   "unencodable_chars": 0

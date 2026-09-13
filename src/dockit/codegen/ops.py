@@ -8,6 +8,7 @@ behind whatever the docpack turns out to be missing.
 """
 
 from . import fit, geometry
+from ..convert.docx_layout import KV_COLON_TOL, colon_columns, line_colon_x
 from .fonts import map_font
 
 DEFAULT_SIZE = 11.0
@@ -47,12 +48,13 @@ def _run_size(text, family, style, size, width) -> float:
 def _line_runs(lines, blocks, n) -> tuple[list[dict], list[str]]:
     built: list[dict] = []
     warnings: list[str] = []
-    for line in lines:
-        owner = blocks.get(line.get("block"))
-        if owner is not None and owner.get("role") == "table":
-            continue
+    renderable = [line for line in lines
+                  if (blocks.get(line.get("block")) or {}).get("role") != "table"]
+    columns = _colon_columns(renderable)
+    for line in renderable:
         _, top, _, height = geometry.to_rect(line["bbox"])
-        for run in line.get("runs") or []:
+        shift = _colon_shift(line, columns)
+        for index, run in enumerate(line.get("runs") or []):
             text = run.get("text") or ""
             if not text.strip():
                 continue
@@ -65,27 +67,168 @@ def _line_runs(lines, blocks, n) -> tuple[list[dict], list[str]]:
             family, style, warning = map_font(font)
             if warning:
                 warnings.append(warning)
-            x0, x1 = float(words[0][0]), float(words[-1][1])
-            width = round(x1 - x0, 2)
             size = round(float(font.get("size") or DEFAULT_SIZE), 2)
-            built.append({
-                "op": "run", "x": round(x0, 2), "y": top,
-                "w": width, "h": height, "text": text,
-                "family": family, "style": style,
-                # `w` is the width this line REALLY occupied on the page,
-                # in the font the page used. `map_font` may have had to
-                # substitute a core font for it, and the substitute's
-                # advance widths are its own: the same string at the same
-                # size measures wider, and `Cell` prints the excess over
-                # whatever is drawn to the right instead of wrapping. The
-                # run is one real source line, so wrapping it is not the
-                # answer either -- everything below it would have to
-                # re-flow. Narrow the face just enough to put the line
-                # back inside the width it had.
-                "size": _run_size(text, family, style, size, width),
-                "color": font.get("color"), "align": "L",
-            })
+            pieces = _run_pieces(text, words, index, shift)
+            # `room` is the width this piece REALLY had on the page, in
+            # the font the page used. `map_font` may have had to
+            # substitute a core font for it, and the substitute's advance
+            # widths are its own: the same string at the same size
+            # measures wider, and `Cell` prints the excess over whatever
+            # is drawn to the right instead of wrapping. The run is one
+            # real source line, so wrapping it is not the answer either --
+            # everything below it would have to re-flow. Narrow the face
+            # just enough to put the line back inside the width it had.
+            #
+            # One size for the whole run, the SMALLEST its pieces allow.
+            # A run dealt in two at its colon is still one stretch of type
+            # and must not print its label a size away from its value; and
+            # the label's room is now measured to where the colon is
+            # pinned, so a label that would overprint the column shrinks
+            # instead of colliding with it.
+            fitted = min(_run_size(piece, family, style, size, room)
+                         for piece, _x0, _x1, room in pieces)
+            for piece, x0, x1, _room in pieces:
+                built.append({
+                    "op": "run", "x": round(x0, 2), "y": top,
+                    "w": round(x1 - x0, 2), "h": height, "text": piece,
+                    "family": family, "style": style,
+                    "size": fitted,
+                    "color": font.get("color"), "align": "L",
+                })
     return built, warnings
+
+
+def _colon_columns(lines) -> list[dict]:
+    """The page's colon columns, from the lines that actually get drawn.
+
+    `convert.docx_layout.colon_columns` unchanged -- one rule for the
+    whole project, the same way `common.py` reuses `infer_alignment` --
+    fed only the renderable lines, because a colon inside a table cell is
+    drawn by `table_ops` at its own grid geometry and has no business
+    voting on where a prose block's column sits.
+    """
+    lines_by_block: dict[str, list[dict]] = {}
+    for line in lines:
+        lines_by_block.setdefault(line.get("block"), []).append(line)
+    return colon_columns(lines_by_block)
+
+
+def _colon_token(line):
+    """``(run_index, token_index, x0, label_x1)`` of `line`'s label colon.
+
+    The same rule `line_colon_x` states -- the first token beginning with
+    a colon, and only when a non-empty token precedes it -- carried back
+    to the run and token INDEX that `_run_pieces` has to cut at, plus the
+    right edge of the label that precedes it.
+
+    None rather than a skip when a run's `text` and `words` disagree:
+    `line_colon_x` can skip such a run because it only reports a
+    position, while an index into a run whose tokens and positions are
+    not parallel would cut the line in the wrong place.
+    """
+    label_x1 = None
+    for run_index, run in enumerate(line.get("runs") or []):
+        tokens = (run.get("text") or "").split(" ")
+        words = run.get("words") or []
+        if len(tokens) != len(words):
+            return None
+        for token_index, token in enumerate(tokens):
+            if token.startswith(":"):
+                if label_x1 is None:
+                    return None
+                return (run_index, token_index,
+                        float(words[token_index][0]), label_x1)
+            if token:
+                label_x1 = float(words[token_index][1])
+    return None
+
+
+def _colon_shift(line, columns):
+    """``(run_index, token_index, delta)`` putting `line`'s colon on its
+    column, or None to leave the line exactly as it is.
+
+    None for every line that is not part of a real column: no colon, a
+    colon that is the line's first token (no label, so no key/value row),
+    a colon too far from every column, or a `colon_columns` that found no
+    column at all. `colon_columns` has already dropped a cluster of one,
+    so an ordinary sentence containing a colon is never touched.
+
+    Also None when the column sits at or left of the label's own right
+    edge. The correction is at most `KV_COLON_TOL`, so this is a guard
+    against a pathological line rather than a common case, but pulling a
+    colon back over the label it belongs to would be worse than leaving
+    it where the source put it.
+    """
+    if not columns:
+        return None
+    x = line_colon_x(line)
+    if x is None:
+        return None
+    column = min(columns, key=lambda c: abs(c["x"] - x))
+    if abs(column["x"] - x) > KV_COLON_TOL:
+        return None
+    found = _colon_token(line)
+    if found is None:
+        return None
+    run_index, token_index, token_x, label_x1 = found
+    if abs(token_x - x) > 0.01 or column["x"] <= label_x1:
+        return None
+    return run_index, token_index, column["x"] - x
+
+
+def _whole(text, words, delta=0.0):
+    x0 = float(words[0][0]) + delta
+    x1 = float(words[-1][1]) + delta
+    return (text, x0, x1, round(x1 - x0, 2))
+
+
+def _run_pieces(text, words, index, shift):
+    """``(text, x0, x1, room)`` for each piece the run at `index` is drawn as.
+
+    One piece, the run itself, unless `shift` says this line belongs to a
+    colon column -- then the run holding the colon is dealt in two, the
+    label ending before the colon and the value starting AT it, and every
+    piece from the colon rightwards carries the column's correction.
+
+    Splitting at the colon rather than at the value is what makes the
+    column real. Both libraries draw a run as one `Cell` at an explicit
+    `x`, so everything inside it lands wherever the SUBSTITUTED face's
+    advance widths put it: `tes` page 1's seven biodata colons, one x in
+    the source, came out at seven different x from 83.03 to 168.01.
+    Only a piece with its own `SetXY` can be pinned, and the piece that
+    has to be pinned is the colon.
+
+    The label's `room` runs to where the colon is now pinned, not to the
+    label's own ink: that is the space it really has before it would
+    overprint the column. The value keeps its own measured width -- it is
+    the same string over the same stretch of page, only moved.
+    """
+    if shift is None:
+        return [_whole(text, words)]
+    run_index, token_index, delta = shift
+    if index < run_index:
+        return [_whole(text, words)]
+    if index > run_index:
+        return [_whole(text, words, delta)]
+
+    tokens = text.split(" ")
+    if len(tokens) != len(words):
+        # `_colon_shift` already refused a line with a run like this, so
+        # this is unreachable through it; keeping the run whole rather
+        # than indexing anyway is the same answer `_colon_token` gives.
+        return [_whole(text, words)]
+
+    value = _whole(" ".join(tokens[token_index:]), words[token_index:], delta)
+    if not token_index:
+        return [value]
+    label_x0 = float(words[0][0])
+    # The label's box runs to where the colon is now pinned, not to the
+    # label's own ink. That is the room it really has before it would
+    # overprint the column, it is what `tests/fidelity/metrics.py` scores
+    # the label against, and in template mode it is the `Cell` width that
+    # brings the cursor to the value with no gap cell in between.
+    return [(" ".join(tokens[:token_index]), label_x0, value[1],
+             round(value[1] - label_x0, 2)), value]
 
 
 def _block_runs(blocks, n) -> tuple[list[dict], list[str]]:
