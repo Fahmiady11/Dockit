@@ -1530,6 +1530,71 @@ def make_ruled_page_pdf(path) -> Path:
     return _finish(pdf, path)
 
 
+def make_form_header_table_pdf(path) -> Path:
+    """A form header ruled INSIDE the box of the grid below it.
+
+    `tes6` page 1's shape, at a size whose numbers can be checked by
+    hand. The band's rows are ruled top and bottom and at the outer
+    edges only -- no vertical rule runs between their fields -- so
+    pdfplumber's lattice strategy hands each of them back as ONE cell
+    spanning the whole table, and every consumer reads a run-together
+    line. The fields are left-aligned across all three rows, which is the
+    evidence `_band_column_edges` reads.
+
+    PAGE 2 is the counter-case and must NOT split: the same three-row
+    spanning band over the same grid, but each row is one label/value
+    pair of its own length, so the rows agree on where they start and
+    nowhere else -- `tes3` page 2's totals band.
+    """
+    pdf = _new_pdf()
+    xs = (40.0, 120.0, 260.0, 400.0)
+    band_h, header_h, row_h = 18.0, 18.0, 16.0
+
+    def _grid(band_rows, field_x):
+        pdf.add_page()
+        pdf.set_line_width(0.6)
+        band_top = 80.0
+        grid_top = band_top + band_h * len(band_rows)
+        grid = [["Kode", "Nama", "Nilai"],
+                ["A1", "Satu", "90"],
+                ["A2", "Dua", "85"]]
+        ys = [grid_top + index * (header_h if index == 0 else row_h)
+              for index in range(len(grid) + 1)]
+        bottom = ys[-1]
+        # Horizontal rules across the band AND the grid; vertical rules
+        # only at the outer edges through the band, full lattice below.
+        for index in range(len(band_rows) + 1):
+            y = band_top + index * band_h
+            pdf.line(xs[0], y, xs[-1], y)
+        for y in ys:
+            pdf.line(xs[0], y, xs[-1], y)
+        for x in xs:
+            pdf.line(x, grid_top, x, bottom)
+        for x in (xs[0], xs[-1]):
+            pdf.line(x, band_top, x, grid_top)
+
+        pdf.set_font("helvetica", "", 9)
+        for index, fields in enumerate(band_rows):
+            y = band_top + index * band_h + 5
+            for x, text in zip([xs[0] + 4] + list(field_x), fields):
+                pdf.set_xy(x, y)
+                pdf.cell(0, 10, text)
+        for r, row in enumerate(grid):
+            for c, value in enumerate(row):
+                pdf.set_xy(xs[c] + 4, ys[r] + 5)
+                pdf.cell(0, 10, value)
+
+    _grid([("Nomor Induk", ": 101007", "Nomor PIN", ": 5420120"),
+           ("Jurusan", ": Pertanian", "Nama", ": Joel Denesik"),
+           ("Program", ": STRATA 1", "Program Studi", ": Agribisnis")],
+          field_x=(150.0, 260.0, 340.0))
+    _grid([("Jumlah Bobot Kredit (SKS) : 144",),
+           ("Jumlah (Kredit x Angka) : 525.3",),
+           ("JUDUL :",)],
+          field_x=())
+    return _finish(pdf, path)
+
+
 def make_stroked_lattice_pdf(path) -> Path:
     """A 3x3 table whose grid is drawn as real LINE STROKES.
 

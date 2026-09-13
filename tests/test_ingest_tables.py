@@ -43,6 +43,125 @@ def test_a_table_ruled_only_down_its_columns_still_has_rows(
     assert rows[1:] == ground["rows"]
 
 
+def test_a_form_header_ruled_inside_a_table_becomes_its_own_table(
+        form_header_table_pdf, tmp_path):
+    """A source can draw a form header INSIDE the box of the grid below
+    it: ruled across every row and down the outer edges only, never
+    between the fields. Lattice then hands each of those rows back as ONE
+    cell spanning the whole table, so the four fields arrive as a single
+    run-together string and the grid below gets a column count the header
+    does not share.
+
+    `tes6` page 1 is the real case: four biodata rows ("Nomor Pokok
+    Perguruan Tinggi : 101007   Nomor PIN : 542012021000400" and three
+    more) on top of a 49-course grid, which rendered as four unaligned
+    lines in Word, HTML, FPDF and TCPDF alike.
+
+    The band becomes a table of its own, with the columns its own text
+    rules, so the grid below keeps the widths it actually has.
+
+    Catches: taking lattice's table boundary at face value; and giving
+    the band the grid's column count, which puts every field in column 0.
+    """
+    manifest = ingest(form_header_table_pdf, tmp_path / "dp")
+    page1 = [t for t in manifest["tables"] if t["page"] == 1]
+    assert [t["id"] for t in page1] == ["p0001_t01", "p0001_t02"]
+    band, grid = page1
+    assert (band["row_count"], band["cols"]) == (3, 4)
+    assert (grid["row_count"], grid["cols"]) == (3, 3)
+    # The band sits directly on top of the grid and the two together
+    # cover exactly what lattice found as one table.
+    assert band["bbox"][3] == grid["bbox"][1]
+    assert band["bbox"][0] == grid["bbox"][0]
+
+    rows = DocPack.open(tmp_path / "dp").table_rows("p0001_t01")
+    assert rows[0] == ["Nomor Induk", ": 101007", "Nomor PIN", ": 5420120"]
+    assert rows[2] == ["Program", ": STRATA 1", "Program Studi",
+                       ": Agribisnis"]
+
+
+def test_a_colon_never_opens_a_column_of_its_own(
+        form_header_table_pdf, tmp_path):
+    """The colon belongs to the value it introduces. Every row of the
+    band starts a word at the colon's x AND at the value's x, so reading
+    alignment alone would give six columns, two of them holding nothing
+    but ":" -- and the value would then be measured, wrapped and bordered
+    as if its own cell began after the colon.
+
+    This is `textlayer._is_key_value_gap`'s left-hand half, applied for
+    the same reason it exists there.
+
+    Catches: splitting on every aligned word start."""
+    ingest(form_header_table_pdf, tmp_path / "dp")
+    cells = DocPack.open(tmp_path / "dp").table_cells("p0001_t01")
+    assert all(len(row) == 4 for row in cells)
+    for row in cells:
+        assert all(cell is not None for cell in row)
+    assert not any(text == ":" for row in
+                   DocPack.open(tmp_path / "dp").table_rows("p0001_t01")
+                   for text in row)
+
+
+def test_a_spanning_band_whose_rows_agree_on_nothing_stays_in_its_table(
+        form_header_table_pdf, tmp_path):
+    """Page 2 of the same fixture: the same three full-width rows over
+    the same grid, but each is one label/value pair of its own length, so
+    the rows agree on where they begin and nowhere else. One column is
+    not a grid, and a band that cannot say where its columns are must
+    stay exactly where lattice put it.
+
+    `tes3` page 2's totals band is the real case ("Jumlah Bobot Kredit
+    (SKS) : 144", "JUDUL :", ...). Its four rows agree on x 34.02 and
+    nothing more.
+
+    Catches: splitting on the band's SHAPE alone, which would turn every
+    merged title or totals row into a one-column table."""
+    manifest = ingest(form_header_table_pdf, tmp_path / "dp")
+    page2 = [t for t in manifest["tables"] if t["page"] == 2]
+    assert len(page2) == 1
+    assert (page2[0]["row_count"], page2[0]["cols"]) == (6, 3)
+    rows = DocPack.open(tmp_path / "dp").table_rows("p0002_t01")
+    assert rows[0][0] == "Jumlah Bobot Kredit (SKS) : 144"
+    assert rows[3] == ["Kode", "Nama", "Nilai"]
+
+
+def test_a_column_gap_must_be_wider_than_the_band_s_own_space():
+    """A column boundary is a blank wider than a space, measured against
+    the band's NARROWEST word gap -- which IS its space width, nothing in
+    a line of set text being tighter than one space.
+
+    Not the median: `tes6`'s band is 38 gaps of which 18 are its 2.25pt
+    space and the rest are field padding, so the median reads 5.50pt and
+    would reject the real 5.64pt and 5.88pt boundaries this exists to
+    admit.
+
+    Catches: measuring the typical gap instead of the smallest, and
+    dropping the gap test altogether -- one row's ordinary space landing
+    under another row's would then pass for a column."""
+    def _word(text, x0, x1):
+        return {"text": text, "x0": x0, "x1": x1, "top": 0.0, "bottom": 10.0}
+
+    # Two rows, aligned at x 0 and at x 30. The second column's blank is
+    # 4pt in the first band and 1pt in the second.
+    wide = [[_word("aa", 0.0, 26.0), _word("bb", 30.0, 40.0)],
+            [_word("cc", 0.0, 20.0), _word("dd", 30.0, 40.0)]]
+    tight = [[_word("aa", 0.0, 29.0), _word("bb", 30.0, 40.0)],
+             [_word("cc", 0.0, 29.0), _word("dd", 30.0, 40.0)]]
+
+    def _edges(rows):
+        words = [w for row in rows for w in row]
+        cells = [[0.0, 0.0, 40.0, 10.0] for _ in rows]
+        for index, row in enumerate(rows):
+            for word in row:
+                word["top"] = index * 20.0
+                word["bottom"] = index * 20.0 + 10.0
+            cells[index] = [0.0, index * 20.0, 40.0, index * 20.0 + 10.0]
+        return tables_mod._band_column_edges(cells, words, 0.0, 40.0)
+
+    assert _edges(wide) is not None
+    assert _edges(tight) is None
+
+
 def test_an_ordinary_ruled_table_is_not_re_read_as_bands(table_pdf, tmp_path):
     """The row split must fire on the unruled shape ONLY. A table with a
     rule per row already has its rows, and re-reading them off the text

@@ -867,6 +867,214 @@ def _split_unruled_rows(extracted, bbox_rows, page_words, page_chars):
     return out_text, out_bbox
 
 
+# A form header drawn INSIDE the ruled box of the table below it: every one
+# of its rows is ruled top and bottom and at the outer edges, and none of
+# them is ruled between its own fields. Lattice hands such a band to us as
+# one cell per row spanning the whole table width, which then renders as a
+# single run-together line -- `tes6` page 1's biodata ("Nomor Pokok
+# Perguruan Tinggi : 101007   Nomor PIN : 542012021000400" and three more
+# like it) sat on top of a 49-course grid that way.
+#
+# Two rows minimum. One spanning row is an ordinary merged title or total
+# and has no second row to agree with about where its columns are; two is
+# the least that can carry the agreement this reads.
+SPANNING_BAND_MIN_ROWS = 2
+
+# How far a lone cell's edges may sit from the table's own before it stops
+# counting as spanning the whole width. The corpus's spanning cells land on
+# the table box exactly; 2pt only absorbs rule-width rounding.
+SPANNING_EDGE_TOL = 2.0
+
+# How closely the rows of a band must agree on a word's start x before that
+# x is read as a column. The bands this fires on are machine-set forms whose
+# columns agree to the hundredth of a point (`tes6`'s four rows all start a
+# field at 155.91 and another at 263.62), so this only has to absorb
+# extraction noise, never a design choice.
+COLUMN_START_TOL = 1.0
+
+# How much wider than the band's own inter-word space the blank before a
+# column must be, so one row's ordinary space landing under another row's
+# cannot pass for a column. The space width is the NARROWEST gap between
+# two words of the same field -- nothing in a line of set text is tighter
+# than a single space -- and never the median, which is not a space at all:
+# `tes6`'s band is 38 gaps of which 18 are its 2.25pt space and the rest
+# are field padding, so the median reads 5.50pt and would have rejected the
+# real 5.64pt and 5.88pt boundaries this is meant to admit. 1.5 x 2.25pt =
+# 3.4pt clears them both and still refuses a lone space.
+COLUMN_GAP_FACTOR = 1.5
+COLUMN_GAP_FLOOR = 3.0
+
+
+def _spanning_row_flags(bbox_rows, x0: float, x1: float) -> list[bool]:
+    """Which rows are one cell wide enough to span the whole table."""
+    flags = []
+    for cells in bbox_rows:
+        present = [cell for cell in cells if cell is not None]
+        flags.append(len(present) == 1
+                     and abs(float(present[0][0]) - x0) <= SPANNING_EDGE_TOL
+                     and abs(float(present[0][2]) - x1) <= SPANNING_EDGE_TOL)
+    return flags
+
+
+def _band_column_edges(band_cells, page_words, x0: float,
+                       x1: float) -> list[float] | None:
+    """Column boundaries a spanning band rules with its text, or None.
+
+    The evidence is LEFT ALIGNMENT ACROSS EVERY ROW OF THE BAND: an x
+    where each row starts a word, with blank space in front of it in each
+    row, and no row's word straddling it. A band whose rows only agree on
+    where they begin yields one column and is refused -- `tes3` page 2's
+    four-row totals band ("Jumlah Bobot Kredit (SKS) : 144", "JUDUL :",
+    ...) agrees on x 34.02 and nothing else, which is a run of
+    full-width lines, not a grid.
+
+    A column never opens between a colon and the value it introduces.
+    The colon belongs to the value's cell -- it is drawn at the value
+    column's left edge, which is exactly where a reader sees the column
+    start -- so `tes6` reads as `label | ": value" | label | ": value"`
+    and not as six columns two of which hold nothing but ":". This is
+    `textlayer._is_key_value_gap`'s left-hand half, applied for the same
+    reason it exists there.
+    """
+    rows_words = []
+    for cell in band_cells:
+        words = sorted(_words_in(page_words, cell), key=lambda w: w["x0"])
+        if not words:
+            return None
+        rows_words.append(words)
+
+    starts: list[float] = []
+    for word in rows_words[0]:
+        candidate = float(word["x0"])
+        if any(abs(candidate - seen) <= COLUMN_START_TOL for seen in starts):
+            continue
+        if not all(any(abs(float(other["x0"]) - candidate) <= COLUMN_START_TOL
+                       for other in words) for words in rows_words):
+            continue
+        starts.append(candidate)
+    starts.sort()
+    if not starts:
+        return None
+    if any(float(word["x0"]) < starts[0] - COLUMN_START_TOL
+           for words in rows_words for word in words):
+        return None
+
+    # The band's space width, measured on the gaps that are NOT up for
+    # election as columns -- the words inside a field. Measuring every gap
+    # instead would hand the answer to the candidates themselves: a band
+    # whose only gaps ARE its column gaps would set the bar at 1.5x its own
+    # widest evidence and reject it.
+    spaces = [float(right["x0"]) - float(left["x1"])
+              for words in rows_words
+              for left, right in zip(words, words[1:])
+              if float(right["x0"]) > float(left["x1"])
+              and not any(abs(float(right["x0"]) - start) <= COLUMN_START_TOL
+                          for start in starts)]
+    space = min(spaces) if spaces else 0.0
+    min_gap = max(COLUMN_GAP_FLOOR, space * COLUMN_GAP_FACTOR)
+
+    edges = [x0]
+    for start in starts[1:]:
+        preceding = []
+        for words in rows_words:
+            if any(float(word["x0"]) < start - COLUMN_START_TOL
+                   and float(word["x1"]) > start + COLUMN_START_TOL
+                   for word in words):
+                return None
+            before = [word for word in words
+                      if float(word["x1"]) <= start + COLUMN_START_TOL]
+            if not before:
+                return None
+            preceding.append(max(before, key=lambda w: float(w["x1"])))
+        if any(str(word.get("text", "")).rstrip().endswith(":")
+               for word in preceding):
+            continue
+        widest = max(float(word["x1"]) for word in preceding)
+        if start - widest < min_gap:
+            return None
+        edges.append((widest + start) / 2.0)
+    edges.append(x1)
+    if len(edges) - 1 < MIN_COLS:
+        return None
+    if any(later - earlier <= 0 for earlier, later in zip(edges, edges[1:])):
+        return None
+    return edges
+
+
+def _split_spanning_band(extracted, bbox_rows, table_bbox, page_words):
+    """`[(rows, bbox_rows, bbox), ...]`, or None when nothing splits off.
+
+    A leading or trailing spanning band that rules columns of its own with
+    its text becomes a table in its own right, so the grid below keeps the
+    column widths it actually has and the band gets the ones it actually
+    has. Only the OUTERMOST maximal run is considered, and never a shorter
+    slice of it: a band is trusted because every one of its rows agrees,
+    and picking the subset that happens to agree would be reading the
+    answer out of the noise.
+    """
+    x0, top, x1, bottom = table_bbox
+    flags = _spanning_row_flags(bbox_rows, x0, x1)
+    total = len(bbox_rows)
+    lead = 0
+    while lead < total and flags[lead]:
+        lead += 1
+    trail = 0
+    while trail < total - lead and flags[total - 1 - trail]:
+        trail += 1
+
+    def _edges(start: int, stop: int) -> list[float] | None:
+        if stop - start < SPANNING_BAND_MIN_ROWS:
+            return None
+        band = [next(cell for cell in bbox_rows[index] if cell is not None)
+                for index in range(start, stop)]
+        return _band_column_edges(band, page_words, x0, x1)
+
+    lead_edges = _edges(0, lead)
+    trail_edges = _edges(total - trail, total)
+    if lead_edges is None:
+        lead = 0
+    if trail_edges is None:
+        trail = 0
+    if lead_edges is None and trail_edges is None:
+        return None
+
+    body = list(range(lead, total - trail))
+    if len(body) < MIN_ROWS:
+        return None
+    body_cols = max((len(bbox_rows[index]) for index in body), default=0)
+    if body_cols < MIN_COLS:
+        return None
+
+    def _bbox_of(indexes) -> list[float]:
+        cells = [cell for index in indexes
+                 for cell in bbox_rows[index] if cell is not None]
+        return [x0, min(float(c[1]) for c in cells), x1,
+                max(float(c[3]) for c in cells)]
+
+    def _band_part(start: int, stop: int, edges: list[float]):
+        columns = list(zip(edges, edges[1:]))
+        rows_text, rows_bbox = [], []
+        for index in range(start, stop):
+            cell = next(c for c in bbox_rows[index] if c is not None)
+            cell_top, cell_bottom = float(cell[1]), float(cell[3])
+            rows_text.append([
+                _band_text(page_words, left, right, cell_top, cell_bottom)
+                for left, right in columns])
+            rows_bbox.append([[left, cell_top, right, cell_bottom]
+                              for left, right in columns])
+        return rows_text, rows_bbox, _bbox_of(range(start, stop))
+
+    parts = []
+    if lead_edges is not None:
+        parts.append(_band_part(0, lead, lead_edges))
+    parts.append(([list(extracted[index]) for index in body],
+                  [list(bbox_rows[index]) for index in body],
+                  _bbox_of(body)))
+    if trail_edges is not None:
+        parts.append(_band_part(total - trail, total, trail_edges))
+    return parts
+
+
 def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
     found: list[dict] = []
     warnings: list[str] = []
@@ -915,45 +1123,61 @@ def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
                 if split is not None:
                     extracted, bbox_rows = split
                     unruled_rows = True
-            cleaned = _clean(extracted)
-            keep_mask = [any(row) for row in cleaned]  # Discard entirely-blank rows
-            rows = [row for row, keep in zip(cleaned, keep_mask) if keep]
-            cell_bbox = None
-            if bbox_rows is not None:
-                # table.rows[i].cells[j] is a (x0, top, x1, bottom) 4-tuple or
-                # None, in the same row/column order as table.extract() --
-                # this is the alignment hazard: the blank-row filter above
-                # shifts row indices in `rows`, so the identical keep_mask
-                # (by index, derived from the SAME `cleaned` rows) must be
-                # applied here too, or text and bbox silently misalign (text
-                # for row N ends up paired with the bbox of a different
-                # physical row).
-                # `getattr(..., None)` also tolerates test doubles (e.g.
-                # _FakeTable in test_ingest_tables.py) that stand in for
-                # pdfplumber's real Table but don't model `.rows` -- those
-                # simply get no cell_bbox.
-                # `cell_bbox` rides on this in-memory entry until ingest
-                # writes it to a tables/<id>.bbox.json sidecar, never into
-                # the manifest -- see DocPack.write_table_cell_bbox.
-                cell_bbox = [br for br, keep in zip(bbox_rows, keep_mask) if keep]
-            ok, reason = _usable(rows, strategy)
-            if ok:
-                candidates.append((table, rows, cell_bbox, unruled_rows))
-            elif reason is not None and reason.startswith("fill ratio"):
-                # Only the fill-ratio rejection is worth a warning: that
-                # candidate had a plausible table shape (>= MIN_ROWS rows,
-                # >= MIN_COLS cols) and only failed on sparseness, which is
-                # genuinely worth telling the agent to go check. Too-few-rows
-                # and too-few-columns rejections never had a plausible table
-                # shape to begin with -- on ordinary prose, pdfplumber's
-                # stream heuristic false-triggers on this constantly (e.g.
-                # aligned text lines mistaken for a 1-column "table"), and
-                # warning about every one of those is noise, not signal.
-                warnings.append(
-                    f"page {page_no}: {strategy} candidate table rejected "
-                    f"({reason})")
+            # A source can also draw a form header INSIDE the table's box,
+            # ruled across but never down: lattice gives each of its rows
+            # one full-width cell, which renders as a run-together line.
+            # Such a band becomes a table of its own so the grid below
+            # keeps its column widths -- see _split_spanning_band.
+            parts = None
+            if strategy == "lattice" and bbox_rows is not None:
+                parts = _split_spanning_band(extracted, bbox_rows,
+                                             table.bbox, page_words)
+            if parts is None:
+                parts = [(extracted, bbox_rows, list(table.bbox))]
+            for part_extracted, part_bbox_rows, part_bbox in parts:
+                cleaned = _clean(part_extracted)
+                # Discard entirely-blank rows
+                keep_mask = [any(row) for row in cleaned]
+                rows = [row for row, keep in zip(cleaned, keep_mask) if keep]
+                cell_bbox = None
+                if part_bbox_rows is not None:
+                    # table.rows[i].cells[j] is a (x0, top, x1, bottom)
+                    # 4-tuple or None, in the same row/column order as
+                    # table.extract() -- this is the alignment hazard: the
+                    # blank-row filter above shifts row indices in `rows`, so
+                    # the identical keep_mask (by index, derived from the SAME
+                    # `cleaned` rows) must be applied here too, or text and
+                    # bbox silently misalign (text for row N ends up paired
+                    # with the bbox of a different physical row).
+                    # `getattr(..., None)` above also tolerates test doubles
+                    # (e.g. _FakeTable in test_ingest_tables.py) that stand in
+                    # for pdfplumber's real Table but don't model `.rows` --
+                    # those simply get no cell_bbox.
+                    # `cell_bbox` rides on this in-memory entry until ingest
+                    # writes it to a tables/<id>.bbox.json sidecar, never into
+                    # the manifest -- see DocPack.write_table_cell_bbox.
+                    cell_bbox = [br for br, keep
+                                 in zip(part_bbox_rows, keep_mask) if keep]
+                ok, reason = _usable(rows, strategy)
+                if ok:
+                    candidates.append(
+                        (part_bbox, rows, cell_bbox, unruled_rows))
+                elif reason is not None and reason.startswith("fill ratio"):
+                    # Only the fill-ratio rejection is worth a warning: that
+                    # candidate had a plausible table shape (>= MIN_ROWS rows,
+                    # >= MIN_COLS cols) and only failed on sparseness, which is
+                    # genuinely worth telling the agent to go check.
+                    # Too-few-rows and too-few-columns rejections never had a
+                    # plausible table shape to begin with -- on ordinary prose,
+                    # pdfplumber's stream heuristic false-triggers on this
+                    # constantly (e.g. aligned text lines mistaken for a
+                    # 1-column "table"), and warning about every one of those
+                    # is noise, not signal.
+                    warnings.append(
+                        f"page {page_no}: {strategy} candidate table rejected "
+                        f"({reason})")
         if candidates:
-            for index, (table, rows, cell_bbox, unruled_rows) in enumerate(
+            for index, (table_bbox, rows, cell_bbox, unruled_rows) in enumerate(
                     candidates, start=1):
                 table_id = f"p{page_no:04d}_t{index:02d}"
                 header = rows[0]
@@ -964,7 +1188,7 @@ def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
                     "header": header,
                     "strategy": strategy,
                     "confidence": confidence,
-                    "bbox": [round(v, 2) for v in table.bbox],
+                    "bbox": [round(v, 2) for v in table_bbox],
                 }
                 if unruled_rows:
                     entry["unruled_rows"] = True
@@ -1015,12 +1239,12 @@ def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
                                        max(c[2] for c in present),
                                        max(c[3] for c in present)]
                 if header_bbox is None and rows:
-                    x0, top, x1, bottom = table.bbox
+                    x0, top, x1, bottom = table_bbox
                     header_bbox = [x0, top, x1,
                                    top + (bottom - top) / max(1, len(rows))]
                 # The BODY font is measured on the table box MINUS the
-                # header band, never on table.bbox whole. The header row
-                # sits inside table.bbox, fonts.dominant breaks ties by
+                # header band, never on the table box whole. The header row
+                # sits inside that box, fonts.dominant breaks ties by
                 # first appearance and extract_words returns words
                 # top-down, so measuring the whole box hands the body
                 # measurement to the header whenever the header's word
@@ -1034,7 +1258,7 @@ def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
                 # the honest answer ("not measurable") and both
                 # converters already handle it -- better than falling
                 # back to the contaminated whole-box measurement.
-                x0, top, x1, bottom = table.bbox
+                x0, top, x1, bottom = table_bbox
                 body_bbox = ([x0, header_bbox[3], x1, bottom]
                              if header_bbox else [x0, top, x1, bottom])
                 entry["font"] = _font_of(

@@ -234,6 +234,11 @@ def stroked_lattice_pdf(tmp_path):
 
 
 @pytest.fixture
+def form_header_table_pdf(tmp_path):
+    return fixtures.make_form_header_table_pdf(tmp_path / "form_header.pdf")
+
+
+@pytest.fixture
 def annot_image_pdf(tmp_path):
     return fixtures.make_annot_image_pdf(tmp_path / "annot_image.pdf")
 
