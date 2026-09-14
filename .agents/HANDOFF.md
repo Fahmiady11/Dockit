@@ -3033,3 +3033,94 @@ render sebagai font skrip (Pristina, lewat stack `cursive` fix #1).
   --screenshot=<out>.png --window-size=1000,1400 file://<path>.html`, lalu
   baca PNG-nya — JANGAN percaya HTML mentah tanpa screenshot, sama
   seperti tak pernah percaya PHP mentah tanpa render.
+
+# Pembaruan Claude — 2026-09-14 (`--to html`: lattice tabel digambar dua kali)
+
+Lanjutan langsung dari bagian di atas. User memberi `feedback/feedback_user3.md`
+setelah melihat hasil fix font/tabel-suspect. Item paling parah & paling
+berulang: **setiap baris di setiap tabel di setiap dokumen tercoret garis
+horizontal di TENGAH teksnya** (tes, tes2, tes3, tes5, tes6 — di tes6 ketiga
+tabelnya sekaligus).
+
+## Commit (dockit-implementation)
+
+    4e8e862  fix: stop html drawing a table's own lattice twice
+
+Suite 1184 → **1189 passed, 1 skipped, 0 failed** (5 tes regresi baru di
+`tests/test_convert_html_fidelity.py`).
+
+## Akar masalah
+
+Tabel sampai ke halaman DUA KALI dan tak ada yang merekonsiliasi keduanya:
+
+1. `_table_html()` mengeluarkan `<table>` semantik sungguhan — BROWSER yang
+   mengalirkan tinggi barisnya sendiri (metrik font, padding, line-height)
+   lalu menggambar grid-nya sendiri lewat CSS `th, td { border: ... }` di
+   batas baris versi BROWSER.
+2. `_graphics_html()` menggambar SETIAP rule dari `page_graphics()` sebagai
+   `<div class="graphic">` absolut di koordinat y ASLI PDF — **tanpa filter
+   apa pun** (`grep consumed|table_owned` di `html.py` tak menghasilkan apa
+   pun). Termasuk lattice/garis pemisah baris milik tabel itu sendiri.
+
+Karena tinggi baris browser tak pernah sama persis dengan sumber, garis yang
+dulu pas di antara dua baris kini jatuh di TENGAH baris → terbaca sebagai
+strikethrough. Setiap target lain sudah lama punya gerbang ini
+(`codegen/ops.py:consumed_rules`/`table_owned_rules`,
+`convert/docx_layout.py:table_consumed_rule_indices`); `html.py` tak pernah
+punya.
+
+`tes2` menggambar lattice-nya sebagai **505 stroked rect**, bukan garis —
+jadi `boxes` harus disaring dengan cara yang sama atau cacatnya cuma pindah
+dari rule ke box.
+
+## Fix
+
+`html.py` dapat `_table_owned(graphics, tables)` (+ helper `_rule_axis`,
+`_cell_edge_segments`, `_segments_cover`, `_inside_table`, `BORDER_TOL = 1.0`)
+dan `_drawn_tables(pack, entries)`. `to_html` menghitung geometri tabel yang
+BENAR-BENAR dirender di halaman itu lalu meneruskannya ke `_graphics_html`.
+Sebuah rule/box dibuang kalau salah satu benar:
+
+* **tepi sel menutupinya ujung-ke-ujung** — port dari `consumed_rules`
+  (`_segments_cover`, union interval co-linear). Ini yang MENYELAMATKAN
+  garis bingkai halaman tes6 hal.2 (y 114.8→347.24, sedangkan tabel biodata
+  cuma menutup 148.82→194.17): kalau cuma pakai pencocokan tepi ala
+  `table_owned_rules`, bingkai halaman ikut terhapus.
+* **letaknya seluruhnya DI DALAM bbox tabel yang dirender** — khusus target
+  yang di-reflow: garis di dalam area tabel mustahil benar di koordinat
+  sumber. Ini yang menangkap border kiri tabel IPK/Predikat tes6 hal.2 yang
+  digambar 2.4pt di dalam tepi sel terukur (di luar jangkauan toleransi
+  wajar) — persis keluhan "bordernya tumpang tindih".
+
+Box ber-`fill` TIDAK PERNAH dibuang (border tabel tak mereproduksi catnya).
+Tabel `suspect`/kosong tak masuk hitungan: ia tak dirender, jadi tak boleh
+menghapus garis apa pun (`_drawn_tables` menyaringnya, ada tes regresinya).
+
+Hasil korpus (rule tersisa setelah filter): tes 52→2, tes2 hal.1 17→1 +
+box 505→1, tes2 hal.2 16→0 + box 84→0, tes3 14→0/16→0, tes5 55→1, tes6
+hal.1 66→0, hal.2 14→7 (bingkai halaman + kotak PREDIKAT tetap utuh).
+Yang tetap tergambar sudah dicek satu per satu lewat screenshot: garis
+bawah kop tes, kotak JUDUL SKRIPSI & PREDIKAT tes, kotak foto tes2,
+garis bawah "TRANSKRIP AKADEMIK", bingkai halaman tes6.
+
+## Efek samping yang bagus
+
+Selain strikethrough hilang, "grid baris kosong hantu" di bawah tabel
+tes2/tes3/tes5 (sisa lattice sumber yang lebih tinggi dari tabel hasil
+reflow) ikut hilang.
+
+## Sisa yang diketahui, BELUM diperbaiki (di luar lingkup pass ini)
+
+- **"mk masih tumpang tindih dengan border" = cacat BERBEDA**, bukan
+  duplikasi rule. Setelah fix ini tak ada lagi garis menembus teks; yang
+  tersisa (paling jelas di tes5, zoom tinggi) adalah glyph menempel/menyentuh
+  border baris karena `th, td { padding: 0 2pt; line-height: 1 }` — nol
+  ruang vertikal. Perlu pass sendiri soal padding/line-height/wrap sel
+  (analog `fit.py` untuk fpdf/tcpdf, yang `html.py` belum punya).
+- Kolom sempit (KODE di tes2) memecah "FPT2103" jadi "FPT21/03" — sama:
+  soal fit/wrap sel, bukan border.
+- Item feedback_user3 lain yang belum disentuh: biodata label/":"/value
+  belum sejajar, header MATA KULIAH belum center, baris kanan 2-baris bikin
+  baris kiri kosong, JUDUL SKRIPSI menabrak mk (blok absolut vs tabel),
+  teks "*) NH : Nilai Huruf" & "617/Faperta/..." jadi center padahal
+  harusnya kanan.
