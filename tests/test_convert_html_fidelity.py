@@ -674,3 +674,161 @@ def test_a_low_token_reality_stub_less_table_is_skipped_not_garbled(tmp_path):
     assert "<table>" not in markup
     assert "DEK A N" not in markup
     assert any("low_token_reality" in str(w.message) for w in record)
+
+
+# --- a table's own lattice must be drawn once, by the table ------------
+#
+# A table reached the page twice: as a real <table>, whose rows the
+# browser flows to its own metrics and whose grid it then strokes at
+# those flowed boundaries, and again as `.graphic` rules positioned at
+# the SOURCE lattice's co-ordinates. The two never agree, so every
+# lattice rule landed mid-row -- a line struck through the text of every
+# row of every table in every document.
+
+_GRID_TABLE = {
+    "id": "t1",
+    "page": 1,
+    "bbox": [10, 40, 190, 80],
+    "header": ["A", "B"],
+    "rows": [["A", "B"], ["c", "d"]],
+    "cells": [
+        [{"bbox": [10, 40, 100, 60]}, {"bbox": [100, 40, 190, 60]}],
+        [{"bbox": [10, 60, 100, 80]}, {"bbox": [100, 60, 190, 80]}],
+    ],
+}
+
+# The source lattice of `_GRID_TABLE`: three full-width horizontals on
+# the row boundaries, three full-height verticals on the column ones.
+_GRID_RULES = [
+    {"bbox": [10, 40, 190, 40], "width": 0.5, "dir": "h"},
+    {"bbox": [10, 60, 190, 60], "width": 0.5, "dir": "h"},
+    {"bbox": [10, 80, 190, 80], "width": 0.5, "dir": "h"},
+    {"bbox": [10, 40, 10, 80], "width": 0.5, "dir": "v"},
+    {"bbox": [100, 40, 100, 80], "width": 0.5, "dir": "v"},
+    {"bbox": [190, 40, 190, 80], "width": 0.5, "dir": "v"},
+]
+
+# A rule with nothing to do with the table: the underline under a
+# heading, well clear of it.
+_DECORATION = {"bbox": [10, 200, 190, 200], "width": 0.5, "dir": "h"}
+_DECORATION_CSS = 'style="left:10pt;top:199.75pt;width:180pt;height:0.5pt"'
+
+
+def _table_stub(table_id="t1", bbox=(10, 40, 190, 80)):
+    return _block("b1", "table", f"[table {table_id}]", bbox,
+                  table_id=table_id)
+
+
+def test_a_table_s_own_grid_rules_are_not_drawn_over_the_flowed_table(
+        tmp_path):
+    """Catches: emitting `page_graphics` unfiltered, which redraws the
+    table's lattice at source co-ordinates the flowed table no longer
+    uses -- a strikethrough through every row."""
+    pack = _html_pack(
+        tmp_path,
+        [_table_stub()],
+        tables=[dict(_GRID_TABLE)],
+        graphics={"rules": [*_GRID_RULES, _DECORATION], "boxes": []},
+    )
+
+    markup = convert.to_html(pack, tmp_path / "out.html").read_text()
+
+    assert "<table>" in markup
+    assert markup.count('class="graphic rule') == 1
+    assert _DECORATION_CSS in markup
+
+
+def test_a_rule_the_table_only_partly_redraws_is_still_drawn(tmp_path):
+    """The frame vertical of tes6 page 2: it runs from y=114.8 to 347.24
+    while the biodata table covers only 148.82..194.17 of that, so the
+    table's border replaces a slice of it and nothing draws the rest.
+
+    Catches: suppressing on a bare cell-edge match (the looser test
+    `codegen/ops.py:table_owned_rules` can afford), which deletes the
+    page frame."""
+    pack = _html_pack(
+        tmp_path,
+        [_table_stub()],
+        tables=[dict(_GRID_TABLE)],
+        graphics={"rules": [{"bbox": [10, 20, 10, 120], "width": 0.5,
+                             "dir": "v"}], "boxes": []},
+    )
+
+    markup = convert.to_html(pack, tmp_path / "out.html").read_text()
+
+    assert ('style="left:9.75pt;top:20pt;width:0.5pt;height:100pt"'
+            in markup)
+
+
+def test_a_rule_inside_the_table_is_dropped_off_the_measured_cell_edge(
+        tmp_path):
+    """tes6's IPK/Predikat table draws its left border 2.4pt inside the
+    measured cell edge -- too far for any sane edge tolerance, and
+    reported as "bordernya tumpang tindih". Nothing inside a flowed
+    table's area can be drawn at source co-ordinates, so containment
+    suppresses it.
+
+    Catches: matching cell edges only, which leaves that line doubling
+    the table's own border a few points to its right."""
+    pack = _html_pack(
+        tmp_path,
+        [_table_stub()],
+        tables=[dict(_GRID_TABLE)],
+        graphics={"rules": [{"bbox": [12.4, 40, 12.4, 80], "width": 0.5,
+                             "dir": "v"},
+                            _DECORATION], "boxes": []},
+    )
+
+    markup = convert.to_html(pack, tmp_path / "out.html").read_text()
+
+    assert markup.count('class="graphic rule') == 1
+    assert _DECORATION_CSS in markup
+
+
+def test_a_lattice_drawn_as_stroked_rects_is_not_drawn_again(tmp_path):
+    """tes2 draws its table grid as 505 stroked rects rather than lines,
+    so the identical defect arrives through `boxes`.
+
+    Catches: filtering rules only -- the strikethrough simply comes back
+    as box borders. A filled box is never suppressed: no table border
+    reproduces the paint it lays down."""
+    cell_boxes = [{"bbox": cell["bbox"], "width": 0.5, "stroke": True,
+                   "fill": None}
+                  for row in _GRID_TABLE["cells"] for cell in row]
+    shaded = {"bbox": [10, 40, 100, 60], "width": 0.5, "stroke": True,
+              "fill": "#eeeeee"}
+    decoration = {"bbox": [10, 200, 60, 220], "width": 0.5,
+                  "stroke": True, "fill": None}
+    pack = _html_pack(
+        tmp_path,
+        [_table_stub()],
+        tables=[dict(_GRID_TABLE)],
+        graphics={"rules": [], "boxes": [*cell_boxes, shaded, decoration]},
+    )
+
+    markup = convert.to_html(pack, tmp_path / "out.html").read_text()
+
+    assert markup.count('class="graphic box"') == 2
+    assert 'style="left:10pt;top:200pt;width:50pt;height:20pt' in markup
+    assert "background:#eeeeee" in markup
+
+
+def test_a_skipped_suspect_table_still_leaves_its_rules_drawn(tmp_path):
+    """A `low_token_reality` table is not rendered at all (see above), so
+    it draws no borders and may not suppress anything.
+
+    Catches: crediting every manifest table with the lattice, which
+    deletes lines with nothing left to draw them."""
+    pack = _html_pack(
+        tmp_path,
+        [_table_stub()],
+        tables=[{**_GRID_TABLE, "suspect": "low_token_reality"}],
+        graphics={"rules": list(_GRID_RULES), "boxes": []},
+    )
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        markup = convert.to_html(pack, tmp_path / "out.html").read_text()
+
+    assert "<table>" not in markup
+    assert markup.count('class="graphic rule') == len(_GRID_RULES)

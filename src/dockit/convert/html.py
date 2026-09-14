@@ -311,7 +311,165 @@ def _unique_image_records(records: list[dict]) -> list[dict]:
     return unique
 
 
-def _graphics_html(graphics: dict) -> list[str]:
+# The window, in points, in which a source rule counts as lying on a table
+# cell edge. `codegen/ops.py:BORDER_TOL` matches rules to cell edges with
+# the same 1pt; `convert/docx_layout.py` uses 2pt. 1pt is enough here
+# because `_inside_table` catches the near-miss case this converter
+# actually hits (see `_table_owned`).
+BORDER_TOL = 1.0
+
+
+def _rule_axis(rule: dict) -> tuple[str, float, float, float] | None:
+    """`(dir, axis, start, end)` for a rule, or None without a bbox.
+
+    `axis` is the co-ordinate the rule is constant in -- y for an "h"
+    rule, x for a "v" one -- and `start`/`end` its extent along the other.
+    This is `codegen/ops.py`'s `x`/`y`/`w`/`h` rule shape rewritten for the
+    `bbox` shape `pack.page_graphics` stores, so the same coverage test can
+    be applied to it.
+    """
+    bbox = rule.get("bbox")
+    if not bbox:
+        return None
+    left, top, right, bottom = map(float, bbox)
+    direction = rule.get("dir")
+    if direction not in {"h", "v"}:
+        direction = "h" if abs(right - left) >= abs(bottom - top) else "v"
+    if direction == "h":
+        return "h", (top + bottom) / 2.0, min(left, right), max(left, right)
+    return "v", (left + right) / 2.0, min(top, bottom), max(top, bottom)
+
+
+def _cell_edge_segments(
+    cell_bboxes: list,
+) -> tuple[list[tuple[float, float, float]], list[tuple[float, float, float]]]:
+    """The border segments a rendered table's own CSS will stroke.
+
+    `th, td { border: 1px solid }` draws all four edges of every cell, so
+    each cell bbox contributes two horizontal segments -- its top and its
+    bottom, keyed by y -- and two vertical ones, keyed by x. Both lists
+    hold `(axis, start, end)`, the form `_segments_cover` consumes.
+    """
+    horizontal: list[tuple[float, float, float]] = []
+    vertical: list[tuple[float, float, float]] = []
+    for bbox in cell_bboxes:
+        left, top, right, bottom = map(float, bbox)
+        horizontal.append((top, left, right))
+        horizontal.append((bottom, left, right))
+        vertical.append((left, top, bottom))
+        vertical.append((right, top, bottom))
+    return horizontal, vertical
+
+
+def _segments_cover(segments, axis: float, start: float, end: float) -> bool:
+    """Whether co-linear `segments` cover `[start, end]` without a gap.
+
+    The same evidence `codegen/ops.py:_segments_cover_rule` demands before
+    it suppresses a rule, and for the same reason: a border that merely
+    lands somewhere on a long rule has not replaced it, and dropping it
+    then deletes a line nothing redraws. Only the union of the segments on
+    this rule's own axis, reaching from its start to its end, proves the
+    table draws the whole thing itself.
+    """
+    intervals = sorted((low, high) for value, low, high in segments
+                       if abs(value - axis) <= BORDER_TOL)
+    reach = start
+    for low, high in intervals:
+        if low > reach + BORDER_TOL:
+            break
+        reach = max(reach, high)
+        if reach >= end - BORDER_TOL:
+            return True
+    return False
+
+
+def _inside_table(bbox, table_bboxes) -> bool:
+    """Whether `bbox` lies wholly within some rendered table's bbox."""
+    left, top, right, bottom = map(float, bbox)
+    left, right = min(left, right), max(left, right)
+    top, bottom = min(top, bottom), max(top, bottom)
+    return any(
+        left >= min(tl, tr) - BORDER_TOL and right <= max(tl, tr) + BORDER_TOL
+        and top >= min(tt, tb) - BORDER_TOL
+        and bottom <= max(tt, tb) + BORDER_TOL
+        for tl, tt, tr, tb in (map(float, table) for table in table_bboxes))
+
+
+def _table_owned(graphics: dict, tables: list[dict]) -> dict:
+    """`graphics` with everything a rendered table draws itself removed.
+
+    A table reaches the page twice over: `_table_html` emits a real
+    `<table>`, whose rows the BROWSER flows to its own font metrics and
+    whose grid the browser then strokes at those flowed boundaries, while
+    every rule the source PDF drew -- the table's own lattice included --
+    was also being emitted here as an absolutely positioned `.graphic` at
+    its SOURCE y. The two never agree, because no substitute font
+    reproduces the original's row pitch exactly, so each lattice rule
+    landed a few points off its row boundary: a line struck through the
+    middle of every row's text, in every table of every document. tes2
+    draws its lattice as 505 stroked rects rather than lines, so `boxes`
+    needs the identical treatment or the same defect simply arrives as
+    boxes.
+
+    Two things make a rule the table's own, and both are required to be
+    conservative about decorations that merely live near a table:
+
+    * the table's cell edges COVER it end-to-end (`_segments_cover`) --
+      `codegen/ops.py:consumed_rules`' test, ported to the `bbox` rule
+      shape. It is what spares tes6 page 2's frame verticals, which run
+      from y=114.8 to y=347.24 while the biodata table only covers
+      148.82..194.17 of that; and
+    * it lies wholly INSIDE a rendered table's bbox. This part is specific
+      to a reflowed target: a line inside the table's area cannot be drawn
+      correctly at source co-ordinates no matter what, since the grid it
+      belonged to has moved. It is what catches tes6 page 2's IPK/Predikat
+      table, whose source left border sits 2.4pt inside the measured cell
+      edge -- too far for any sane tolerance, and reported as "bordernya
+      tumpang tindih".
+
+    `tables` holds `{"bbox", "cells"}` for the tables this page actually
+    renders; a suspect (skipped) or empty table must not be in it, or its
+    rules would vanish with nothing drawing them.
+    """
+    if not tables:
+        return graphics
+    table_bboxes = [table["bbox"] for table in tables if table.get("bbox")]
+    horizontal, vertical = _cell_edge_segments(
+        [bbox for table in tables for bbox in table["cells"]])
+
+    def owned(bbox, spans) -> bool:
+        return all(
+            _segments_cover(horizontal if direction == "h" else vertical,
+                            axis, start, end)
+            for direction, axis, start, end in spans
+        ) or _inside_table(bbox, table_bboxes)
+
+    rules = []
+    for rule in graphics.get("rules", []):
+        span = _rule_axis(rule)
+        if span is not None and owned(rule["bbox"], [span]):
+            continue
+        rules.append(rule)
+
+    boxes = []
+    for box in graphics.get("boxes", []):
+        bbox = box.get("bbox")
+        # A filled box paints something no table border reproduces, so it
+        # is never "already drawn" however well its outline matches.
+        if bbox and not _safe_color(box.get("fill")):
+            left, top, right, bottom = map(float, bbox)
+            edges = [("h", top, left, right), ("h", bottom, left, right),
+                     ("v", left, top, bottom), ("v", right, top, bottom)]
+            if owned(bbox, edges):
+                continue
+        boxes.append(box)
+
+    return {**graphics, "rules": rules, "boxes": boxes}
+
+
+def _graphics_html(graphics: dict,
+                   tables: list[dict] | None = None) -> list[str]:
+    graphics = _table_owned(graphics, tables or [])
     markup = []
     rules_markup = []
     for rule in graphics.get("rules", []):
@@ -367,6 +525,32 @@ def _graphics_html(graphics: dict) -> list[str]:
     return markup + rules_markup
 
 
+def _drawn_tables(pack, entries: list[dict]) -> list[dict]:
+    """`{"bbox", "cells"}` for each table on a page that reaches the HTML.
+
+    Only a table that is actually emitted draws borders, so only its
+    geometry may suppress a rule. A `low_token_reality` table is skipped
+    (see `to_html`) and a table whose manifest entry and CSV hold no
+    header and no body renders as nothing at all -- crediting either with
+    the source's lattice would delete lines and draw nothing in their
+    place.
+    """
+    drawn = []
+    for entry in entries:
+        if entry.get("suspect") == "low_token_reality":
+            continue
+        header, body = table_with_header(entry, pack.table_rows(entry["id"]))
+        if not header and not body:
+            continue
+        cells = pack.table_cells(entry["id"])
+        drawn.append({
+            "bbox": entry.get("bbox"),
+            "cells": [cell["bbox"] for row in (cells or []) for cell in row
+                      if cell and cell.get("bbox")],
+        })
+    return drawn
+
+
 def to_html(pack, out, *, embed_images: bool = False) -> Path:
     manifest = pack.manifest()
     out = Path(out)
@@ -395,7 +579,10 @@ def to_html(pack, out, *, embed_images: bool = False) -> Path:
             f'<section class="page" id="page-{page["n"]}" '
             f'style="{page_style}">')
         parts.append('<div class="page-content native-layout">')
-        parts.extend(_graphics_html(pack.page_graphics(page["n"])))
+        parts.extend(_graphics_html(pack.page_graphics(page["n"]),
+                                    _drawn_tables(pack,
+                                                  tables_by_page.get(page["n"],
+                                                                     []))))
         emitted_tables: set[str] = set()
         blocks = pack.page_blocks(page["n"])
         recorded_names = {Path(record["name"]).name for record in image_records}
