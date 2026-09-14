@@ -3331,3 +3331,79 @@ Empat sinyal, semuanya wajib:
 - Peringatan `dockit table` untuk `adjacent` masih berbunyi "each row here
   continues in <kiri>" — kalimat itu ditulis untuk paruh ber-gutter, kurang pas
   untuk dua daftar bernomor independen. `cli.py`, di luar lingkup pass ini.
+
+---
+
+# Pembaruan Claude — 2026-09-14 malam (penutup: `feedback_user3.md`, HTML)
+
+Ringkasan penutup untuk seluruh rentetan commit di atas (`62cc5dd` s.d.
+`65e3a62`), dipicu `feedback/feedback_user3.md` — cek visual user atas
+lembar review HTML setelah pass font/tabel pertama. Tiap commit sudah
+punya bagian sendiri di atas; ini cuma simpul penutupnya.
+
+## Commit lengkap (dockit-implementation), berurutan
+
+    62cc5dd  fix: give html's font-family a fallback so a block stops re-wrapping
+    3ffe550  fix: skip a suspect low_token_reality table in html output too
+    4e8e862  fix: stop html drawing a table's own lattice twice
+    8c28e33  fix: place a block's lines at the x the source measured for them
+    7e23d12  fix: align a table's cells the way the source set them, not always left
+    65e3a62  fix: split two panels a source welded into one ruled table
+
+Suite: 1178 (sebelum sesi HTML) → **1208 passed, 1 skipped, 0 failed**.
+`src/dockit/codegen/` dan `src/dockit/convert/docx_layout.py` nol
+perubahan sepanjang rentetan ini — satu-satunya perubahan di luar
+`convert/html.py`/`convert/webfonts.py` (baru) adalah `65e3a62`, yang
+di `src/dockit/ingest/tables.py` (dipakai semua target, bukan cuma HTML).
+
+## Bentuk kerjanya: bukan menulis ulang, tapi mengimpor
+
+Setiap mekanisme di sini punya versi yang SUDAH ADA dan SUDAH TERUJI di
+`codegen/ops.py` (fpdf/tcpdf) dan/atau `convert/docx_layout.py` (Word) —
+dari pass `feedback_user2.md` hari yang sama. Pola kerja konsisten:
+impor fungsi geometri murni (`colon_columns`, `line_colon_x`,
+`cell_alignment`, dst — persis seperti `codegen/common.py` mengimpor
+dari `docx_layout.py`), lalu porting APLIKASI-nya ke model DOM `html.py`
+(div `position:absolute` per baris, bukan `Cell()` FPDF atau tabel Word).
+`docx_layout.py` dan `codegen/` sendiri tak pernah disentuh — HTML
+murni menumpang pekerjaan yang sudah divalidasi, bukan menemukan ulang
+aturan alignment dari nol.
+
+## Verifikasi akhir tes.pdf (dokumen paling parah di feedback awal)
+
+Sebelum rentetan ini: judul menimpa nomor dokumen, biodata scatter,
+header rata kiri semua, tabel dua-panel numpuk "JUDUL SKRIPSI". Sesudah
+`65e3a62` (commit terakhir): screenshot `google-chrome --headless`
+menunjukkan halaman nyaris identik dengan sumber — biodata sejajar,
+header center, tabel 31+26 baris utuh tanpa baris kosong sisipan, kotak
+JUDUL SKRIPSI/PREDIKAT bersih di bawah tabel tanpa tumpang tindih.
+
+## Lembar review
+
+Artifact "Hasil Konversi HTML"
+(`https://claude.ai/code/artifact/a7e56676-7b3e-48ac-ae34-5fdd6caf18d6`,
+**versi 3**) — tab per dokumen, `<iframe>` merender file HTML asli
+(bukan screenshot). File-file HTML sumbernya ada di scratchpad session
+(`/tmp/.../scratchpad/html_out/*.html`) — **scratchpad bisa hilang antar
+giliran** (ditemukan sendiri sesi ini: file HTML yang sudah dibuat
+lenyap pertengahan kerja, harus di-regenerate ulang dari docpack). Kalau
+perlu dibangun ulang: `dockit ingest` lalu `dockit convert --to html
+--embed-images` per dokumen, tak ada yang di-cache permanen di luar git.
+
+## Sisa yang diketahui, BELUM diperbaiki
+
+- **`body { font: 11pt/1.15 ... }` global**: line-height sedikit
+  membesarkan tinggi blok satu-baris dari bbox aslinya. Halus, sudah
+  dicatat di bagian `62cc5dd` di atas.
+- **Cell padding/line-height di tabel**: glyph kadang nempel pas ke
+  garis border (jelas di zoom tinggi tes5) — `html.py` belum punya
+  padanan `fit.py`-nya fpdf/tcpdf untuk shrink-to-fit isi sel.
+- **Kolom sempit membungkus mid-token**: "FPT2103" → "FPT21/03" (tes2
+  KODE) — sama seperti sebelumnya, belum digarap di jalur HTML.
+- **Sel colspan di sumber** (mis. "Jumlah SKS"/"Indeks Prestasi
+  Kumulatif" tes.pdf panel kanan) tak dibawa CSV/HTML — tekstnya
+  membungkus di kolom sempit alih-alih merentang. Baru ketemu di commit
+  `65e3a62`, di luar lingkup pass itu.
+- **Peringatan `dockit table` untuk `adjacent`** kalimatnya masih untuk
+  paruh ber-gutter, kurang pas untuk dua daftar bernomor independen
+  (temuan `65e3a62`) — `cli.py`, kosmetik.
