@@ -3263,3 +3263,71 @@ kosong di sumber, sebelum dan sesudah sama.
   "Indeks Prestasi Kumulatif (IPK) : 3,65") kolonnya belum sejajar. Itu sel
   tabel, bukan blok prosa; jalur Word menanganinya lewat
   `docx_layout.cell_text_from_lines`, `html.py` belum.
+
+
+# Addendum — 2026-09-14: panel sejajar yang di-las jadi satu kisi lattice
+
+## Cacat
+
+Sisa yang dicatat di pass sebelumnya — **"JUDUL SKRIPSI" tes.pdf menabrak baris
+terakhir tabel** — akarnya di INGEST, bukan di `convert/html.py`.
+
+`tes.pdf` mencetak daftar nilainya sebagai DUA panel bersebelahan tanpa gutter:
+tepi kanan panel kiri ADALAH tepi kiri panel kanan (x=309.0). Lattice melihat
+satu kisi tersambung dan mengembalikan SATU tabel 12 kolom yang headernya adalah
+nama kolomnya sendiri dicetak dua kali (`suspect: duplicate_header`).
+
+Barisnya adalah GABUNGAN pita baris kedua panel. Di mana satu panel mencetak
+baris dua baris teks (mis. mk 33 "FORMULASI & TEKNOLOGI SEDIAAN FARMASI CAIR &
+SEMI PADAT") di samping dua baris satu-baris panel lain, sel yang tinggi itu
+menempati dua pita dan pita yang tak ia mulai kembali `None` untuk seluruh
+paruh itu. Empat kali di tes.pdf: satu kisi 34 pita untuk daftar 31 baris di
+samping daftar 28 baris.
+
+Geometrinya jujur (bbox 338.74–637.80 memang 299.06pt), tapi strukturnya salah:
+34 baris itu bukan baris dari daftar mana pun. Renderer yang memberi tiap baris
+tinggi alaminya (html, Word) melebarkan sel dua-baris ke dua tinggi-baris DAN
+tetap menghabiskan satu baris penuh untuk pasangan kosongnya — tumbuh ~8.3pt per
+span, 4 span = ~33pt, persis selisih yang membuat tabel lewat dari kotaknya
+sendiri dan menabrak blok "JUDUL SKRIPSI" di y=650.44.
+
+## Perbaikan
+
+`ingest/tables.py:_split_repeated_panels` (+ `_panel_period`,
+`_panel_boundaries`) memecah kisi las itu kembali menjadi panel-panel yang
+dicetak sumbernya. Baris yang hanya milik panel lain tinggal kosong dan sudah
+dibuang filter baris-kosong `extract_tables` sendiri, jadi tiap panel kembali ke
+kadensinya sendiri. Panel kanan mendapat `adjacent` ke panel kiri — field yang
+SAMA dengan yang di-set `detect_adjacent`, sudah dipahami semua converter —
+di-set di sini karena `detect_adjacent` tak akan pernah menemukan pasangan ini:
+tanpa gutter, `is_adjacent` tak punya yang bisa diukur.
+
+Empat sinyal, semuanya wajib:
+- lattice saja, dan hanya dengan geometri per-sel (batasnya harus DIBUKTIKAN).
+- header berulang dengan periode yang membagi jumlah kolom, teks sama
+  (case/whitespace-insensitive), tiap panel >= 2 kolom bernama.
+- TAK ADA sel yang melintasi batas panel di baris mana pun — baris ringkasan
+  selebar tabel justru menjaga kisi tetap utuh.
+- minimal satu pita kosong total di salah satu panel — tanda tangan cacatnya.
+  Kalau tiap pita berisi di tiap panel, kedua paruh memang satu kadensi dan
+  strukturnya dibiarkan (tes3 persis kasus ini: 0 pita kosong, tak dipecah).
+
+## Hasil
+
+- `tes.docpack`: 1 tabel 34x12 (4 baris pengisi kosong) -> 2 tabel, t01 33x6
+  (2 header + 31 mk) dan t02 30x6 (2 header + 26 mk + 2 baris ringkasan).
+  Nol baris pengisi. `suspect: duplicate_header` hilang. 57 mk lengkap.
+- html: tabel muat di kotaknya sendiri, "JUDUL SKRIPSI" dan "PREDIKAT" bersih.
+- tes2/tes3: docpack identik byte-per-byte (tes2 sudah lewat `detect_adjacent`;
+  tes3 satu kadensi, split menolak). tes4-tes7: split tak menyala.
+- fpdf `--verify` similarity tes.pdf: 0.9623 -> 0.9623 (datar).
+- `convert --to docx` menyatukan kembali jadi satu tabel 33x12 lewat `adjacent`.
+
+## Sisa yang diketahui, BELUM diperbaiki
+
+- Baris ringkasan panel kanan ("Jumlah SKS", "Indeks Prestasi Kumulatif (IPK)")
+  adalah sel colspan di sumber; CSV/html tak membawanya, jadi teksnya membungkus
+  di kolom sempit. Sudah begitu sebelum pass ini.
+- Peringatan `dockit table` untuk `adjacent` masih berbunyi "each row here
+  continues in <kiri>" — kalimat itu ditulis untuk paruh ber-gutter, kurang pas
+  untuk dua daftar bernomor independen. `cli.py`, di luar lingkup pass ini.
