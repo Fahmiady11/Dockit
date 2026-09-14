@@ -3124,3 +3124,142 @@ reflow) ikut hilang.
   baris kiri kosong, JUDUL SKRIPSI menabrak mk (blok absolut vs tabel),
   teks "*) NH : Nilai Huruf" & "617/Faperta/..." jadi center padahal
   harusnya kanan.
+
+# Pembaruan Claude — 2026-09-14 (`--to html`: baris ditempatkan di x sumber, sel tabel rata sesuai sumber)
+
+Lanjutan langsung dari bagian di atas, menghabiskan sisa `feedback/feedback_user3.md`
+yang tercatat di "Sisa yang diketahui": kolon biodata tak sejajar, header tabel
+tak center, dua nomor tes3 jadi center, legenda nilai tes5 tak berkolom, dan
+"*) NH : Nilai Huruf" / "617/Faperta/..." jadi center.
+
+## Commit (dockit-implementation)
+
+    8c28e33  fix: place a block's lines at the x the source measured for them
+    7e23d12  fix: align a table's cells the way the source set them, not always left
+
+Suite 1189 → **1201 passed, 1 skipped, 0 failed** (12 tes regresi baru di
+`tests/test_convert_html_fidelity.py`).
+
+## Akar masalah #1 — satu blok = satu kotak teks
+
+`to_html` menggambar SETIAP blok sebagai satu `<div class="block">` absolut di
+bbox blok, isinya satu `<p>` dengan `<br>` antar baris. Artinya semua posisi DI
+DALAM blok diserahkan ke browser, padahal sumber sudah mengukurnya. Tiga bentuk
+di korpus yang mustahil bertahan:
+
+* **kolon sekolom.** tes hal.1: tujuh baris biodata, kolon SEMUA di x=205.62.
+  Karena tiap label beda panjang di face pengganti, tujuh kolon itu mendarat di
+  tujuh x berbeda. Sama di tes2 (175.75), tes3 (229.61), tes5 (155.91 & 99.21),
+  tes7.
+* **celah lebar = gutter kolom.** Ekstraksi menulis SATU " " berapa pun lebar
+  celahnya, dan HTML merender deretan spasi jadi satu. tes5 hal.2 legenda nilai:
+  "Nilai Huruf / Bobot Nilai / Level" tiga kolom berjarak 35-66pt jadi satu
+  kalimat. tes3 hal.1 lebih parah: "Nomor Ijazah Nasional : ..." di margin kiri
+  dan "Nomor Transkrip : ..." di margin kanan adalah SATU baris dengan celah
+  152.62pt — dirender jadi satu teks, lalu `align-center` (pusat bbox 308.6 vs
+  pusat halaman 304.7, toleransi 6.09) membuat keduanya saling menimpa di tengah.
+* **baris yang tak sepakat satu tepi pun.** tes6 hal.2 `p0002_b01` menumpuk
+  "617/Faperta/AGI/Ad/2021" (x=474.27, rata kanan) di atas sembilan baris nilai
+  di x=280.63. Satu kotak hanya bisa menggambar semuanya di tepi kirinya sendiri
+  → nomor itu sampai ke pembaca di tengah halaman. tes6 hal.1 `p0001_b04`
+  kebalikannya: footnote di x=25.51 dan "Halaman/Page : 1/2" di x=496.06 satu
+  blok, pusat bbox 296.8 ≈ pusat halaman 297.64 → SELURUHNYA jadi center.
+  Hanging indent (tes "JUDUL SKRIPSI", tes5/tes6 judul skripsi) hilang begitu
+  saja karena baris lanjutan digambar di tepi kiri blok.
+
+Catatan koreksi terhadap brief: footnote tes6 BUKAN rata kanan. Sumbernya rata
+KIRI; yang salah adalah satu blok berisi dua sisi halaman. Perbaikannya
+menempatkan masing-masing di x sumbernya, dan hasilnya cocok dengan raster PDF.
+
+## Fix #1
+
+Blok dengan salah satu dari tiga bentuk itu kini digambar BARIS PER BARIS:
+`<div class="block placed">` berisi satu `<p>`/`<h2>` dengan `<span class="at">`
+absolut per potongan, masing-masing membawa x dan y yang diukur sumber.
+`<br>` tetap ada supaya pembacaan teks-saja (copy-paste, screen reader) masih
+mendapat batas baris; ia tak menggeser apa pun karena semua potongan out of flow.
+
+Geometrinya DIIMPOR dari `convert/docx_layout.py`, tidak ditulis ulang — presedennya
+`codegen/common.py` dan `codegen/ops.py` yang mengimpor fungsi yang sama untuk
+jalur FPDF/TCPDF:
+
+* `colon_columns` + `line_colon_x` + `KV_COLON_TOL` → kolom kolon sehalaman
+  (baris tabel dikecualikan, alasan sama dengan `ops._colon_columns`).
+* `WIDE_GAP_FACTOR` → ambang gutter, tapi diukur terhadap ESTIMASI lebar spasi
+  (`SPACE_EM = 0.25`, konstanta baru), bukan median celah baris itu sendiri —
+  baris legenda separuhnya gutter, jadi mediannya IS gutter. `ops._gap_cuts`
+  memilih yang sama dan memakai `fit.width(" ")`; converter ini tak bisa, karena
+  face-nya ditentukan mesin pembaca. Ambangnya cuma memisahkan 1.80pt dari 35pt.
+* `split_at_xs` → membagi runs di batas x, sekaligus membangun ulang spasi antar
+  kata dan mempertahankan font per run (efek samping bagus: italic tes5/tes6
+  sekarang benar-benar italic).
+* `run_lead_spaces` + `RUN_GAP_FRACTION` → `_unwelded`, tambalan untuk baris
+  <4 kata di mana `run_lead_spaces` menolak mengukur (mediannya tak berarti):
+  tes5 "Rektor / Rector" sempat keluar "Rektor /Rector" karena teks run digabung
+  polos. Hanya jalan kalau aturan tingkat-baris memang tak bisa mengukur.
+
+Hanya KOLON yang dipindah (ke median klasternya); potongan lain digambar di x
+ukurannya sendiri, dan value dipisah dari kolon (port `ops._value_cut`) supaya
+mendarat tepat di atas baris lanjutannya.
+
+**Gerbang keamanan** (`_placed_lines`): teks hasil rakit-ulang harus sama dengan
+`block["text"]` setelah semua whitespace dibuang, kalau tidak blok dibiarkan
+persis seperti sebelumnya — disiplin yang sama dengan
+`docx_layout.cell_pieces_from_lines` ("kata sebuah sel tak boleh diubah oleh
+geometri"). Whitespace diabaikan karena membangun ulang spasi memang separuh
+pekerjaan jalur ini. Halaman tanpa `pages/*.lines.json` (hasil OCR, docpack v1)
+jatuh ke jalur lama.
+
+Blast radius kecil dan terukur: tes 3/11 blok, tes2 2/11, tes3 2/7, tes4 0/13,
+tes5 8/21, tes6 3/10, tes7 10/32.
+
+## Akar masalah #2 — `th, td { text-align: left }` untuk SEMUA sel
+
+Hardcoded, padahal setiap sumber di korpus men-center hampir semua selnya
+(heading kolom "No"/"SKS"/"Nilai"/"Huruf", dan semua nilai pendek) dan hanya
+merata-kiri kolom prosa karena ia memang prosa.
+
+## Fix #2
+
+`_table_aligns` (+ `_lattice_edges`, `_in_column`, `_column_aligns`) MENGUKUR
+rata tiap sel dari `pack.table_cells()["lines"]` lewat `docx_layout.cell_alignment`
+— reader yang sama yang dipakai `codegen/ops.py:_cell_aligns`, diimpor apa adanya.
+Konsensus per-KOLOM (`_column_aligns`, port dari ops) menjawab untuk sel yang
+sendirian ambigu: tes6 "Nomor Pokok Mahasiswa" terbaca rata-kanan dari marginnya
+sendiri padahal empat label setumpuknya mulai di x yang sama persis.
+
+Hanya untuk tabel lattice (`_lattice_edges` mengembalikan None kalau tepi sel tak
+membentuk `column_count + 1` garis). Bbox sel tabel stream adalah extent teks,
+bukan kotak tempat sel digambar, jadi margin terhadapnya tak mengatakan apa pun —
+tetap "left" (tes4 kasusnya).
+
+Header tabel `continues` tak punya baris sel sendiri (CSV-nya murni data, nama
+kolom disalin ke manifest entry — lihat `table_with_header`), jadi dibaca dari
+tabel INDUKNYA lewat `_parent_cells`. Tanpa itu tes2 hal.2 mencetak dua baris
+header (satu dari entry, satu duplikat di CSV) dengan dua rata berbeda.
+
+Emisinya lewat class (`<th class="center">`), bukan inline style per sel, dan
+bukan `<col>` — dukungan `text-align` pada `<col>` tak konsisten antar browser.
+Diverifikasi di `google-chrome --headless`.
+
+## Verifikasi
+
+Ke-7 dokumen di-ingest ulang, dikonversi, dan di-screenshot
+(`google-chrome --headless --screenshot`), dibandingkan dengan raster PDF
+sumbernya (`dockit rasterize`). tes4 identik pixel-wise (0 blok placed, tabelnya
+ragged) — bukti mekanisme baru tak menyentuh yang tak perlu. tes7 hal.2 memang
+kosong di sumber, sebelum dan sesudah sama.
+
+## Sisa yang diketahui, BELUM diperbaiki (di luar lingkup pass ini)
+
+- **"JUDUL SKRIPSI" tes menabrak baris terakhir tabel** — masih ada, dan memang
+  cacat lain: tabel yang dialirkan browser lebih TINGGI dari sumbernya, jadi
+  blok absolut di y sumber bertabrakan. Perlu pass sendiri (tinggi tabel hasil
+  reflow vs posisi absolut blok sesudahnya), bukan soal rata teks.
+- Padding/line-height sel (`th, td { padding: 0 2pt; line-height: 1 }`) dan
+  wrap kolom sempit ("FPT2103" → "FPT21/03" di tes2) — masih seperti catatan
+  pass sebelumnya.
+- Baris full-width di DALAM tabel tes3 hal.2 ("Jumlah Bobot Kredit (SKS) : 144",
+  "Indeks Prestasi Kumulatif (IPK) : 3,65") kolonnya belum sejajar. Itu sel
+  tabel, bukan blok prosa; jalur Word menanganinya lewat
+  `docx_layout.cell_text_from_lines`, `html.py` belum.
