@@ -1055,3 +1055,131 @@ def test_a_page_without_line_records_renders_as_it_always_did(tmp_path):
 
     assert 'class="block placed"' not in markup
     assert "<p>Nama : Ani</p>" in markup
+
+
+_ALIGNED_CELLS = [
+    [  # header: both centred in their column
+        {"bbox": [10, 40, 60, 55], "lines": [[25, 42, 45, 52]]},
+        {"bbox": [60, 40, 190, 55], "lines": [[110, 42, 140, 52]]},
+    ],
+    [
+        {"bbox": [10, 55, 60, 70], "lines": [[33, 57, 37, 67]]},
+        {"bbox": [60, 55, 190, 70], "lines": [[62, 57, 120, 67]]},
+    ],
+    [
+        {"bbox": [10, 70, 60, 85], "lines": [[32, 72, 38, 82]]},
+        {"bbox": [60, 70, 190, 85], "lines": [[62, 72, 150, 82]]},
+    ],
+]
+
+_ALIGNED_TABLE = {
+    "id": "t1",
+    "page": 1,
+    "bbox": [10, 40, 190, 85],
+    "header": ["Code", "Description"],
+    "rows": [["Code", "Description"], ["A", "Short"], ["B", "Much longer"]],
+    "cells": _ALIGNED_CELLS,
+}
+
+
+def test_each_cell_is_aligned_the_way_the_source_set_it(tmp_path):
+    """Every source in the corpus centres its column headings and its
+    short values and ranges only the prose column left, but `th, td` was
+    hardcoded `text-align: left`.
+
+    Catches: hardcoding the other way ("the widest column stays left" is
+    a guess that misfires the first time a document puts a long column
+    somewhere else) -- the alignment is measured per cell from the text
+    lines the ingest recorded inside the cell's own box."""
+    pack = _html_pack(tmp_path, [_block("b1", "table", "[table t1]",
+                                        (10, 40, 190, 85), table_id="t1")],
+                      tables=[dict(_ALIGNED_TABLE)])
+
+    markup = convert.to_html(pack, tmp_path / "out.html").read_text()
+
+    assert '<th class="center">Code</th>' in markup
+    assert '<th class="center">Description</th>' in markup
+    assert '<td class="center">A</td><td>Short</td>' in markup
+    assert '<td class="center">B</td><td>Much longer</td>' in markup
+
+
+def test_a_ragged_tables_text_extents_do_not_re_align_it(tmp_path):
+    """A stream table's cell bbox is a text extent, not the box the cell
+    is drawn in, so a margin measured against it says nothing about where
+    the text will sit in the rendered column.
+
+    Catches: measuring a cell that shares no edges with its neighbours,
+    which moves text the source never moved."""
+    ragged = [
+        [{"bbox": [10, 40, 58, 55], "lines": [[24, 42, 44, 52]]},
+         {"bbox": [63, 40, 190, 55], "lines": [[110, 42, 140, 52]]}],
+        [{"bbox": [12, 55, 60, 70], "lines": [[33, 57, 37, 67]]},
+         {"bbox": [66, 55, 188, 70], "lines": [[66, 57, 120, 67]]}],
+    ]
+    pack = _html_pack(
+        tmp_path,
+        [_block("b1", "table", "[table t1]", (10, 40, 190, 70),
+                table_id="t1")],
+        tables=[{**_ALIGNED_TABLE, "cells": ragged,
+                 "rows": [["Code", "Description"], ["A", "Short"]]}])
+
+    markup = convert.to_html(pack, tmp_path / "out.html").read_text()
+
+    assert "<th>Code</th><th>Description</th>" in markup
+    assert "<td>A</td><td>Short</td>" in markup
+
+
+def test_a_column_of_cells_agrees_where_one_cell_is_ambiguous(tmp_path):
+    """tes6's biodata grid puts "Nomor Pokok Mahasiswa" 12.73pt from its
+    cell's left edge and 2.94pt from its right, which reads right-aligned
+    on its own margins -- while all four labels stacked with it start at
+    exactly one x. Cells of different widths in one column can share only
+    one edge, and that is the alignment.
+
+    Catches: asking each cell alone, which renders the widest label 10pt
+    right of the ones above it."""
+    cells = [
+        [{"bbox": [10, 40, 190, 55], "lines": [[12, 42, 60, 52]]}],
+        [{"bbox": [10, 55, 190, 70], "lines": [[12, 57, 180, 67]]}],
+    ]
+    pack = _html_pack(
+        tmp_path,
+        [_block("b1", "table", "[table t1]", (10, 40, 190, 70),
+                table_id="t1")],
+        tables=[{"id": "t1", "page": 1, "bbox": [10, 40, 190, 70],
+                 "header": ["Label"], "cells": cells,
+                 "rows": [["Label"], ["Nomor Pokok Mahasiswa"]]}])
+
+    markup = convert.to_html(pack, tmp_path / "out.html").read_text()
+
+    assert "<th>Label</th>" in markup
+    assert "<td>Nomor Pokok Mahasiswa</td>" in markup
+
+
+def test_a_continuation_header_is_aligned_from_the_table_it_continues(
+        tmp_path):
+    """A continuation table's CSV is entirely data rows: ingest copies
+    the column names onto the manifest entry instead, so the header has
+    no cell row of its own to be measured from. It was printed on the
+    page its parent starts on, and that is where its alignment is.
+
+    Catches: falling back to "left" and printing tes2 page 2's two header
+    rows, one from the entry and one repeated in the CSV, in two
+    different alignments."""
+    continued = [row[:] for row in _ALIGNED_CELLS[1:]]
+    pack = _html_pack(
+        tmp_path,
+        [_block("b1", "table", "[table t1]", (10, 40, 190, 85),
+                table_id="t1"),
+         _block("b2", "table", "[table t2]", (10, 100, 190, 130),
+                table_id="t2")],
+        tables=[dict(_ALIGNED_TABLE),
+                {"id": "t2", "page": 1, "bbox": [10, 100, 190, 130],
+                 "header": ["Code", "Description"], "continues": "t1",
+                 "cells": continued,
+                 "rows": [["A", "Short"], ["B", "Much longer"]]}])
+
+    markup = convert.to_html(pack, tmp_path / "out.html").read_text()
+
+    assert markup.count('<th class="center">Code</th>') == 2
+    assert markup.count('<th class="center">Description</th>') == 2

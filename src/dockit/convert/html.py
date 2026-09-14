@@ -18,8 +18,9 @@ from . import webfonts
 # this line's colon" or "is this cell centred" is a second thing to keep
 # true.
 from .docx_layout import (CELL_LINE_AGREE_TOL, KV_COLON_TOL,
-                          RUN_GAP_FRACTION, WIDE_GAP_FACTOR, colon_columns,
-                          line_colon_x, run_lead_spaces, split_at_xs)
+                          RUN_GAP_FRACTION, WIDE_GAP_FACTOR, cell_alignment,
+                          colon_columns, line_colon_x, run_lead_spaces,
+                          split_at_xs)
 
 _CSS = """
 :root { color-scheme: light; background: #e9e5dc; }
@@ -62,6 +63,8 @@ table { border-collapse: collapse; table-layout: fixed; width: 100%; height: 100
 th, td { border: 1px solid #222; padding: 0 2pt; line-height: 1;
          text-align: left;
          vertical-align: top; }
+th.center, td.center { text-align: center; }
+th.right, td.right { text-align: right; }
 figure { margin: 0; text-align: center; }
 img { display: block; max-width: 100%; height: auto; }
 .graphic { position: absolute; display: block; box-sizing: border-box;
@@ -536,7 +539,148 @@ def _column_widths(cells, column_count: int) -> list[float]:
             for left, right in zip(edges, edges[1:])]
 
 
-def _table_html(entry, rows, cells=None, layout_style: str = "") -> str:
+def _lattice_edges(cells, column_count: int) -> list[float] | None:
+    """The table's vertical grid lines, or None when it has none.
+
+    `codegen/ops.py:_lattice_edges`, halved: only the x edges are needed
+    here, because the browser flows the rows itself and a y edge would
+    describe a boundary that has already moved.
+
+    Two cells meeting at one printed rule measure it independently and
+    agree to about a point, so boundaries within `BORDER_TOL` are one
+    edge -- the same tolerance `_segments_cover` matches a rule to a cell
+    edge with. The declared shape is the check: a stream table's bboxes
+    are text extents that stop wherever the text does, so they do not
+    come back out as `column_count` columns, and None is the answer that
+    keeps `_cell_aligns` from measuring a margin against a box the cell
+    is not drawn in.
+    """
+    values = sorted(float(value)
+                    for row in (cells or []) for cell in row
+                    if cell and cell.get("bbox")
+                    for value in (cell["bbox"][0], cell["bbox"][2]))
+    edges: list[float] = []
+    for value in values:
+        if not edges or value - edges[-1] > BORDER_TOL:
+            edges.append(value)
+    return edges if len(edges) == column_count + 1 else None
+
+
+def _in_column(cell, edges: list[float], column: int) -> bool:
+    """Whether this cell occupies exactly column `column` and no other.
+
+    A cell that spans columns is drawn across their combined width, so
+    its text sits at a different centre from the single-column cells
+    below it and belongs to no column's consensus -- `tes`'s "Nilai"
+    heading, spanning "Huruf" and "Angka", is one.
+    """
+    return (column + 1 < len(edges)
+            and abs(float(cell["bbox"][0]) - edges[column]) <= BORDER_TOL
+            and abs(float(cell["bbox"][2]) - edges[column + 1]) <= BORDER_TOL)
+
+
+def _column_aligns(cells, edges: list[float]) -> dict[int, str]:
+    """The columns whose cells AGREE on an edge, and which edge it is.
+
+    `codegen/ops.py:_column_aligns` unchanged in substance: the
+    column-level counterpart of `cell_alignment`'s several-lines branch.
+    Cells of different widths stacked in one column can share their left
+    edge, their centre or their right edge but not two of them, so
+    whichever they do share is the alignment -- evidence a single cell's
+    own margins cannot provide, and the reason `tes6`'s "Nomor Pokok
+    Mahasiswa" does not read right-aligned just because its text nearly
+    fills its box.
+
+    Sharing all three (equal widths) or none (a centred heading over
+    ranged-left prose, which is most of this corpus's course-name
+    columns) settles nothing, and those columns are read cell by cell. A
+    column of one cell is no agreement either.
+    """
+    extents: dict[int, list[tuple[float, float]]] = {}
+    for row in cells:
+        for column, cell in enumerate(row):
+            lines = (cell or {}).get("lines") or []
+            if not lines or not _in_column(cell, edges, column):
+                continue
+            extents.setdefault(column, []).append(
+                (min(line[0] for line in lines),
+                 max(line[2] for line in lines)))
+
+    answers: dict[int, str] = {}
+    for column, spans in extents.items():
+        if len(spans) < 2:
+            continue
+        spreads = {
+            "left": max(lo for lo, _ in spans) - min(lo for lo, _ in spans),
+            "center": (max((lo + hi) / 2.0 for lo, hi in spans)
+                       - min((lo + hi) / 2.0 for lo, hi in spans)),
+            "right": max(hi for _, hi in spans) - min(hi for _, hi in spans),
+        }
+        agreeing = [edge for edge, spread in spreads.items()
+                    if spread <= CELL_LINE_AGREE_TOL]
+        if len(agreeing) == 1:
+            answers[column] = agreeing[0]
+    return answers
+
+
+def _table_aligns(cells, column_count: int):
+    """``(per-cell alignments, per-column consensus)``, read from the
+    source's own ink.
+
+    `th, td { text-align: left }` was every cell of every table, but the
+    source documents centre nearly all of theirs: the column headings
+    ("No", "SKS", "Nilai", "Huruf"...) and every short body value,
+    leaving only the course-name column ranged left because it is prose.
+    That is not a rule to hardcode -- "the widest column stays left" is a
+    guess that misfires the first time a document puts a long column
+    somewhere else -- so it is MEASURED per cell from the text lines the
+    ingest recorded inside the cell's own box, by `cell_alignment`, the
+    same reader `codegen/ops.py:_cell_aligns` uses for this question.
+
+    ONLY for a lattice table, and only for a cell whose own box is a
+    column of it. A stream table's cell bbox is a text extent rather than
+    the box the cell is drawn in, so a margin measured against it says
+    nothing about where the text will sit in the rendered column: those
+    keep "left", which is where they render today.
+
+    The column consensus comes back too, because a CONTINUATION table's
+    header has no cell row of its own to be read from: ingest copies the
+    column names onto the manifest entry and the CSV holds data rows only
+    (`table_with_header`), so the column its cells agree on is the only
+    measurement of that header there is.
+    """
+    edges = _lattice_edges(cells, column_count)
+    if edges is None:
+        return [["left" for _ in row] for row in (cells or [])], {}
+    by_column = _column_aligns(cells, edges)
+    out = []
+    for row in cells:
+        row_out = []
+        for column, cell in enumerate(row):
+            if not cell or not cell.get("bbox"):
+                row_out.append("left")
+            elif column in by_column and _in_column(cell, edges, column):
+                row_out.append(by_column[column])
+            else:
+                row_out.append(
+                    cell_alignment(cell.get("lines") or [], cell["bbox"]))
+        out.append(row_out)
+    return out, by_column
+
+
+def _cell_html(tag: str, text, align: str) -> str:
+    classes = f' class="{align}"' if align in {"center", "right"} else ""
+    return f"<{tag}{classes}>{_text_html(text)}</{tag}>"
+
+
+def _aligns_for(aligns, index: int, width: int) -> list[str]:
+    row = aligns[index] if 0 <= index < len(aligns) else []
+    return [row[column] if column < len(row) else "left"
+            for column in range(width)]
+
+
+def _table_html(entry, rows, cells=None, layout_style: str = "",
+                header_cells=None) -> str:
     # The header comes from the manifest entry, never blindly from rows[0]:
     # a continuation table's CSV is entirely data rows.
     header, body = table_with_header(entry, rows)
@@ -549,17 +693,51 @@ def _table_html(entry, rows, cells=None, layout_style: str = "") -> str:
         columns = "".join(
             f'<col style="width:{_number(width)}%">' for width in widths)
         colgroup = f"<colgroup>{columns}</colgroup>"
-    head = "".join(f"<th>{_text_html(c)}</th>" for c in header)
+    # `cells` is parallel to the CSV's own rows, header row included --
+    # so a continuation table, whose CSV is entirely data rows and whose
+    # header comes off the manifest entry (`table_with_header`), has no
+    # cell row for that header and reads its alignment off the body
+    # instead.
+    aligns, by_column = _table_aligns(cells or [], column_count)
+    offset = 0 if entry.get("continues") else 1
+    if offset:
+        head_aligns = _aligns_for(aligns, 0, len(header))
+    else:
+        # The header of a continuation table was printed on the page its
+        # parent starts on, and that is where its alignment was measured:
+        # `header_cells` is the parent's own cell grid, whose first row
+        # holds these same column names. Failing that, the column its own
+        # cells agree on -- and failing that, today's "left".
+        parent = _table_aligns(header_cells or [], column_count)[0]
+        head_aligns = [align if align != "left"
+                       else by_column.get(column, "left")
+                       for column, align in
+                       enumerate(_aligns_for(parent, 0, len(header)))]
+    head = "".join(_cell_html("th", c, align)
+                   for c, align in zip(header, head_aligns))
     head_style = html.escape(_font_style(entry.get("header_font")), quote=True)
     body_html = "".join(
-        "<tr>" + "".join(f"<td>{_text_html(c)}</td>" for c in row) + "</tr>"
-        for row in body)
+        "<tr>" + "".join(
+            _cell_html("td", c, align)
+            for c, align in zip(row, _aligns_for(aligns, index + offset,
+                                                 len(row)))) + "</tr>"
+        for index, row in enumerate(body))
     styles = [style for style in (
         _font_style(entry.get("font")), layout_style) if style]
     table_style = html.escape(";".join(styles), quote=True)
     return (f'<div class="table-wrap" style="{table_style}"><table>{colgroup}'
             f'<thead style="{head_style}"><tr>{head}</tr></thead>'
             f"<tbody>{body_html}</tbody></table></div>")
+
+
+def _parent_cells(pack, tables_by_id: dict, entry: dict):
+    """The cell grid of the table `entry` continues, or None.
+
+    Only a continuation table has one, and it is read for one thing: the
+    header row that its own CSV does not carry (`table_with_header`).
+    """
+    parent = tables_by_id.get(entry.get("continues"))
+    return None if parent is None else pack.table_cells(parent["id"])
 
 
 def _image_html(
@@ -957,6 +1135,7 @@ def to_html(pack, out, *, embed_images: bool = False) -> Path:
                             pack.table_rows(entry["id"]),
                             pack.table_cells(entry["id"]),
                             layout_style,
+                            _parent_cells(pack, tables_by_id, entry),
                         ))
                 continue
             text = _text_html(block["text"])
@@ -995,6 +1174,7 @@ def to_html(pack, out, *, embed_images: bool = False) -> Path:
                 pack.table_rows(entry["id"]),
                 pack.table_cells(entry["id"]),
                 _layout_style(entry.get("bbox")),
+                _parent_cells(pack, tables_by_id, entry),
             ))
         parts.append("</div>")
         parts.append("</section>")
