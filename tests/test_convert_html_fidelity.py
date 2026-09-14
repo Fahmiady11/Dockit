@@ -21,9 +21,11 @@ GARAMOND = ('font-family:&quot;Garamond&quot;,&quot;Garamond MT&quot;,'
 
 
 def _html_pack(tmp_path, blocks, *, tables=(), images=(), graphics=None,
-               width=200.0, height=300.0, ocr_conf=None):
+               lines=(), width=200.0, height=300.0, ocr_conf=None):
     pack = DocPack.create(tmp_path / "html-dp")
     pack.write_page(1, "", blocks)
+    if lines:
+        pack.write_page_lines(1, list(lines))
     pack.write_page_graphics(
         1, graphics or {"rules": [], "boxes": []})
     table_index = []
@@ -77,6 +79,47 @@ def _block(block_id, role, text, bbox, **extra):
         },
         **extra,
     }
+
+
+# The same font  gives a block, so a piece never carries a style
+# of its own and the assertions below read as positions rather than as
+# font stacks.
+_FONT = {
+    "name": "Garamond",
+    "family": "Garamond",
+    "size": 11.0,
+    "bold": False,
+    "italic": False,
+    "color": "#000000",
+}
+
+
+def _line(block_id, bbox, words, *, font=None):
+    """One line record: `words` is ``[(token, x0, x1), ...]`` in reading
+    order, laid into a single run the way ingest writes an unbroken run
+    of one face."""
+    return {
+        "block": block_id,
+        "bbox": list(bbox),
+        "runs": [{
+            "text": " ".join(token for token, _x0, _x1 in words),
+            "words": [[x0, x1] for _token, x0, x1 in words],
+            "font": dict(font or _FONT),
+        }],
+    }
+
+
+def _kv_line(block_id, top, label, label_x1, colon_x, value, value_x):
+    """A ``label : value`` line whose colon sits at `colon_x`.
+
+    `label` and `value` are one token each: ingest writes one `words`
+    entry per space-separated token, and a helper that broke that would
+    be testing a docpack shape that never exists."""
+    return _line(block_id, [10.0, top, value_x + 40.0, top + 10.0], [
+        (label, 10.0, label_x1),
+        (":", colon_x, colon_x + 2.0),
+        (value, value_x, value_x + 40.0),
+    ])
 
 
 def test_table_is_emitted_at_its_source_stub_not_after_following_text(tmp_path):
@@ -832,3 +875,183 @@ def test_a_skipped_suspect_table_still_leaves_its_rules_drawn(tmp_path):
 
     assert "<table>" not in markup
     assert markup.count('class="graphic rule') == len(_GRID_RULES)
+
+
+def test_a_blocks_colons_are_pinned_to_their_shared_column(tmp_path):
+    """tes's seven biodata lines put their colons at one x. Rendered as
+    one text node the browser lays each label out in a face whose widths
+    are not the source's, and the seven colons land at seven different x
+    -- the whole of the user's "the colons should line up".
+
+    Catches: leaving a colon-led block as one `<p>`, and pinning the
+    colon without dealing the value away from it (a value glued to the
+    moved colon starts wherever the reader's own ":" happens to end)."""
+    block = _block("b1", "body", "Nama : Ani\nFakultas : Sains",
+                   (10, 20, 160, 40))
+    lines = [
+        _kv_line("b1", 20.0, "Nama", 30.0, 60.0, "Ani", 70.0),
+        _kv_line("b1", 30.0, "Fakultas", 55.0, 61.0, "Sains", 71.0),
+    ]
+
+    markup = convert.to_html(
+        _html_pack(tmp_path, [block], lines=lines),
+        tmp_path / "out.html").read_text()
+
+    assert '<div class="block placed"' in markup
+    # The cluster's median x (60.5), not either line's own colon.
+    assert markup.count('class="at" style="left:50.5pt') == 2
+    # ... and each value at the x the source measured for it.
+    assert '<span class="at" style="left:60pt;top:0pt">Ani</span>' in markup
+    assert '<span class="at" style="left:61pt;top:10pt">Sains</span>' in markup
+
+
+def test_a_lone_colon_is_not_a_column_and_moves_nothing(tmp_path):
+    """`colon_columns` drops a cluster of one, so an ordinary sentence
+    containing a colon is never dealt at it.
+
+    Catches: treating any colon as a column, which turns prose into a
+    two-piece key/value row."""
+    block = _block("b1", "body", "Note: see overleaf\nfor the rest",
+                   (10, 20, 160, 40))
+    lines = [
+        _line("b1", [10, 20, 90, 30], [("Note:", 10.0, 30.0),
+                                       ("see", 32.0, 44.0),
+                                       ("overleaf", 46.0, 90.0)]),
+        _line("b1", [10, 30, 80, 40], [("for", 10.0, 22.0),
+                                       ("the", 24.0, 36.0),
+                                       ("rest", 38.0, 80.0)]),
+    ]
+
+    markup = convert.to_html(
+        _html_pack(tmp_path, [block], lines=lines),
+        tmp_path / "out.html").read_text()
+
+    assert 'class="block placed"' not in markup
+    assert "<p>Note: see overleaf<br>for the rest</p>" in markup
+
+
+def test_a_deliberately_wide_gap_becomes_a_real_column_gap(tmp_path):
+    """tes5's grade legend is three columns 35-66pt apart that extraction
+    wrote as one space each, and HTML renders any run of spaces as one --
+    so the legend arrived as a sentence. tes3 page 1's top line is the
+    same defect: a number at the left margin and one at the right, 152pt
+    apart, printed touching.
+
+    Catches: measuring the gap against the line's own median (a legend
+    row is half gutters, so its median IS a gutter and nothing in it ever
+    looks wide)."""
+    block = _block("b1", "body", "A 4 Coba", (10, 20, 160, 30))
+    lines = [_line("b1", [10, 20, 160, 30], [("A", 10.0, 15.0),
+                                             ("4", 80.0, 85.0),
+                                             ("Coba", 150.0, 160.0)])]
+
+    markup = convert.to_html(
+        _html_pack(tmp_path, [block], lines=lines),
+        tmp_path / "out.html").read_text()
+
+    assert '<span class="at" style="left:0pt;top:0pt">A</span>' in markup
+    assert '<span class="at" style="left:70pt;top:0pt">4</span>' in markup
+    assert '<span class="at" style="left:140pt;top:0pt">Coba</span>' in markup
+
+
+def test_an_ordinary_word_gap_is_not_a_column_gap(tmp_path):
+    """The other half of the same rule: a line whose words are a space
+    apart is one piece, and the block is left exactly as it was.
+
+    Catches: a threshold low enough to deal ordinary prose at every
+    space."""
+    block = _block("b1", "body", "one two three", (10, 20, 160, 30))
+    lines = [_line("b1", [10, 20, 60, 30], [("one", 10.0, 24.0),
+                                            ("two", 26.0, 40.0),
+                                            ("three", 42.0, 60.0)])]
+
+    markup = convert.to_html(
+        _html_pack(tmp_path, [block], lines=lines),
+        tmp_path / "out.html").read_text()
+
+    assert 'class="block placed"' not in markup
+    assert "<p>one two three</p>" in markup
+
+
+def test_lines_that_share_no_edge_are_placed_one_by_one(tmp_path):
+    """tes6 page 2 stacks a document number flush with the right margin
+    on top of nine value lines flush at one x, all in one block. One box
+    around all ten can only draw them at ITS left edge, which is why the
+    number reached the reader in the middle of the page.
+
+    Catches: a block-level alignment verdict, which has no third outcome
+    for a block whose lines were each placed on their own."""
+    block = _block("b1", "body", "617/2021\nvalue", (60, 20, 190, 40))
+    lines = [
+        _line("b1", [150, 20, 190, 30], [("617/2021", 150.0, 190.0)]),
+        _line("b1", [60, 30, 100, 40], [("value", 60.0, 100.0)]),
+    ]
+
+    markup = convert.to_html(
+        _html_pack(tmp_path, [block], lines=lines),
+        tmp_path / "out.html").read_text()
+
+    assert ('<span class="at" style="left:90pt;top:0pt">617/2021</span>'
+            in markup)
+    assert '<span class="at" style="left:0pt;top:10pt">value</span>' in markup
+
+
+def test_lines_that_share_a_centre_keep_the_centred_block(tmp_path):
+    """A centred masthead's two lines start and end at different x and
+    share only their centre, which is a uniformly aligned block and not a
+    block to take apart.
+
+    Catches: reading "the left edges differ" as evidence on its own,
+    which would place every centred heading in the corpus line by
+    line."""
+    block = _block("b1", "heading", "A LONG TITLE\nSHORT", (40, 20, 160, 40))
+    lines = [
+        _line("b1", [40, 20, 160, 30], [("A", 40.0, 50.0),
+                                        ("LONG", 52.0, 100.0),
+                                        ("TITLE", 102.0, 160.0)]),
+        _line("b1", [80, 30, 120, 40], [("SHORT", 80.0, 120.0)]),
+    ]
+
+    markup = convert.to_html(
+        _html_pack(tmp_path, [block], lines=lines),
+        tmp_path / "out.html").read_text()
+
+    assert 'class="block placed"' not in markup
+    assert '<div class="block align-center"' in markup
+
+
+def test_line_records_that_lose_a_word_change_nothing(tmp_path):
+    """Line records and a block's own text are two readings of one page
+    and can disagree. Where they do, this must change nothing rather than
+    drop a word -- `docx_layout.cell_pieces_from_lines`' guard, and its
+    reasoning. Whitespace is ignored on both sides, because rebuilding a
+    line's spacing is half of what the placed path does.
+
+    Catches: rendering a block from records that do not spell it."""
+    block = _block("b1", "body", "Nama : Ani Lestari\nNIM : 7",
+                   (10, 20, 160, 40))
+    lines = [
+        _kv_line("b1", 20.0, "Nama", 30.0, 60.0, "Ani", 70.0),
+        _kv_line("b1", 30.0, "NIM", 28.0, 60.0, "7", 70.0),
+    ]
+
+    markup = convert.to_html(
+        _html_pack(tmp_path, [block], lines=lines),
+        tmp_path / "out.html").read_text()
+
+    assert 'class="block placed"' not in markup
+    assert "<p>Nama : Ani Lestari<br>NIM : 7</p>" in markup
+
+
+def test_a_page_without_line_records_renders_as_it_always_did(tmp_path):
+    """A scanned page gets no line records (OCR recovers text, not
+    positions) and a v1 docpack has none at all.
+
+    Catches: requiring the sidecar, which would empty every such page."""
+    block = _block("b1", "body", "Nama : Ani", (10, 20, 160, 30))
+
+    markup = convert.to_html(
+        _html_pack(tmp_path, [block]), tmp_path / "out.html").read_text()
+
+    assert 'class="block placed"' not in markup
+    assert "<p>Nama : Ani</p>" in markup

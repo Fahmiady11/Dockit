@@ -10,6 +10,16 @@ from ..docpack import table_with_header
 from ..errors import DockitError
 from ..ingest import fonts as ingest_fonts
 from . import webfonts
+# The geometry rules this converter needs were all derived once, for the
+# Word path, and are imported rather than restated -- the precedent
+# `codegen/common.py` and `codegen/ops.py` already set (they import
+# `infer_alignment`, `cell_alignment`, `colon_columns`, `line_colon_x`
+# from here for exactly the same reason). A second spelling of "where is
+# this line's colon" or "is this cell centred" is a second thing to keep
+# true.
+from .docx_layout import (CELL_LINE_AGREE_TOL, KV_COLON_TOL,
+                          RUN_GAP_FRACTION, WIDE_GAP_FACTOR, colon_columns,
+                          line_colon_x, run_lead_spaces, split_at_xs)
 
 _CSS = """
 :root { color-scheme: light; background: #e9e5dc; }
@@ -38,6 +48,15 @@ body { margin: 0; padding: 2rem 1rem; overflow-x: auto; color: #111;
    breaks, so multi-line blocks keep every line the source gave them. */
 .block h2, .block p { margin: 0; font: inherit; white-space: nowrap; }
 .align-center { text-align: center; }
+/* A PLACED block is one whose lines the browser must not be allowed to
+   lay out for itself: a key/value list whose colons share a column, a
+   line laid out as columns by whitespace, or a block whose lines share
+   no edge at all (one flush left and one flush right, say). Each piece
+   carries the x and y the source measured for it, so nothing about it
+   depends on the substituted font's advance widths. The <br>s between
+   the lines are what a text-only reading of the page still gets; they
+   move nothing, because every visible piece is out of flow. */
+.block.placed .at { position: absolute; }
 .table-wrap { margin: 0; overflow: hidden; }
 table { border-collapse: collapse; table-layout: fixed; width: 100%; height: 100%; }
 th, td { border: 1px solid #222; padding: 0 2pt; line-height: 1;
@@ -214,6 +233,293 @@ def _block_presentation(
         if abs(center - page_width / 2.0) <= tolerance:
             classes.append("align-center")
     return " ".join(classes), ";".join(styles)
+
+
+# One space of the face the page will really be drawn in, as a fraction
+# of its size.
+#
+# `codegen/ops.py:_space_width` can ask fpdf for the exact advance width
+# of the face it is about to emit. This converter cannot: the face is
+# whichever member of `webfonts.stack_for`'s stack the reader's machine
+# happens to own, and its metrics are not knowable here. 0.25em is the
+# space of a typical text face (Helvetica's is 0.278, Times' 0.25,
+# Calibri's 0.226), and the number only ever feeds a 2.5x threshold, so
+# what it has to separate is a word gap from a column gutter -- on
+# tes5's grade legend, 1.80pt word gaps against 35-66pt gutters at an
+# 8pt size, and on tes2's summary line 2.22pt against 12.29pt. An
+# estimate an eighth out either way does not move that verdict.
+SPACE_EM = 0.25
+
+# Points of slack when asking whether a block's lines share an edge.
+# `CELL_LINE_AGREE_TOL`, which `cell_alignment` already applies to the
+# same question about a table cell's lines, rather than a second
+# constant that could drift away from it.
+LINE_AGREE_TOL = CELL_LINE_AGREE_TOL
+
+
+def _line_words(line: dict) -> list[tuple[str, float, float]] | None:
+    """``(token, x0, x1)`` for every word of `line`, or None.
+
+    None -- never a partial reading -- when any run's `text` and `words`
+    disagree, the same refusal `codegen/ops.py:_colon_token` makes and
+    for its reason: this list is indexed to decide where a line is cut,
+    and a token paired with another token's box cuts in the wrong place.
+    """
+    out: list[tuple[str, float, float]] = []
+    for run in line.get("runs") or []:
+        tokens = (run.get("text") or "").split(" ")
+        words = run.get("words") or []
+        if len(tokens) != len(words):
+            return None
+        for token, pair in zip(tokens, words):
+            out.append((token, float(pair[0]), float(pair[1])))
+    return out
+
+
+def _line_space(line: dict, block: dict) -> float:
+    """An estimate of one space on `line`, in points (see `SPACE_EM`).
+
+    The LARGEST size on the line, because the threshold it feeds decides
+    whether a gap is a gutter: taking the smallest would call a gap wide
+    on the evidence of the line's smallest face. The block's own size
+    stands in for a line whose runs record none, and a size of zero
+    counts as unrecorded rather than as a zero-width space.
+    """
+    sizes = [float(size) for size in
+             ((run.get("font") or {}).get("size")
+              for run in line.get("runs") or [])
+             if isinstance(size, (int, float)) and size > 0]
+    if not sizes:
+        size = (block.get("font") or {}).get("size")
+        sizes = [float(size)] if isinstance(size, (int, float)) and size > 0 \
+            else []
+    return max(sizes) * SPACE_EM if sizes else 0.0
+
+
+def _gap_cuts(words, space: float) -> list[float]:
+    """The x of every token a deliberately wide gap starts.
+
+    `codegen/ops.py:_gap_cuts`' rule, which is
+    `convert.docx_layout.WIDE_GAP_FACTOR` measured against a space rather
+    than against the line's own median gap: a line laid out as columns is
+    half gutters, so its median IS a gutter and no gap in it ever looks
+    wide. Extraction wrote one " " for every gap however far apart the
+    two words were, and one " " is all the separation HTML would give
+    back however many are written -- so the gutter has to become a cut,
+    with the piece after it placed at the x the source measured.
+
+    Never at an empty token: `text.split(" ")` yields one for every double
+    space and its recorded box measures nothing.
+    """
+    if space <= 0:
+        return []
+    wide = space * WIDE_GAP_FACTOR
+    return [x0 for index, (token, x0, _x1) in enumerate(words)
+            if index and token and x0 - words[index - 1][2] >= wide]
+
+
+def _colon_cut(line: dict, words, columns, space: float):
+    """``[(x, render_x), ...]`` pinning `line`'s colon to its column.
+
+    `codegen/ops.py:_colon_shift` and `_value_cut` in one, for a target
+    that positions a piece rather than sizing a `Cell`. Empty for every
+    line that is not part of a real column: no colon, a colon that is the
+    line's first token (no label, so no key/value row), a colon too far
+    from every column, or a page with no column at all -- `colon_columns`
+    has already dropped a cluster of one, so an ordinary sentence
+    containing a colon is never touched.
+
+    The VALUE is cut away from the colon as well, and placed at its own
+    measured x rather than after the moved colon: the colon is the only
+    thing pinned to the column, and a value left glued to it would start
+    wherever the reader's own ":" happens to end -- which is not where
+    the source's continuation line, a line of its own and so a piece of
+    its own, is placed. Declined when the record cannot say where the
+    value starts (a colon fused to it carries one x, the colon's) or when
+    the two would be less than a space apart.
+    """
+    if not columns:
+        return []
+    x = line_colon_x(line)
+    if x is None:
+        return []
+    column = min(columns, key=lambda c: abs(c["x"] - x))
+    if abs(column["x"] - x) > KV_COLON_TOL:
+        return []
+    label_x1 = None
+    for index, (token, x0, x1) in enumerate(words):
+        if token.startswith(":"):
+            if label_x1 is None or abs(x0 - x) > 0.01 \
+                    or column["x"] <= label_x1:
+                return []
+            cuts = [(x0, column["x"])]
+            for value_x0 in (w[1] for w in words[index + 1:] if w[0]):
+                if value_x0 - column["x"] >= space:
+                    cuts.append((value_x0, value_x0))
+                break
+            return cuts
+        if token:
+            label_x1 = x1
+    return []
+
+
+def _unwelded(line: dict, groups, space: float):
+    """`groups` with the space a font change hid put back.
+
+    `run_lead_spaces` measures the separator between two runs against the
+    LINE's own median word gap, and declines outright on a line of fewer
+    than four words -- where a median is not a measurement of anything.
+    tes5's 'Rektor / Rector' is three: two runs, a real 1.81pt gap
+    between them, and no lead at all, so the two runs reached the page
+    welded. The block's own `text` had the space, which is why this only
+    became visible once a line was rendered from its runs.
+
+    The fallback measurement is this converter's own space estimate,
+    against `RUN_GAP_FRACTION` -- the same fraction, for the same reading
+    of what a sub-space gap means (letter spacing inside a word, not a
+    separator). Only for a line the line-level rule could not measure at
+    all, and only while the groups are still one piece per run, so a
+    piece can be told which run it came from.
+    """
+    runs = line.get("runs") or []
+    if (space <= 0 or len(runs) < 2 or len(groups) != 1
+            or len(groups[0]) != len(runs) or any(run_lead_spaces(line))):
+        return groups
+    previous = None
+    pieces = []
+    for run, piece in zip(runs, groups[0]):
+        words = run.get("words") or []
+        lead = ""
+        if words and previous is not None and \
+                float(words[0][0]) - previous >= space * RUN_GAP_FRACTION:
+            lead = " "
+        if words:
+            previous = float(words[-1][1])
+        pieces.append({**piece, "text": lead + piece["text"]})
+    return [pieces]
+
+
+def _line_pieces(line: dict, block: dict, columns) -> list[tuple[float, list]]:
+    """``(x, [{"text", "font"}, ...])`` for each piece `line` is drawn as.
+
+    The HTML counterpart of `codegen/ops.py:_run_pieces`, and the same
+    idea: a line is one box until something the source measured cannot
+    survive being inside it, and then it is dealt at that x into pieces
+    that each carry their own. Only the colon is moved, onto its column;
+    every other piece is placed where the source put it.
+
+    The dealing itself is `convert.docx_layout.split_at_xs`, unchanged --
+    it already rebuilds the word spacing around a cut and keeps each
+    piece's own run font, and the Word path's columnar tables are dealt
+    by the same call.
+    """
+    start = float(line["bbox"][0])
+    words = _line_words(line)
+    space = _line_space(line, block)
+    cuts: dict[float, float] = {}
+    if words is not None:
+        cuts = {x: x for x in _gap_cuts(words, space)}
+        # The colon's own cut wins a shared x: it is the one piece that
+        # is drawn somewhere other than where it was measured.
+        cuts.update(_colon_cut(line, words, columns, space))
+    boundaries = sorted(cuts)
+    # `split_at_xs` even with no boundary at all, never a plain join of
+    # the run texts: the space that separated the two words either side
+    # of a font change is stored in neither run, and only
+    # `run_lead_spaces` -- which that call already applies -- puts it
+    # back. Joining the runs instead prints `tes5`'s "Mengetahui /
+    # Approved by" as "Mengetahui /Approved by".
+    groups = _unwelded(line, split_at_xs(line, boundaries, 0.01), space)
+    xs = [start] + [cuts[x] for x in boundaries]
+    return [(x, group) for x, group in zip(xs, groups) if group]
+
+
+def _lines_agree(bboxes) -> bool:
+    """Whether `bboxes` share a left edge, a centre or a right edge.
+
+    `cell_alignment`'s several-lines branch asked of a block instead of
+    a table cell, and for the same reason: lines of different widths can
+    only share one of those three, so sharing one is what a uniformly
+    aligned block looks like and sharing none is a block whose lines were
+    each placed on their own. tes6 page 2 stacks a document number flush
+    with the right margin on top of nine value lines flush at x=280.63,
+    and one box around all ten says nothing about where any of them go.
+
+    A single line agrees with itself trivially and is not asked.
+    """
+    if len(bboxes) < 2:
+        return True
+    lefts = [box[0] for box in bboxes]
+    rights = [box[2] for box in bboxes]
+    centres = [(box[0] + box[2]) / 2.0 for box in bboxes]
+    return any(max(values) - min(values) <= LINE_AGREE_TOL
+               for values in (lefts, rights, centres))
+
+
+def _placed_lines(block: dict, lines: list[dict], columns):
+    """``[(x, y, pieces), ...]`` for a block drawn line by line, or None.
+
+    None -- leaving the block to render as one text node with `<br>`s,
+    which is what every block did before this -- unless the source
+    measured something the browser would otherwise overwrite:
+
+    * a colon that shares a column with another line's (`_colon_cut`).
+      Seven biodata lines whose colons sit at one x in the source reach
+      the reader at seven different x, because each label is a different
+      length in a face whose widths are not the source's;
+    * a gap wide enough to be a gutter (`_gap_cuts`). Extraction wrote it
+      as one space, and HTML renders any run of spaces as one;
+    * lines that share no edge at all (`_lines_agree`). One box cannot
+      hold a line at the left margin and a line at the right, and a
+      hanging indent is lost the same way.
+
+    None too when the line records cannot stand in for the block's text --
+    the same guard, and the same reasoning, as
+    `docx_layout.cell_pieces_from_lines`: two independent readings of one
+    page can disagree, and where they do this must change nothing rather
+    than drop a word. Whitespace is ignored on both sides, because
+    rebuilding a line's spacing is half of what this does.
+    """
+    if not lines:
+        return None
+    placed = [(x, float(line["bbox"][1]), pieces)
+              for line in lines
+              for x, pieces in _line_pieces(line, block, columns)]
+    if not placed:
+        return None
+    cut = (len(placed) > len(lines)
+           or not _lines_agree([line["bbox"] for line in lines]))
+    if not cut:
+        return None
+    rebuilt = "".join(piece["text"] for _x, _y, pieces in placed
+                      for piece in pieces)
+    if "".join(rebuilt.split()) != "".join(str(block["text"]).split()):
+        return None
+    return placed
+
+
+def _placed_html(block: dict, placed, base_style: str) -> str:
+    """One block's markup with every piece at its own source position."""
+    left, top = float(block["bbox"][0]), float(block["bbox"][1])
+    block_font = _font_style(block.get("font"))
+    spans = []
+    for index, (x, y, pieces) in enumerate(placed):
+        if index:
+            spans.append("<br>")
+        inner = []
+        for piece in pieces:
+            text = _text_html(piece["text"])
+            style = _font_style(piece.get("font"))
+            inner.append(f'<span style="{html.escape(style, quote=True)}">'
+                         f"{text}</span>"
+                         if style and style != block_font else text)
+        spans.append(
+            f'<span class="at" style="left:{_number(x - left)}pt;'
+            f'top:{_number(y - top)}pt">{"".join(inner)}</span>')
+    tag = "h2" if block["role"] == "heading" else "p"
+    return (f'<div class="block placed"'
+            f' style="{html.escape(base_style, quote=True)}">'
+            f"<{tag}>{''.join(spans)}</{tag}></div>")
 
 
 def _column_widths(cells, column_count: int) -> list[float]:
@@ -585,6 +891,20 @@ def to_html(pack, out, *, embed_images: bool = False) -> Path:
                                                                      []))))
         emitted_tables: set[str] = set()
         blocks = pack.page_blocks(page["n"])
+        # A colon column is a property of the PAGE, not of one block:
+        # `tes`'s biodata and `tes5`'s two boxed regions each stack their
+        # colons at one x, and it takes two lines to prove that a layout
+        # is columnar at all. Table lines are excluded for the reason
+        # `codegen/ops.py:_colon_columns` gives -- a colon inside a cell
+        # is placed by its grid and has no business voting on where a
+        # prose block's column sits.
+        roles = {block["id"]: block["role"] for block in blocks}
+        lines_by_block: dict[str, list[dict]] = {}
+        for line in pack.page_lines(page["n"]):
+            if roles.get(line.get("block")) == "table" or not line.get("bbox"):
+                continue
+            lines_by_block.setdefault(line.get("block"), []).append(line)
+        colon_cols = colon_columns(lines_by_block)
         recorded_names = {Path(record["name"]).name for record in image_records}
         if scanned:
             image_records = [
@@ -642,6 +962,12 @@ def to_html(pack, out, *, embed_images: bool = False) -> Path:
             text = _text_html(block["text"])
             classes, style = _block_presentation(
                 block, page_width, layout_style)
+            placed = (_placed_lines(block, lines_by_block.get(block["id"], []),
+                                    colon_cols)
+                      if bbox and block["text"].strip() else None)
+            if placed is not None:
+                parts.append(_placed_html(block, placed, style))
+                continue
             open_block = (f'<div class="{classes}"'
                           f' style="{html.escape(style, quote=True)}">')
             if block["role"] == "heading":
