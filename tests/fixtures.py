@@ -181,6 +181,28 @@ GROUND_TRUTH = {
         "bottom_header": ["Ref", "Item", "Amt"],
         "bottom_rows": [["9", "X1", "10"], ["10", "X2", "20"]],
     },
+    "welded_panels": {
+        # Two independently numbered course lists printed side by side
+        # with NO gutter -- the left panel's right border IS the right
+        # panel's left border, so lattice returns them welded into one
+        # 8-column grid. Courses 1-6 on the left, 7-11 on the right; the
+        # right panel's first course is printed over two line-heights,
+        # which is what makes the two panels' row bands disagree. The
+        # shape of example_input/tes.pdf's grade table, in miniature.
+        "header": ["No", "Mata Kuliah", "SKS", "Nilai"],
+        "left_rows": [["1", "KIMIA DASAR", "3", "A"],
+                      ["2", "FISIKA DASAR", "3", "AB"],
+                      ["3", "BOTANI FARMASI", "2", "AB"],
+                      ["4", "BIOLOGI SEL", "3", "A"],
+                      ["5", "MATEMATIKA", "2", "A"],
+                      ["6", "BAHASA INGGRIS", "2", "B"]],
+        "right_rows": [["7", "TEKNOLOGI SEDIAAN", "3", "AB"],
+                       ["8", "FITOKIMIA", "3", "B"],
+                       ["9", "BIOFARMASETIKA", "2", "A"],
+                       ["10", "ANALISIS FARMASI", "2", "AB"],
+                       ["11", "SKRIPSI", "6", "A"],
+                       ["12", "FARMASI SOSIAL", "2", "B"]],
+    },
     "real_sejajar_geometry": {
         # Calibration fixture: a synthetic replica of the MEASURED geometry
         # of the real side-by-side ("sejajar") document in this project's
@@ -1269,6 +1291,96 @@ _SEJAJAR_WIDTHS = [26, 150, 28, 30]  # 234pt total, per member
 _SEJAJAR_LEFT_X = 40.0
 _SEJAJAR_GUTTER = 14.5
 _SEJAJAR_RIGHT_X = _SEJAJAR_LEFT_X + sum(_SEJAJAR_WIDTHS) + _SEJAJAR_GUTTER
+
+
+# --- Welded panels: two side-by-side panels sharing ONE border -----------
+#
+# The "sejajar" fixtures above leave a gutter between the two halves, so
+# lattice returns two tables and `detect_adjacent` links them. A real KHS
+# transcript (`example_input/tes.pdf`) draws its halves with NO gutter --
+# the left panel's right border IS the right panel's left border -- and
+# lattice returns ONE welded grid whose rows are the union of both panels'
+# row bands. See ingest/tables.py._split_repeated_panels.
+_WELD_LEFT_X = 40.0
+_WELD_RIGHT_X = _WELD_LEFT_X + sum(_SEJAJAR_WIDTHS)  # zero gutter: 274.0
+_WELD_TOP = 70.0
+_WELD_ROW = 20.0
+
+
+def _draw_panel(pdf, x0: float, y0: float, widths: list[float],
+                rows: list[list[str]], heights: list[float]) -> None:
+    """`_draw_bordered_table` with a per-row height, so one panel can print
+    a two-line row where the other prints two one-line rows."""
+    y = y0
+    for index, (row, height) in enumerate(zip(rows, heights)):
+        pdf.set_font("helvetica", "B" if index == 0 else "", 9)
+        x = x0
+        for width, cell in zip(widths, row):
+            pdf.set_xy(x, y)
+            pdf.cell(width, height, cell, border=1)
+            x += width
+        y += height
+
+
+def _welded_panels(path, right_heights, spanning_row=None) -> Path:
+    truth = GROUND_TRUTH["welded_panels"]
+    pdf = _new_pdf()
+    pdf.add_page()
+    pdf.set_font("helvetica", "B", 12)
+    pdf.cell(0, 20, "Transkrip Akademik", new_x="LMARGIN", new_y="NEXT")
+    left = [truth["header"]] + truth["left_rows"]
+    right = [truth["header"]] + truth["right_rows"][:len(right_heights) - 1]
+    _draw_panel(pdf, _WELD_LEFT_X, _WELD_TOP, _SEJAJAR_WIDTHS, left,
+                [_WELD_ROW] * len(left))
+    _draw_panel(pdf, _WELD_RIGHT_X, _WELD_TOP, _SEJAJAR_WIDTHS, right,
+                right_heights)
+    if spanning_row is not None:
+        bottom = _WELD_TOP + _WELD_ROW * len(left)
+        pdf.set_font("helvetica", "B", 9)
+        pdf.set_xy(_WELD_LEFT_X, bottom)
+        pdf.cell(sum(_SEJAJAR_WIDTHS) * 2, _WELD_ROW, spanning_row, border=1)
+    return _finish(pdf, path)
+
+
+def make_welded_panels_pdf(path) -> Path:
+    """The defect shape: two panels sharing one border whose rows DISAGREE
+    -- the right panel prints its first course over two line-heights while
+    the left prints two courses there.
+
+    Generation confirms: one lattice table at bbox (40, 70, 508, 210), 8
+    columns, 7 row bands; the right panel's cells are None across the whole
+    of band y=110..130, which is the band it never starts a row in. Both
+    panels are 234.0pt wide and share the border at x=274.0 -- gutter 0.0,
+    so `is_adjacent` can never see this pair.
+    """
+    return _welded_panels(path, [_WELD_ROW, _WELD_ROW * 2] + [_WELD_ROW] * 4)
+
+
+def make_welded_panels_even_pdf(path) -> Path:
+    """The negative case: the same shared-border layout with both panels on
+    ONE row cadence. The grid is welded and its header still repeats, but
+    no band is blank in either panel -- the halves really are one grid's
+    rows, and splitting them would buy nothing.
+
+    Generation confirms: one lattice table, 8 columns, 7 row bands, every
+    band carrying cells on both sides.
+    """
+    return _welded_panels(path, [_WELD_ROW] * 7)
+
+
+def make_welded_panels_spanning_row_pdf(path) -> Path:
+    """The other negative case: panels that disagree on their rows, but
+    with a summary row ruled across the WHOLE width underneath. That cell
+    crosses the panel boundary, which means the halves are ruled into each
+    other and are one table after all.
+
+    Generation confirms: the same 8-column welded grid as
+    make_welded_panels_pdf plus a final band y=210..230 holding one cell
+    from x=40 to x=508, straddling the x=274 boundary.
+    """
+    return _welded_panels(
+        path, [_WELD_ROW, _WELD_ROW * 2] + [_WELD_ROW] * 4,
+        spanning_row="Jumlah SKS 148 IPK 3,49")
 
 
 def make_real_sejajar_geometry_pdf(path) -> Path:

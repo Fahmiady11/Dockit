@@ -1075,6 +1075,149 @@ def _split_spanning_band(extracted, bbox_rows, table_bbox, page_words):
     return parts
 
 
+# Side-by-side panels drawn INSIDE one lattice box.
+#
+# `detect_adjacent` above handles the case where pdfplumber returns the two
+# halves as two tables. A source that shares one border between the halves
+# -- the left panel's right edge IS the right panel's left edge, no gutter
+# at all -- gets no such chance: lattice sees one connected grid and
+# returns a single table whose header is its own column names printed
+# twice, which `_duplicate_header_values` already flags as suspect.
+#
+# That merged grid is geometrically faithful and structurally wrong. Its
+# rows are the UNION of both panels' row bands, so wherever one panel
+# prints a two-line row beside the other panel's two one-line rows, the
+# taller cell occupies two bands and the band it does not start in comes
+# back with `None` for that whole half. `example_input/tes.pdf` (a KHS
+# transcript, courses 1-31 on the left, 32-57 on the right) has four of
+# them: one 34-band grid for a 31-row list beside a 28-row list. Every
+# consumer then reads a row that does not exist in either printed list,
+# and a renderer that gives each row its natural height -- html, Word --
+# lays the two-line cell out over two line-heights and STILL spends a
+# whole row on its blank partner, so the table grows a line per span and
+# runs past the block printed under it.
+#
+# The two panels are not one table's rows: they are two independently
+# numbered lists that happen to share a y range and a border. Split them
+# and each keeps its own row cadence, no band is invented, and the
+# `adjacent` link (the same field `detect_adjacent` sets, honoured by
+# every converter already) records that they were printed side by side.
+#
+# Four signals are required, and the geometry is what makes it safe:
+#   - LATTICE ONLY, and only with per-cell geometry: the boundary has to
+#     be PROVEN, not guessed. A stream table's cell boxes are text
+#     extents, which prove nothing about where a column is drawn.
+#   - the header repeats with a period that divides the column count, and
+#     every panel's header is the same text (case- and
+#     whitespace-insensitively, like `_normalized_header`) -- the same
+#     signal `is_adjacent` relies on to tell "one layout printed twice"
+#     from "two different tables that happen to line up".
+#   - NO CELL CROSSES a panel boundary, in any row. One cell spanning the
+#     boundary means the halves are ruled into each other and are one
+#     table after all; a summary row running the full width is exactly
+#     that, and it keeps the grid whole.
+#   - at least one band is entirely blank inside some panel. That is the
+#     defect's own signature -- the panels disagree about where their rows
+#     start. When every band carries content in every panel the two halves
+#     really do share one cadence, splitting buys nothing, and the
+#     structure is left alone.
+PANEL_EDGE_TOL = 1.0
+PANEL_HEADER_MIN_NAMES = 2
+
+
+def _panel_period(header) -> int | None:
+    """The smallest column count a repeated-panel header repeats with, or
+    None when `header` is not one layout's column names printed N times.
+
+    A panel must be a usable table in its own right (>= MIN_COLS columns)
+    and must carry at least PANEL_HEADER_MIN_NAMES named columns -- a
+    period found among blank or single-name headers is arithmetic, not
+    evidence.
+    """
+    names = [str(cell or "").replace("\n", " ").strip().lower()
+             for cell in header]
+    count = len(names)
+    for period in range(MIN_COLS, count // 2 + 1):
+        if count % period:
+            continue
+        if len({name for name in names[:period] if name}) \
+                < PANEL_HEADER_MIN_NAMES:
+            continue
+        if all(names[i] == names[i % period] for i in range(count)):
+            return period
+    return None
+
+
+def _panel_boundaries(bbox_rows, period: int, count: int) -> list[float] | None:
+    """The x of each panel boundary, or None when the panels are ruled
+    into each other.
+
+    Each boundary must be one x that every row agrees on, and no cell
+    anywhere in the grid may straddle it.
+    """
+    edges: list[float] = []
+    for column in range(period, count, period):
+        xs = [float(row[column][0]) for row in bbox_rows
+              if column < len(row) and row[column] is not None]
+        if not xs or max(xs) - min(xs) > PANEL_EDGE_TOL:
+            return None
+        edges.append(min(xs))
+    for row in bbox_rows:
+        for cell in row:
+            if cell is None:
+                continue
+            if any(float(cell[0]) < edge - PANEL_EDGE_TOL
+                   and float(cell[2]) > edge + PANEL_EDGE_TOL
+                   for edge in edges):
+                return None
+    return edges
+
+
+def _split_repeated_panels(extracted, bbox_rows):
+    """`[(rows, bbox_rows, bbox), ...]` when one lattice box holds two or
+    more side-by-side panels, else None. See the module comment above for
+    every signal and why each one is needed.
+
+    Rows that belong only to another panel are left in place here, holding
+    blanks; `extract_tables`'s own entirely-blank-row filter drops them,
+    which is what gives each panel back its own row cadence.
+    """
+    if not extracted or not bbox_rows or len(extracted) != len(bbox_rows):
+        return None
+    count = len(extracted[0])
+    if count < MIN_COLS * 2 or any(len(row) != count for row in extracted) \
+            or any(len(row) != count for row in bbox_rows):
+        return None
+    period = _panel_period(extracted[0])
+    if period is None:
+        return None
+    if _panel_boundaries(bbox_rows, period, count) is None:
+        return None
+
+    panels = []
+    disagree = False
+    for start in range(0, count, period):
+        stop = start + period
+        rows_text = [list(row[start:stop]) for row in extracted]
+        rows_bbox = [list(row[start:stop]) for row in bbox_rows]
+        cleaned = _clean(rows_text)
+        if not _usable([row for row in cleaned if any(row)], "lattice")[0]:
+            return None
+        if any(not any(row) for row in cleaned):
+            disagree = True
+        cells = [cell for row in rows_bbox for cell in row if cell is not None]
+        if not cells:
+            return None
+        panels.append((rows_text, rows_bbox,
+                       [min(float(c[0]) for c in cells),
+                        min(float(c[1]) for c in cells),
+                        max(float(c[2]) for c in cells),
+                        max(float(c[3]) for c in cells)]))
+    if not disagree:
+        return None
+    return panels
+
+
 def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
     found: list[dict] = []
     warnings: list[str] = []
@@ -1134,7 +1277,22 @@ def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
                                              table.bbox, page_words)
             if parts is None:
                 parts = [(extracted, bbox_rows, list(table.bbox))]
-            for part_extracted, part_bbox_rows, part_bbox in parts:
+            # And a source can share ONE border between two side-by-side
+            # panels, so lattice returns them welded into a single grid
+            # whose rows are the union of both panels' row bands -- see
+            # _split_repeated_panels for why that has to come apart.
+            expanded = []
+            for part in parts:
+                panels = None
+                if strategy == "lattice" and part[1] is not None:
+                    panels = _split_repeated_panels(part[0], part[1])
+                if panels is None:
+                    expanded.append((*part, False))
+                else:
+                    expanded.extend((*panel, index > 0)
+                                    for index, panel in enumerate(panels))
+            for (part_extracted, part_bbox_rows, part_bbox,
+                 panel_of_previous) in expanded:
                 cleaned = _clean(part_extracted)
                 # Discard entirely-blank rows
                 keep_mask = [any(row) for row in cleaned]
@@ -1160,8 +1318,8 @@ def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
                                  in zip(part_bbox_rows, keep_mask) if keep]
                 ok, reason = _usable(rows, strategy)
                 if ok:
-                    candidates.append(
-                        (part_bbox, rows, cell_bbox, unruled_rows))
+                    candidates.append((part_bbox, rows, cell_bbox,
+                                       unruled_rows, panel_of_previous))
                 elif reason is not None and reason.startswith("fill ratio"):
                     # Only the fill-ratio rejection is worth a warning: that
                     # candidate had a plausible table shape (>= MIN_ROWS rows,
@@ -1177,8 +1335,8 @@ def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
                         f"page {page_no}: {strategy} candidate table rejected "
                         f"({reason})")
         if candidates:
-            for index, (table_bbox, rows, cell_bbox, unruled_rows) in enumerate(
-                    candidates, start=1):
+            for index, (table_bbox, rows, cell_bbox, unruled_rows,
+                        panel_of_previous) in enumerate(candidates, start=1):
                 table_id = f"p{page_no:04d}_t{index:02d}"
                 header = rows[0]
                 entry = {
@@ -1192,6 +1350,24 @@ def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
                 }
                 if unruled_rows:
                     entry["unruled_rows"] = True
+                if panel_of_previous:
+                    # The panel to the left is the candidate immediately
+                    # before this one -- _split_repeated_panels emits a
+                    # group left-to-right and nothing is interleaved
+                    # between them. This is the SAME `adjacent`
+                    # back-pointer detect_adjacent sets, and it is set
+                    # here because detect_adjacent can never find this
+                    # pair: these panels share a border, so there is no
+                    # gutter for `is_adjacent` to measure.
+                    left_id = f"p{page_no:04d}_t{index - 1:02d}"
+                    entry["adjacent"] = left_id
+                    warnings.append(
+                        f"page {page_no}: table {table_id} was printed as a "
+                        f"side-by-side panel of table {left_id} inside one "
+                        f"ruled box and has been split out into its own "
+                        f"table (`adjacent`); each panel keeps its own rows, "
+                        f"and converting to docx merges them back into one "
+                        f"wider table pairing rows by index")
                 if cell_bbox is not None:
                     # Per-cell fonts, measured and stored for a FUTURE
                     # converter. They are ADDITIONAL data, not a

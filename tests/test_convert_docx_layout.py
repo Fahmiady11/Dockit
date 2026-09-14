@@ -1517,21 +1517,32 @@ def test_the_reference_tables_fit_inside_the_text_column(tmp_path):
 def test_the_two_halves_of_the_transcript_table_are_equal(tmp_path):
     """The source draws two side-by-side halves of 277.80pt each. They
     must emit identical, which is what the user asked for after seeing
-    the left half squeezed."""
+    the left half squeezed.
+
+    The halves used to arrive as columns 0-5 and 6-11 of one 12-column
+    table, because lattice welds two panels that share a border into a
+    single grid. Ingest now splits that grid back into the two panels it
+    was printed as (ingest/tables.py._split_repeated_panels), so the same
+    claim is made where it now lives: two 6-column tables, each 277.80pt
+    wide, with identical column grids."""
     from dockit.convert import run
     from dockit.docpack import DocPack
 
     ingest(_reference_pdf(), tmp_path / "dp")
     out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
     doc = Document(str(out))
-    wide = [t for t in doc.tables if len(t.columns) == 12]
-    assert wide, "the 12-column transcript table was not emitted"
-    grid = [int(c.w.twips) for c in wide[0]._tbl.tblGrid.gridCol_lst]
-    left, right = grid[:6], grid[6:]
+    halves = [t for t in doc.tables if len(t.columns) == 6]
+    assert len(halves) == 2, (
+        f"expected the transcript's two 6-column halves, got "
+        f"{[(len(t.rows), len(t.columns)) for t in doc.tables]}")
+    left, right = [[int(c.w.twips) for c in half._tbl.tblGrid.gridCol_lst]
+                   for half in halves]
     assert sum(left) == sum(right), (
         f"halves differ: {sum(left)} vs {sum(right)} twips")
     assert left == right, (
         f"halves differ column by column:\n  left  {left}\n  right {right}")
+    # 277.80pt, the width the source rules each half at.
+    assert sum(left) == 5556, f"half is {sum(left) / 20.0:.2f}pt, not 277.80pt"
 
 
 def test_no_two_tables_are_ever_adjacent(key_value_pdf, tmp_path):
@@ -4758,11 +4769,17 @@ def test_the_reference_document_recognises_all_three_key_value_regions(tmp_path)
     out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
     doc = Document(str(out))
 
+    # The transcript's grade table arrives as the two 6-column panels it
+    # was printed as -- 31 courses on the left, 26 plus two summary rows
+    # on the right, each over its own two header rows. It used to be one
+    # 34-row 12-column table: lattice welds panels that share a border,
+    # and the union of both panels' row bands invented rows that are in
+    # neither printed list. See ingest/tables.py._split_repeated_panels.
     shapes = [(len(t.rows), len(t.columns)) for t in doc.tables]
-    assert shapes == [(7, 3), (34, 12), (1, 3), (1, 3)], (
+    assert shapes == [(7, 3), (33, 6), (30, 6), (1, 3), (1, 3)], (
         f"unexpected table shapes: {shapes}")
 
-    judul_skripsi, predikat = doc.tables[2], doc.tables[3]
+    judul_skripsi, predikat = doc.tables[3], doc.tables[4]
     judul_first_col = judul_skripsi._tbl.tblGrid.gridCol_lst[0].w
     predikat_first_col = predikat._tbl.tblGrid.gridCol_lst[0].w
     assert judul_first_col == predikat_first_col, (

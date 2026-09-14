@@ -995,6 +995,118 @@ def test_side_by_side_tables_get_adjacent_field_and_warning(
     ), manifest["warnings"]
 
 
+# --- Welded panels: two side-by-side panels drawn inside ONE ruled box ---
+#
+# The family above covers panels separated by a gutter, which lattice
+# returns as two tables. A source that shares ONE border between the halves
+# gives lattice a single connected grid instead, and its rows are the union
+# of both panels' row bands -- so a panel that prints a two-line row beside
+# the other panel's two one-line rows contributes a band in which the other
+# half is entirely blank. Those bands are rows in NEITHER printed list.
+# See ingest/tables.py._split_repeated_panels.
+
+
+def test_welded_panels_are_split_into_the_panels_they_were_printed_as(
+    welded_panels_pdf, tmp_path
+):
+    manifest = ingest(welded_panels_pdf, tmp_path / "dp")
+    entries = manifest["tables"]
+    assert len(entries) == 2, [e["id"] for e in entries]
+    left, right = entries
+    assert left["cols"] == 4 and right["cols"] == 4
+    assert left.get("adjacent") is None
+    assert right["adjacent"] == left["id"]
+    # The left panel is printed at x 40..274, the right at 274..508 -- one
+    # shared border, no gutter at all, which is why `detect_adjacent` can
+    # never find this pair and the split has to set `adjacent` itself.
+    assert left["bbox"][2] == right["bbox"][0] == 274.0
+    assert any(
+        "side-by-side panel" in w and left["id"] in w and right["id"] in w
+        for w in manifest["warnings"]
+    ), manifest["warnings"]
+
+
+def test_a_split_panel_has_no_row_the_source_never_printed(
+    welded_panels_pdf, tmp_path
+):
+    """Each panel keeps its OWN row cadence: 6 courses on the left, 5 on
+    the right, and not one blank filler row anywhere. Welded, this was a
+    single 7-band grid -- 6 data bands, one of which held nothing but
+    blanks on the right."""
+    ingest(welded_panels_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    truth = fixtures.GROUND_TRUTH["welded_panels"]
+
+    left = pack.table_rows("p0001_t01")
+    right = pack.table_rows("p0001_t02")
+    assert left == [truth["header"]] + truth["left_rows"]
+    assert right == [truth["header"]] + truth["right_rows"][:5]
+    for rows in (left, right):
+        assert all(any(cell for cell in row) for row in rows), rows
+
+
+def test_split_panels_are_no_longer_a_suspect_duplicate_header(
+    welded_panels_pdf, tmp_path
+):
+    """The welded grid's header was its own column names printed twice,
+    which `_duplicate_header_values` rightly called suspect. Split, each
+    panel carries that header once and is trustworthy."""
+    manifest = ingest(welded_panels_pdf, tmp_path / "dp")
+    for entry in manifest["tables"]:
+        assert entry.get("suspect") is None, entry
+    assert not any("duplicate column name" in w for w in manifest["warnings"])
+
+
+def test_welded_panels_on_one_cadence_are_left_welded(
+    welded_panels_even_pdf, tmp_path
+):
+    """False-positive guard: the same shared-border layout with both panels
+    on ONE row cadence has no band that is blank in either half, so the
+    halves really are one grid's rows and the structure is left alone."""
+    manifest = ingest(welded_panels_even_pdf, tmp_path / "dp")
+    entries = manifest["tables"]
+    assert len(entries) == 1, [e["id"] for e in entries]
+    assert entries[0]["cols"] == 8
+    assert not any("side-by-side panel" in w for w in manifest["warnings"])
+
+
+def test_a_cell_crossing_the_boundary_keeps_the_grid_whole(
+    welded_panels_spanning_row_pdf, tmp_path
+):
+    """False-positive guard: panels whose rows disagree, but with a summary
+    row ruled across the whole width. That cell straddles the boundary, so
+    the halves are ruled into each other and are one table after all."""
+    manifest = ingest(welded_panels_spanning_row_pdf, tmp_path / "dp")
+    entries = manifest["tables"]
+    assert len(entries) == 1, [e["id"] for e in entries]
+    assert entries[0]["cols"] == 8
+    assert not any("side-by-side panel" in w for w in manifest["warnings"])
+
+
+def test_a_period_needs_more_than_one_named_column():
+    """`_panel_period` is arithmetic on the header, and arithmetic alone
+    finds a period in any repetitive header. A panel that names fewer than
+    PANEL_HEADER_MIN_NAMES columns is not evidence of a repeated layout."""
+    assert tables_mod._panel_period(
+        ["No", "Mata Kuliah", "No", "Mata Kuliah"]) == 2
+    assert tables_mod._panel_period(["", "", "", ""]) is None
+    assert tables_mod._panel_period(["Total", "", "Total", ""]) is None
+    # Period 2 has one name; period 4 has two and divides the count.
+    assert tables_mod._panel_period(
+        ["Kode", "", "Kode", "Nilai", "Kode", "", "Kode", "Nilai"]) == 4
+
+
+def test_a_boundary_every_row_does_not_agree_on_is_not_a_boundary():
+    """The panel edge has to be ONE x. Rows that start their right half at
+    different x are not two panels sharing a border."""
+    rows = [[[0, 0, 10, 5], [10, 0, 20, 5]],
+            [[0, 5, 12, 10], [12, 5, 20, 10]]]
+    assert tables_mod._panel_boundaries(rows, 1, 2) is None
+    straight = [[[0, 0, 10, 5], [10, 0, 20, 5]],
+                [[0, 5, 10, 10], [10, 5, 20, 10]]]
+    assert tables_mod._panel_boundaries(straight, 1, 2) == [10.0]
+
+
 def test_stacked_tables_are_not_marked_adjacent(stacked_tables_pdf, tmp_path):
     """False-positive guard: two ordinary stacked tables on one page (no
     vertical overlap) must not be merged."""

@@ -171,6 +171,23 @@ def stacked_tables_pdf(tmp_path):
 
 
 @pytest.fixture
+def welded_panels_pdf(tmp_path):
+    return fixtures.make_welded_panels_pdf(tmp_path / "welded_panels.pdf")
+
+
+@pytest.fixture
+def welded_panels_even_pdf(tmp_path):
+    return fixtures.make_welded_panels_even_pdf(
+        tmp_path / "welded_panels_even.pdf")
+
+
+@pytest.fixture
+def welded_panels_spanning_row_pdf(tmp_path):
+    return fixtures.make_welded_panels_spanning_row_pdf(
+        tmp_path / "welded_panels_spanning_row.pdf")
+
+
+@pytest.fixture
 def real_sejajar_geometry_pdf(tmp_path):
     return fixtures.make_real_sejajar_geometry_pdf(
         tmp_path / "real_sejajar_geometry.pdf")
