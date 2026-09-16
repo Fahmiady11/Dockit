@@ -3926,3 +3926,128 @@ belum ada baseline, tak disentuh pass ini).
 
 Belum dikerjakan: u1's tabel juga (di luar bug ini) belum dicek untuk
 isu lain; user cuma minta bug tertukar-kode-nama ini yang diperbaiki.
+
+## Pembaruan Claude — 2026-09-16 (logo tes10 hilang: pattern tiling)
+
+Konteks: logo universitas (perisai hijau, kiri-atas halaman) di
+`example_input/tes10.pdf` **hilang dari output SEMUA converter** —
+docx-layout, html, fpdf, tcpdf sekaligus. Jelas bug level ingest:
+`DocPack.open(...).page_images(1)` mengembalikan `[]`, docpack-nya
+memang tak punya gambar itu sama sekali, jadi tak ada yang bisa
+digambar converter mana pun.
+
+**Akar masalah.** Logo itu bukan XObject gambar biasa. `/Resources/
+XObject` halaman **kosong**, tak ada operator `Do` di content stream,
+tak ada inline image `BI/ID/EI`. Yang menggambarnya satu `re f` biasa
+yang colourspace fill-nya `/Pattern`:
+
+```
+cs /Pattern   scn /P1   62.6 757.5 76.12 74.25 re   f
+```
+
+pdfplumber melaporkan rect itu dengan `non_stroking_color='P1'` —
+**string**, bukan tuple RGB. Itu satu-satunya sinyal di model objek
+pdfplumber bahwa sebuah shape diisi pattern. `fonts.color_to_hex`
+benar-benar menolaknya (bukan tuple angka → `None`), jadi rect-nya
+lolos jadi box `{'bbox': [62.6, 10.12, 138.72, 84.37], 'width': 0.0,
+'stroke': False, 'fill': None}` — kotak tak terlihat di tempat logo
+seharusnya.
+
+Rasternya ada di `/Resources/Pattern/P1`, sebuah **PatternType 1
+(tiling)** yang punya `/Resources` sendiri berisi `/XObject /X1`
+(DCTDecode 326×332 + `/SMask`), dengan content stream cuma
+`76.12 0 0 74.25 0 0 cm /X1 Do`. Satu level DI BAWAH apa pun yang
+menelusuri resources HALAMAN — itulah kenapa `page.get_images()` dan
+penelusuran appearance-stream anotasi dua-duanya buta terhadapnya.
+
+**Fix** (`40494da`, murni di layer ingest, **nol** perubahan di
+converter/codegen):
+
+- `graphics.pattern_fill_name(item)` — baru, murni: mengembalikan kunci
+  resource `/Pattern` yang dinamai sebuah fill (`'P1'` → `'/P1'`), atau
+  `None`. Menerima juga bentuk `['P1']`, `b'P1'`, `'/P1'`. Negatifnya
+  yang menanggung beban: **setiap** rect biasa lewat sini, satu false
+  positive saja akan menghapus box nyata dan mengarang gambar.
+- `images._tiling_pattern_image(page, key)` — baru: gambar SATU-SATUNYA
+  XObject image di dalam resources pattern tiling, atau `None`. Memakai
+  `_images_in_resources` yang sudah ada (rekursi form XObject).
+- `images.extract_images` sekarang punya **sumber ketiga** (setelah
+  content, sebelum anotasi): rect ber-fill pattern → jadi image biasa,
+  `src: "pattern"`, bbox = bbox rect itu sendiri. Rect-nya adalah
+  penempatannya: pattern dilukis MELALUI path yang menamainya, dan di
+  tes10 rect itu sama persis dengan penempatan matrix pattern-nya
+  sampai seperseratus poin.
+- `graphics.extract_graphics(page, n, pattern_images=...)` — argumen
+  baru berisi kunci pattern yang sudah jadi image; rect yang menamainya
+  di-skip supaya tidak jadi box JUGA. Kalau dibiarkan, setiap konsumen
+  yang membaca `boxes` (`kv_box_for`, `classify_decorations`,
+  `_box_beside_section`) dapat bingkai hantu persis di atas gambar.
+- `ingest/__init__.py`: images dibaca **sebelum** graphics sekarang,
+  karena graphics perlu tahu kunci mana yang sudah diambil.
+
+**Sengaja konservatif.** Semua yang tak diyakini tetap berperilaku
+seperti hari ini (box inert `fill: None`), bukan raise dan bukan tebak:
+PatternType 2 (shading) itu gradien, tak ada raster untuk diambil;
+tiling tanpa image itu arsiran vektor; tiling dengan BEBERAPA image itu
+tile sungguhan yang penempatannya tak bisa diringkas jadi satu rect;
+pattern rusak ditelan diam-diam (konvensi ingest paket ini: warn,
+jangan gagalkan dokumen karena satu fill dekoratif).
+
+**tes10 satu-satunya di korpus.** Scan seluruh `example_input/*.pdf`
+untuk `non_stroking_color` yang string (bukan tuple warna) menemukan
+tepat satu rect, halaman 1 tes10. Skrip scan-nya dipakai ulang dari
+alat yang dibuat untuk fix ini.
+
+**Verifikasi.**
+
+- `page_images(1)` sekarang `[{'name': 'p0001_i01.png', 'bbox': [62.6,
+  10.12, 138.72, 84.37], 'src': 'pattern'}]`; PNG-nya memang perisai
+  UNDANA, alpha `/SMask` utuh (pikepdf 10 `as_pil_image()` sudah
+  menerapkan SMask → RGBA, dan `_to_png` mempertahankan RGBA).
+- Tiga kotak checkbox tes10 di `boxes` **tak berubah sama sekali**.
+- Dirender keempat target: docx-layout (soffice+pdftoppm), html
+  (chrome headless), fpdf/tcpdf (`tests.fidelity.report`). Crest muncul
+  di keempatnya. Di html/fpdf/tcpdf posisinya kiri-atas persis seperti
+  sumber; di docx-layout gambarnya ada tapi mengalir DI BAWAH masthead,
+  bukan di sampingnya (lihat "sisa" di bawah).
+- Similarity halaman 1 tes10 **naik di ketiga panel**:
+
+| panel | sebelum | sesudah |
+|---|---|---|
+| tcpdf absolute | 0.9434 | **0.9470** |
+| tcpdf template | 0.9463 | **0.9497** |
+| fpdf absolute | 0.9507 | **0.9543** |
+
+  Dokumen lain tak bergerak (tes9 tetap 0.9669 / 0.9628 / 0.9703).
+- Suite penuh: **1244 passed, 7 skipped, 1 failed**. Yang merah cuma
+  `test_every_corpus_document_has_a_baseline` — pre-existing, tes8/9/10
+  belum punya baseline, di luar scope, tak disentuh.
+
+**Test regresi.** Fixture baru `pattern_image_pdf`
+(`tests/fixtures.py`) membawa ketiga kasus sekaligus di satu halaman:
+rect ber-tiling-pattern di atas image hijau, rect flat biru, dan rect
+ber-shading-pattern (PatternType 2). Dibangun dengan fpdf2 untuk
+halamannya lalu pikepdf untuk memindahkan image ke dalam pattern dan
+menambah content stream — pola yang sama seperti `make_annot_image_pdf`.
+13 test baru (5 di `test_ingest_images.py`, 8 di
+`test_ingest_graphics.py`), separuhnya negatif: warna flat tak boleh
+dikira pattern, shading tetap box inert, rect tanpa fill tak menamai
+pattern, kunci yang dikonsumsi tak boleh menjatuhkan rect pattern LAIN.
+
+**Sisa yang diketahui, BELUM diperbaiki.**
+
+- **docx-layout menaruh crest di bawah masthead, bukan di sampingnya.**
+  Di sumber (dan di html/fpdf/tcpdf) logo ada di kiri-atas sebaris
+  dengan blok alamat. Word-nya mengalirkannya sebagai paragraf
+  tersendiri di bawah. Logika "seal berdampingan" yang sudah ada
+  (`8d6d4b7`, `a906325`) tidak kena untuk bentuk tes10. Itu murni
+  penempatan di `convert/docx_layout.py`, BUKAN bug ingest ini —
+  docpack-nya sudah membawa bbox yang benar. Sengaja tak disentuh:
+  file itu sedang dipegang agent lain di sesi ini.
+- `src` pada record image sekarang punya nilai ketiga (`"pattern"`).
+  Tak ada kode di `src/` yang bercabang pada field itu (ditelusuri:
+  satu-satunya pembaca adalah salinan verbatim di `ingest/__init__.py`;
+  docx_layout/html/codegen semuanya cuma pakai `name`+`bbox`), jadi
+  aman. Kontrak user-facing di `skills/doc-ingest/SKILL.md` ikut
+  diperbarui. Beberapa dokumen spec/plan lama masih menyebut union
+  lama `"content"|"annot"` — historis, tak diperbarui.
