@@ -7007,6 +7007,102 @@ def _anchor_frames_of(document):
     return found
 
 
+def test_tes9_s_two_label_value_pairs_share_one_row(tmp_path):
+    """`tes9`'s certificate, row B verbatim: 'diterima tahun' : '1940'
+    beside 'dengan Nomor Induk Mahasiswa' : '1029384711', each label
+    with its English translation under it.
+
+    Ingest groups lines into a block by vertical gap and font size alone,
+    so each label and the value beside it arrive as TWO lines of one
+    block 4.64pt apart -- no line pitch at all. Emitted as two lines the
+    row became six stacked ones: 'diterima tahun' / '1940' / 'enrolled',
+    then 'dengan Nomor Induk Mahasiswa' / '1029384711' / 'with Student
+    Registration Number'.
+
+    The IR was never wrong about this: an item's bbox is the union of
+    its lines either way, so both halves were already read as two
+    columns of one section. Only the rendering of each block's own lines
+    had to be fixed.
+
+    The second pair's label is several words on purpose: it is what
+    makes the label wider than its own column's left neighbour, and it
+    is the shape the value's tab stop has to clear."""
+    from dockit.docpack import DocPack
+
+    left_pair = _fidelity_block("b10", (211.65, 250.05, 328.09, 265.19),
+                                "diterima tahun\n1940")
+    right_pair = _fidelity_block("b11", (388.7, 250.05, 630.19, 265.19),
+                                 "dengan Nomor Induk Mahasiswa\n1029384711")
+    left_note = _fidelity_block("b12", (210.9, 261.76, 247.18, 269.76),
+                                "enrolled")
+    right_note = _fidelity_block("b13", (387.95, 261.76, 532.05, 269.76),
+                                 "with Student Registration Number")
+    blocks = [left_pair, right_pair, left_note, right_note]
+    lines = [
+        _fidelity_line("b10", [211.65, 250.05, 288.14, 260.05],
+                       "diterima tahun"),
+        _fidelity_line("b10", [303.7, 254.69, 328.09, 265.19], "1940"),
+        _fidelity_line("b11", [388.7, 250.05, 557.46, 260.05],
+                       "dengan Nomor Induk Mahasiswa"),
+        _fidelity_line("b11", [572.95, 254.69, 630.19, 265.19], "1029384711"),
+        _fidelity_line("b12", list(left_note["bbox"]), "enrolled"),
+        _fidelity_line("b13", list(right_note["bbox"]),
+                       "with Student Registration Number"),
+    ]
+    pack = _manual_fidelity_pack(
+        tmp_path, [{"n": 1, "width": 842.0, "height": 595.5,
+                    "blocks": blocks, "lines": lines}])
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        document = Document(str(dl.to_docx_layout(
+            DocPack.open(tmp_path / "manual-dp"), tmp_path / "tes9row.docx")))
+
+    assert len(document.tables) == 1, "the two pairs must share one row"
+    left, right = document.tables[0].rows[0].cells
+    assert [p.text for p in left.paragraphs] == [
+        "diterima tahun\t1940", "enrolled"]
+    assert [p.text for p in right.paragraphs] == [
+        "dengan Nomor Induk Mahasiswa\t1029384711",
+        "with Student Registration Number"]
+    # The value is placed by a tab stop at its own x, not by spaces: the
+    # gap is 15.5pt and the face that would set those spaces is a
+    # substitute whose widths are not the source's.
+    assert left.paragraphs[0].paragraph_format.tab_stops[0].position.pt > 0
+
+
+def test_a_date_across_the_page_from_a_placeholder_is_not_one_row():
+    """The other side of the rule. `tes7` page 1's date line and photo
+    placeholder are one block whose two lines share 2.9pt of band --
+    but they are 218.87pt apart, 18.2 times the font size, at opposite
+    ends of the page. `tes6` page 1's footer legend and page number are
+    394.97 and 397.47pt apart (44.2em) and overlap their bands MORE
+    tightly than any of tes9's rows. Both must stay stacked."""
+    def at(x0, top, x1, bottom):
+        return {"bbox": [x0, top, x1, bottom], "runs": []}
+
+    tes7 = [at(570.9, 449.4, 719.7, 461.4), at(294.6, 458.5, 352.0, 470.5)]
+    assert len(dl.side_by_side_rows(tes7, 12.0)) == 2
+    tes6 = [at(31.2, 349.5, 121.9, 358.5), at(519.4, 350.1, 572.6, 359.1)]
+    assert len(dl.side_by_side_rows(tes6, 9.0)) == 2
+
+
+def test_a_label_and_the_value_beside_it_are_one_row():
+    def at(x0, top, x1, bottom):
+        return {"bbox": [x0, top, x1, bottom], "runs": []}
+
+    # `tes9`: 'di' | 'Surabaya', 31.98pt apart on an 11pt font.
+    pair = [at(424.2, 217.37, 434.77, 228.37), at(466.75, 222.39, 516.55, 232.89)]
+    assert len(dl.side_by_side_rows(pair, 11.0)) == 1
+    # Without a font size the gap has no scale, so nothing is joined.
+    assert len(dl.side_by_side_rows(pair, None)) == 2
+    # A line to the LEFT of the one before it is not joined: a tab stop
+    # cannot move text backwards.
+    backwards = [at(466.75, 222.39, 516.55, 232.89),
+                 at(424.2, 217.37, 434.77, 228.37)]
+    assert len(dl.side_by_side_rows(backwards, 11.0)) == 2
+
+
 def test_a_box_beside_the_flow_hangs_off_the_paragraph_it_stands_beside(
         tmp_path):
     """`tes10` page 1's three evaluation checkboxes, reduced.

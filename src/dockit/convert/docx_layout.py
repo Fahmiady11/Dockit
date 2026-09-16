@@ -1253,6 +1253,78 @@ def infer_spacing(line_bboxes: list[list[float]],
 PARAGRAPH_BREAK_GAP_EM = 0.35
 
 
+# How wide the blank strip between two lines of one block may be, as a
+# multiple of its font size, before they stop being one visual row.
+#
+# Ingest groups lines into a block by vertical gap and font size alone
+# (`textlayer._starts_new_block`), so two pieces of one printed row can
+# arrive as two lines -- a label and the value beside it, set in
+# different faces, whose bands overlap but do not coincide. `tes9`'s
+# certificate has three: 'di' / 'Surabaya', 'diterima tahun' / '1940',
+# and 'dengan Nomor Induk Mahasiswa' / '1029384711'. Stacked, each read
+# as two lines where the source prints one.
+#
+# Every such pair in the corpus is one of six, and the GAP separates
+# them cleanly. The three that are one row clear each other by 15.49,
+# 15.56 and 31.98pt -- 1.55, 1.56 and 2.91 times their font size. The
+# three that are not are at opposite ends of the page and must stay
+# stacked: `tes7` page 1's date beside its photo placeholder at 218.87pt
+# (18.2em) and `tes6` page 1's footer legend beside its page number at
+# 394.97 and 397.47pt (44.2em). Nothing lies between 2.91 and 18.2, and
+# 6.0 is a comfortable middle.
+#
+# Band overlap, which `split_side_by_side` uses as its evidence, does
+# NOT separate them: the pairs that are one row overlap by 0.54-0.57 of
+# the shorter line and `tes6`'s footer, which is not one row, overlaps
+# by 0.62.
+SIDE_BY_SIDE_GAP_MAX_EM = 6.0
+
+
+def _row_bbox(row: list[dict]) -> list[float]:
+    return [min(line["bbox"][0] for line in row),
+            min(line["bbox"][1] for line in row),
+            max(line["bbox"][2] for line in row),
+            max(line["bbox"][3] for line in row)]
+
+
+def side_by_side_rows(lines: list[dict],
+                      font_size: float | None) -> list[list[dict]]:
+    """`lines` grouped into the visual ROWS they occupy.
+
+    One row per line unless two CONSECUTIVE lines were printed beside
+    each other: horizontally disjoint, overlapping each other's band,
+    and no further apart than `SIDE_BY_SIDE_GAP_MAX_EM` of the font
+    size. Every other document in the corpus gets one row per line and
+    is untouched by this.
+
+    The later line must lie to the RIGHT of the earlier one. That is
+    reading order, it is the only direction the corpus attests, and it
+    is the only one a tab stop can express -- a stop left of where the
+    line already is would be skipped for the next one and throw the text
+    across the page, the same reason `hanging_value_lines` refuses to
+    tab leftwards.
+
+    One row per line, always, without a font size: the gap has no scale
+    to be measured against.
+    """
+    if not lines:
+        return []
+    rows = [[lines[0]]]
+    for line in lines[1:]:
+        previous = rows[-1][-1]
+        _ax0, atop, ax1, abottom = previous["bbox"]
+        bx0, btop, _bx1, bbottom = line["bbox"]
+        beside = (font_size and font_size > 0
+                  and bx0 >= ax1
+                  and btop < abottom and atop < bbottom
+                  and bx0 - ax1 <= font_size * SIDE_BY_SIDE_GAP_MAX_EM)
+        if beside:
+            rows[-1].append(line)
+        else:
+            rows.append([line])
+    return rows
+
+
 def page_reference_pitches(blocks: list[dict],
                            lines_by_block: dict[str, list[dict]]
                            ) -> dict[float, float]:
@@ -2160,18 +2232,34 @@ def _emit_paragraph(document, block: dict, lines: list[dict],
     from .docx import _apply_font
 
     size = (block.get("font") or {}).get("size")
-    groups = paragraph_line_groups(lines, size, block.get("reference_pitch"))
+    # Two pieces of one printed row can arrive as two lines -- see
+    # `side_by_side_rows`. Everything below measures the block by the
+    # ROWS it occupies, not by its line records, because a row is what
+    # the source actually set: `tes9`'s 'di' and 'Surabaya' are 5.02pt
+    # apart vertically, which is no line pitch at all, and read as one
+    # they are a single row 15.52pt tall.
+    #
+    # Every other document gets exactly one row per line, so the two are
+    # the same list and nothing about them changes.
+    rows = side_by_side_rows(lines, size)
+    row_boxes = [{"bbox": _row_bbox(row)} for row in rows]
+    groups = paragraph_line_groups(row_boxes, size,
+                                   block.get("reference_pitch"))
     if len(groups) > 1:
         paragraph = None
         previous = prev_block
+        cursor = 0
         for group in groups:
+            part_lines = [line for row in rows[cursor:cursor + len(group)]
+                          for line in row]
+            cursor += len(group)
             # `reference_pitch` dropped from the parts: the split this
             # block needed has been made, and the page's pitch must not
             # then be second-guessed against a piece of it.
-            part = _sub_block(block, group)
+            part = _sub_block(block, part_lines)
             part.pop("reference_pitch", None)
             paragraph = _emit_paragraph(
-                document, part, group, column, previous,
+                document, part, part_lines, column, previous,
                 page_center=page_center, slack=slack,
                 paragraph_index=paragraph_index,
             )
@@ -2188,7 +2276,7 @@ def _emit_paragraph(document, block: dict, lines: list[dict],
         paragraph_index.append((
             list(block["bbox"]), paragraph,
             block["bbox"][1] - infer_gaps(prev_block, block)))
-    bboxes = [line["bbox"] for line in lines]
+    bboxes = [box["bbox"] for box in row_boxes]
 
     alignment = infer_alignment(bboxes, column, page_center=page_center)
     paragraph.alignment = {
@@ -2226,15 +2314,33 @@ def _emit_paragraph(document, block: dict, lines: list[dict],
         fmt.tab_stops.add_tab_stop(Pt(tab_pt))
 
     if lines:
-        for index, line in enumerate(lines):
-            if index:
+        index = 0
+        for row_number, row in enumerate(rows):
+            if row_number:
                 paragraph.add_run().add_break()
-            if index in hung:
-                paragraph.add_run("\t")
-            leads = run_lead_spaces(line)
-            for lead, run_spec in zip(leads, line["runs"]):
-                run = paragraph.add_run(lead + expand_wide_gaps(run_spec))
-                _apply_font(run, run_spec.get("font"))
+            for position, line in enumerate(row):
+                if position:
+                    # A second piece of the same printed row. A tab stop
+                    # at its own x puts it exactly where the source does,
+                    # which spaces cannot: the gap is 15.5-32pt and the
+                    # face that will set those spaces is a substitute
+                    # whose width is not the source's. Same instrument,
+                    # and the same measurement from the column's left
+                    # edge, as `hanging_value_lines`.
+                    stop = (None if column is None
+                            else round(line["bbox"][0] - column[0], 2))
+                    if stop is not None and stop > 0:
+                        fmt.tab_stops.add_tab_stop(Pt(stop))
+                        paragraph.add_run("\t")
+                    else:
+                        paragraph.add_run(" ")
+                elif index in hung:
+                    paragraph.add_run("\t")
+                leads = run_lead_spaces(line)
+                for lead, run_spec in zip(leads, line["runs"]):
+                    run = paragraph.add_run(lead + expand_wide_gaps(run_spec))
+                    _apply_font(run, run_spec.get("font"))
+                index += 1
         return paragraph
 
     # No line records: an OCR'd page, which this target does not target but
