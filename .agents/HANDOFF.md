@@ -3592,3 +3592,145 @@ indent).
   kiri. Sudah begitu SEBELUM pass ini (blok alamatnya tak lolos tes
   center `infer_alignment` baik di kolom halaman maupun di kolom sel) —
   bukan regresi.
+
+---
+
+# Pembaruan Claude — 2026-09-16 (lebar kolom baris stempel di Word asli)
+
+## Masalah
+
+User membuka `tes8.docx` hasil `docx-layout` di **Microsoft Word asli**
+(bukan LibreOffice, yang dipakai verifikasi proyek ini) dan melapor:
+kolom KEDUA (teks) terlalu sempit, kolom PERTAMA (logo) terlalu lebar.
+Bukan sekadar beda renderer — memang bug, dan ada **tiga** sebabnya.
+
+## 1. `tcW` tiap sel masih pembagian RATA bawaan python-docx
+
+`_open_column_frame` menulis `tblGrid` terukur lalu membiarkan `tcW`
+bawaan `document.add_table()`, yaitu pembagian rata. Untuk `tes8`:
+
+    gridCol  2061 / 9266   (terukur)
+    tcW      5663 / 5663   (rata — 50/50)
+
+Baris yang mendeklarasikan batas yang tak sama dengan grid adalah
+kontradiksi, dan pembaca menyelesaikannya berbeda-beda. **LibreOffice
+memakai grid**, jadi setiap frame yang pernah dibangun fungsi ini
+terlihat benar lewat `soffice`. **Word merekonsiliasi BARIS**, jadi yang
+user lihat adalah 50/50 itu: kolom logo 283pt untuk logo 68pt, dan kolom
+teks 283pt yang tak muat satu baris alamat pun.
+
+Obatnya sudah ada di file ini sejak lama: `align_cell_widths_to_grid`,
+ditulis untuk cacat yang PERSIS sama di konverter grid. Sekarang
+dipanggil dari `_open_column_frame` juga.
+
+Dampak korpus: `tcW` berubah di tes2, tes5, tes6, tes7, preview_3
+(frame `tes5` mendeklarasikan 5528/5528 melawan grid 7767/3288 — di Word
+itu salah besar), dan **tak satu piksel pun** render LibreOffice-nya
+berubah.
+
+## 2. Batas sel diambil dari tepi kiri pasangan teks, bukan dari gambar
+
+`_emit_image_row` memakai `boundary = text_bbox[0]`, mengikuti aturan
+`_open_two_column_frame` ("gutter milik sel kiri"). Baris `tes8` punya
+TIGA pasangan, dan yang paling kiri adalah blok alamat di x 117.62 —
+padahal stempelnya berakhir di x 90.8. Jadi 26.8pt ruang kosong di
+antara keduanya dilipat MASUK ke kolom stempel: kolom 103.05pt untuk
+gambar 68.05pt (51% lebih lebar), dan teksnya kehilangan 26.8pt yang
+sama.
+
+Aturan `_open_two_column_frame` itu benar untuk kasusnya sendiri: sel
+kanannya berisi **tabel** bersarang, dan `_emit_table` tak menulis indent
+sendiri — batas sel ITULAH tempat tabelnya mulai. `_beside_image` hanya
+meloloskan `paragraph`, yang membawa `w:ind`-nya sendiri diukur dari sel,
+jadi gutter kosong itu direproduksi indent entah batasnya di mana.
+
+Sekarang batas ada di **tepi luar GAMBAR sendiri**: x1 kalau gambar sel
+kiri, x0 kalau sel kanan. Gutter jadi milik sel TEKS.
+
+    2061 / 9266  ->  1524 / 9803
+
+1524 twip = 76.2pt = indent 8.15pt + gambar 68.05pt, persis kolom
+stempelnya sendiri. Teksnya tetap di x sumber, dibawa indentnya sendiri
+(judul `w:ind` 3097 twip dari sel di 90.8 = 245.65pt).
+
+## 3. `wp:inline` tanpa `distT/distB/distL/distR`
+
+Setelah (2), stempelnya **terpotong** 9.4pt di render LibreOffice.
+Ditelusuri sampai akar: skema mendefaultkan keempat atribut itu ke nol
+dan python-docx tak menulisnya; **LibreOffice memakai 0.3cm (8.5pt)
+untuk atribut yang TIDAK ADA**.
+
+Bukti terukur (probe terpisah, gambar yang sama, margin halaman 14.6pt):
+
+| kasus | tinta pertama |
+|---|---|
+| paragraf polos, tanpa `dist*` | x 23.0pt |
+| paragraf polos, `dist*="0"` | x 15.1pt |
+| lebar gambar DIGANDAKAN, tanpa `dist*` | x 23.0pt (tetap) |
+
+Tetap walau gambarnya digandakan ⇒ inset tetap, bukan margin putih file
+PNG-nya.
+
+Gambar dalam alur **di-center**, dan inset yang sama di kiri-kanan saling
+meniadakan — makanya cacat ini tak pernah terlihat sebelum `8d6d4b7`.
+Gambar di baris stempel rata KIRI dan di-indent ke x0-nya, jadi ia
+tergeser 8.5pt ke kanan dari tempat halaman menggambarnya DAN tepi
+kanannya melewati sel yang dipotong pas kolomnya sendiri.
+
+`_zero_inline_padding(run)` menulis keempatnya nol, **hanya di jalur
+`origin is not None`** (baris stempel). Setiap gambar yang sudah benar
+tetap byte-identik.
+
+Hasilnya: tinta stempel di x 32px lawan 31px halaman sumber. Sebelumnya
+(commit `8d6d4b7`) di x 44px — 13px/9.4pt meleset ke kanan, dan itu
+memang regresi yang lolos dari pass sebelumnya.
+
+## Verifikasi — commit `a906325`
+
+- `word/document.xml` **byte-identik** untuk tes, tes3, tes4.
+- tes2, tes5, tes6, tes7, preview_3 berubah **hanya di `tcW`**, dan
+  render `soffice` + `pdftoppm -r 100`-nya **piksel-identik**.
+- `tes8`: hanya pita letterhead yang berubah (bbox beda piksel
+  126,80-783,177). Stempel di x sumbernya, tak terpotong, judul dan
+  alamat di kanannya.
+- 3 test baru di `tests/test_convert_docx_layout.py` (lebar sel = kolom
+  gambarnya sendiri; `tcW` == `gridCol`; `dist*` nol di baris dan TIDAK
+  ADA di gambar alur).
+
+## html dan codegen — sudah benar, commit `0d85da5`
+
+Diminta memindahkan perbaikan yang sama ke `convert/html.py` dan
+`codegen/`. Diselidiki untuk `tes8`; **cacatnya tidak ada di sana**,
+masing-masing karena alasan yang sudah dinyatakan arsitekturnya:
+
+- **html**: setiap `<figure>` DAN setiap blok `position:absolute` di
+  bbox-nya sendiri. Stempel x 22.75 dan judul x 245.65 sejajar tanpa
+  perlu diatur. Diverifikasi headless Chrome lawan halaman sumber.
+- **codegen `absolute`**: setiap op — gambar maupun run — punya
+  koordinatnya sendiri (`SetXY`/`Image`). Tak ada alur untuk jadi
+  berurutan.
+- **codegen `template`**: mengalirkan baris, TAPI `GRAPHIC_KINDS`
+  sengaja mengangkat setiap gambar ke anchored layer, justru karena
+  `Image()` tak pernah memindahkan kursor sehingga tak bisa ditaruh oleh
+  baris. Judul tetap baris alur PERTAMA; stempel tak mengambil baris.
+- **`flow`** beku, tak disentuh.
+
+Diverifikasi dengan menjalankan PHP hasilnya dan me-rasterisasi: kedua
+mode cocok dengan halaman sumber. Tak ada perubahan perilaku — hanya 2
+test pengunci (html + template), karena "perbaikan" yang terlihat wajar
+di masa depan (menyisipkan gambar ke baris template demi urutan baca)
+persis itulah yang akan merusaknya.
+
+## Sisa yang diketahui, masih BELUM diperbaiki
+
+- Baris tiga sel (teks kiri + gambar + teks kanan), tabel di samping
+  gambar, gambar di samping gambar — semua masih di jalur lama.
+- `distT/distB/distL/distR` sengaja TIDAK ditulis untuk gambar alur yang
+  di-center, supaya output lama tetap byte-identik. Kalau suatu saat
+  gambar alur perlu ditempatkan di x terukur, itu harus ikut ditulis.
+- `_emit_paired_grid` membangun tabelnya sendiri dan masih meninggalkan
+  `tcW` rata bawaan — di luar lingkup pass ini, tapi cacat yang sama.
+- Suite: **1221 passed**, 5 skipped. 1 failure pre-existing tak terkait
+  (`test_every_corpus_document_has_a_baseline` — `preview_3`/`tes8`
+  belum punya baseline fidelity; lulus lagi begitu kedua PDF untracked
+  itu di-stash).
