@@ -260,11 +260,49 @@ def test_consistently_centred_multiline_block_survives_asymmetric_page_content()
         lines, column, page_center=935.52 / 2.0) == "center"
 
 
-def test_stable_multiline_centre_away_from_page_centre_stays_left():
+def test_stable_multiline_centre_away_from_page_centre_is_centred():
+    """A block centred on a box this function was never handed.
+
+    This case used to assert "left", on the rule that centring is only
+    ever believed when a box vouches for it -- the column's or the
+    page's. `tes10` is the document that shows the cost of that rule.
+    Its masthead is centred on 304.17, but a crest prints beside it, so
+    `_emit_image_row` carves its text out of the page column at the
+    crest's right edge and hands `infer_alignment` a cell centred on
+    345.81. No box on offer vouches for 304.17, and all six masthead
+    lines rendered flush left -- 'DAN TEKNOLOGI' 114pt from where the
+    source prints it.
+
+    The shape below is that masthead's, reduced: three lines whose left
+    edges step 80, 100, 120 and whose centres do not move at all. There
+    is no left-aligned reading of it -- a left-aligned block's lines
+    share a left edge, and these share nothing but a centre. See
+    `centred_by_measurement` for the corpus calibration that separates
+    this shape from the blocks that only look like it.
+    """
     column = [50.0, 550.0]
     lines = [[80.0, 20.0, 280.0, 35.0],
              [100.0, 35.0, 260.0, 50.0],
              [120.0, 50.0, 240.0, 65.0]]
+
+    assert dl.infer_alignment(
+        lines, column, page_center=300.0) == "center"
+
+
+def test_a_block_whose_centres_wander_more_than_its_edges_stays_left():
+    """The other half of the boundary above, and what still holds it.
+
+    `tes6` page 1 prints a footer legend beside a page number and page 2
+    ten biodata values in a column: both have lines whose left edges
+    disagree, and both are plain left-aligned runs. What separates them
+    from a centred block is that their centres wander FURTHER than their
+    edges do (ratios 1.008 and 1.240 against the 0.25 gate), because a
+    left-aligned line's centre carries its own length as well as its
+    position. Modelled here on the `tes6` page 1 shape.
+    """
+    column = [50.0, 550.0]
+    lines = [[60.0, 20.0, 160.0, 35.0],
+             [400.0, 35.0, 540.0, 50.0]]
 
     assert dl.infer_alignment(
         lines, column, page_center=300.0) == "left"
@@ -810,6 +848,127 @@ def test_paragraph_indents_centre_writes_no_indent_at_all():
     lines = [[110.0, 10.0, 500.0, 22.0], [90.0, 24.0, 480.0, 36.0]]
     left, right, first = dl.paragraph_indents("center", block, lines, [60.0, 540.0])
     assert (left, right, first) == (0.0, 0.0, 0.0)
+
+
+def test_centred_by_measurement_reads_centring_off_the_block_alone():
+    """`tes10`'s masthead, reduced, and the three shapes nearest it.
+
+    The ratio is `midpoint spread / narrower edge spread`. Over the whole
+    corpus only six multi-line blocks have edges that disagree at all,
+    and the ratio splits them with nothing between 0.131 and 0.465.
+    """
+    masthead = [[156.81, 7.51, 451.51, 19.51],
+                [255.02, 24.31, 353.32, 36.31],
+                [214.30, 38.40, 394.22, 50.40],
+                [157.97, 55.55, 480.10, 67.55],
+                [140.94, 69.35, 467.28, 81.35],
+                [152.82, 83.27, 455.47, 95.27]]
+    assert dl.centred_by_measurement(masthead)
+
+    # `tes5` p2: the two lines sit 5.96pt apart on their axis, half a
+    # line height and visible. Ratio 0.465 -- not centred.
+    assert not dl.centred_by_measurement(
+        [[65.98, 328.76, 152.90, 340.76], [90.71, 342.00, 140.09, 354.00]])
+
+    # `tes6` p1's footer legend beside its page number: a left-aligned
+    # run whose centres wander further than its edges. Ratio 1.008.
+    assert not dl.centred_by_measurement(
+        [[60.0, 20.0, 160.0, 32.0], [400.0, 34.0, 540.0, 46.0]])
+
+    # `tes3`'s 'Bandung,' over 'Dekan' IS centred, but on 5.10pt of
+    # evidence -- edges that agree within `ALIGN_TOL` are the same edge
+    # here, and say nothing about which of them places the block.
+    assert not dl.centred_by_measurement(
+        [[461.70, 10.0, 471.90, 22.0], [466.80, 24.0, 466.80 + 0.0, 36.0]])
+
+    # One line is never enough: the comparative test needs two.
+    assert not dl.centred_by_measurement([[140.94, 69.35, 467.28, 81.35]])
+
+
+def test_measured_center_is_the_median_not_the_mean():
+    """`tes10`'s masthead prints 'FAKULTAS KEDOKTERAN DAN KEDOKTERAN
+    HEWAN' 14.87pt right of the axis its other five lines share. The mean
+    is dragged 2.48pt off by it; the median lands where five of the six
+    lines already are."""
+    masthead = [[156.81, 7.51, 451.51, 19.51],
+                [255.02, 24.31, 353.32, 36.31],
+                [214.30, 38.40, 394.22, 50.40],
+                [157.97, 55.55, 480.10, 67.55],
+                [140.94, 69.35, 467.28, 81.35],
+                [152.82, 83.27, 455.47, 95.27]]
+    assert dl.measured_center(masthead) == pytest.approx(304.17, abs=0.01)
+
+    # Two lines 20pt apart are centred on neither of them: no majority
+    # agrees with the median, so there is no measurement to honour.
+    assert dl.measured_center(
+        [[110.0, 10.0, 500.0, 22.0], [90.0, 24.0, 480.0, 36.0]]) is None
+
+    # One line is trivially its own majority -- its centre is not an
+    # average of anything, it is where the source put the line.
+    assert dl.measured_center([[100.0, 10.0, 300.0, 22.0]]) == 200.0
+
+
+def test_paragraph_indents_centre_moves_a_block_onto_its_own_axis():
+    """`tes10`'s masthead in the cell `_emit_image_row` gives it.
+
+    The cell starts at the crest's right edge, so it centres on 345.81
+    while the source centres the masthead on 304.17. Centring in the
+    cell would land every line 41.64pt right; the box is trimmed by
+    twice that instead, and the axis lands where the source has it.
+    """
+    masthead = [[156.81, 7.51, 451.51, 19.51],
+                [255.02, 24.31, 353.32, 36.31],
+                [214.30, 38.40, 394.22, 50.40],
+                [157.97, 55.55, 480.10, 67.55],
+                [140.94, 69.35, 467.28, 81.35],
+                [152.82, 83.27, 455.47, 95.27]]
+    cell = [138.72, 552.89]
+    left, right, first = dl.paragraph_indents(
+        "center", [140.94, 7.51, 480.10, 95.27], masthead, cell)
+    assert (left, first) == (0.0, 0.0)
+    assert right == pytest.approx(83.27, abs=0.01)
+    # The trimmed box centres on the source's axis.
+    assert (cell[0] + cell[1] - right) / 2 == pytest.approx(304.17, abs=0.01)
+    # And still holds the widest line -- 326.34pt in 330.88pt.
+    assert (cell[1] - right) - cell[0] > max(b[2] - b[0] for b in masthead)
+
+
+def test_paragraph_indents_centre_clamps_the_trim_at_the_widest_line():
+    """A narrowed box is a box text can wrap in, and a wrapped line does
+    not land better placed, it lands on the next line. Where the axis
+    cannot be reached the paragraph goes as far as it can and stops."""
+    lines = [[10.0, 10.0, 290.0, 22.0], [40.0, 24.0, 260.0, 36.0]]
+    left, right, first = dl.paragraph_indents(
+        "center", [10.0, 10.0, 290.0, 36.0], lines, [0.0, 400.0])
+    # Axis 150.0 against the column's 200.0 asks for a 100pt trim; the
+    # 280pt widest line leaves only 120pt of the 400pt column to give.
+    assert right == pytest.approx(100.0, abs=0.01)
+
+    # The clamp bites only where a line overruns the column, which is
+    # exactly what `text_column`'s docstring says a centred masthead
+    # does. Here the block runs 40pt past the column's left edge, so the
+    # 400pt column has 20pt to give against a 100pt trim.
+    lines = [[60.0, 10.0, 440.0, 22.0], [100.0, 24.0, 400.0, 36.0]]
+    left, right, first = dl.paragraph_indents(
+        "center", [60.0, 10.0, 440.0, 36.0], lines, [100.0, 500.0])
+    assert right == pytest.approx(20.0, abs=0.01)
+
+
+def test_paragraph_indents_centre_leaves_a_column_vouched_block_alone():
+    """Within `ALIGN_TOL` the column's axis and the block's are the SAME
+    axis, and a centred paragraph that needs no move keeps the property
+    it has always had: `w:jc="center"` and not one indent attribute.
+
+    The block's edges agree here, so nothing but the column vouches for
+    its centring and the column is taken at its word. A block whose
+    edges DISAGREE was read as centred by `centred_by_measurement`,
+    which consulted no box at all -- that one is placed on its own axis
+    however near the column's it falls.
+    """
+    lines = [[150.0, 10.0, 452.0, 22.0], [152.0, 24.0, 450.0, 36.0]]
+    assert dl.paragraph_indents(
+        "center", [150.0, 10.0, 452.0, 36.0], lines, [60.0, 540.0]) == (
+            0.0, 0.0, 0.0)
 
 
 def test_paragraph_indents_right_writes_only_a_right_indent():

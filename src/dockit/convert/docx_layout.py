@@ -159,6 +159,105 @@ CELL_LINE_AGREE_TOL = 2.0
 # arithmetic drifting off the boundary it is trying to sit on.
 CELL_VALIGN_FRACTION = 0.375
 
+# How much better a block's line CENTRES must agree than its edges do
+# before the block is read as centred on a box nobody handed us -- see
+# `centred_by_measurement`. A fraction, not a distance: what is being
+# asked is whether the source placed these lines by their centre or by
+# an edge, and the answer scales with how ragged the block is.
+#
+# Calibrated over every multi-line block in the corpus whose line edges
+# disagree at all. Only six exist, and the ratio separates them into
+# two groups with nothing in between:
+#
+# | block                                     | centres / edges |
+# |-------------------------------------------|-----------------|
+# | `tes8` p1 address (3 lines)               | 0.000           |
+# | `tes5` p2 'Pekanbaru, ...' / 'Dekan'      | 0.022           |
+# | `tes3` 'Bandung,' / 'Dekan'               | 0.000           |
+# | `tes10` p1 masthead (6 lines)             | 0.131           |
+# | ------------------------------------------ | -------------- |
+# | `tes5` p2 'Mengetahui' / 'Rektor'         | 0.465           |
+# | `tes6` p1 footer legend / page number     | 1.008           |
+# | `tes6` p2 biodata values (10 lines)       | 1.240           |
+#
+# The first four are centred in the source to within half a point (the
+# `tes10` masthead to within 0.15pt over five of its six lines). The
+# last three are not: `tes5`'s 'Mengetahui / Approved by' and 'Rektor /
+# Rector' sit 5.96pt apart on an axis, which is half a line height and
+# visible, and the two `tes6` blocks are plain two-column runs whose
+# centres wander further than their edges do.
+#
+# 0.25 sits in the empty band with room on both sides -- 0.119 above the
+# widest accepted block and 0.215 below the narrowest rejected one.
+CENTER_EVIDENCE_RATIO = 0.25
+
+
+def centred_by_measurement(line_bboxes: list[list[float]],
+                           tol: float = ALIGN_TOL) -> bool:
+    """True when a block's lines were placed by their CENTRE, not an edge.
+
+    The column tests in `infer_alignment` both need a box: they ask
+    whether a line's two margins against some known box agree. That
+    question cannot be put at all when the box on offer is not the one
+    the source centred in -- and after `_emit_image_row` carves a
+    letterhead's text out of the page column at the crest's edge, it
+    never is. `tes10`'s masthead centres on 304.17 while the cell that
+    now holds it centres on 345.81, so every margin test against that
+    cell fails by 41.64pt and the whole masthead renders flush left,
+    'DAN TEKNOLOGI' 114pt from where the source prints it.
+
+    The evidence that survives losing the box is the block's own shape.
+    Lines set flush left share a left edge and their centres scatter by
+    however much their lengths differ; lines set centred share a CENTRE
+    and their edges scatter instead. So the test is comparative, and
+    needs no box: the centres must agree markedly better than both edges
+    do -- `CENTER_EVIDENCE_RATIO` says how much better.
+
+    `tol` gates the evidence, not the answer. Edges that agree to within
+    `tol` are the same edge as far as every other test here is
+    concerned, and a block whose edges do not disagree has said nothing
+    about which of them places it: `tes3`'s 'Bandung,' over 'Dekan' is
+    centred, but on 5.10pt of evidence, and is left where it is.
+    """
+    if len(line_bboxes) < 2:
+        return False
+    mids = [(b[0] + b[2]) / 2.0 for b in line_bboxes]
+    lefts = [b[0] for b in line_bboxes]
+    rights = [b[2] for b in line_bboxes]
+    edge_spread = min(max(lefts) - min(lefts), max(rights) - min(rights))
+    if edge_spread <= tol:
+        return False
+    return (max(mids) - min(mids)) <= CENTER_EVIDENCE_RATIO * edge_spread
+
+
+def measured_center(line_bboxes: list[list[float]],
+                    tol: float = ALIGN_TOL) -> float | None:
+    """The axis a block's lines were centred on, or None if they share none.
+
+    The MEDIAN of the line centres, not the mean and not the midpoint of
+    the block's bbox. `tes10`'s masthead prints 'FAKULTAS KEDOKTERAN DAN
+    KEDOKTERAN HEWAN' 14.87pt right of the axis its other five lines
+    share -- the source's own doing, and visible in the source. The mean
+    is dragged 2.48pt off by it and the bbox midpoint 6.35pt; the median
+    lands on 304.17, where five of the six lines already are.
+
+    None when the lines do not agree on an axis at all. A MAJORITY must
+    fall within `tol` of the median before the median is treated as a
+    measurement rather than an average of unrelated numbers. A block of
+    two lines whose centres are 20pt apart is centred on neither of
+    them, and is left to the column. A block of ONE line is trivially
+    its own majority, and rightly: its centre is not an average of
+    anything, it is where the source put the line.
+    """
+    if not line_bboxes:
+        return None
+    mids = sorted((b[0] + b[2]) / 2.0 for b in line_bboxes)
+    median = mids[len(mids) // 2]
+    agreeing = sum(1 for m in mids if abs(m - median) <= tol)
+    if agreeing * 2 <= len(mids):
+        return None
+    return median
+
 
 def bottom_margin(page_height: float, content_bottom: float) -> float:
     """The bottom margin to ask Word for, in points.
@@ -219,8 +318,12 @@ def infer_alignment(line_bboxes: list[list[float]],
     it is the only test that consults the column: a centred line's two
     margins agree, and nothing about the line alone can tell you that.
 
-    Without a column, the answer is "left". This design does not guess
-    centre from one line -- the same principle as the report-anatomy
+    Without a column the answer is "left", unless the block's own lines
+    say otherwise -- `centred_by_measurement` reads centring off the
+    shape of the block instead of off a box, which is the only thing
+    left when the box on offer is not the one the source used. This
+    design still does not guess centre from ONE line: the comparative
+    test needs at least two, the same principle as the report-anatomy
     design's "ambiguous regions warn rather than guess".
     """
     if not line_bboxes:
@@ -252,6 +355,15 @@ def infer_alignment(line_bboxes: list[list[float]],
         )
         if centred_in_column or centred_on_page:
             return "center"
+
+    # Last, and without a column: a block can be centred on a box this
+    # function was never given -- see `centred_by_measurement`. Tested
+    # after both column rules so that a block the column DOES explain is
+    # still explained by the column, and after "justify" so that a
+    # justified block, whose centres agree as well as its edges do by
+    # construction, is never diverted here.
+    if centred_by_measurement(line_bboxes, tol):
+        return "center"
 
     if len(line_bboxes) >= 2 and right_const and not left_const:
         return "right"
@@ -1521,22 +1633,88 @@ def paragraph_indents(alignment: str, block_bbox: list[float],
     - `"right"`: the block's real margin is on the OTHER side --
       `column.x1 - block.x1` -- as a right indent; no left indent, no
       first-line indent (there is no left edge to offset it from).
-    - `"center"`: no indent at all. Centring is already expressed by
-      `w:jc="center"`; the box `w:jc` centres is the full column, not one
-      narrowed by a leftover left-margin number.
+    - `"center"`: no LEFT-margin indent -- centring is already expressed
+      by `w:jc="center"`, and the box `w:jc` centres must not be narrowed
+      by a leftover left-margin number. It may still be trimmed
+      SYMMETRICALLY, which moves the axis without reintroducing that bug;
+      see below.
+
+    Centring in the wrong box: `w:jc="center"` centres in the column, and
+    `infer_alignment` does not always decide centring FROM the column.
+    Its page test asks about the page; `centred_by_measurement` asks
+    about nothing but the block. Where those agree with the column
+    nothing shows, and for most of the corpus they do. Where they do not,
+    the block lands off its source axis by the whole difference:
+
+    | block                          | source axis | column axis | off by |
+    |--------------------------------|-------------|-------------|--------|
+    | `tes10` p1 masthead            | 304.17      | 345.81      | 41.64  |
+    | `tes9` certificate title lines | 415.21      | 395.66      | 19.55  |
+    | `tes4` p1 masthead and body    | 467.70      | 474.42      |  6.72  |
+    | `tes5` p2 'Pekanbaru' / 'Dekan'| 462.04      | 454.96      |  7.08  |
+    | `tes8` p1 address              | 340.27      | 335.86      |  4.41  |
+
+    So a centred paragraph is centred where the SOURCE centred it. The
+    Word box is trimmed on one side by twice the offset, which moves its
+    centre onto the source's axis and costs the same width either way.
+    `measured_center` supplies the axis, and answers None for a block
+    whose lines share none -- then the column is all there is, and the
+    old answer stands unchanged.
+
+    The trim is CLAMPED so the widest line still fits. A narrowed box is
+    a box text can wrap in, and a wrapped line does not land 41.64pt
+    better placed, it lands on the next line. Where the axis cannot be
+    reached without wrapping, the paragraph goes as far towards it as it
+    can and no further: on `tes10`'s masthead that costs nothing (the
+    83.28pt trim leaves 330.88pt against a 326.34pt widest line, 4.54pt
+    to spare), but nothing here relies on that holding for every
+    document.
     """
     if column is None:
         return (0.0, 0.0, 0.0)
     slack = round(max(0.0, slack), 2)
+    if alignment == "center":
+        return _centre_indents(line_bboxes, column, slack)
     if alignment in ("left", "justify"):
         left, first = infer_indent(block_bbox, line_bboxes, column)
         return (left, slack if alignment == "justify" else 0.0, first)
     if alignment == "right":
         right = round(max(0.0, column[1] - block_bbox[2]) + slack, 2)
         return (0.0, right, 0.0)
-    # "center": infer_indent's number is half the centring gap, not a
-    # margin -- see the docstring above.
     return (0.0, slack, 0.0)
+
+
+def _centre_indents(line_bboxes: list[list[float]], column: list[float],
+                    slack: float) -> tuple[float, float, float]:
+    """The centred case of `paragraph_indents` -- see its docstring.
+
+    Word's box before any indent runs from `column[0]` to
+    `column[1] + slack`; giving the slack back as a right indent is what
+    made it concentric with the measured column. Here the target is the
+    SOURCE's axis instead, so the same box is trimmed until its centre
+    lands there: from the right when the axis is left of the column's,
+    from the left when it is right of it. Either trim costs twice the
+    offset in width, which is why the clamp is one test and not two.
+    """
+    axis = measured_center(line_bboxes)
+    if axis is None:
+        return (0.0, slack, 0.0)
+    offset = axis - (column[0] + column[1]) / 2.0
+    # Within `ALIGN_TOL` the two axes are the SAME axis. That is the whole
+    # meaning of the constant here -- `infer_alignment` calls a block
+    # centred on the page when its centre is this close to the page's --
+    # and a centred paragraph that needs no move keeps the property it has
+    # always had: `w:jc="center"` and not one indent attribute. Only past
+    # it are they two different axes, and only then does the box move.
+    if abs(offset) <= ALIGN_TOL and not centred_by_measurement(line_bboxes):
+        return (0.0, slack, 0.0)
+    # Room the trim may take: what the box has beyond its widest line.
+    widest = max((b[2] - b[0] for b in line_bboxes), default=0.0)
+    room = max(0.0, (column[1] - column[0]) - widest)
+    trim = min(2.0 * abs(offset), room)
+    if offset < 0:
+        return (0.0, round(slack + trim, 2), 0.0)
+    return (round(trim, 2), slack, 0.0)
 
 
 def hanging_value_lines(alignment: str, block_bbox: list[float],
