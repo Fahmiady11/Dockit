@@ -116,11 +116,50 @@ def _row_advance(row: dict) -> float:
     exactly the margin by which a trigger derived from the source geometry
     would fire one row early -- the reason this is measured off the
     emitted arithmetic rather than read off the ops.
+
+    And a height asked for is not always the height taken: TCPDF raises
+    any `Cell` shorter than its own font to the font's height, silently,
+    in `Cell()` itself. The generated file sets `setCellHeightRatio(1)`
+    and `SetCellPadding(0)`, so that floor is exactly the font size --
+    a cell asked for at 8.50pt under a 9.0pt face advances 9.0.
     """
     advance = mm(row["gap_before"]) if row["gap_before"] else 0.0
     if row.get("kind") == "table":
-        return advance + sum(mm(height) for height in row["op"]["heights"])
-    return advance + mm(row["bottom"] - row["top"])
+        fonts = row["op"].get("fonts") or ()
+        return advance + sum(
+            mm(_taken_height(height, fonts[index] if index < len(fonts) else ()))
+            for index, height in enumerate(row["op"]["heights"]))
+    return advance + mm(_taken_height(row["bottom"] - row["top"],
+                                      row.get("cells") or ()))
+
+
+def _taken_height(asked: float, cells) -> float:
+    """`asked` points of `Cell` height, or the font's, whichever TCPDF takes.
+
+    An UPPER bound, deliberately, and it is the sum's floor that is being
+    bounded. Only ONE cell in a row carries `ln=1` and advances the
+    cursor, and which one it is depends on where the row's colspans fall
+    -- on `tes`'s transcript five of the seven grid rows set in 9pt end
+    in a colspan whose own 7pt face is what the break inherits, and only
+    the two that do not are really raised. Reading that off the ops
+    means walking the same `covered_until` the emitter walks, in a second
+    place that has to keep agreeing with it; taking the row's TALLEST
+    font instead needs nothing but the row.
+
+    Erring high is the safe direction here and erring low is not. This
+    feeds `_bottom_margin`, where a flow bottom read too HIGH gives a
+    margin too large, a break trigger above the last row, and a page the
+    source never had -- which is the whole defect this models. Read too
+    low it gives a slightly smaller margin, a trigger further down the
+    paper, and nothing else: on `tes` the bound is 1.19mm against the
+    0.18mm really taken, and the trigger moves 1mm down a 333mm page.
+    """
+    sizes = [size for size in
+             (cell.get("size") if isinstance(cell, dict) else
+              (cell[2] if cell and len(cell) > 2 else None)
+              for cell in cells)
+             if size]
+    return max([asked, *sizes]) if sizes else asked
 
 
 def _flow_bottom(page: dict) -> float | None:

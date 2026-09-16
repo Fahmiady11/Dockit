@@ -1186,27 +1186,38 @@ BODY_H = 15.12          # pt, one line -> 5.33mm
 PAGE_W, PAGE_H = 595.28, 841.89   # pt -> 210.00 x 297.00mm
 
 
-def _flow_row(top, height=BODY_H, x=71.04, text="x"):
-    """One measured visual row, shaped as `common._template_rows` leaves it."""
+def _flow_row(top, height=BODY_H, x=71.04, text="x", size=15.12):
+    """One measured visual row, shaped as `common._template_rows` leaves it.
+
+    `size` is the cell's font in points, and it is separate from `height`
+    because TCPDF raises any `Cell` shorter than its own font to the
+    font's height -- see `template._taken_height`. A test that shrinks
+    `height` below the default 15.12 and means the row to advance by the
+    height it asked for has to say so here.
+    """
     cell = {"op": "run", "x": x, "y": top, "w": 50.0, "h": height,
-            "text": text, "family": "helvetica", "style": "", "size": 15.12,
+            "text": text, "family": "helvetica", "style": "", "size": size,
             "color": "#000000", "align": "L"}
     return {"top": top, "bottom": top + height, "cells": [cell],
             "gap_before": 0.0, "align": "left", "anchor": False,
             "block": None, "kind": "text"}
 
 
-def _flowing_page(n, tops, *, box=None, height=BODY_H, page_height=PAGE_H):
+def _flowing_page(n, tops, *, box=None, height=BODY_H, page_height=PAGE_H,
+                  size=15.12):
     """A page of measured rows, optionally framed by an anchored box.
 
     `box` is `(x, y, w, h)` in points, the geometry `_graphic_lines` turns
     into a `Rect` -- the decoration whose agreement with the flow is the
     thing under test.
+
+    `size` is passed straight to `_flow_row`; see there for why it is not
+    just `height`.
     """
     built = []
     previous = None
     for top in tops:
-        row = _flow_row(top, height=height)
+        row = _flow_row(top, height=height, size=size)
         if previous is not None:
             gap = top - previous
             row["gap_before"] = round(gap, 2) if gap >= 1.0 else 0.0
@@ -1343,13 +1354,52 @@ def test_the_trigger_clears_the_flows_bottom_and_not_the_sources():
 
     Catches: `mm(max(y + h))` in place of a measured flow, and rounding
     the margin to 2dp instead of flooring it."""
-    page = _flowing_page(1, [28.35 + 10.0 * i for i in range(60)], height=10.0)
+    page = _flowing_page(1, [28.35 + 10.0 * i for i in range(60)], height=10.0,
+                         size=10.0)
     source_bottom = template.mm(28.35 + 10.0 * 60)
     flow_bottom = template._flow_bottom(page)
     assert source_bottom == 221.67
     assert flow_bottom == 221.80
     trigger = template.mm(PAGE_H) - template._bottom_margin(page)
     assert flow_bottom <= trigger
+
+
+def test_the_flow_counts_the_height_tcpdf_takes_not_the_one_asked_for():
+    """`tes.pdf` in `--mode template` rendered on TWO pages where the
+    source and `--mode absolute` both render on one, dropping
+    'NIP 198608172021211001' onto the second.
+
+    TCPDF's `Cell()` raises any height below the font's own, silently, in
+    `Cell()` itself -- and the generated file sets `setCellHeightRatio(1)`
+    and `SetCellPadding(0)`, so that floor is exactly the font size. One
+    cell in `tes`'s transcript is asked for at 3.00mm under a 9pt face
+    and takes 3.175, and one text row at 3.88mm under an 11pt face takes
+    3.8806. Together 0.1756mm, which the flow's bottom did not count: its
+    margin came out 47.90mm, putting the break trigger at 285.10mm on a
+    333mm page, 0.59mm ABOVE the source's own last line at 285.69.
+    Measured by tracing the generated PHP's own `GetY()` against a
+    simulation of it: with the floor the two agree to 281.2956mm exactly,
+    and every row lands on page 1.
+
+    Catches: `sum(mm(height) ...)` reading only the heights asked for.
+    """
+    import pytest
+
+    rows = [_flow_row(100.0, height=10.0, size=10.0),
+            _flow_row(110.0, height=10.0, size=15.0)]
+    page = {"n": 1, "width": PAGE_W, "height": PAGE_H, "orient": "P",
+            "ops": [c for row in rows for c in row["cells"]], "rows": rows}
+    # 10pt taken as 10pt, then 10pt taken as the 15pt face's height.
+    assert template._flow_bottom(page) == pytest.approx(
+        template.mm(100.0) + template.mm(10.0) + template.mm(15.0), abs=0.01)
+
+    # A row taller than its font is untouched.
+    assert template._taken_height(20.0, [{"size": 9.0}]) == 20.0
+    # And a row with no font to floor against keeps what it asked for.
+    assert template._taken_height(3.0, []) == 3.0
+    # A grid row's fonts arrive as (family, style, size) triples.
+    assert template._taken_height(8.5, [("times", "", 7.0),
+                                        ("times", "B", 9.0)]) == 9.0
 
 
 def test_the_bottom_margin_is_the_tightest_page_not_page_ones():
@@ -1387,7 +1437,8 @@ def test_an_overlapping_row_does_not_lengthen_the_flow():
     only positive gaps."""
     import pytest
 
-    rows_in = [_flow_row(100.0, height=20.0), _flow_row(114.0, height=10.0)]
+    rows_in = [_flow_row(100.0, height=20.0, size=20.0),
+               _flow_row(114.0, height=10.0, size=10.0)]
     rows_in[1]["gap_before"] = round(114.0 - 120.0, 2)
     page = {"n": 1, "width": PAGE_W, "height": PAGE_H, "orient": "P",
             "ops": [c for row in rows_in for c in row["cells"]],
