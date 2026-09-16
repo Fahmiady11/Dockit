@@ -3407,3 +3407,69 @@ perlu dibangun ulang: `dockit ingest` lalu `dockit convert --to html
 - **Peringatan `dockit table` untuk `adjacent`** kalimatnya masih untuk
   paruh ber-gutter, kurang pas untuk dua daftar bernomor independen
   (temuan `65e3a62`) — `cli.py`, kosmetik.
+
+---
+
+# Pembaruan Claude — 2026-09-16 (`tes8.pdf`: spasi sempit hilang di ingest)
+
+User upload dokumen baru (`example_input/tes8.pdf`, KHS/kartu semester)
+minta convert ke Word. Hasil bagus, tapi "Beban SKS Maks Sem. yang akan
+Datang 24" jadi "...Datang24" — spasi hilang. Dicek silang pakai
+`pdftotext -bbox` (poppler): dua kata TERPISAH beneran di sumber (gap
+2.78pt) — jadi bukan artefak PDF sumber, ingest-nya yang salah gabung.
+
+## Root cause & fix — commit `8a08168`
+
+`textlayer.py`/`tables.py` panggil `page.extract_words()` tanpa
+`x_tolerance` → pdfplumber pakai default TETAP 3pt, tak peduli ukuran
+font. Di `tes8` font 8.5pt, gap spasi asli cuma 2.78pt (di bawah 3pt) —
+kegabung. Fix: `WORD_GAP_EM = 0.125` (1/8 em), dipasang lewat
+`x_tolerance_ratio` (pdfplumber 0.11.10 mendukungnya) — toleransi kini
+RELATIF ke ukuran font, bukan angka mati.
+
+Angka 0.125 bukan tebakan — diukur dari seluruh 8 dokumen: lebar spasi
+asli 0.184–0.352 em, celah antar-huruf dalam satu kata 0.000–0.068 em
+(terlebar: hairline colon `tes3` 0.068 em, SENGAJA harus tetap
+nempel). Jendela aman (0.068, 0.184] em; 0.125 di tengahnya. Disapu
+0.02 per step: **0.08–0.26 em semuanya menghasilkan segmentasi
+byte-identik** — 0.125 aman jauh dari kedua tepi.
+
+## Dampak ke 8 dokumen (diverifikasi diff docpack penuh)
+
+- **tes3/tes4/tes5/tes6/tes7: byte-identik, nol perubahan.**
+- **tes8**: hanya 1 kata "Datang24"→"Datang 24" (disapu seluruh
+  dokumen, bukan cuma baris yang diketahui — tak ada gabungan sempit
+  lain).
+- **tes2**: bonus perbaikan — "Keterangan :A" → "Keterangan : A" (colon
+  dan value sebelumnya kegabung juga). Render docx-layout **identik
+  piksel** (posisi x kata tak berubah, cuma teks yang diekstrak dapat
+  spasi).
+- **tes**: bonus — header "Huruf" yang tadinya `line_records: []`
+  (kosong, sebab kata gabungan "HurufAngka" pusatnya jatuh ke sel
+  "Angka" tetangga) sekarang punya baris/font sendiri. CSV tak berubah,
+  render **identik piksel** — murni pengayaan data, bukan koreksi
+  visual.
+
+`tables.py`'s `page_words_plain` (kontrak line 1248, harus sama dengan
+`extract_table`) SENGAJA dibiarkan pakai toleransi default lama — kalau
+ikut diperketat, kontraknya sendiri (harus setuju sama `extract_table`,
+yang MASIH pakai default pdfplumber) malah pecah lagi, cuma kebalik.
+
+## Verifikasi
+
+Suite 1207 → **1209 passed** (2 test baru: kasus positif — spasi asli
+sempit di font kecil harus tetap kepisah; kasus negatif — hairline
+colon `tes3` DAN huruf lebar-berjarak `tes7` 24pt harus TETAP nempel).
+1 failure pre-existing tak terkait (`test_every_corpus_document_has_a_baseline`
+— `preview_3`/`tes8` belum punya baseline fidelity, bukan soal fix ini).
+
+## Belum dikerjakan — bukan bug, keputusan desain
+
+User juga lapor logo letterhead `tes8` render di ATAS judul (centered,
+satu paragraf sendiri) padahal di sumber logo di KIRI sejajar judul.
+`docx_layout._emit_image`'s docstring eksplisit: "Every image is placed
+this way [paragraf center sendiri], in reading order -- not only a
+masthead logo above the first heading" — pernah dicoba dikecualikan
+untuk masthead, DIBALIKIN karena disengaja. Belum digarap, nunggu
+konfirmasi user apa mau dibikin fitur baru (gambar+teks sejajar,
+scope besar) atau dibiarkan.
