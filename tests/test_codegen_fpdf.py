@@ -511,16 +511,18 @@ def test_verify_pairs_a_filtered_source_page_with_the_right_replica_page(
     assert ("output.pdf", 2) not in asked
 
 
-def _smart_quote_pack(tmp_path):
+def _smart_quote_pack(tmp_path, text="Rector’s Decree"):
     """A one-run docpack whose text carries U+2019 -- the character
     `tes7.pdf` mojibakes to `Rectorâ€™s` in FPDF's absolute/template
     output (see tests/fidelity/metrics.py's `unencodable_chars`, and
-    `.agents/HANDOFF.md`'s "Belum diputuskan" section)."""
+    `.agents/HANDOFF.md`'s "Belum diputuskan" section).
+
+    `text` is overridable for the other characters the same map covers:
+    tes10 carries U+201C/U+201D on its `Judul Penelitian` line."""
     from dockit.docpack import DocPack
     pack = DocPack.create(tmp_path / "dp")
     font = {"name": "AAAA+Calibri", "family": "Calibri", "size": 10.0,
             "bold": False, "italic": False, "color": "#000000"}
-    text = "Rector’s Decree"
     pack.write_page(1, "", [{"id": "p0001_b01", "page": 1, "role": "body",
                              "bbox": [40.0, 100.0, 300.0, 114.0],
                              "text": text, "order": 0, "font": font}])
@@ -560,6 +562,43 @@ def test_fpdf_template_transliterates_a_latin1_incompatible_smart_quote(
     assert "Rector\\'s Decree" in php
 
 
+TES10_QUOTED = "Judul Penelitian : “xxxxxxxx”"
+
+
+def test_fpdf_transliterates_the_curly_double_quotes_in_both_modes(tmp_path):
+    """tes10's `Judul Penelitian` line quotes its placeholder with
+    U+201C/U+201D. Neither is Latin-1, so FPDF wrote the UTF-8 bytes
+    through and the render read them back one cp1252 glyph at a time --
+    `â€œxxxxxxxxâ€`, the same double-encoding U+2019 produced on tes7.
+
+    Both modes, because they reach the map by different routes:
+    `emit.page_ops`'s `transliterate` flag and `template._value`'s.
+
+    Catches: a map that covers the single quote only, which is what it
+    covered until tes10 was ingested."""
+    absolute = generate(common.build_ir(
+        _smart_quote_pack(tmp_path / "a", TES10_QUOTED), mode="absolute"))
+    template_php = generate(common.build_ir(
+        _smart_quote_pack(tmp_path / "t", TES10_QUOTED), mode="template"))
+    for php in (absolute, template_php):
+        assert "“" not in php and "”" not in php
+        assert 'Judul Penelitian : "xxxxxxxx"' in php
+
+
+def test_tcpdf_keeps_the_curly_double_quotes_it_already_renders(tmp_path):
+    """The other side of the gate: TCPDF is constructed with a UTF-8 input
+    encoding and renders that line correctly today, so the map must not
+    reach it -- transliterating there would be an unrequested change to
+    output that is already right.
+
+    Catches: moving `fpdf_safe` into the shared emitter instead of leaving
+    it behind the per-target `transliterate` flag."""
+    from dockit.codegen.tcpdf import generate as tcpdf_generate
+    php = tcpdf_generate(common.build_ir(
+        _smart_quote_pack(tmp_path, TES10_QUOTED), mode="absolute"))
+    assert "“xxxxxxxx”" in php
+
+
 def test_fpdf_transliteration_produces_lintable_php(tmp_path):
     php = tmp_path / "out.php"
     php.write_text(generate(common.build_ir(_smart_quote_pack(tmp_path),
@@ -571,14 +610,16 @@ def test_fpdf_transliteration_produces_lintable_php(tmp_path):
 
 def test_fpdf_safe_only_replaces_characters_actually_found_in_the_corpus():
     """`emit.fpdf_safe` is deliberately a small, explicit map, not a general
-    Unicode-to-ASCII transliterator -- U+2019 is the only Latin-1-
+    Unicode-to-ASCII transliterator: it holds one entry per Latin-1-
     incompatible character `tests/fidelity/metrics.py`'s `unencodable_chars`
-    turned up anywhere in the 7-document `example_input/` corpus, so that
-    is the only entry. A plain ASCII string, and any OTHER non-Latin-1
-    character, must pass through unchanged rather than be guessed at."""
+    has actually turned up in `example_input/` -- U+2019 across the first
+    seven documents, U+201C/U+201D from tes10. A plain ASCII string, and
+    any OTHER non-Latin-1 character, must pass through unchanged rather
+    than be guessed at."""
     from dockit.codegen.emit import fpdf_safe
 
     assert fpdf_safe("plain ascii") == "plain ascii"
     assert fpdf_safe("Rector’s") == "Rector's"
+    assert fpdf_safe("“xxxxxxxx”") == '"xxxxxxxx"'
     assert fpdf_safe("café") == "café"  # e-acute IS Latin-1
     assert fpdf_safe("½ cup") == "½ cup"  # not in the map: untouched

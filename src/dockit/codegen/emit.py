@@ -48,13 +48,22 @@ def php_string(value: str) -> str:
 # encoding (see tcpdf.py/template.py) and converts these correctly on its
 # own -- it already renders this document right, so this map must reach
 # ONLY the FPDF code path (`page_ops`/`_table_lines` below with
-# `transliterate=True`, and `template.py`'s `not is_tcpdf`). Only U+2019
-# has actually turned up -- checked across all 7 example documents with
-# `tests/fidelity/metrics.py`'s `unencodable_chars` -- so that is the only
-# entry; extend this map if and when another Latin-1-incompatible
-# character actually occurs, rather than guessing ahead of the data.
+# `transliterate=True`, and `template.py`'s `not is_tcpdf`).
+#
+# The map holds one entry per character the corpus has actually been
+# measured to carry -- `tests/fidelity/metrics.py`'s `unencodable_chars`
+# over `example_input/` -- and is deliberately not a general
+# Unicode-to-ASCII transliterator: a character nobody has seen fail is a
+# guess ahead of the data. U+2019 was the only one across the first seven
+# documents. tes10 added the other two: its `Judul Penelitian` line quotes
+# a placeholder as `“xxxxxxxx”`, which came out `â€œxxxxxxxxâ€` -- the same
+# failure, each UTF-8 byte read back as its own cp1252 glyph (0x9D, the
+# last byte of U+201D, is not even assigned there). TCPDF renders that
+# line correctly today and must keep doing so untouched.
 FPDF_TRANSLITERATIONS = {
     "’": "'",  # right single quotation mark -> apostrophe
+    "“": '"',  # left double quotation mark -> straight quote
+    "”": '"',  # right double quotation mark -> straight quote
 }
 
 
