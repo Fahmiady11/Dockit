@@ -950,7 +950,7 @@ def test_a_gap_too_narrow_to_measure_emits_no_stepper_cell_at_all():
     Catches: emitting the filler whenever the raw gap is positive, which
     is what `if gap > 0` alone did -- the rounding to millimetres happens
     after that test, so a sub-0.0142pt gap sailed straight through it."""
-    font = template._Font(("times", 9.0))
+    font = template._State(("times", 9.0))
     lines = template._row_lines(_gap_row(0.01), font, "$r_width")
     assert not any("Cell(0.00," in line for line in lines)
     assert "$pdf->Cell(0.79, 3.30, '', $border, 0, 'L');" in lines
@@ -967,7 +967,7 @@ def test_a_measurable_gap_still_steps_the_cursor():
 
     Catches: skipping every filler, or widening the threshold so that real
     sub-millimetre spacing is silently swallowed too."""
-    font = template._Font(("times", 9.0))
+    font = template._State(("times", 9.0))
     lines = template._row_lines(_gap_row(0.02), font, "$r_width")
     assert "$pdf->Cell(0.01, 3.30, '', $border, 0, 'L');" in lines
     assert "$pdf->Cell(0.79, 3.30, '', $border, 0, 'L');" in lines
@@ -1012,7 +1012,7 @@ def test_a_centred_chain_row_is_padded_to_the_middle_of_the_column():
     -- the same property a single-cell centred row gets from `$r_width`.
 
     Catches: leaving a multi-cell centred row flush to the left margin."""
-    font = template._Font(("times", 9.0))
+    font = template._State(("times", 9.0))
     lines = template._row_lines(_centred_chain_row(), font, "$r_width",
                                 v=_tes7_vars())
     pad = lines.index("$pdf->Cell(($r_width - 55.44) / 2, 3.56, '', "
@@ -1031,7 +1031,7 @@ def test_a_left_aligned_chain_row_keeps_its_measured_indent():
 
     Catches: centring every chain row, which would drag tes6's page-number
     footer and ijazah1's DEKAN/REKTOR pair off their measured positions."""
-    font = template._Font(("times", 9.0))
+    font = template._State(("times", 9.0))
     lines = template._row_lines(_centred_chain_row(align="left"), font,
                                 "$r_width", v=_tes7_vars())
     assert lines[0] == "$pdf->Cell(92.43, 3.56, '', $border, 0, 'L');"
@@ -1046,7 +1046,7 @@ def test_a_centred_chain_wider_than_the_column_gets_no_pad():
 
     Catches: emitting `Cell(-12.34, ...)`, or a `Cell(0.00, ...)` that both
     libraries read as "stretch to the right margin"."""
-    font = template._Font(("times", 9.0))
+    font = template._State(("times", 9.0))
     row = _centred_chain_row(width=680.0)
     lines = template._row_lines(row, font, "$r_width", v=_tes7_vars())
     assert lines[0] == "$pdf->SetFont('helvetica', 'B', 10.08);"
@@ -1596,3 +1596,112 @@ def test_a_merged_band_is_disclosed_on_the_receipt(tmp_path):
     assert any("sit side-by-side" in warning for warning in ir["warnings"])
     absolute = common.build_ir(DocPack.open(tmp_path / "dp"), mode="absolute")
     assert not any("sit side-by-side" in w for w in absolute["warnings"])
+
+
+def _coloured_row(color, text="Jezy M 1", top=100.0):
+    """One tes9-shaped row of one cell, set in `color`.
+
+    tes9 page 1 draws "Jezy M 1" three times: once as the visible name and
+    twice in pure white, an underlay the source places for alignment. The
+    white ones are what template mode used to print in black.
+    """
+    cell = {"x": 40.0, "w": 60.0, "text": text, "family": "helvetica",
+            "style": "", "size": 9.0, "color": color}
+    return {"cells": [cell], "align": "left", "gap_before": 0.0,
+            "top": top, "bottom": top + 10.0}
+
+
+def _coloured_ir(*pages):
+    """An IR whose pages hold exactly the rows given, one row list a page."""
+    def op(cell, row):
+        return dict(cell, op="run", y=row["top"], h=row["bottom"] - row["top"])
+
+    return {"source": "tes9.pdf", "warnings": [], "pages": [
+        {"orient": "P", "width": 595.28, "height": 841.89,
+         "rows": list(page),
+         "ops": [op(cell, row) for row in page for cell in row["cells"]]}
+        for page in pages]}
+
+
+def test_a_white_run_is_coloured_and_the_next_run_is_reset():
+    """Template mode emitted no `SetTextColor` at all until tes9, whose
+    white "Jezy M 1" underlay was therefore drawn in whatever colour was
+    last in effect -- black, the colour a document opens in -- printing a
+    stray name over the "Direktur,/Director," signature line. Absolute
+    mode has always coloured its runs
+    (`emit._State.text_color_line`); this is that rule, at the same
+    `geometry.rgb` parsing so the two modes cannot disagree about a hex.
+
+    Catches: emitting the white and never resetting it, which would turn
+    every row BELOW the underlay invisible instead of the underlay
+    itself."""
+    state = template._State(("times", 9.0))
+    white = template._row_lines(_coloured_row("#ffffff"), state, "$r_width")
+    black = template._row_lines(_coloured_row("#000000"), state, "$r_width")
+    cell = "$pdf->Cell($r_width, 3.53, 'Jezy M 1', $border, 1, 'L');"
+    assert "$pdf->SetTextColor(255, 255, 255);" in white
+    assert white.index("$pdf->SetTextColor(255, 255, 255);") < white.index(cell)
+    assert "$pdf->SetTextColor(0, 0, 0);" in black
+    assert black.index("$pdf->SetTextColor(0, 0, 0);") < black.index(cell)
+
+
+def test_black_text_emits_no_colour_statement_at_all():
+    """The negative half, and the reason `_State` starts at black where
+    `emit._State` starts at "unknown": both libraries open a document in
+    black, so a document whose text is all black is already in the colour
+    it wants and a statement saying so is noise in a file meant to be
+    hand-edited. An ABSENT colour means black too (`geometry.rgb(None)`),
+    which is what every op built before colours were measured carries.
+
+    Catches: a tracker seeded with `None`, which would state black once a
+    page in all eight corpus documents that never change colour."""
+    state = template._State(("times", 9.0))
+    for color in ("#000000", None, ""):
+        assert not any("SetTextColor" in line for line in
+                       template._row_lines(_coloured_row(color), state,
+                                           "$r_width"))
+    assert "SetTextColor" not in template.generate(_ir())
+
+
+def test_a_colour_left_in_effect_survives_the_page_break():
+    """`AddPage` resets no colour in either library, so the tracker must
+    not reset one either. The FACE is forgotten there -- `_State.new_page`
+    -- so every page opens by naming the font it flows in, and that is the
+    only half with a page's lifetime.
+
+    Catches: building a `_State` per page, which is what this module did
+    while it tracked only the face: page 2's tracker would believe black
+    while the PHP was still in page 1's white, and page 2 would open
+    invisible."""
+    php = template.generate(_coloured_ir([_coloured_row("#ffffff")],
+                                         [_coloured_row("#000000")]))
+    lines = php.splitlines()
+    first = lines.index("$pdf->AddPage();")
+    second = lines.index("$pdf->AddPage();", first + 1)
+    assert "$pdf->SetTextColor(255, 255, 255);" in lines[first:second]
+    assert "$pdf->SetTextColor(0, 0, 0);" in lines[second:]
+    # The face IS restated after the break, which is why the two halves
+    # cannot share one lifetime.
+    assert any(line.startswith("$pdf->SetFont(") for line in lines[second:])
+
+
+def test_a_table_cell_carries_its_own_colour_in_template_mode():
+    """The grid had the same hole the flowing rows did, and `emit.cell_color`
+    reads the same matrix for both modes so one table cannot be coloured
+    two ways by the two.
+
+    Catches: colouring runs only, which leaves a coloured heading row in a
+    grid black -- and leaves a grid drawn after a white run WHITE, since
+    nothing else would reset it."""
+    op = {"op": "table", "id": "t01", "x": 40.0, "y": 100.0,
+          "rows": [["red"]], "widths": [50.0], "heights": [10.0],
+          "tops": [100.0], "fonts": [[["helvetica", "", 8.0]]],
+          "borders": [[""]], "colors": [["#ff0000"]],
+          "aligns": [["left"]], "spans": [[[1, 1]]]}
+    state = template._State(("times", 9.0))
+    lines = template._table_lines({"kind": "table", "op": op,
+                                   "gap_before": 0.0, "top": 100.0,
+                                   "bottom": 110.0}, state)
+    assert "$pdf->SetTextColor(255, 0, 0);" in lines
+    assert lines.index("$pdf->SetTextColor(255, 0, 0);") < next(
+        index for index, line in enumerate(lines) if "'red'" in line)

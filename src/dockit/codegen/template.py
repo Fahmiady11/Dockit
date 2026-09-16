@@ -17,8 +17,9 @@ import math
 import statistics
 
 from . import geometry, rows
-from .emit import (ALIGN_CODE, FPDF_SUBCLASS, cell_align, cell_padding,
-                   fpdf_safe, fpdf_subclass_lines, php_string, steps_cursor)
+from .emit import (ALIGN_CODE, FPDF_SUBCLASS, cell_align, cell_color,
+                   cell_padding, fpdf_safe, fpdf_subclass_lines, php_string,
+                   steps_cursor)
 
 MM_PER_PT = 25.4 / 72
 # Both resolve against a composer install -- see `fpdf.DEFAULT_REQUIRE`.
@@ -346,12 +347,33 @@ def _graphic_lines(page: dict) -> list[str]:
     return out
 
 
-class _Font:
-    """Tracks the last emitted face so an unchanged one is not restated."""
+class _State:
+    """Tracks the last emitted face and text colour, so neither is restated.
+
+    `emit._State`'s counterpart, and it answers the same question for the
+    same reason -- generated source is meant to be read, and a setter
+    before every `Cell` triples its length. The two halves have different
+    lifetimes, which is why `generate` builds ONE of these for the whole
+    document and calls `new_page` at each page break:
+
+    * the FACE is forgotten at a page break, so every page opens by naming
+      the font it flows in. That is what this module has always emitted (a
+      fresh tracker per page) and it costs one line a page.
+    * the COLOUR is not, because it does not reset either: `SetTextColor`
+      survives `AddPage` in both libraries, so a tracker that forgot a
+      white left in effect would draw the next page's first rows in it.
+    """
 
     def __init__(self, modal: tuple):
         self.modal = modal
         self.current = None
+        # Both libraries open a document in black, so this starts at the
+        # colour that is really in effect rather than at "unknown" --
+        # `emit._State` starts from `None` and states black once, which is
+        # right for a mode that places and colours every op on its own
+        # terms, and is a line of noise in one meant to be hand-edited. A
+        # document whose text is all black emits no `SetTextColor` at all.
+        self.color = (0, 0, 0)
 
     def line(self, family: str, style: str, size: float) -> list[str]:
         key = (family, style, size)
@@ -362,6 +384,33 @@ class _Font:
             return [f"$pdf->SetFont($d_font, {php_string(style)}, $d_size);"]
         return [f"$pdf->SetFont({php_string(family)}, {php_string(style)}, "
                 f"{size});"]
+
+    def color_line(self, color) -> list[str]:
+        """`SetTextColor` when a run's colour is not the one in effect.
+
+        This module emitted none at all until tes9, which sets two of its
+        three "Jezy M 1" blocks in pure white -- an underlay the source
+        page places for alignment and which is meant to stay invisible.
+        With no colour statement they were drawn in whatever was last in
+        effect, which is black, so a stray "Jezy M 1" printed over the
+        "Direktur,/Director," signature line. Every other document's text
+        happens to be black, which is why a mode that never coloured
+        anything looked correct for seven of them.
+
+        Absolute mode has always been right here
+        (`emit._State.text_color_line`); this is that rule, parsing the
+        hex through the same `geometry.rgb`, so the two modes cannot
+        disagree about a colour or about what an absent one means.
+        """
+        key = geometry.rgb(color)
+        if key == self.color:
+            return []
+        self.color = key
+        return [f"$pdf->SetTextColor({key[0]}, {key[1]}, {key[2]});"]
+
+    def new_page(self) -> None:
+        """Forget the face at a page break. The colour is not forgotten."""
+        self.current = None
 
 
 def _value(text: str, bindings: dict[str, str] | None, *,
@@ -442,7 +491,7 @@ def _centre_pad(chain: float, v: dict | None) -> float:
     return round(slack / 2, 2) if slack > 0 else 0.0
 
 
-def _row_lines(row: dict, font: _Font, r_width_expr: str,
+def _row_lines(row: dict, state: _State, r_width_expr: str,
               bindings: dict[str, str] | None = None,
               v: dict | None = None, *,
               transliterate: bool = False) -> list[str]:
@@ -465,7 +514,8 @@ def _row_lines(row: dict, font: _Font, r_width_expr: str,
 
     if len(cells) == 1:
         cell = cells[0]
-        out += font.line(cell["family"], cell["style"], cell["size"])
+        out += state.line(cell["family"], cell["style"], cell["size"])
+        out += state.color_line(cell.get("color"))
         width = _num(mm(cell["w"])) if pad else r_width_expr
         out.append(f"$pdf->Cell({width}, {height}, "
                    f"{_value(cell['text'], bindings, transliterate=transliterate)}, "
@@ -486,7 +536,8 @@ def _row_lines(row: dict, font: _Font, r_width_expr: str,
             out.append(f"$pdf->Cell({_num(width)}, {height}, '', "
                        "$border, 0, 'L');")
             continue
-        out += font.line(cell["family"], cell["style"], cell["size"])
+        out += state.line(cell["family"], cell["style"], cell["size"])
+        out += state.color_line(cell.get("color"))
         last = index == len(pieces) - 1
         out.append(f"$pdf->Cell({_num(width)}, {height}, "
                    f"{_value(cell['text'], bindings, transliterate=transliterate)}, "
@@ -494,7 +545,7 @@ def _row_lines(row: dict, font: _Font, r_width_expr: str,
     return out
 
 
-def _table_lines(row: dict, font: _Font,
+def _table_lines(row: dict, state: _State,
                  bindings: dict[str, str] | None = None,
                  v: dict | None = None, *,
                  transliterate: bool = False) -> list[str]:
@@ -567,7 +618,8 @@ def _table_lines(row: dict, font: _Font,
                 spanning = cell_height != height
             family, style, size = op["fonts"][index][column]
             border = op["borders"][index][column]
-            out += font.line(family, style, size)
+            out += state.line(family, style, size)
+            out += state.color_line(cell_color(op.get("colors"), index, column))
             # `ln=1` breaks by the CELL's height, and a rowspan cell is
             # taller than the row it starts in -- it would step the
             # flowing cursor past every row its span covers, which those
@@ -683,17 +735,22 @@ def generate(ir: dict, *, lib_path: str | None = None,
               "$pdf->SetAutoPageBreak(true, $mar_bot);", ""]
 
     modal = (v["d_font"], v["d_size"])
+    # One state for the whole document, re-opened per page: the face is
+    # re-stated at every page break and the text colour is not, because
+    # only the face is worth a line a page and only the colour survives
+    # `AddPage` in the PHP. See `_State`.
+    state = _State(modal)
     for page in pages:
         lines.append(_add_page(page, first))
         lines += _page_top_lines(page, v)
         lines += _graphic_lines(page)
-        font = _Font(modal)
+        state.new_page()
         for row in page.get("rows", []):
             if row.get("kind") == "table":
-                lines += _table_lines(row, font, bindings, v,
+                lines += _table_lines(row, state, bindings, v,
                                       transliterate=transliterate)
             else:
-                lines += _row_lines(row, font, "$r_width", bindings, v,
+                lines += _row_lines(row, state, "$r_width", bindings, v,
                                     transliterate=transliterate)
         lines.append("")
 

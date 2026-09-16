@@ -123,6 +123,23 @@ def cell_align(aligns, index: int, column: int) -> str:
     return ALIGN_CODE.get(aligns[index][column], "L")
 
 
+def cell_color(colors, index: int, column: int):
+    """One table cell's recorded text colour, or `None` for black.
+
+    The colour twin of `cell_align`, shared by both emitters for the same
+    reason -- one grid must not be coloured two ways by the two modes --
+    and it degrades the same way: a `None` matrix (an op from before
+    `ops` measured colours), and a row or column the matrix does not
+    reach, both answer `None`, which `geometry.rgb` reads as black. That
+    is what an absent colour has always meant here, and it is a better
+    answer than the IndexError a direct read gives a malformed pack --
+    the same reasoning `_fit_cells` checks every index for.
+    """
+    if not colors or index >= len(colors) or column >= len(colors[index]):
+        return None
+    return colors[index][column]
+
+
 def cell_padding(value: float) -> str:
     """`setCellPaddings` with only the horizontal pair set.
 
@@ -362,7 +379,7 @@ def _table_lines(op, state, *, transliterate: bool = False) -> list[str]:
             cell_height = round(tops[last] + heights[last] - tops[index], 2)
             family, style, size = faces[index][column]
             border = borders[index][column]
-            color = colors[index][column]
+            color = cell_color(colors, index, column)
             lines += state.font_line(family, style, size)
             lines += state.text_color_line(color)
             text = fpdf_safe(cell) if transliterate else cell
