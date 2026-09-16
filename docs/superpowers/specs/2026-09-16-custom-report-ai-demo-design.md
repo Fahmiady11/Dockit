@@ -2,7 +2,7 @@
 
 **Date:** 2026-09-16
 
-**Status:** Approved in chat; awaiting written-spec review
+**Status:** Approved; implementation plans written
 
 **Target project:** `/var/www/custom-report-ai`
 
