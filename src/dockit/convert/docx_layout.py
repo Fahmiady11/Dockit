@@ -676,6 +676,34 @@ def line_value_x(line: dict) -> float | None:
     return None
 
 
+def line_has_value(line: dict) -> bool:
+    """Whether anything at all is printed after `line`'s label colon.
+
+    Deliberately NOT ``line_value_x(line) is not None``. That answers a
+    narrower question -- where the value's left edge is -- and returns
+    None for a value the extractor fused onto the colon, because a glued
+    token carries only the colon's x. `tes2` page 2's "Keterangan :A"
+    has a value; it just has no measurable one. Asking "is there a
+    value" through the x would call that line value-less, which is the
+    opposite of the truth.
+
+    Only the FIRST colon counts, the same one `line_colon_x` reports, so
+    the two always describe the same colon.
+    """
+    seen_colon = False
+    for token, _x0, _x1, _font in _tokens_with_x(line):
+        if seen_colon:
+            if token:
+                return True
+            continue
+        glued = _label_colon(token)
+        if glued is not None:
+            if glued:
+                return True
+            seen_colon = True
+    return False
+
+
 def _leads_with_colon(line: dict) -> bool:
     """`line`'s FIRST non-empty token is a colon (bare or glued to its
     value), so the line is a value with no label of its own."""
@@ -894,16 +922,36 @@ def colon_columns(lines_by_block: dict[str, list[dict]],
     A cluster of one is dropped. A single `label : value` line does not
     establish that a layout is columnar, and converting it alone would turn
     an ordinary sentence containing a colon into a table.
+
+    A cluster in which NO line prints anything after its colon
+    (`line_has_value`) is dropped too, however many members it has. A
+    dangling colon is punctuation until something stands beside it: the
+    two-sided `label : value` shape is the whole evidence that a colon
+    marks a column rather than ends a sentence. `tes10` page 1 is the
+    counter-example this exists for -- an ordinary three-line prose
+    paragraph ends "...Ujian Seminar Proposal Mahasiswa :" with its colon
+    at 246.57, and an unrelated sentence two blocks down ends "Oleh dosen
+    penguji yang terdiri atas :" at 249.56. Nothing relates them but
+    2.99pt, a hair inside `tol`, and that coincidence was enough to make
+    a column, tear the last line off its paragraph into a one-row grid,
+    and lose the colon entirely (a table with no value anywhere gets a
+    zero-wide colon column -- see `_emit_kv_table`).
+
+    Members that merely JOIN a column are not required to be two-sided.
+    `tes10`'s "Nama :" and "NIM :" carry no value at all and still belong
+    in the grid: their colons sit at exactly the 163.00 of "Judul
+    Penelitian : "xxxxxxxx"", which is the two-sided line that earns the
+    column for all three.
     """
-    found: list[tuple[float, str]] = []
+    found: list[tuple[float, str, bool]] = []
     for block_id, lines in lines_by_block.items():
         for line in lines:
             x = line_colon_x(line)
             if x is not None:
-                found.append((x, block_id))
-    found.sort()
+                found.append((x, block_id, line_has_value(line)))
+    found.sort(key=lambda entry: entry[0])
 
-    clusters: list[list[tuple[float, str]]] = []
+    clusters: list[list[tuple[float, str, bool]]] = []
     for entry in found:
         if clusters and entry[0] - clusters[-1][0][0] <= tol:
             clusters[-1].append(entry)
@@ -914,7 +962,8 @@ def colon_columns(lines_by_block: dict[str, list[dict]],
              "xs": [e[0] for e in cluster],
              "blocks": sorted({e[1] for e in cluster}),
              "count": len(cluster)}
-            for cluster in clusters if len(cluster) >= 2]
+            for cluster in clusters
+            if len(cluster) >= 2 and any(e[2] for e in cluster)]
 
 
 def _owning_column(line: dict, columns: list[dict],
@@ -2788,8 +2837,22 @@ def _emit_kv_table(document, block: dict, lines: list[dict], colon_x: float,
     if (box is None and column_right_pt is not None and overhang > 0
             and measured_right >= column_right_pt - ALIGN_TOL):
         right = max(right, column_right_pt + overhang)
+    # `right`, not `colon_x`, when no row measures a value at all. The
+    # colon's own column is `value_x - colon_x` wide, so defaulting to
+    # `colon_x` makes it ZERO wide -- and a zero-wide cell does not
+    # clip its text, it simply never shows it. `tes10` page 1's "Nama :"
+    # and "NIM :" are a whole block of value-less rows, and every one of
+    # their colons vanished from the render while the block's own
+    # alignment looked perfect.
+    #
+    # A block with no value anywhere has no value column to align to
+    # either: there is nothing to put in a third cell and nothing for it
+    # to line up with. Giving the remaining width to the colon says
+    # exactly that, and prints the colon at `colon_x` where the source
+    # draws it.
     value_x = min((x for x in (line_value_x(k) for k, _ in rows)
-                   if x is not None), default=colon_x)
+                   if x is not None),
+                  default=right if right > colon_x else colon_x)
 
     table = document.add_table(rows=len(rows), cols=3)
     table.autofit = False

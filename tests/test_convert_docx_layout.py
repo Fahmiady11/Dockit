@@ -4254,6 +4254,95 @@ def test_a_single_colon_line_is_not_a_column():
         [[34.0, 50.0], [60.0, 62.6], [70.0, 120.0]]))]}) == []
 
 
+def test_two_dangling_colons_do_not_make_a_column():
+    """`tes10` page 1, verbatim. An ordinary three-line prose paragraph
+    ends '... Ujian Seminar Proposal Mahasiswa :' with its colon at
+    246.57, and an unrelated sentence two blocks down ends 'Oleh dosen
+    penguji yang terdiri atas :' at 249.56. Nothing relates them but
+    2.99pt, a hair inside the tolerance.
+
+    Neither line has anything beside its colon, so neither is a
+    `label : value` pair and the pair is not a column. Under the old
+    count-only rule it was one, which tore the last line off its
+    paragraph into a one-row grid and lost the colon entirely."""
+    from dockit.convert.docx_layout import colon_columns
+
+    prose = _line(("Ujian Seminar Proposal Mahasiswa :",
+                   [[72.0, 108.3], [110.8, 158.9], [161.4, 214.6],
+                    [217.1, 244.1], [246.57, 249.2]]))
+    other = _line(("Oleh dosen penguji yang terdiri atas :",
+                   [[75.0, 96.7], [99.2, 130.0], [132.5, 168.3],
+                    [170.8, 195.0], [197.5, 226.0], [228.5, 247.1],
+                    [249.56, 252.2]]))
+    assert colon_columns({"b2": [prose], "b4": [other]}) == []
+
+
+def test_a_dangling_colon_joins_a_column_a_real_pair_earns():
+    """The other half of the rule. `tes10`'s 'Nama :' and 'NIM :' carry
+    no value at all and still belong in the grid: their colons sit at
+    exactly the 163.00 of 'Judul Penelitian : "xxxxxxxx"', which is the
+    two-sided line that earns the column for all three."""
+    from dockit.convert.docx_layout import colon_columns
+
+    nama = _line(("Nama :", [[72.35, 101.4], [163.0, 165.6]]))
+    nim = _line(("NIM :", [[72.35, 95.0], [163.0, 165.6]]))
+    judul = _line(('Judul Penelitian : "xxxxxxxx"',
+                   [[72.35, 103.4], [105.9, 160.5], [163.0, 165.6],
+                    [193.9, 251.6]]))
+    columns = colon_columns({"b3": [nama, nim], "b4": [judul]})
+    assert len(columns) == 1
+    assert columns[0]["x"] == 163.0
+    assert columns[0]["count"] == 3
+    assert columns[0]["blocks"] == ["b3", "b4"]
+
+
+def test_a_value_glued_to_its_colon_still_earns_its_column():
+    """`line_has_value` must not be spelled `line_value_x(line) is not
+    None`. `tes2` page 2's 'Keterangan :A' fused the colon and the value
+    into ONE token, so there is no measurable value x -- but there is
+    plainly a value, and the column is real."""
+    from dockit.convert.docx_layout import colon_columns, line_has_value
+
+    glued = _line(("Keterangan :A", [[34.0, 90.0], [112.74, 118.0]]))
+    assert line_has_value(glued) is True
+    bare = _line(("Keterangan :", [[34.0, 90.0], [114.92, 117.5]]))
+    assert line_has_value(bare) is False
+    assert len(colon_columns({"b1": [glued], "b2": [bare]})) == 1
+
+
+def test_a_value_less_key_value_block_still_prints_its_colons():
+    """`tes10`'s 'Nama :' / 'NIM :' block has no value on any row, so
+    every row's `line_value_x` is None. Defaulting the value column to
+    the colon's own x made the colon cell ZERO points wide -- and a
+    zero-wide cell does not clip its text, it never shows it. Both
+    colons vanished from the render while the block's alignment looked
+    perfect."""
+    from docx import Document
+    from docx.oxml.ns import qn
+    from docx.shared import Pt
+
+    from dockit.convert.docx_layout import _emit_kv_table
+
+    document = Document()
+    block = {"id": "b3", "bbox": [72.35, 183.03, 166.32, 208.83],
+             "font": {"size": 12.0}}
+    lines = [_line(("Nama :", [[72.35, 101.4], [163.0, 165.62]])),
+             _line(("NIM :", [[72.35, 95.0], [163.0, 165.62]]))]
+    lines[0]["bbox"] = [72.35, 183.03, 166.32, 195.03]
+    lines[1]["bbox"] = [72.35, 196.83, 166.32, 208.83]
+    _emit_kv_table(document, block, lines, 163.0, None, 72.0,
+                   column_right_pt=523.5)
+
+    table = document.tables[0]
+    assert [c.text for c in table.rows[0].cells] == ["Nama", ":", ""]
+    assert [c.text for c in table.rows[1].cells] == ["NIM", ":", ""]
+    grid = table._tbl.xpath("./w:tblGrid/w:gridCol")
+    colon_width = int(grid[1].get(qn("w:w")))
+    assert colon_width > 0, (
+        "the colon column is zero twips wide, so neither colon renders")
+    assert colon_width >= Pt(1).twips
+
+
 def test_cluster_membership_is_tested_against_the_clusters_first_member():
     """Four colons stepping 2.5pt apart span 7.5pt in total. Tested against
     the PREVIOUS member each, they would chain into one 7.5pt-wide cluster,
