@@ -6994,6 +6994,80 @@ def test_the_page_frame_and_an_empty_placeholder_are_drawn_at_their_own_geometry
                                   (255.12, 243.78, 51.02, 68.03)]
 
 
+def _anchor_frames_of(document):
+    """Every anchored drawing as ``(relativeFrom, offset_pt)`` vertically."""
+    wp = ("{http://schemas.openxmlformats.org/drawingml/2006/"
+          "wordprocessingDrawing}")
+    found = []
+    for anchor in document.element.body.iter(f"{wp}anchor"):
+        position = anchor.find(f"{wp}positionV")
+        found.append((position.get("relativeFrom"),
+                      round(int(position.find(f"{wp}posOffset").text)
+                            / 12700.0, 2)))
+    return found
+
+
+def test_a_box_beside_the_flow_hangs_off_the_paragraph_it_stands_beside(
+        tmp_path):
+    """`tes10` page 1's three evaluation checkboxes, reduced.
+
+    A page-positioned rectangle and a reflowed document do not agree for
+    long: the boxes were drawn exactly where the source draws them
+    (314.98, 328.83, 342.63) while the list items they belong to
+    rendered 7.0-7.4pt lower, so every box sat most of a line above its
+    own item -- which read as items 1 and 2's boxes crowding together
+    and item 3 having none at all.
+
+    Each box now hangs off the paragraph whose band it overlaps most, so
+    the two drift together. The offset is measured from the top of that
+    paragraph's BOX, which is above its first line by its own
+    `space_before` -- that is what `relativeFrom="paragraph"` means, and
+    measuring from the first line instead put the first two boxes a
+    further 10.31pt up the page."""
+    from dockit.docpack import DocPack
+
+    intro = _fidelity_block("b1", (107.95, 293.78, 292.5, 305.78),
+                            "Dengan hasil evaluasi sebagai berikut:")
+    items = _fidelity_block("b2", (90.0, 316.09, 243.54, 341.89),
+                            "1. Disetujui dengan Perbaikan,\n"
+                            "2. Disetujui tanpa Perbaikan,")
+    last = _fidelity_block("b3", (90.0, 343.69, 162.9, 355.69),
+                           "3. Batal Ujian")
+    blocks = [intro, items, last]
+    lines = [_fidelity_line(intro["id"], intro["bbox"], intro["text"]),
+             _fidelity_line(items["id"], [90.0, 316.09, 243.54, 328.09],
+                            "1. Disetujui dengan Perbaikan,"),
+             _fidelity_line(items["id"], [90.0, 329.89, 234.86, 341.89],
+                            "2. Disetujui tanpa Perbaikan,"),
+             _fidelity_line(last["id"], last["bbox"], last["text"])]
+    pack = _manual_fidelity_pack(
+        tmp_path, [{"n": 1, "width": 595.5, "height": 842.0,
+                    "blocks": blocks, "lines": lines}])
+    pack.write_page_graphics(1, {
+        "rules": [],
+        "boxes": [{"bbox": [258.0, 314.98, 269.62, 324.73], "width": 2.0,
+                   "stroke": True, "fill": "#ffffff"},
+                  {"bbox": [258.02, 328.83, 269.65, 338.58], "width": 2.0,
+                   "stroke": True, "fill": "#ffffff"},
+                  {"bbox": [257.97, 342.63, 269.6, 352.38], "width": 2.0,
+                   "stroke": True, "fill": "#ffffff"}]})
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        document = Document(str(dl.to_docx_layout(
+            DocPack.open(tmp_path / "manual-dp"), tmp_path / "boxes.docx")))
+
+    frames = _anchor_frames_of(document)
+    assert len(frames) == 3, "every box must still be drawn"
+    assert {kind for kind, _ in frames} == {"paragraph"}
+    # Boxes 1 and 2 share the two-line item paragraph, whose box starts
+    # its own 10.31pt space-before above line one; box 3 belongs to the
+    # paragraph below, 1.80pt below the one before it.
+    assert frames == [("paragraph", round(314.98 - (316.09 - 10.31), 2)),
+                      ("paragraph", round(328.83 - (316.09 - 10.31), 2)),
+                      ("paragraph", round(342.63 - (343.69 - 1.8), 2))]
+
+
 def test_a_scattered_box_group_is_still_only_reported(tmp_path):
     """The fallback, end to end: a box around two blocks that are part of
     a longer section is not drawn, and the receipt still says so.

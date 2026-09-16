@@ -2138,7 +2138,8 @@ def cell_spans(cells: list[list[dict | None]],
 def _emit_paragraph(document, block: dict, lines: list[dict],
                     column: list[float] | None, prev_block: dict | None,
                     *, page_center: float | None = None,
-                    slack: float = 0.0):
+                    slack: float = 0.0,
+                    paragraph_index: list | None = None):
     """One block -> one real Word paragraph carrying inferred properties.
 
     `slack`: how much wider the Word column is than `column` -- see
@@ -2172,11 +2173,21 @@ def _emit_paragraph(document, block: dict, lines: list[dict],
             paragraph = _emit_paragraph(
                 document, part, group, column, previous,
                 page_center=page_center, slack=slack,
+                paragraph_index=paragraph_index,
             )
             previous = part
         return paragraph
 
     paragraph = document.add_paragraph()
+    if paragraph_index is not None:
+        # The origin recorded is where the paragraph's BOX starts, which
+        # is above its first line by its own `space_before` -- that is
+        # what `wp:positionV relativeFrom="paragraph"` measures from, and
+        # anchoring from the first line's top instead put `tes10`'s first
+        # two checkboxes a further 10.31pt up the page.
+        paragraph_index.append((
+            list(block["bbox"]), paragraph,
+            block["bbox"][1] - infer_gaps(prev_block, block)))
     bboxes = [line["bbox"] for line in lines]
 
     alignment = infer_alignment(bboxes, column, page_center=page_center)
@@ -3913,6 +3924,7 @@ def _render_ir_column(
     slack: float = 0.0,
     lead_gap_as_spacer: bool = False,
     overhang: float = 0.0,
+    paragraph_index: list | None = None,
 ) -> None:
     """Render one IR column through the existing native Word emitters.
 
@@ -3945,6 +3957,15 @@ def _render_ir_column(
     right margin, or the slack -- that a key/value table's value column
     may take when the measured values end at the edge; see
     `_emit_kv_table`.
+
+    `paragraph_index` collects ``(source bbox, paragraph)`` for every
+    top-level paragraph this column emits, so a graphics box the source
+    printed BESIDE the flow can be hung off the paragraph it belongs to
+    instead of off the page -- see `_anchor_frame`. Only the page's own
+    flow passes one; a column rendered inside a table cell does not,
+    because an anchor inside a cell is a different positioning question
+    in every reader (the same reason `_first_body_paragraph` is
+    top-level only).
     """
     prev_block = {"bbox": [render_bounds[0], flow_top, render_bounds[1], flow_top]}
     prev_emitted_table = False
@@ -4032,6 +4053,7 @@ def _render_ir_column(
                 paragraph = _emit_paragraph(
                     document, head, leading, column_bounds, prev_block,
                     page_center=page_center, slack=slack,
+                    paragraph_index=paragraph_index,
                 )
                 _apply_decorations(paragraph, decorations.get(source_id, {}),
                                    bounds=column_bounds,
@@ -4062,6 +4084,7 @@ def _render_ir_column(
                 _emit_paragraph(
                     document, tail, trailing, column_bounds, prev_block,
                     page_center=page_center, slack=slack,
+                    paragraph_index=paragraph_index,
                 )
                 prev_block = tail
                 prev_emitted_table = False
@@ -4104,6 +4127,7 @@ def _render_ir_column(
         paragraph = _emit_paragraph(
             document, block, lines, column_bounds, prev_block,
             page_center=page_center, slack=slack,
+            paragraph_index=paragraph_index,
         )
         _apply_decorations(paragraph, deco, bounds=column_bounds,
                            block_bbox=block["bbox"])
@@ -4501,9 +4525,53 @@ _FRAME_NS = (
 )
 
 
-def _anchor_frame(paragraph, box: dict, shape_id: int) -> None:
-    """Draw `box` as an empty bordered rectangle at its own PAGE
-    coordinates, anchored to `paragraph`.
+def flow_anchor_for(box: dict, paragraph_index: list):
+    """``(paragraph, source top)`` of the flow paragraph `box` stands
+    beside, or None.
+
+    A page-positioned rectangle and a reflowed document do not agree for
+    long. Word sets the text from the block geometry up, and the small
+    per-block differences that leaves -- a fraction of a point at each
+    table separator and each exact line box -- accumulate down the page,
+    where a rectangle nailed to an absolute page coordinate does not move
+    at all. `tes10` page 1's three evaluation checkboxes are the measured
+    case: the boxes are drawn exactly where the source draws them
+    (314.98, 328.83, 342.63) and the list items they belong to render
+    7.0-7.4pt lower, so every box sits most of a line above its own item.
+
+    Hanging the box off the paragraph instead makes the two drift
+    together, because they are then the same object as far as the layout
+    is concerned.
+
+    The partner is the paragraph whose own source band the box's band
+    overlaps most, and there must BE an overlap: a box level with no
+    paragraph at all is a page decoration, and `_anchor_frame` keeps it
+    on the page where it was. Overlap rather than nearest-edge because a
+    box beside a two-line item legitimately covers only part of it, and
+    the nearest EDGE of the paragraph above can easily be closer than
+    that.
+    """
+    _bx0, btop, _bx1, bbottom = box["bbox"]
+    best = None
+    for bbox, paragraph, origin_top in paragraph_index:
+        overlap = min(bbottom, bbox[3]) - max(btop, bbox[1])
+        if overlap <= 0:
+            continue
+        if best is None or overlap > best[0]:
+            best = (overlap, paragraph, origin_top)
+    return None if best is None else (best[1], best[2])
+
+
+def _anchor_frame(paragraph, box: dict, shape_id: int,
+                  origin_top: float | None = None) -> None:
+    """Draw `box` as an empty bordered rectangle, anchored to `paragraph`.
+
+    Positioned from the PAGE, at the box's own page coordinates, unless
+    `origin_top` is given -- the source top of `paragraph` itself, from
+    `flow_anchor_for` -- in which case the VERTICAL position is measured
+    from that paragraph instead, by the distance the source leaves
+    between the two. Horizontally it is always the page: a column does
+    not move sideways, and the box's x IS a page coordinate.
 
     The two boxes that reach here -- a frame around a run of sections
     (`page_frame_box`) and an empty placeholder no section stands beside
@@ -4541,6 +4609,8 @@ def _anchor_frame(paragraph, box: dict, shape_id: int) -> None:
     height = max(1.0, bottom - top)
     stroke = max(0.25, float(box.get("width") or 0.0))
     cx, cy = int(width * EMU_PER_PT), int(height * EMU_PER_PT)
+    v_from = "page" if origin_top is None else "paragraph"
+    v_offset = top if origin_top is None else top - origin_top
     paragraph._p.append(parse_xml(
         f'<w:r {_FRAME_NS}><w:drawing>'
         f'<wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0"'
@@ -4549,8 +4619,8 @@ def _anchor_frame(paragraph, box: dict, shape_id: int) -> None:
         f'<wp:simplePos x="0" y="0"/>'
         f'<wp:positionH relativeFrom="page"><wp:posOffset>'
         f'{int(x0 * EMU_PER_PT)}</wp:posOffset></wp:positionH>'
-        f'<wp:positionV relativeFrom="page"><wp:posOffset>'
-        f'{int(top * EMU_PER_PT)}</wp:posOffset></wp:positionV>'
+        f'<wp:positionV relativeFrom="{v_from}"><wp:posOffset>'
+        f'{int(v_offset * EMU_PER_PT)}</wp:posOffset></wp:positionV>'
         f'<wp:extent cx="{cx}" cy="{cy}"/>'
         f'<wp:effectExtent l="0" t="0" r="0" b="0"/>'
         f'<wp:wrapNone/>'
@@ -5336,6 +5406,10 @@ def to_docx_layout(pack, out) -> Path:
         ]
 
         drawn_beside: set[int] = set()
+        # `(source bbox, paragraph)` for every top-level paragraph this
+        # page's own flow emits, so a leftover box can be hung off the
+        # paragraph it stands beside -- see `flow_anchor_for`.
+        paragraph_index: list = []
         for section_index, layout_section in enumerate(layout.sections):
             if section_index in consumed_sections:
                 continue
@@ -5501,6 +5575,18 @@ def to_docx_layout(pack, out) -> Path:
                     overhang=(column_slack
                               if len(render_bounds) > 1 and column_index == 0
                               else width - render_bounds[column_index][1]),
+                    # Only a single-column section. `positionH` is always
+                    # the page, so anchoring `positionV` to a paragraph
+                    # inside a NATIVE Word column would pin one axis to
+                    # the page and the other to a column, which agree
+                    # only by accident. A single-column section's column
+                    # is the page's own text flow, so there the two are
+                    # the same frame. `tes6` page 2's photo placeholder
+                    # is the case held back: it stands between the two
+                    # columns of a signature band, and page coordinates
+                    # already put it where the source does.
+                    paragraph_index=(paragraph_index
+                                     if len(render_bounds) == 1 else None),
                 )
 
         # Boxes the flow could not hold: the page frame, and any empty
@@ -5510,7 +5596,13 @@ def to_docx_layout(pack, out) -> Path:
         # box genuinely nothing draws, and the receipt says so.
         undrawn = [box for i, box in enumerate(leftover_boxes)
                    if i not in drawn_beside]
-        anchored = ([] if frame_box is None else [frame_box]) + undrawn
+        # A box standing beside the flow hangs off the paragraph it
+        # stands beside, so the two drift together; the page frame never
+        # does, because it is around whole sections and belongs to no one
+        # of them. See `flow_anchor_for`.
+        anchored = (([] if frame_box is None else [(frame_box, None)])
+                    + [(box, flow_anchor_for(box, paragraph_index))
+                       for box in undrawn])
         if anchored:
             host = _first_body_paragraph(document, body_start)
             if host is None:
@@ -5519,9 +5611,12 @@ def to_docx_layout(pack, out) -> Path:
                     "could not be drawn -- the page emitted no paragraph to "
                     "anchor them to", stacklevel=2)
             else:
-                for box in anchored:
+                for box, anchor in anchored:
                     shape_id += 1
-                    _anchor_frame(host, box, shape_id)
+                    if anchor is None:
+                        _anchor_frame(host, box, shape_id)
+                    else:
+                        _anchor_frame(anchor[0], box, shape_id, anchor[1])
 
         for record in page_images:
             if record.get("bbox") is None:
