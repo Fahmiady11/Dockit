@@ -8,6 +8,7 @@ examples/samples/
 # and review packages. Coordination state, not source; git history is the
 # durable record.
 .superpowers/
+.worktrees/
 
 # Real source documents used for manual verification. Listed here as well as
 # further down because this worktree was branched before the entry below was
