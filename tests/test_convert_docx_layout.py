@@ -530,6 +530,34 @@ def test_exact_line_lead_is_never_negative_and_needs_an_exact_box():
     assert dl.exact_line_lead(Pt(12.0), []) == 0.0
 
 
+def test_a_tables_lead_is_its_first_rows_alone():
+    """A paragraph's lines share one box; a table's rows do not.
+
+    `exact_line_lead` over a whole paragraph answers `n * spacing - ink`
+    because every one of those lines is inside the one box whose top the
+    flow places. A table's rows are separate paragraphs in separate rows,
+    each positioned by the row above it, so only the FIRST row's box hangs
+    off the table's own top -- and only that row's lead is owed by the gap
+    above the table.
+
+    `tes8`'s biodata: four lines of 8.50pt ink at a 13.45pt pitch. Read as
+    one paragraph the lead would be 4 * 13.45 - 48.19 == 5.61pt; the first
+    row really stands 13.45 - 8.50 == 4.95pt above its own ink, and the
+    0.66pt between the two is the three rows below it being counted.
+    """
+    from docx.shared import Pt
+
+    rows = [{"bbox": [14.96, 196.30, 135.49, 204.80]},
+            {"bbox": [14.96, 209.75, 135.49, 218.25]},
+            {"bbox": [14.96, 223.23, 135.49, 231.73]},
+            {"bbox": [14.96, 235.99, 135.49, 244.49]}]
+    assert dl.table_lead(Pt(13.45), rows) == pytest.approx(4.95, abs=0.01)
+    assert dl.exact_line_lead(
+        Pt(13.45), [row["bbox"] for row in rows]) == pytest.approx(5.61,
+                                                                   abs=0.01)
+    assert dl.table_lead(Pt(13.45), []) == 0.0
+
+
 def _cell_box():
     return [100.0, 200.0, 200.0, 220.0]
 
@@ -1915,6 +1943,42 @@ def test_a_zero_gap_still_produces_a_visible_separator():
 
     paragraph = _emit_table_separator(_Document(), 0.0)
     assert abs(paragraph.paragraph_format.line_spacing.pt - 1.0) <= 0.05
+
+
+def test_the_gap_above_a_key_value_table_gives_back_its_first_rows_lead(
+        key_value_pdf, tmp_path):
+    """The separator carries the source's gap MINUS the table's own lead.
+
+    `_emit_kv_table` sets every cell at `w:lineRule="exact"`, so the first
+    row's ink sits at the foot of a box whose top is the table's top --
+    the same debt `_emit_paragraph` gives back through `space_before`, and
+    a table has no `space_before` to give it back with.
+
+    This fixture: the heading's ink ends at 57.10 and the biodata's first
+    line starts at 101.07, a 43.97pt gap, and the rows are set at 16.00pt
+    exact over 10.00pt of ink. 43.97 - 6.00 == 37.97pt, and a separator
+    left at the full 43.97 put every row of the table and everything under
+    it 6pt down the page.
+    """
+    from docx import Document
+    from docx.oxml.ns import qn
+
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+    from dockit.ingest import ingest
+
+    ingest(key_value_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout",
+              tmp_path / "o.docx")
+    body = Document(str(out)).element.body
+    table = body.find(qn("w:tbl"))
+    assert table is not None, "fixture emitted no key/value table"
+    separator = table.getprevious()
+    assert separator is not None and separator.tag == qn("w:p"), (
+        "the table is not preceded by a separator paragraph")
+    spacing = separator.find(qn("w:pPr")).find(qn("w:spacing"))
+    assert int(spacing.get(qn("w:line"))) / 20 == pytest.approx(37.97,
+                                                                abs=0.1)
 
 
 def test_the_bottom_margin_is_capped_not_measured():

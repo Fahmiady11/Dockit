@@ -1601,6 +1601,39 @@ def exact_line_lead(spacing, line_bboxes: list[list[float]]) -> float:
     return round(max(0.0, len(line_bboxes) * spacing.pt - ink), 2)
 
 
+def cell_line_spacing(block: dict, lines: list[dict]):
+    """The exact line spacing a grid of `lines` sets on its cells.
+
+    One function so the value that SIZES a table's rows and the value the
+    gap above it is measured against cannot drift apart: `_emit_kv_table`
+    sets its cells from this, and `table_lead` reads the same number back.
+    """
+    size = (block.get("font") or {}).get("size")
+    return line_spacing_value(
+        infer_spacing([line["bbox"] for line in lines], size), size)
+
+
+def table_lead(spacing, lines: list[dict]) -> float:
+    """How far a table's first row's BOX stands above its first line's ink.
+
+    The same debt `exact_line_lead` describes, owed by a table instead of a
+    paragraph. A cell paragraph set at `w:lineRule="exact"` puts its ink at
+    the box's foot, and the FIRST row's box top is the table's own top --
+    so a table placed where the source's first line of ink starts renders
+    that ink `spacing - ink` too low, and everything below it with it.
+
+    `_emit_paragraph` gives this back through `space_before`. A table has
+    no `space_before`, so the separator above it is where it comes off --
+    which is the same place `infer_gaps` put the gap in the first place.
+
+    The FIRST row only, and its first line. `exact_line_lead` takes a whole
+    paragraph because a paragraph's lines share one box; a table's rows are
+    separate paragraphs in separate rows, and the rows below the first are
+    positioned by the rows above them, not by the table's top.
+    """
+    return exact_line_lead(spacing, [lines[0]["bbox"]]) if lines else 0.0
+
+
 def infer_indent(block_bbox: list[float], line_bboxes: list[list[float]],
                  column: list[float] | None) -> tuple[float, float]:
     """``(left_indent, first_line_indent)`` in points, relative to the
@@ -3455,9 +3488,7 @@ def _emit_kv_table(document, block: dict, lines: list[dict], colon_x: float,
     # biodata cell holds ONE line, so its line-spacing value is what
     # sets the row's height; leaving it at Word's 1.15 default would keep
     # each row 0.4pt tall in the wrong direction even with the 10pt gone.
-    size = (block.get("font") or {}).get("size")
-    line_spacing = line_spacing_value(
-        infer_spacing([line["bbox"] for line in lines], size), size)
+    line_spacing = cell_line_spacing(block, lines)
 
     def _set_spacing(paragraph) -> None:
         fmt = paragraph.paragraph_format
@@ -4114,6 +4145,39 @@ def _sub_block(block: dict, lines: list[dict]) -> dict:
                      max(line["bbox"][3] for line in lines)]}
 
 
+def _leading_table_lead(item, kv_by_block: dict) -> float:
+    """`table_lead` for the table `item` STARTS with, else 0.
+
+    Only the first thing an item emits can owe the gap above the item,
+    and only a table owes it at all -- a paragraph gives it back through
+    its own `space_before` (`_emit_paragraph`). So this answers zero for
+    an image, for a block whose key/value run has prose above it (that
+    prose is the first thing emitted, and it is a paragraph), and for
+    a grid `_emit_table` writes, whose rows carry their own measured
+    `trHeight` and place their ink inside it.
+
+    Read here rather than inside the key/value emitter because the gap is
+    spent before that emitter is called -- and, on a page laid out in
+    native columns, spent by `lead_gap_as_spacer` one branch earlier
+    still. `tes8`'s two biodata grids are reached that way, and subtracting
+    the lead only at the branch that usually carries it left them 4.06pt
+    low with the fix apparently applied.
+    """
+    if item.kind != "paragraph":
+        return 0.0
+    block = item.payload.get("block") or {}
+    source_id = item.payload.get("source_block_id", block.get("id"))
+    if block.get("id") != source_id or source_id not in kv_by_block:
+        return 0.0
+    start, stop = kv_by_block[source_id]["span"]
+    if start:
+        return 0.0
+    run = list(item.payload.get("lines", ()))[start:stop]
+    if not run:
+        return 0.0
+    return table_lead(cell_line_spacing(_sub_block(block, run), run), run)
+
+
 # How much of the SHORTER of an image and a text block must lie in the
 # other's vertical band before the two count as printed side by side.
 # The evidence is the letterhead on `tes8` page 1: the seal at y
@@ -4383,7 +4447,8 @@ def _render_ir_column(
         image_row = image_rows.get(index)
         item_bbox = list(item.bbox if image_row is None else image_row["bbox"])
         if index == 0 and lead_gap_as_spacer:
-            gap = infer_gaps(prev_block, {"bbox": item_bbox})
+            gap = round(max(0.0, infer_gaps(prev_block, {"bbox": item_bbox})
+                            - _leading_table_lead(item, kv_by_block)), 2)
             if gap > 0:
                 _emit_table_separator(document, gap)
             # The spacer owns the gap now: measure the item from its
@@ -4437,7 +4502,8 @@ def _render_ir_column(
         # so the separator would double it: the gate is whether a TABLE is
         # the first thing this item emits.
         if (item.kind == "table" or emits_kv) and not leading:
-            gap = infer_gaps(prev_block, block)
+            gap = round(max(0.0, infer_gaps(prev_block, block)
+                            - _leading_table_lead(item, kv_by_block)), 2)
             if prev_emitted_table or gap > 0:
                 _emit_table_separator(document, gap)
 
@@ -4462,7 +4528,8 @@ def _render_ir_column(
                 # per gap -- and a table cannot carry `space_before`, so
                 # without this the gap between the prose and the run just
                 # disappears.
-                head_gap = infer_gaps(head, block)
+                head_gap = round(max(0.0, infer_gaps(head, block) - table_lead(
+                    cell_line_spacing(block, lines), lines)), 2)
                 if head_gap > 0:
                     _emit_table_separator(document, head_gap)
                 prev_block = head
