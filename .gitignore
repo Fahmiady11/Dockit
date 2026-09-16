@@ -9,6 +9,7 @@ examples/samples/
 # durable record.
 .superpowers/
 .worktrees/
+/custom-report-ai/
 
 # Real source documents used for manual verification. Listed here as well as
 # further down because this worktree was branched before the entry below was
