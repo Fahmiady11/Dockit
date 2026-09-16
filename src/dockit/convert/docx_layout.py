@@ -2335,6 +2335,43 @@ def row_heights(cells: list[list[dict | None]]) -> list[float]:
     return out
 
 
+def row_rule_widths(cells: list[list[dict | None]],
+                    rules: list[dict]) -> list[float]:
+    """The stroke each row's own ruling takes, in points, row by row.
+
+    A lattice cell's bbox runs from one ruling stroke to the next, so
+    `row_heights` measures the pitch CENTRE to CENTRE -- and the stroke
+    itself is inside that measurement, drawn half in this row and half in
+    the one below. `w:trHeight` is not: a row occupies its declared height
+    PLUS the rule between it and the next one, so a row asked for the full
+    pitch renders one stroke taller than the source's, every row, all the
+    way down.
+
+    Measured on `tes6`, whose 49 body rows are pitched 10.49pt and ruled
+    at 0.57pt: asked for 10.49 they render at 11.10, and re-rendering the
+    same file with the stroke widened to 2.5pt moves them to 13.00 --
+    trHeight plus the rule exactly, at four times the width. 0.61pt a row
+    is 30pt by the table's foot, which is what put a third page under a
+    two-page source.
+
+    The widest of the row's own top and bottom, because adjacent cells'
+    rules collapse into the one line that is actually drawn. Zero where
+    the source rules nothing: an inferred body has no horizontal rules at
+    all, and its rows keep the pitch they were given.
+    """
+    out = []
+    for row in cells:
+        widths = []
+        for cell in row:
+            if cell is None:
+                continue
+            sides = match_borders(cell["bbox"], rules)
+            widths.extend(side for side in (sides["top"], sides["bottom"])
+                          if side)
+        out.append(max(widths) if widths else 0.0)
+    return out
+
+
 def uniform_unruled_row_heights(
         cells: list[list[dict | None]]) -> list[float] | None:
     """Source row heights for a uniformly pitched, inferred body.
@@ -3012,11 +3049,14 @@ def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
     measured_heights = row_heights(cells[:n_rows])
     if inferred_heights is not None:
         measured_heights[1:] = inferred_heights
+    # The rule between two rows is drawn OUTSIDE the height they declare --
+    # see `row_rule_widths`, which measures what it costs.
+    strokes = row_rule_widths(cells[:n_rows], rules)
 
     for index, (row, height) in enumerate(
             zip(table.rows, measured_heights)):
         if height > 0:
-            row.height = Pt(height)
+            row.height = Pt(max(1.0, height - strokes[index]))
             row.height_rule = (
                 WD_ROW_HEIGHT_RULE.EXACTLY
                 if inferred_heights is not None and index > 0
