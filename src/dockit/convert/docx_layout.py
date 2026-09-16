@@ -274,17 +274,27 @@ def bottom_margin(page_height: float, content_bottom: float) -> float:
     signature block (feedback item 10), with 134pt of blank paper below
     it that the derived margin walled off.
 
-    `BOTTOM_MARGIN_FLOOR` is therefore a CEILING on what gets asked for,
-    applied with `min` and never `max`. A page whose content genuinely
-    runs closer than that to the sheet edge keeps its own smaller gap:
-    asking for 20pt there would shrink the text area below what the
-    content needs and spill the very block this exists to keep.
+    `BOTTOM_MARGIN_FLOOR` is never exceeded, and a page whose content
+    runs closer than that to the sheet edge asks for NOTHING. Both
+    halves say the same thing: the bottom margin must not be what spills
+    the flow. Asking for 20pt where the content leaves 1pt would wall
+    out the very block this exists to keep -- and so, for the same
+    reason, would asking for the 1pt.
+
+    That last point is `tes9`. Its page carries a 1pt 'Powered by TCPDF'
+    line 1.01pt above the sheet edge, and handing that 1.01pt to the
+    margin made the text area 581.50pt against a content extent of
+    581.49 -- a hundredth of a point of slack for a flow whose boxes are
+    never exactly the source's ink. A margin that thin is not a margin
+    anyone reads; it is the content reaching the page, and its only
+    effect is to take the last point away from the flow.
 
     Content that already fitted does not move. Position comes from the
     top margin and the flow above, so a smaller bottom margin relocates
     nothing -- it only stops being a wall.
     """
-    return min(BOTTOM_MARGIN_FLOOR, max(0.0, page_height - content_bottom))
+    gap = max(0.0, page_height - content_bottom)
+    return BOTTOM_MARGIN_FLOOR if gap >= BOTTOM_MARGIN_FLOOR else 0.0
 
 
 def text_column(blocks: list[dict]) -> list[float] | None:
@@ -1551,6 +1561,46 @@ def line_spacing_value(ratio: float, font_size: float | None):
     return Pt(ratio * font_size) if font_size else ratio
 
 
+def exact_line_lead(spacing, line_bboxes: list[list[float]]) -> float:
+    """How far a paragraph's BOX stands above its first line's ink, in pt.
+
+    Under `w:lineRule="exact"` -- which `line_spacing_value` chooses for
+    every paragraph that has a font size to be exact about -- Word gives
+    each line a box of exactly `spacing` points and sets the text on the
+    BASELINE, at the box's foot. A paragraph of n lines is therefore
+    `n * spacing` tall while its ink measures `(n-1) * pitch + one line`,
+    and the difference sits above the first line, inside the box.
+
+    Nothing modelled that, so a paragraph's box top was placed where its
+    first line's INK starts. Two consequences, both measured on `tes9`:
+
+    - Every line of a multi-line paragraph rendered `spacing - line` too
+      low. That is the residual the checkbox placement on `tes10` was
+      left with, 1.6pt in a 9.75pt box.
+    - The same amount was added to the document's height, per multi-line
+      paragraph and without telescoping away, because the box's foot
+      overran the ink's. `tes9` carries three such paragraphs at 2.30pt
+      each: its flow declared 588.90pt of a 581.50pt text area, 7.40pt
+      it did not have, and dropped its last block -- the 1pt 'Powered by
+      TCPDF' line the generator prints in the bottom corner -- onto a
+      second page that looked, at 1pt, entirely blank.
+
+    Measured from the row bboxes rather than from the font size: a line's
+    ink is not its nominal size, and the rows are what the box is built
+    from. Never negative -- `tes9`'s 'di' beside 'Surabaya' is one ROW
+    whose union bbox stands 4.52pt taller than the box it is set in, and
+    a paragraph cannot begin above where the flow has reached.
+
+    Zero when `spacing` is not an exact point value: without a font size
+    `line_spacing_value` returns a bare multiple, `w:lineRule="auto"`,
+    and there is no literal box height to measure the lead against.
+    """
+    if not line_bboxes or not hasattr(spacing, "pt"):
+        return 0.0
+    ink = max(b[3] for b in line_bboxes) - min(b[1] for b in line_bboxes)
+    return round(max(0.0, len(line_bboxes) * spacing.pt - ink), 2)
+
+
 def infer_indent(block_bbox: list[float], line_bboxes: list[list[float]],
                  column: list[float] | None) -> tuple[float, float]:
     """``(left_indent, first_line_indent)`` in points, relative to the
@@ -2445,6 +2495,11 @@ def _emit_paragraph(document, block: dict, lines: list[dict],
         return paragraph
 
     paragraph = document.add_paragraph()
+    bboxes = [box["bbox"] for box in row_boxes]
+    spacing = line_spacing_value(infer_spacing(bboxes, size), size)
+    space_before = round(
+        max(0.0, infer_gaps(prev_block, block) - exact_line_lead(spacing, bboxes)),
+        2)
     if paragraph_index is not None:
         # The origin recorded is where the paragraph's BOX starts, which
         # is above its first line by its own `space_before` -- that is
@@ -2453,8 +2508,7 @@ def _emit_paragraph(document, block: dict, lines: list[dict],
         # two checkboxes a further 10.31pt up the page.
         paragraph_index.append((
             list(block["bbox"]), paragraph,
-            block["bbox"][1] - infer_gaps(prev_block, block)))
-    bboxes = [box["bbox"] for box in row_boxes]
+            block["bbox"][1] - space_before))
 
     alignment = infer_alignment(bboxes, column, page_center=page_center)
     paragraph.alignment = {
@@ -2465,7 +2519,7 @@ def _emit_paragraph(document, block: dict, lines: list[dict],
     }[alignment]
 
     fmt = paragraph.paragraph_format
-    fmt.line_spacing = line_spacing_value(infer_spacing(bboxes, size), size)
+    fmt.line_spacing = spacing
     left, right, first = paragraph_indents(alignment, block["bbox"], bboxes,
                                            column, slack=slack)
     # A zero is left UNSET here, not written as `Pt(0)`. python-docx writes
@@ -2479,7 +2533,7 @@ def _emit_paragraph(document, block: dict, lines: list[dict],
         fmt.right_indent = Pt(right)
     if first:
         fmt.first_line_indent = Pt(first)
-    fmt.space_before = Pt(infer_gaps(prev_block, block))
+    fmt.space_before = Pt(space_before)
     # Never space_after -- see infer_gaps. One owner per gap.
     fmt.space_after = Pt(0)
 
@@ -2805,6 +2859,51 @@ def _emit_table_separator(document, gap_pt: float) -> None:
     run = paragraph.add_run()
     run.font.size = Pt(1)
     return paragraph
+
+
+def _add_section(document, start_type):
+    """`document.add_section`, with the break's own paragraph sized.
+
+    A section break is carried by a paragraph:
+    `<w:p><w:pPr><w:sectPr/></w:pPr></w:p>`, which `python-docx` appends
+    for us. It holds no content and marks a boundary -- but Word lays it
+    out like any other paragraph, and it arrives with no spacing of its
+    own, so it takes the document default: 11pt of text at 1.15 lines
+    plus 10pt after, ~22pt of blank paper per break that nothing in the
+    source asked for. That is the same default `_emit_table_separator`
+    exists to keep out, and it is sized the same way here.
+
+    `tes9` is the document that shows it. Its page carries three
+    continuous breaks, and its content reaches 594.29 of a 595.30pt
+    page -- `bottom_margin` hands the remaining 1.01pt to the margin, so
+    the text area is EXACTLY as tall as the source's content and the
+    flow has nothing to spend. The breaks' unasked-for height was most
+    of a 5.69pt drift down the page, and the last block -- the 1pt
+    'Powered by TCPDF' line the generator prints in the bottom corner --
+    was pushed onto a second page that looked, at 1pt, entirely blank.
+    """
+    from docx.oxml.ns import qn
+    from docx.shared import Pt
+    from docx.text.paragraph import Paragraph
+
+    section = document.add_section(start_type)
+    # The break's paragraph is the last `w:p` in the body: `add_p`
+    # inserts before the sentinel `w:sectPr`, which stays body's last
+    # child. Guarded rather than assumed -- if a future `python-docx`
+    # carries the break differently, the section is still correct and
+    # only the spacing is missed.
+    paragraphs = document.element.body.findall(qn("w:p"))
+    if paragraphs:
+        last = paragraphs[-1]
+        pPr = last.find(qn("w:pPr"))
+        if pPr is not None and pPr.find(qn("w:sectPr")) is not None:
+            fmt = Paragraph(last, document).paragraph_format
+            fmt.space_before = Pt(0)
+            fmt.space_after = Pt(0)
+            # `exactly`, as for a separator: there is no text to scale
+            # from, and the paragraph must still be one Word can see.
+            fmt.line_spacing = Pt(1)
+    return section
 
 
 def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
@@ -5718,7 +5817,7 @@ def to_docx_layout(pack, out) -> Path:
             elif reuse_previous_one_column:
                 word_section = document.sections[-1]
             else:
-                word_section = document.add_section(WD_SECTION.CONTINUOUS)
+                word_section = _add_section(document, WD_SECTION.CONTINUOUS)
             _apply_page_geometry(word_section, width, height, margins)
             available_right = width - right_margin
             column_slack = 0.0

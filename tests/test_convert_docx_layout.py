@@ -495,6 +495,41 @@ def test_line_spacing_value_keeps_the_ratio_without_a_font_size():
     assert dl.line_spacing_value(1.25, 0.0) == 1.25
 
 
+def test_exact_line_lead_is_the_box_s_overhang_above_the_first_line():
+    """`tes9`'s two-line paragraphs, measured.
+
+    Two lines of 10.50pt ink at a 12.80pt pitch measure 23.30pt from the
+    first line's top to the last line's bottom, and Word sets them in
+    two boxes of 12.80: 25.60pt. The 2.30pt difference stands above the
+    first line, inside the box.
+    """
+    from docx.shared import Pt
+
+    rows = [[100.0, 340.04, 500.0, 350.54], [100.0, 352.84, 500.0, 363.34]]
+    assert dl.exact_line_lead(Pt(12.8), rows) == pytest.approx(2.30, abs=0.01)
+
+    # A single line whose box is exactly its ink has no lead at all --
+    # which is every one-line paragraph in the corpus, because
+    # `infer_spacing` has no pitch to measure and answers the ink.
+    assert dl.exact_line_lead(Pt(10.5), [[100.0, 10.0, 200.0, 20.5]]) == 0.0
+
+
+def test_exact_line_lead_is_never_negative_and_needs_an_exact_box():
+    """`tes9` prints 'di' beside 'Surabaya' as ONE row whose union bbox
+    stands 4.52pt taller than the 11.00pt box it is set in. A paragraph
+    cannot begin above the flow it is in, so the lead floors at zero.
+
+    And without a font size `line_spacing_value` answers a bare multiple
+    -- `w:lineRule="auto"`, no literal box height -- so there is nothing
+    to measure the lead against.
+    """
+    from docx.shared import Pt
+
+    assert dl.exact_line_lead(Pt(11.0), [[100.0, 217.37, 300.0, 232.89]]) == 0.0
+    assert dl.exact_line_lead(1.25, [[100.0, 10.0, 200.0, 40.0]]) == 0.0
+    assert dl.exact_line_lead(Pt(12.0), []) == 0.0
+
+
 def _cell_box():
     return [100.0, 200.0, 200.0, 220.0]
 
@@ -1893,19 +1928,30 @@ def test_the_bottom_margin_is_capped_not_measured():
     assert bottom_margin(943.95, 809.82) == BOTTOM_MARGIN_FLOOR
 
 
-def test_content_running_near_the_sheet_edge_keeps_its_own_smaller_gap():
-    """`min`, never `max`. A source whose content really does run close
-    to the page bottom must keep its own gap: forcing the floor there
-    would shrink the text area below what the content needs and spill the
-    very block the cap exists to keep on the page."""
+def test_content_running_near_the_sheet_edge_asks_for_no_bottom_margin():
+    """The floor, or nothing. The bottom margin must never be the thing
+    that spills the flow, and a gap too small to be the floor cannot be
+    made into one without being exactly that.
+
+    This used to keep the source's own smaller gap, on the half of the
+    rule that says asking for MORE than the content leaves would wall
+    out the very block the cap exists to keep. The other half is
+    `tes9`: its content stops 1.01pt above the sheet edge, and handing
+    that 1.01pt to the margin left a text area 581.50pt tall for a
+    581.49pt content extent -- a hundredth of a point for a flow whose
+    boxes are never exactly the source's ink, and its last block went to
+    a second page. A 1pt bottom margin is not a margin anyone reads.
+    """
     from dockit.convert.docx_layout import BOTTOM_MARGIN_FLOOR, bottom_margin
 
-    assert bottom_margin(842.0, 835.0) == 7.0
+    assert bottom_margin(842.0, 835.0) == 0.0
     assert bottom_margin(842.0, 842.0) == 0.0
     # And content overrunning the sheet cannot ask for a negative margin.
     assert bottom_margin(842.0, 900.0) == 0.0
     # The boundary itself resolves to the floor, not past it.
     assert bottom_margin(842.0, 842.0 - BOTTOM_MARGIN_FLOOR) == BOTTOM_MARGIN_FLOOR
+    # And anything with room to spare gets the floor, unchanged.
+    assert bottom_margin(842.0, 600.0) == BOTTOM_MARGIN_FLOOR
 
 
 def test_the_text_area_is_taller_than_the_source_content(text_pdf, tmp_path):
@@ -2866,7 +2912,10 @@ def test_a_boxed_signature_block_is_one_row_with_the_frame_in_the_middle(
         311.8 - 298.05, abs=0.1)
     for cell in (left, right):
         label = cell.paragraphs[0].paragraph_format.space_before.pt
-        assert label == pytest.approx(328.65 - 311.8, abs=0.1)
+        # Less its own `exact_line_lead`: the label's BOX stands 2.0pt
+        # above its first line's ink, so the drop from the row top to
+        # that ink is the box's drop plus the lead.
+        assert label == pytest.approx(328.65 - 311.8 - 2.0, abs=0.1)
     assert body.index(before) == body.index(frame._tbl) - 1
 
 
@@ -3045,7 +3094,10 @@ def test_an_unboxed_placeholder_between_two_signing_columns_makes_one_row(
     assert not right.paragraphs[0].paragraph_format.space_before
     for cell in (left, right):
         name = cell.paragraphs[-1].paragraph_format.space_before.pt
-        assert name == pytest.approx(551.98 - 486.07, abs=0.1)
+        # Less the name paragraph's own `exact_line_lead`: it is two
+        # lines set in a box 1.61pt taller than its ink, and that part
+        # of the gap its own box already occupies.
+        assert name == pytest.approx(551.98 - 486.07 - 1.61, abs=0.1)
 
     body = document.element.body
     before = frame._tbl.getprevious()
@@ -6470,6 +6522,12 @@ def test_a_short_band_s_lower_column_keeps_its_offset_from_the_band_top(tmp_path
     cell's first paragraph carries the 8pt as `space_before`, which a
     table cell honours; the left cell's carries 0.
 
+    Less the paragraph's own `exact_line_lead` -- its 9pt of ink sits in
+    a 10pt line box, so the box starts 1pt above the ink and the offset
+    that lands the INK 8pt down is 7. The left cell's would be -1 and is
+    clamped: Word rejects a negative space-before, and the flow cannot
+    begin above the band it is in.
+
     Catches: pre-fix, each cell flowed from its OWN column's top, so the
     right paragraph's `space_before` was 0 and the offset was lost
     (observed by running against the stashed source).
@@ -6495,7 +6553,7 @@ def test_a_short_band_s_lower_column_keeps_its_offset_from_the_band_top(tmp_path
     assert row.cells[0].paragraphs[0].text == "Dekan,"
     assert row.cells[1].paragraphs[0].text == "Rektor,"
     assert left_fmt.space_before.pt == 0.0
-    assert right_fmt.space_before.pt == pytest.approx(8.0, abs=0.05)
+    assert right_fmt.space_before.pt == pytest.approx(8.0 - 1.0, abs=0.05)
 
 
 def test_raw_mixed_columns_pdf_becomes_three_native_word_sections(
@@ -7316,10 +7374,13 @@ def test_a_box_beside_the_flow_hangs_off_the_paragraph_it_stands_beside(
     assert len(frames) == 3, "every box must still be drawn"
     assert {kind for kind, _ in frames} == {"paragraph"}
     # Boxes 1 and 2 share the two-line item paragraph, whose box starts
-    # its own 10.31pt space-before above line one; box 3 belongs to the
-    # paragraph below, 1.80pt below the one before it.
-    assert frames == [("paragraph", round(314.98 - (316.09 - 10.31), 2)),
-                      ("paragraph", round(328.83 - (316.09 - 10.31), 2)),
+    # its own space-before above line one -- 8.51pt, which is the
+    # source's 10.31pt gap less the 1.80pt of `exact_line_lead` the
+    # paragraph's own box already occupies above its first line. Box 3
+    # belongs to the single-line paragraph below, whose box is exactly
+    # its ink: no lead, and the full 1.80pt gap.
+    assert frames == [("paragraph", round(314.98 - (316.09 - 8.51), 2)),
+                      ("paragraph", round(328.83 - (316.09 - 8.51), 2)),
                       ("paragraph", round(342.63 - (343.69 - 1.8), 2))]
 
 
