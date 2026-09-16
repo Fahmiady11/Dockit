@@ -817,19 +817,52 @@ def _row_bands(cells, page_words, page_chars) -> list[tuple[float, float]] | Non
 
 
 def _band_text(page_words, x0, x1, top, bottom) -> str:
-    """The words whose centre falls in one band of one column.
+    """The words whose centre falls in one band of one column, in
+    reading order: top to bottom, then left to right within a line.
 
     Centres rather than containment: a lattice cell's boundary runs
     through the gutter, and a word that overhangs it by a hair still
     belongs to the column it is mostly in.
+
+    A band usually holds one row of the grid's one visual line, but not
+    always -- `column_ruled_table`'s wrapped course name puts a real
+    second line in the same band, and a plain sort by vertical centre
+    (top to bottom) is right for that case. It is WRONG when a row pairs
+    a course CODE at one font size with a course NAME shrunk to a
+    smaller one to fit the column: pdfplumber derives a word's
+    `top`/`bottom` from font metrics, not glyph ink, so the smaller
+    word's centre lands a hair off the larger one's even though both
+    sit on the same baseline (measured on the reference transcript: the
+    code's centre is 66.063pt, the name's 66.049pt, 0.014pt apart --
+    nothing a reader could see, but enough to sort the name first). The
+    two cases are told apart the same way `_cell_lines` tells a genuine
+    new line from font-size jitter on one: words within half the
+    smallest font size of a line's first member stay on that line and
+    sort by `x0`; anything further down starts a new line.
     """
     inside = [word for word in page_words
               if x0 <= (float(word["x0"]) + float(word["x1"])) / 2 <= x1
               and top <= (float(word["top"]) + float(word["bottom"])) / 2
               <= bottom]
-    inside.sort(key=lambda w: ((float(w["top"]) + float(w["bottom"])) / 2,
-                               float(w["x0"])))
-    return " ".join(word["text"] for word in inside)
+    if not inside:
+        return ""
+
+    def centre(word) -> float:
+        return (float(word["top"]) + float(word["bottom"])) / 2.0
+
+    inside.sort(key=centre)
+    sizes = [float(word["size"]) for word in inside if word.get("size")]
+    band = min(sizes) / 2.0 if sizes else None
+    lines = [[inside[0]]]
+    for word in inside[1:]:
+        first = centre(lines[-1][0])
+        if band is not None and abs(centre(word) - first) >= band:
+            lines.append([word])
+        else:
+            lines[-1].append(word)
+    ordered = [word for line in lines
+               for word in sorted(line, key=lambda w: float(w["x0"]))]
+    return " ".join(word["text"] for word in ordered)
 
 
 def _split_unruled_rows(extracted, bbox_rows, page_words, page_chars):

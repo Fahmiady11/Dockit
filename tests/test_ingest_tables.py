@@ -43,6 +43,28 @@ def test_a_table_ruled_only_down_its_columns_still_has_rows(
     assert rows[1:] == ground["rows"]
 
 
+def test_a_row_s_shrunk_name_does_not_sort_before_its_own_code(
+        mixed_font_row_table_pdf, tmp_path):
+    """A course code and a name shrunk to a smaller size to fit the
+    column are two RUNS on one line, not two lines -- pdfplumber's
+    font-metric `top`/`bottom` puts the smaller run's centre a hair off
+    the larger one's even on a shared baseline, and a centre-first sort
+    once read that hair as "the name's line comes first".
+
+    Catches: `_band_text` sorting a band by vertical centre before x0,
+    which happened to also fix `column_ruled_table`'s genuine two-line
+    wrap and so passed unnoticed until a real transcript (course code +
+    a font-shrunk name, not a wrapped continuation) exposed it."""
+    ground = fixtures.GROUND_TRUTH["mixed_font_row_table"]
+    manifest = ingest(mixed_font_row_table_pdf, tmp_path / "dp")
+    entry = manifest["tables"][0]
+    assert entry["unruled_rows"] is True
+
+    rows = DocPack.open(tmp_path / "dp").table_rows("p0001_t01")
+    assert rows[0] == ground["header"]
+    assert rows[1:] == ground["rows"]
+
+
 def test_a_form_header_ruled_inside_a_table_becomes_its_own_table(
         form_header_table_pdf, tmp_path):
     """A source can draw a form header INSIDE the box of the grid below

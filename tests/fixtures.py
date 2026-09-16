@@ -57,6 +57,16 @@ GROUND_TRUTH = {
     # `tes3`'s transcript has. Row 3's first cell wraps onto a second
     # line, which is the case that separates "one line per logical row"
     # from "one line per line". See make_column_ruled_table_pdf.
+    # Same column-ruled-only shape as column_ruled_table, except row 2's
+    # course cell is set as two runs at DIFFERENT font sizes -- a code at
+    # the row's normal size, a name shrunk to fit -- reproducing a real
+    # transcript's row (see make_mixed_font_row_table_pdf).
+    "mixed_font_row_table": {
+        "header": ["Mata Kuliah", "SKS", "Nilai"],
+        "rows": [["ABC101 Kalkulus Dasar", "3", "A"],
+                 ["ABC102 Pengantar Ilmu Pertanian Lanjutan", "2", "A"],
+                 ["ABC103 Fisika Terapan", "4", "B"]],
+    },
     "column_ruled_table": {
         "header": ["Mata Kuliah", "SKS", "Nilai"],
         "rows": [["Kalkulus Dasar", "3", "A"],
@@ -924,6 +934,57 @@ def make_borderless_table_pdf(path) -> Path:
             pdf.set_xy(x, y0 + r * y_gap)
             pdf.cell(width, y_gap, cell, border=0)
             x += width
+    return _finish(pdf, path)
+
+
+def make_mixed_font_row_table_pdf(path) -> Path:
+    """Same column-ruled-only shape as `make_column_ruled_table_pdf`, but
+    row 2's course cell is drawn as two `cell()` calls at different font
+    sizes back to back -- a code at the row's normal size immediately
+    followed by a name shrunk to fit the column -- rather than one
+    `multi_cell()` at one size.
+
+    This is the real transcript's shape (a course code beside a course
+    name the source shrinks to fit), not the wrapped-continuation shape
+    `column_ruled_table` already covers: two RUNS on one line, not two
+    LINES. pdfplumber derives a word's `top`/`bottom` from font metrics,
+    so the smaller run's vertical centre lands a hair off the larger
+    run's even on one shared baseline -- reproducing the jitter that
+    once sorted a row's name before its own code.
+    """
+    pdf = _new_pdf()
+    pdf.add_page()
+    edges = [40.0, 200.0, 250.0, 320.0]
+    top, header_h, row_h = 60.0, 18.0, 16.0
+    rows = [GROUND_TRUTH["mixed_font_row_table"]["header"]] + \
+        GROUND_TRUTH["mixed_font_row_table"]["rows"]
+    heights = [header_h] + [row_h] * (len(rows) - 1)
+    bottom = top + sum(heights)
+
+    pdf.set_line_width(0.5)
+    for x in edges:
+        pdf.line(x, top, x, bottom)
+    for y in (top, top + header_h, bottom):
+        pdf.line(edges[0], y, edges[-1], y)
+
+    y = top
+    for index, row in enumerate(rows):
+        if index == 2:
+            code, name = row[0].split(" ", 1)
+            pdf.set_xy(edges[0] + 2, y + 2)
+            pdf.set_font("helvetica", "", 9)
+            pdf.cell(30, row_h - 4, code, border=0)
+            pdf.set_font("helvetica", "", 7)
+            pdf.cell(edges[1] - edges[0] - 34, row_h - 4, name, border=0)
+            for x, width, cell in list(zip(edges, [160, 50, 70], row))[1:]:
+                pdf.set_xy(x + 2, y + 2)
+                pdf.cell(width - 4, row_h - 4, cell, border=0)
+        else:
+            pdf.set_font("helvetica", "B" if index == 0 else "", 9)
+            for x, width, cell in zip(edges, [160, 50, 70], row):
+                pdf.set_xy(x + 2, y + 2)
+                pdf.cell(width - 4, heights[index] - 4, cell, border=0)
+        y += heights[index]
     return _finish(pdf, path)
 
 

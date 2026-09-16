@@ -92,6 +92,12 @@ def bold_prefix_table_pdf(tmp_path):
 
 
 @pytest.fixture
+def mixed_font_row_table_pdf(tmp_path):
+    return fixtures.make_mixed_font_row_table_pdf(
+        tmp_path / "mixed_font_row_table.pdf")
+
+
+@pytest.fixture
 def continued_table_pdf(tmp_path):
     return fixtures.make_continued_table_pdf(tmp_path / "continued_table.pdf")
 
