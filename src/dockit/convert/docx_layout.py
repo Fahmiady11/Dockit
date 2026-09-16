@@ -1215,6 +1215,129 @@ def infer_spacing(line_bboxes: list[list[float]],
     return round(max(MIN_SPACING, min(MAX_SPACING, ratio)), 3)
 
 
+# How much wider than a block's own TIGHTEST line pitch a gap must be
+# before it stops being line spacing and becomes a paragraph break,
+# as a fraction of the block's font size.
+#
+# A Word paragraph has ONE line spacing. Every line of it is set at the
+# block's median pitch (`infer_spacing`), which is exactly right for a
+# block whose lines are evenly spaced and quietly wrong for one whose
+# are not: the median lands between the two pitches and every line after
+# the first sits somewhere neither of them is. `tes10` page 1 is the
+# case this exists for. Its left signature column is ONE block whose
+# line tops step 13.8, 21.0, 48.4, 13.8 -- a name, a NIP, a blank
+# signing space, the next name -- and a single 17.4pt spacing compressed
+# the 48.4pt signing space to nothing, lifting 'Dr. Xxxxxxxxxxxx' 31pt
+# up the page. The right-hand column happens to arrive as TWO blocks
+# split at its own signing space, so it kept its geometry, and the two
+# columns the source prints in lockstep drifted apart.
+#
+# Calibrated on the whole corpus, over every multi-line block in
+# tes.pdf and tes2..tes10 (58 of them, 13 with any variation at all).
+# The blocks whose variation is ordinary noise -- mixed cap heights, a
+# line with no descender -- top out at 0.18em of spread: `tes4` page 1's
+# biodata (16.80..19.44pt on a 15.1pt font, 0.175em), `tes5` page 2's
+# grade scale (0.18em), `tes6` page 2's biodata (0.16em), `tes8` page
+# 1's address (0.08em). The blocks with a real break inside them start
+# at 0.50em: `tes6` page 1's footer pair (3.40 then 7.94pt on a 9pt
+# font), `tes10`'s signature columns (0.58em), its evaluation list
+# (0.71em), its masthead's drop to the title (1.22em). Nothing in the
+# corpus falls between 0.18 and 0.50, and 0.35 is the middle of that
+# empty band.
+#
+# Measured against the block's own TIGHTEST pitch, not its median: the
+# tightest is the one pitch a block demonstrably sets its lines at, and
+# it is stable under exactly the skew that makes the median useless
+# here -- a block with one big gap in it has a median pulled halfway
+# into the gap, and nothing then looks anomalous next to it.
+PARAGRAPH_BREAK_GAP_EM = 0.35
+
+
+def page_reference_pitches(blocks: list[dict],
+                           lines_by_block: dict[str, list[dict]]
+                           ) -> dict[float, float]:
+    """Per font size, the median line pitch the page sets it at.
+
+    The reference `paragraph_line_groups` falls back on for a block with
+    only ONE pitch of its own: two lines have a single pitch, and a
+    single pitch cannot look anomalous next to itself. `tes10` page 1's
+    '3. Batal Ujian' / '4. Nilai : 100' is the case -- 22.9pt apart
+    where every other 12pt block on that page steps 13.8, so the source
+    plainly left a gap between them, and nothing inside the block says
+    so.
+
+    Keyed by font size rather than pooled over the page, because a page
+    mixes sizes and a median across all of them is a pitch no block is
+    actually set at. Pooled, `tes9` page 1 answers 8.91 -- dragged down
+    by the side-by-side label/value items the IR has not joined into
+    rows -- which is well UNDER the 12.8pt its body paragraphs are set
+    at, and would have broken every one of them in half. Restricted to
+    the block's own size, the same page answers 12.80 and nothing
+    breaks.
+
+    Only blocks with at least two lines can measure a pitch, so blocks
+    with one contribute nothing and sizes nothing measures are absent.
+    """
+    pitches_by_size: dict[float, list[float]] = {}
+    for block in blocks:
+        size = (block.get("font") or {}).get("size")
+        if not size:
+            continue
+        lines = lines_by_block.get(block["id"]) or []
+        tops = [line["bbox"][1] for line in lines]
+        pitches_by_size.setdefault(float(size), []).extend(
+            tops[i] - tops[i - 1] for i in range(1, len(tops)))
+    return {size: statistics.median(values)
+            for size, values in pitches_by_size.items() if values}
+
+
+def paragraph_line_groups(lines: list[dict], font_size: float | None,
+                          reference_pitch: float | None = None
+                          ) -> list[list[dict]]:
+    """`lines` cut into the runs that share one line spacing.
+
+    One group unless some gap between consecutive lines exceeds the
+    reference pitch by `PARAGRAPH_BREAK_GAP_EM` of the font size; the
+    caller emits each group as its own Word paragraph, so the break is
+    carried by `space_before` -- which is measured -- instead of being
+    averaged into a line spacing that then misplaces every line around
+    it.
+
+    The reference is the block's OWN tightest pitch whenever it has two
+    to compare, and `reference_pitch` (the page's, for this font size --
+    see `page_reference_pitches`) when it has one. One group, always,
+    when the block has neither, and when it has no font size: that is
+    the only scale there is to judge a gap against, and `infer_spacing`
+    gives up on the same blocks for the same reason.
+
+    Pure geometry on purpose, and no text is read: the question is where
+    the source stopped setting lines and left space, and the answer is
+    entirely in the tops.
+
+    Splitting is idempotent for the block's-own-pitch case, which is the
+    one that recurses: every group's pitches lie below the limit the
+    whole block's tightest pitch set, and a group's own tightest pitch is
+    at least that one, so re-running this on any group returns it whole.
+    """
+    if not font_size or font_size <= 0 or len(lines) < 2:
+        return [list(lines)]
+    tops = [line["bbox"][1] for line in lines]
+    pitches = [tops[i] - tops[i - 1] for i in range(1, len(tops))]
+    if len(pitches) >= 2:
+        reference = min(pitches)
+    elif reference_pitch is not None:
+        reference = reference_pitch
+    else:
+        return [list(lines)]
+    limit = reference + font_size * PARAGRAPH_BREAK_GAP_EM
+    groups: list[list[dict]] = [[lines[0]]]
+    for index, pitch in enumerate(pitches, start=1):
+        if pitch > limit:
+            groups.append([])
+        groups[-1].append(lines[index])
+    return groups
+
+
 def line_spacing_value(ratio: float, font_size: float | None):
     """`infer_spacing`'s ratio, turned into what `paragraph_format
     .line_spacing` should actually be assigned.
@@ -2020,11 +2143,38 @@ def _emit_paragraph(document, block: dict, lines: list[dict],
 
     `slack`: how much wider the Word column is than `column` -- see
     `native_column_widths` and `paragraph_indents`.
+
+    A block the source left a gap inside becomes SEVERAL paragraphs --
+    see `paragraph_line_groups`. The last one is returned, because the
+    one thing a caller does with the return value is hang the block's
+    decorations off it, and a block's underline is drawn under its
+    bottom. Each part is measured over its own lines, the way
+    `_render_ir_column` already measures the two halves of a block a
+    key/value run splits: a part's alignment and indent come from the
+    extent it really occupies, not from the whole block's.
     """
     from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.shared import Pt
 
     from .docx import _apply_font
+
+    size = (block.get("font") or {}).get("size")
+    groups = paragraph_line_groups(lines, size, block.get("reference_pitch"))
+    if len(groups) > 1:
+        paragraph = None
+        previous = prev_block
+        for group in groups:
+            # `reference_pitch` dropped from the parts: the split this
+            # block needed has been made, and the page's pitch must not
+            # then be second-guessed against a piece of it.
+            part = _sub_block(block, group)
+            part.pop("reference_pitch", None)
+            paragraph = _emit_paragraph(
+                document, part, group, column, previous,
+                page_center=page_center, slack=slack,
+            )
+            previous = part
+        return paragraph
 
     paragraph = document.add_paragraph()
     bboxes = [line["bbox"] for line in lines]
@@ -2037,7 +2187,6 @@ def _emit_paragraph(document, block: dict, lines: list[dict],
         "justify": WD_ALIGN_PARAGRAPH.JUSTIFY,
     }[alignment]
 
-    size = (block.get("font") or {}).get("size")
     fmt = paragraph.paragraph_format
     fmt.line_spacing = line_spacing_value(infer_spacing(bboxes, size), size)
     left, right, first = paragraph_indents(alignment, block["bbox"], bboxes,
@@ -4920,6 +5069,22 @@ def to_docx_layout(pack, out) -> Path:
         lines_by_block: dict[str, list[dict]] = {}
         for line in page_lines:
             lines_by_block.setdefault(line["block"], []).append(line)
+
+        # A two-line block has one line pitch, and one pitch cannot look
+        # anomalous next to itself, so `paragraph_line_groups` needs the
+        # PAGE to tell it whether that pitch is this block's line spacing
+        # or a gap the source left. Carried on the block rather than
+        # threaded through `_render_ir_column` and the five frame
+        # emitters between here and `_emit_paragraph`: `_sub_block`
+        # already copies a block wholesale, so every piece of a block
+        # keeps the answer its page gave.
+        reference_pitches = page_reference_pitches(blocks, lines_by_block)
+        blocks = [
+            block if (block.get("font") or {}).get("size") is None
+            else {**block, "reference_pitch": reference_pitches.get(
+                float(block["font"]["size"]))}
+            for block in blocks
+        ]
 
         graphics = pack.page_graphics(page_no)
         border_rules = graphics["rules"] + box_edges(graphics["boxes"])

@@ -316,6 +316,113 @@ def test_spacing_is_clamped_against_absurd_geometry():
     assert dl.infer_spacing(wide, 12.0) == dl.MAX_SPACING
 
 
+def _pitched(tops, x0=72.0, size=12.0):
+    """Lines at `tops`, so a block's pitches are exactly the differences."""
+    return [{"block": "b1", "bbox": [x0, top, x0 + 100.0, top + size],
+             "runs": [{"text": f"line{i}", "words": [[x0, x0 + 100.0]],
+                       "font": {"name": "X", "size": size}}]}
+            for i, top in enumerate(tops)]
+
+
+def test_evenly_spaced_lines_stay_one_paragraph():
+    lines = _pitched([100.0, 113.8, 127.6, 141.4])
+    assert len(dl.paragraph_line_groups(lines, 12.0)) == 1
+
+
+def test_a_signing_space_inside_a_block_breaks_the_paragraph():
+    """`tes10` page 1's LEFT signature column, verbatim: one block whose
+    line tops step 13.8, 21.0, 48.4, 13.8 -- a name, a NIP, a blank
+    signing space, the next name. A Word paragraph has one line spacing,
+    and the median 17.4pt compressed the 48.4pt signing space to nothing,
+    lifting 'Dr. Xxxxxxxxxxxx' 31pt up the page. The right-hand column
+    arrives as TWO blocks split at its own signing space, so it kept its
+    geometry, and the two columns the source prints in lockstep drifted
+    apart."""
+    lines = _pitched([553.22, 567.02, 588.02, 636.42, 650.22])
+    groups = dl.paragraph_line_groups(lines, 12.0)
+    assert [len(g) for g in groups] == [2, 1, 2]
+    assert [g[0]["bbox"][1] for g in groups] == [553.22, 588.02, 636.42]
+
+
+def test_ordinary_pitch_variation_does_not_break_a_paragraph():
+    """`tes4` page 1's biodata, verbatim: 16.80..19.44pt on a 15.1pt
+    font. That is 0.175em of spread -- mixed cap heights and a line with
+    no descender -- and the widest such variation in the corpus. It must
+    stay one paragraph; the narrowest REAL break in the corpus is
+    0.50em."""
+    tops = [100.0]
+    for pitch in (16.8, 19.44, 16.8, 17.04, 16.8, 16.8):
+        tops.append(tops[-1] + pitch)
+    assert len(dl.paragraph_line_groups(_pitched(tops, size=15.1), 15.1)) == 1
+
+
+def test_a_block_with_no_font_size_is_never_broken():
+    """The font size is the only scale there is to judge a gap against,
+    and `infer_spacing` gives up on the same blocks for the same
+    reason."""
+    lines = _pitched([100.0, 113.8, 400.0])
+    assert len(dl.paragraph_line_groups(lines, None)) == 1
+    assert len(dl.paragraph_line_groups(lines, 0.0)) == 1
+
+
+def test_a_two_line_block_needs_the_pages_pitch_to_be_broken():
+    """One pitch cannot look anomalous next to itself. `tes10` page 1's
+    '3. Batal Ujian' / '4. Nilai : 100' sit 22.9pt apart where every
+    other 12pt block on that page steps 13.8, so the source plainly left
+    a gap -- and nothing inside the block says so."""
+    lines = _pitched([343.69, 366.59])
+    assert len(dl.paragraph_line_groups(lines, 12.0)) == 1
+    assert len(dl.paragraph_line_groups(lines, 12.0, 13.8)) == 2
+    # The page's own pitch is not a break at that same page's scale.
+    ordinary = _pitched([100.0, 113.8])
+    assert len(dl.paragraph_line_groups(ordinary, 12.0, 13.8)) == 1
+
+
+def test_splitting_a_block_is_idempotent():
+    lines = _pitched([553.22, 567.02, 588.02, 636.42, 650.22])
+    for group in dl.paragraph_line_groups(lines, 12.0):
+        assert dl.paragraph_line_groups(group, 12.0) == [group]
+
+
+def test_the_pages_reference_pitch_is_kept_per_font_size():
+    """Pooled over a page, `tes9`'s median pitch is 8.91 -- dragged down
+    by side-by-side label/value items the IR has not joined into rows --
+    which is under the 12.8pt its body paragraphs are set at and would
+    have broken every one of them. Per size, the same page answers
+    12.80."""
+    blocks = [{"id": "big", "font": {"size": 10.5}},
+              {"id": "small", "font": {"size": 10.0}},
+              {"id": "nofont", "font": None}]
+    lines_by_block = {
+        "big": _pitched([100.0, 112.8, 125.6], size=10.5),
+        "small": _pitched([200.0, 204.64], size=10.0),
+        "nofont": _pitched([300.0, 380.0]),
+    }
+    assert dl.page_reference_pitches(blocks, lines_by_block) == pytest.approx(
+        {10.5: 12.8, 10.0: 4.64})
+
+
+def test_a_broken_block_becomes_several_real_paragraphs():
+    """The split has to reach the document, and each part has to be
+    measured over its OWN lines: a part's indent comes from the extent
+    it really occupies, not from the whole block's."""
+    from docx import Document
+
+    document = Document()
+    lines = _pitched([553.22, 567.02, 588.02, 636.42, 650.22])
+    block = {"id": "b11", "bbox": [72.0, 553.22, 172.0, 662.22],
+             "font": {"size": 12.0}}
+    before = len(document.paragraphs)
+    last = dl._emit_paragraph(document, block, lines, [72.0, 523.0], None)
+    added = document.paragraphs[before:]
+    assert len(added) == 3
+    assert added[-1]._p is last._p
+    assert [p.text.count("\n") + 1 for p in added] == [2, 1, 2]
+    # The signing space is carried as measured space, not as line spacing.
+    assert added[1].paragraph_format.space_before.pt > 0
+    assert added[2].paragraph_format.space_before.pt > 0
+
+
 def test_line_spacing_value_converts_the_ratio_to_exact_points():
     """`tes4`/ijazah1's actual defect: assigning the bare ratio (1.179,
     say) to `paragraph_format.line_spacing` writes `w:lineRule="auto"`,
