@@ -3734,3 +3734,154 @@ persis itulah yang akan merusaknya.
   (`test_every_corpus_document_has_a_baseline` — `preview_3`/`tes8`
   belum punya baseline fidelity; lulus lagi begitu kedua PDF untracked
   itu di-stash).
+
+---
+
+# Pembaruan Claude — 2026-09-16 (tes9/tes10: warna template, koma lengket, kutip melengkung)
+
+Dua dokumen korpus baru (`example_input/tes9.pdf`, `tes10.pdf`) diperiksa
+di semua target convert. Tiga bug nyata ditemukan, ketiganya di
+`codegen/`, masing-masing satu commit.
+
+## 1. `codegen/template.py` tak pernah menulis `SetTextColor` — `dd14ae0`
+
+`ops._line_runs` sudah membawa `"color": font.get("color")` di SETIAP op
+`run` sejak lama, dan mode `absolute` memakainya
+(`emit._State.text_color_line`). Mode `template` membaca family, style
+dan size dari op yang sama — dan tidak pernah warnanya. Jadi seluruh
+teks mengalir digambar dengan warna apa pun yang terakhir berlaku;
+karena tak ada satu pun statement warna di file itu, artinya **hitam**,
+selalu.
+
+Tak terlihat selama tujuh dokumen pertama karena semuanya hitam. Dua
+dokumen baru bukan:
+
+| dokumen | run non-hitam | akibat di template sebelum fix |
+|---|---|---|
+| tes9 | `#ffffff` × 2 ("Jezy M 1") | underlay putih — yang sengaja TAK TERLIHAT — dicetak HITAM, satu di antaranya persis di atas baris tanda tangan "Direktur,/Director," |
+| tes10 | `#ee0000` (baris fakultas), `#0462c1` (email) | dicetak hitam, padahal `absolute` dan sumbernya merah/biru |
+
+Bukti sebelum fix: `grep -c SetTextColor` pada PHP tes9 = 5 (absolute,
+fpdf & tcpdf) lawan **0** (template, keduanya). Sesudah: 4 di template
+(dua putih + dua reset ke hitam).
+
+Dua keputusan yang sengaja beda dari `emit._State`:
+
+- **Mulai dari hitam, bukan dari "belum diketahui".** Kedua library
+  membuka dokumen dalam hitam, jadi dokumen yang seluruh teksnya hitam
+  tidak menulis `SetTextColor` sama sekali — 8 dari 10 dokumen korpus
+  byte-identik. `absolute` menyatakan hitam sekali karena di sana setiap
+  op memang ditempatkan dan diwarnai sendiri-sendiri; di file yang
+  dimaksudkan untuk diedit tangan itu cuma derau.
+- **Warna hidup untuk SELURUH dokumen, face tetap dilupakan tiap
+  halaman** (`_State.new_page`). `SetTextColor` tidak direset oleh
+  `AddPage` di kedua library; tracker per-halaman — yang dipakai modul
+  ini selama ia hanya melacak face — akan mengira hitam padahal PHP-nya
+  masih putih milik halaman sebelumnya, dan membuka halaman itu tak
+  terlihat.
+
+Grid ikut diperbaiki: `emit.cell_color` (kembaran `cell_align`) dibaca
+KEDUA emitter, jadi satu tabel tak bisa diwarnai dua cara oleh dua mode.
+
+4 test baru di `tests/test_codegen_template.py`.
+
+## 2. Ruang satu run tak pernah dipotong oleh run berikutnya — `a609302`
+
+`_run_pieces` memotong `room` sebuah piece sampai x piece BERIKUTNYA
+(`_gap_cuts`/`_colon_shift`), tapi berhenti di batas run: piece TERAKHIR
+sebuah run selalu memakai tepi tintanya sendiri, apa pun yang digambar
+setelahnya di baris yang sama.
+
+Baris "Direktur,/Director," tes9 halaman 1 justru begitu — dua run:
+
+    'Director'  words [[146.76, 187.29]]  size 9.0
+    ','         words [[184.02, 190.04]]  size 10.5
+
+Komanya lengket 3.27pt DI DALAM tinta kata sebelumnya (desain sumber,
+tanda baca beda ukuran yang didempetkan). "Director" mengklaim 40.53pt
+penuh sementara koma tetap dipasang di 184.02. Di mode `template`, lebar
+cell-lah yang menjalankan kursor ke cell berikutnya, jadi komanya
+terdorong ke 187.29.
+
+Terukur dari render (tcpdf template, pdftoppm 150dpi):
+
+| | tinta koma |
+|---|---|
+| sumber | `Director,` menyatu, 148.72–187.12 |
+| sebelum | 188.32–189.04 (LEWAT tepi kanan baris sumber) |
+| sesudah | 184.96–185.92 (= tempat `absolute` menggambarnya) |
+
+Sisa 6.96pt putih antara kata dan komanya **bukan** cacat ini: helvetica
+pengganti Montserrat mengukur "Director" 31.50pt di mana sumber memakai
+40.53pt. Itu lebar face substitusi, bukan geometri yang bisa disimpan
+IR, dan sama di kedua mode. `absolute` sendiri tak berubah satu piksel
+pun — di sana koma memang sudah di-`SetXY` ke 184.02; yang berubah cuma
+argumen lebar `Cell`-nya (40.53 → 37.26), yang penting karena `room`
+itulah yang dipakai `_run_size` memutuskan mengecilkan type.
+
+Potongannya **hanya memotong**, dan hanya pada tumpang tindih nyata: run
+berikutnya yang mulai SETELAH run ini habis (kasus normal, teks berspasi)
+tak disentuh, dan yang mulai di kiri x piece-nya sendiri dibiarkan agar
+tak ada room negatif. Di seluruh korpus hanya **3 pasang run** yang
+tumpang tindih: tes9 3.27pt, tes7 0.14pt, tes10 0.05pt — dua terakhir
+menggeser cell seperseratus milimeter.
+
+4 test baru di `tests/test_codegen_ops.py` (positif tes9, negatif
+berspasi, guard run terbalik, guard run kosong).
+
+## 3. Kutip ganda melengkung mojibake di FPDF — `f062bdf`
+
+tes10 mengutip placeholder-nya `“xxxxxxxx”`. U+201C/U+201D sama tak
+Latin-1-nya dengan U+2019 yang sudah ditangani `FPDF_TRANSLITERATIONS`,
+dan FPDF menulis core-font apa adanya, jadi render membacanya ulang satu
+glyph cp1252 per byte (`â€œxxxxxxxxâ€`; 0x9D bahkan tak terdefinisi di
+cp1252). Dua entry ditambahkan, hanya lewat jalur FPDF. TCPDF dibangun
+dengan input encoding UTF-8, sudah benar, dan kini ada test yang
+mengunci bahwa ia TIDAK ikut ditransliterasi.
+
+Komentar peta diperbarui: sebelumnya mengklaim U+2019 satu-satunya
+karakter yang pernah terukur di korpus.
+
+## Verifikasi
+
+- Suite penuh: **1231 passed**, 7 skipped. 1 failure pre-existing tak
+  terkait: `test_every_corpus_document_has_a_baseline` — kini
+  `tes8`/`tes9`/`tes10` belum punya baseline fidelity (gagal juga dengan
+  `src/` dan `tests/` di-stash; `tes8` sudah begitu sejak pass lalu).
+- `flow` mode tak disentuh — jalur op-nya `common._flow_ops`, emitter-nya
+  `emit.flow_page_ops`, dan kontrak byte-identik di
+  `tests/test_codegen_fpdf.py` tetap hijau.
+- `tests.fidelity.report`, similarity halaman 1, sebelum → sesudah
+  (hanya angka yang bergerak):
+
+| dokumen | panel | sebelum | sesudah |
+|---|---|---|---|
+| tes9 | tcpdf template | 0.9624 | **0.9628** |
+| tes10 | tcpdf template | 0.9457 | **0.9463** |
+| tes10 | fpdf absolute | 0.9505 | **0.9507** |
+
+  tes, tes2, tes3, tes4, tes5, tes6, tes7, tes8 **identik sampai 4
+  desimal** di ketiga panel. Angka tes9/tes10 selengkapnya:
+  tes9 0.9669 / 0.9628 / 0.9703 dan tes10 0.9434 / 0.9463 / 0.9507
+  (tcpdf absolute / tcpdf template / fpdf absolute).
+- Render diperiksa mata: sheet tes9 tak lagi punya "Jezy M 1" liar di
+  atas baris tanda tangan di panel template; sheet tes10 merah/birunya
+  sama di ketiga panel.
+
+## Sisa yang diketahui, BELUM diperbaiki
+
+- **Jarak 6.96pt antara "Director" dan komanya** masih ada di KEDUA mode
+  — murni lebar helvetica lawan Montserrat (lihat §2). Menutupnya butuh
+  sesuatu yang bisa MELEBARKAN type (`fit.fitted_size` hanya mengecilkan)
+  atau letter-spacing; itu perubahan perilaku tersendiri, bukan bug ini.
+- **tes9 template tumpah ke 2 halaman** sementara sumber dan `absolute`
+  1 halaman (dua baris terakhir, `NIDN.`/`Ph.D`, turun). Sudah begitu
+  SEBELUM pass ini — bukan regresi, belum ditelusuri.
+- **`tes8`/`tes9`/`tes10` belum punya baseline** di `tests/baselines/`,
+  jadi ketiganya diukur tapi tidak di-gate. Itu satu-satunya test yang
+  merah di suite.
+- `unencodable_chars` tes10 masih dilaporkan 1 oleh `tests/fidelity/
+  metrics.py` — metrik itu mengukur teks docpack, bukan PHP hasilnya,
+  persis seperti tes7 yang U+2019-nya sudah lama ditangani.
+- `convert/html.py` dan `convert/docx_layout.py` sengaja TIDAK disentuh:
+  pada baris tes9 itu keduanya tak punya cacat §2 dalam bentuk parah.
