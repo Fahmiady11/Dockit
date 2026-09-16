@@ -3933,6 +3933,23 @@ def _emit_image(document, pack, record: dict, *,
         paragraph.alignment = WD_ALIGN_PARAGRAPH.LEFT
         paragraph.paragraph_format.left_indent = Pt(max(0.0, x0 - origin))
     run.add_picture(str(path), width=Pt(x1 - x0), height=Pt(bottom - top))
+    # Word's document default -- 10pt after every paragraph and a 1.15x
+    # line -- is inherited by any paragraph that writes no spacing of its
+    # own, and this was the last paragraph in the converter still taking
+    # it (`_emit_paragraph`, `_emit_table_separator`, `_emit_kv_table` and
+    # `_add_section` each keep it out for the same reason). An inline
+    # picture's LINE is the picture, so the 1.15 scales the image's whole
+    # height rather than a font's: `tes8`'s 69.46pt seal held its row open
+    # at 1.15 * 69.46 + 10, and the letterhead rule, the title and all 13
+    # transcript rows under it moved ~13.5pt down the page with it.
+    #
+    # `1.0` and not `Pt(bottom - top)`: an exact line clips anything
+    # taller than the box, and the picture's own height IS the line, so a
+    # single multiple asks for exactly it with nothing to round wrong.
+    fmt = paragraph.paragraph_format
+    fmt.space_before = Pt(0)
+    fmt.space_after = Pt(0)
+    fmt.line_spacing = 1.0
     if origin is not None:
         _zero_inline_padding(run)
 

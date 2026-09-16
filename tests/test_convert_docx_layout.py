@@ -2661,6 +2661,7 @@ def test_a_masthead_stacked_above_its_title_keeps_its_own_paragraph(
 
 
 def test_an_image_is_sized_from_its_bbox(annot_image_pdf, tmp_path):
+    from docx import Document
     from docx.shared import Pt
 
     from dockit.convert import run
@@ -2674,6 +2675,46 @@ def test_an_image_is_sized_from_its_bbox(annot_image_pdf, tmp_path):
     assert len(shapes) == 1
     expected = record["bbox"][2] - record["bbox"][0]
     assert abs(shapes[0].width - Pt(expected)) < Pt(1)
+
+
+def test_an_image_paragraph_carries_none_of_words_default_spacing(
+        annot_image_pdf, tmp_path):
+    """An image is sized from its bbox, and its PARAGRAPH has to be too.
+
+    Word's document default is `<w:spacing w:after="200" w:line="276"
+    w:lineRule="auto"/>` -- 10pt after every paragraph and a 1.15x line --
+    and a paragraph that writes no `pPr` inherits both. `_emit_paragraph`,
+    `_emit_table_separator`, `_emit_kv_table` and `_add_section` all keep
+    that default out; the picture's own paragraph was the one place left
+    taking it, and an inline picture's line is the PICTURE, so the 1.15
+    scaled the image's whole height rather than a font's.
+
+    `tes8`'s seal is 69.46pt tall in a row declared at 69.45pt: the row
+    grew to hold 1.15 * 69.46 + 10, and the letterhead rule, the title and
+    every one of the 13 transcript rows under it moved ~13.5pt down the
+    page with it.
+    """
+    from docx import Document
+    from docx.oxml.ns import qn
+    from docx.shared import Pt
+
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+    from dockit.ingest import ingest
+
+    ingest(annot_image_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout",
+              tmp_path / "o.docx")
+    document = Document(str(out))
+    holders = [paragraph for paragraph in document.paragraphs
+               if paragraph._element.findall(".//" + qn("w:drawing"))]
+    assert holders, "no paragraph holds the picture"
+    for paragraph in holders:
+        fmt = paragraph.paragraph_format
+        assert fmt.space_before == Pt(0), "picture adds space before"
+        assert fmt.space_after == Pt(0), "picture adds Word's 10pt after"
+        assert fmt.line_spacing == 1.0, (
+            f"picture's line is {fmt.line_spacing}, not its own height")
 
 
 def test_a_heading_rule_becomes_a_paragraph_bottom_border(boxed_heading_pdf,
