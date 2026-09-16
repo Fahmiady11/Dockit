@@ -3267,16 +3267,29 @@ def _apply_decorations(paragraph, deco: dict, *,
         "w:rPr", "w:sectPr", "w:pPrChange")
 
 
-def _emit_image(document, pack, record: dict) -> None:
+def _emit_image(document, pack, record: dict, *,
+                origin: float | None = None) -> None:
     """One image as its own centred paragraph, sized from its bbox.
 
-    Every image is placed this way, in reading order -- not only a
+    Almost every image is placed this way, in reading order -- not only a
     masthead logo above the first heading. `SKILL.md` used to claim the
     masthead was an exception "instead" of inline
     placement; this function has never treated it as one, so the docs were
-    corrected to match the code rather than the other way round. Sizing
+    corrected to match the code rather than the other way round. The one
+    real exception came later and is about geometry, not about being a
+    masthead: an image the page printed BESIDE text goes into a row with
+    it (`_image_rows`), and reaches this function with `origin` set.
+    Sizing
     from the bbox rather than the file's pixel dimensions keeps it the size
     the page drew it, not the size it happens to be stored at.
+
+    `origin` is the left edge of the container this is emitted into, and
+    it is passed only by `_emit_image_row`. Inside a cell cut to a seal's
+    own column there is no page to centre on -- centring there would
+    slide the seal to the middle of its cell, which is not where the page
+    drew it -- so the picture is left-aligned and indented to its own x0
+    instead, the same way `_emit_signature_frame` places a placeholder in
+    its cell.
     """
     from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.shared import Pt
@@ -3310,6 +3323,9 @@ def _emit_image(document, pack, record: dict) -> None:
         return
 
     x0, top, x1, bottom = bbox
+    if origin is not None:
+        paragraph.alignment = WD_ALIGN_PARAGRAPH.LEFT
+        paragraph.paragraph_format.left_indent = Pt(max(0.0, x0 - origin))
     run.add_picture(str(path), width=Pt(x1 - x0), height=Pt(bottom - top))
 
 
@@ -3446,6 +3462,175 @@ def _sub_block(block: dict, lines: list[dict]) -> dict:
                      max(line["bbox"][3] for line in lines)]}
 
 
+# How much of the SHORTER of an image and a text block must lie in the
+# other's vertical band before the two count as printed side by side.
+# The evidence is the letterhead on `tes8` page 1: the seal at y
+# 57.7-127.2 with 'UNIVERSITAS PASUNDAN' at y 61.4-76.5 and the address
+# block at y 87.9-121.2 -- each text block's band lies ENTIRELY inside
+# the seal's, so both score 1.00. The counter-example is `tes3` page 1,
+# where a logo at y 34.0-90.7 shares 5.5pt of band with an 8.0pt header
+# line at y 31.5-39.5 that runs the full width of the page: 0.68, below
+# the bar. Measured against the shorter of the two so a tall address
+# column beside a small logo still reads as one row.
+IMAGE_ROW_BAND_OVERLAP = 0.8
+
+
+def _beside_image(image, item) -> bool:
+    """Is `item` a text block printed BESIDE `image`, not above or below it?
+
+    Two tests, and both must hold. Vertically the pair must share a band
+    -- that is what makes them one row rather than two entries in a flow,
+    and it is the test that keeps every stacked masthead logo
+    (`tes.pdf`: image ending at y 75.8, title starting at y 99.9, no
+    overlap at all) on the ordinary centred-paragraph path it has always
+    taken. Horizontally they must be disjoint by a real gutter, the same
+    `COLUMN_GUTTER_MIN_PT` the IR uses to tell two columns from one: a
+    page-wide header line that happens to cross a logo's band overlaps
+    it in x and is not beside it.
+
+    Only a paragraph qualifies. A table beside a logo is imaginable but
+    unattested, and a second image beside the first would need a frame
+    with two picture cells; both are left on the existing path rather
+    than guessed at.
+    """
+    from .layout_ir import COLUMN_GUTTER_MIN_PT
+
+    if item.kind != "paragraph":
+        return False
+    ix0, itop, ix1, ibottom = image.bbox
+    bx0, btop, bx1, bbottom = item.bbox
+    overlap = min(ibottom, bbottom) - max(itop, btop)
+    shorter = min(ibottom - itop, bbottom - btop)
+    if shorter <= 0 or overlap < shorter * IMAGE_ROW_BAND_OVERLAP:
+        return False
+    gutter = max(bx0 - ix1, ix0 - bx1)
+    return gutter >= COLUMN_GUTTER_MIN_PT
+
+
+def _image_rows(items) -> dict[int, dict]:
+    """`{first item index: row}` for every image a text block stands beside.
+
+    A row is `{"image", "partners", "image_first", "indices", "bbox"}`,
+    keyed by the SMALLEST index it covers so the caller's loop meets it
+    where the row starts, whichever of the image and the text sorts
+    first.
+
+    Partners are taken as the contiguous runs of items either side of
+    the image in reading order -- contiguity is what keeps this a row
+    and not a gather: an item between the image and a candidate that is
+    NOT beside the image means the page put something else in between,
+    and a frame built over it would reorder the page.
+
+    All the partners must sit on the SAME side of the image. Text to
+    both left and right is a three-cell row; it is real (a crest between
+    two headings) but unattested here, so it is deliberately left on the
+    existing stacked path rather than emitted by a rule nothing has
+    measured.
+    """
+    rows: dict[int, dict] = {}
+    taken: set[int] = set()
+    for index, item in enumerate(items):
+        if item.kind != "image" or index in taken:
+            continue
+        before: list[int] = []
+        position = index - 1
+        while (position >= 0 and position not in taken
+               and _beside_image(item, items[position])):
+            before.append(position)
+            position -= 1
+        before.reverse()
+        after: list[int] = []
+        position = index + 1
+        while (position < len(items) and position not in taken
+               and _beside_image(item, items[position])):
+            after.append(position)
+            position += 1
+        partners = before + after
+        if not partners:
+            continue
+        sides = {items[i].bbox[0] >= item.bbox[2] for i in partners}
+        if len(sides) != 1:
+            continue
+        indices = tuple(sorted(partners + [index]))
+        boxes = [items[i].bbox for i in indices]
+        rows[indices[0]] = {
+            "image": item,
+            "partners": tuple(items[i] for i in sorted(partners)),
+            "image_first": sides.pop(),
+            "indices": indices,
+            "bbox": (min(box[0] for box in boxes), min(box[1] for box in boxes),
+                     max(box[2] for box in boxes), max(box[3] for box in boxes)),
+        }
+        taken.update(indices)
+    return rows
+
+
+def _emit_image_row(document, pack, row, border_rules, kv_by_block,
+                    kv_box_by_block, decorations, *, left: float,
+                    right: float, page_center: float) -> None:
+    """One image and the text beside it, as a single borderless 1x2 row.
+
+    Same container, and for the same reason, as `_emit_column_beside_box`
+    and `_emit_signature_frame`: two things the source printed abreast
+    cannot be two entries in a flow, because a flow is exactly the thing
+    that puts one under the other. `_open_column_frame` supplies the
+    frame, with the boundary at the RIGHT-hand cell's own left edge --
+    the gutter belongs to the left cell, the rule `_open_two_column_frame`
+    already states.
+
+    Each cell then carries its own drop from the row's top through the
+    machinery that already exists: a separator ahead of the picture, and
+    `_render_ir_column`'s `flow_top` for the text, so a title level with
+    the middle of a seal stays level with it.
+    """
+    from docx.enum.table import WD_ROW_HEIGHT_RULE
+    from docx.shared import Pt
+
+    from .layout_ir import LayoutColumn
+
+    image = row["image"]
+    partners = row["partners"]
+    text_bbox = (min(item.bbox[0] for item in partners),
+                 min(item.bbox[1] for item in partners),
+                 max(item.bbox[2] for item in partners),
+                 max(item.bbox[3] for item in partners))
+    row_top = row["bbox"][1]
+    boundary = text_bbox[0] if row["image_first"] else image.bbox[0]
+
+    table_row, edges = _open_column_frame(document, [boundary], left, right)
+    table_row.height = Pt(max(1.0, row["bbox"][3] - row_top))
+    table_row.height_rule = WD_ROW_HEIGHT_RULE.AT_LEAST
+
+    image_index = 0 if row["image_first"] else 1
+    image_cell = table_row.cells[image_index]
+    text_cell = table_row.cells[1 - image_index]
+
+    gap = round(image.bbox[1] - row_top, 2)
+    if gap > 0:
+        _emit_table_separator(image_cell, gap)
+    _emit_image(image_cell, pack, image.payload["image"],
+                origin=edges[image_index][0])
+
+    _render_ir_column(
+        text_cell, pack, LayoutColumn(bbox=text_bbox, items=partners),
+        border_rules, kv_by_block, kv_box_by_block, decorations,
+        edges[1 - image_index], row_top, page_center, confined=True,
+    )
+    # A cell must end in a paragraph, so `python-docx` appends an empty
+    # one after any nested table the text cell ends with -- at Word's
+    # defaults ~22pt of line and space-after holding the row open under
+    # it. Sized like a separator instead, exactly as
+    # `_emit_signature_frame` does for the same paragraph.
+    trailing = text_cell.paragraphs[-1] if text_cell.paragraphs else None
+    previous = None if trailing is None else trailing._element.getprevious()
+    if (trailing is not None and not trailing.runs and previous is not None
+            and previous.tag.endswith("}tbl")):
+        fmt = trailing.paragraph_format
+        fmt.space_before = Pt(0)
+        fmt.space_after = Pt(0)
+        fmt.line_spacing = Pt(1)
+
+
 def _render_ir_column(
     document,
     pack,
@@ -3497,15 +3682,41 @@ def _render_ir_column(
     prev_block = {"bbox": [render_bounds[0], flow_top, render_bounds[1], flow_top]}
     prev_emitted_table = False
     column_bounds = list(render_bounds)
+    # Images the source printed BESIDE text, not above it, leave the flow
+    # as whole rows -- see `_image_rows`. Keyed by the first index each
+    # row covers, so this loop meets a row where it starts; the rest of
+    # its indexes are skipped, having been emitted with it.
+    image_rows = _image_rows(column.items)
+    consumed = {index for row in image_rows.values()
+                for index in row["indices"][1:]}
     for index, item in enumerate(column.items):
+        if index in consumed:
+            continue
+        image_row = image_rows.get(index)
+        item_bbox = list(item.bbox if image_row is None else image_row["bbox"])
         if index == 0 and lead_gap_as_spacer:
-            gap = infer_gaps(prev_block, {"bbox": list(item.bbox)})
+            gap = infer_gaps(prev_block, {"bbox": item_bbox})
             if gap > 0:
                 _emit_table_separator(document, gap)
             # The spacer owns the gap now: measure the item from its
             # own top so nothing below adds it a second time.
-            prev_block = {"bbox": [render_bounds[0], item.bbox[1],
-                                   render_bounds[1], item.bbox[1]]}
+            prev_block = {"bbox": [render_bounds[0], item_bbox[1],
+                                   render_bounds[1], item_bbox[1]]}
+        if image_row is not None:
+            # A frame is a table, so the gap above it cannot ride on
+            # `space_before` and is a separator, as for every other
+            # table this function emits.
+            gap = infer_gaps(prev_block, {"bbox": item_bbox})
+            if prev_emitted_table or gap > 0:
+                _emit_table_separator(document, gap)
+            _emit_image_row(
+                document, pack, image_row, border_rules, kv_by_block,
+                kv_box_by_block, decorations, left=column_bounds[0],
+                right=column_bounds[1], page_center=page_center,
+            )
+            prev_block = {"bbox": item_bbox}
+            prev_emitted_table = True
+            continue
         if item.kind == "image":
             gap = infer_gaps(prev_block, {"bbox": list(item.bbox)})
             if gap > 0:

@@ -309,6 +309,12 @@ def placeholderless_signature_pdf(tmp_path):
 def masthead_image_pdf(tmp_path):
     return fixtures.make_masthead_image_pdf(tmp_path / "masthead_image.pdf")
 
+
+@pytest.fixture
+def letterhead_image_pdf(tmp_path):
+    return fixtures.make_letterhead_image_pdf(
+        tmp_path / "letterhead_image.pdf")
+
 @pytest.fixture
 def crossed_image_names_pdf(tmp_path):
     return fixtures.make_crossed_image_names_pdf(

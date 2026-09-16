@@ -32,7 +32,11 @@ page looks right, `docx-layout` rebuilds the page as native Word flow: real
 paragraphs whose alignment, line spacing, and indent are *inferred* from the
 source's own line geometry rather than copied as coordinates, real tables
 whose cell borders come from the source's own vector rules (`match_borders`),
-and each image becomes its own centred paragraph, in reading order. Section
+and each image becomes its own centred paragraph, in reading order — unless
+the page printed it *beside* text rather than above it (a seal to the left of
+an institution's name), in which case the image and the blocks that share its
+vertical band, in their own column clear of it, become the two cells of one
+borderless row so they stay abreast. Section
 margins come from the content's own bounding box — including any image on
 the page, not just text blocks — not zero, because flow needs somewhere to
 lay out inside.

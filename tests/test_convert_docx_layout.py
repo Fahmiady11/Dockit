@@ -2104,6 +2104,134 @@ def test_an_annotation_image_is_placed(annot_image_pdf, tmp_path):
     assert any(n.startswith("word/media/") for n in names)
 
 
+def _image_row_items(image_bbox, *block_bboxes):
+    """One image item and some paragraph items, in reading order."""
+    from dockit.convert.layout_ir import LayoutItem
+
+    items = [LayoutItem(kind="image", bbox=tuple(image_bbox),
+                        payload={"image": {"name": "logo.png",
+                                           "bbox": list(image_bbox)}})]
+    for index, bbox in enumerate(block_bboxes, start=1):
+        items.append(_ir_item(f"b{index:02d}", bbox))
+    return sorted(items, key=lambda item: (item.bbox[1], item.bbox[0]))
+
+
+def test_a_seal_beside_a_title_is_read_as_one_row():
+    """`tes8` page 1's own numbers: the seal at y 57.7-127.2 with the
+    title at y 61.4-76.5 and the address block at y 87.9-121.2, both
+    starting well right of the seal's x1 of 90.8. Both text blocks share
+    the seal's band entirely and neither touches its column, so the three
+    are one row and the row starts at the seal's index."""
+    items = _image_row_items([22.75, 57.71, 90.8, 127.17],
+                             [245.65, 61.39, 434.9, 76.5],
+                             [117.62, 87.86, 562.92, 121.17])
+    rows = dl._image_rows(items)
+
+    assert list(rows) == [0]
+    row = rows[0]
+    assert row["image_first"] is True
+    assert row["indices"] == (0, 1, 2)
+    assert len(row["partners"]) == 2
+    assert row["bbox"] == (22.75, 57.71, 562.92, 127.17)
+
+
+def test_a_logo_stacked_above_a_title_is_not_a_row():
+    """`tes.pdf`'s masthead: the logo ends at y 75.84 and the first
+    heading starts at y 99.85, 24pt clear of it. Both happen to be
+    centred, so x alone would say "two columns"; the empty band is what
+    says one is above the other, and it must keep the stacked path."""
+    items = _image_row_items([281.12, 23.84, 337.12, 75.84],
+                             [104.88, 99.85, 509.51, 111.35])
+
+    assert dl._image_rows(items) == {}
+
+
+def test_a_page_wide_line_crossing_a_logo_s_band_is_not_beside_it():
+    """`tes3` page 1: a document-number line at y 31.5-39.5 shares 5.5pt
+    of band with the logo at y 34.0-90.7 -- but it runs x 31.2-586.1,
+    straight THROUGH the logo's 275.0-331.7. Nothing is beside anything
+    here; the line is over the logo, and both stay in the flow."""
+    items = _image_row_items([274.96, 34.02, 331.65, 90.71],
+                             [31.18, 31.47, 586.05, 39.47])
+
+    assert dl._image_rows(items) == {}
+
+
+def test_text_touching_a_logo_s_column_is_not_beside_it():
+    """The bands agree, but the gap is 4pt: below `COLUMN_GUTTER_MIN_PT`
+    there is no gutter to read, and a frame would invent one."""
+    items = _image_row_items([22.75, 57.71, 90.8, 127.17],
+                             [94.8, 61.39, 434.9, 76.5])
+
+    assert dl._image_rows(items) == {}
+
+
+def test_text_on_both_sides_of_an_image_is_left_alone():
+    """A three-cell row is real but unmeasured here, so it is
+    deliberately not emitted by this two-cell rule."""
+    items = _image_row_items([245.0, 57.71, 315.0, 127.17],
+                             [20.0, 61.39, 200.0, 76.5],
+                             [360.0, 61.39, 540.0, 76.5])
+
+    assert dl._image_rows(items) == {}
+
+
+def test_a_seal_beside_a_title_renders_in_one_two_cell_row(
+        letterhead_image_pdf, tmp_path):
+    """The `tes8` letterhead end to end: the seal must reach the document
+    in the same table row as the name it was printed beside, not as a
+    centred paragraph stacked above it."""
+    from docx.oxml.ns import qn
+
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(letterhead_image_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout",
+              tmp_path / "o.docx")
+    document = Document(str(out))
+
+    rows = [table.rows[0] for table in document.tables
+            if len(table.rows) == 1 and len(table.columns) == 2
+            and table.rows[0].cells[0]._tc.findall(".//" + qn("w:drawing"))]
+    assert len(rows) == 1
+    image_cell, text_cell = rows[0].cells
+    assert "UNIVERSITAS PASUNDAN" in text_cell.text
+    assert "Jl. Tamansari" in text_cell.text
+    assert not image_cell.text.strip()
+    # The picture is in the cell and nowhere else: no stray copy left in
+    # the body flow, and none of the page's later text dragged into the row.
+    assert len(document.element.body.findall(".//" + qn("w:drawing"))) == 1
+    assert "KARTU HASIL STUDI" not in text_cell.text
+
+
+def test_a_masthead_stacked_above_its_title_keeps_its_own_paragraph(
+        masthead_image_pdf, tmp_path):
+    """The negative of the row rule, at the document level. `tes`/`tes3`
+    print a logo ABOVE a centred title with clear air between them; that
+    has always rendered as its own centred paragraph and must keep doing
+    so -- a side-by-side frame here would put the title beside a logo the
+    page never stood it beside."""
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.oxml.ns import qn
+
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(masthead_image_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout",
+              tmp_path / "o.docx")
+    document = Document(str(out))
+
+    # `document.paragraphs` is body-level only: a picture pulled into a
+    # cell would not appear here at all.
+    holders = [p for p in document.paragraphs
+               if p._element.findall(".//" + qn("w:drawing"))]
+    assert len(holders) == 1
+    assert holders[0].alignment == WD_ALIGN_PARAGRAPH.CENTER
+    assert holders[0].paragraph_format.left_indent in (None, 0)
+
+
 def test_an_image_is_sized_from_its_bbox(annot_image_pdf, tmp_path):
     from docx.shared import Pt
 

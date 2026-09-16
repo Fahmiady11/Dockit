@@ -2273,6 +2273,49 @@ def make_masthead_image_pdf(path) -> Path:
     return _finish(pdf, path)
 
 
+def make_letterhead_image_pdf(path) -> Path:
+    """A seal printed BESIDE the institution's name, not above it.
+
+    `tes8.pdf`'s letterhead, reduced: the seal at x 22.8-90.8, y
+    57.7-127.2 with 'UNIVERSITAS PASUNDAN' at x 245.7-434.9, y 61.4-76.5
+    and its address lines at x 117.6-562.9, y 87.9-121.2 -- the two text
+    bands lie entirely inside the seal's, and both start a long way right
+    of it. Kept to the same proportions here so the row is read for the
+    same reason the real page is: the seal at x=25..95, y=58..127, the
+    title and address to its right starting at x=250 and x=120.
+
+    Deliberately NOT a variant of `make_masthead_image_pdf`: that one is
+    the opposite shape (image at y=10, first block at y=90, no shared
+    band at all) and its own tests pin that the stacked case keeps the
+    centred-paragraph path. The two fixtures are the two sides of the
+    same gate and must stay separately readable.
+    """
+    from PIL import Image
+
+    png = Path(path).with_suffix(".fixture.png")
+    Image.new("RGB", (140, 140), (200, 40, 40)).save(png)
+    pdf = _new_pdf()
+    pdf.add_page()
+    pdf.image(str(png), x=25, y=58, w=70, h=69)
+    pdf.set_font("helvetica", "B", 15)
+    pdf.set_xy(250, 61)
+    pdf.cell(190, 15, "UNIVERSITAS PASUNDAN")
+    pdf.set_font("helvetica", "", 9)
+    pdf.set_xy(120, 88)
+    pdf.cell(440, 9, "Jl. Tamansari No.6-8, Kota Bandung, Jawa Barat")
+    pdf.set_xy(120, 101)
+    pdf.cell(440, 9, "Website : www.example.ac.id / Telepon : 022 4205312")
+    pdf.set_font("helvetica", "B", 12)
+    pdf.set_xy(233, 157)
+    pdf.cell(130, 12, "KARTU HASIL STUDI")
+    pdf.set_font("helvetica", "", 10)
+    pdf.set_xy(20, 200)
+    pdf.cell(200, 10, "SEMESTER : 2")
+    pdf.set_xy(20, 215)
+    pdf.cell(200, 10, "NIM : 182050404")
+    return _finish(pdf, path)
+
+
 def make_key_value_pdf(path) -> Path:
     """Two `label : value` regions whose colons are drawn a hair apart, plus
     a boxed one, plus a wrapped value.
