@@ -379,6 +379,88 @@ def test_inline_bold_does_not_fragment_a_paragraph(inline_bold_pdf, tmp_path):
     assert "bold information" in block_text  # the bold section in the middle
 
 
+# --- where one word ends and the next begins (textlayer.WORD_GAP_EM) -------
+#
+# pdfplumber's own word gap is a flat 3pt regardless of type size, which is
+# only ever right for one size. Small body type sets a real space narrower
+# than that, so two words weld into one and nothing downstream can tell
+# they were ever separate. WORD_GAP_EM measures the gap in ems instead.
+# The two tests below pin both edges of that threshold: it must be small
+# enough to see a real space at 8.5pt type, and large enough that ordinary
+# glyph placement inside a word is never mistaken for one.
+
+
+def test_a_real_space_narrower_than_3pt_still_separates_two_words(tmp_path):
+    """Regression (tes8): 'Beban SKS Maks Sem. yang akan Datang 24' came out
+    as '...Datang24'.
+
+    The source sets that space by moving the text cursor, not by drawing a
+    space glyph, so all pdfplumber has to go on is the 2.8pt gap it leaves
+    -- under its 3pt default, hence one word. The gap is real: poppler's
+    `pdftotext -bbox` reads the two as separate words, and the page renders
+    with a visible space. This fixture reproduces the shape exactly:
+    Helvetica at 8.5pt, whose own space advance is 2.363pt, with the two
+    words placed 2.8pt apart.
+    """
+    from fpdf import FPDF
+
+    pdf = FPDF(unit="pt", format=(300, 120))
+    pdf.add_page()
+    pdf.set_font("Helvetica", size=8.5)
+    left = 20.0
+    pdf.text(left, 40, "Datang")
+    gap_start = left + pdf.get_string_width("Datang")
+    assert pdf.get_string_width(" ") < 3.0, "sanity: the real space is under 3pt"
+    pdf.text(gap_start + 2.8, 40, "24")
+    source = tmp_path / "narrow-space.pdf"
+    pdf.output(source)
+
+    with pdfplumber.open(source) as document:
+        blocks = textlayer.extract_blocks(document.pages[0], 1)
+        _, lines = textlayer.extract_blocks_with_lines(document.pages[0], 1)
+
+    assert [block["text"] for block in blocks] == ["Datang 24"]
+    # The split has to reach the per-word geometry too, not just the text:
+    # that is what the layout converters lay ink down from.
+    assert [run["words"] for run in lines[0]["runs"]] == [
+        [[20.0, 47.4], [50.2, 59.65]]
+    ]
+
+
+def test_placement_gaps_inside_one_word_do_not_split_it(tmp_path):
+    """The other edge of WORD_GAP_EM: a gap far narrower than the font's own
+    space is not a space, and must not start a new word.
+
+    Both cases are taken from the corpus. tes3 abuts a colon against its
+    value with a 0.068em hairline (':FIKes/Transkrip/...'), which renders as
+    no space at all. tes7 places display type letter by letter, leaving
+    ~0.04em between glyphs inside a single word -- at 24pt those gaps are a
+    whole point wide, so a threshold that judged them in points rather than
+    ems would shatter the word into letters.
+    """
+    from fpdf import FPDF
+
+    pdf = FPDF(unit="pt", format=(400, 160))
+    pdf.add_page()
+    pdf.set_font("Helvetica", size=8.5)
+    x = 20.0
+    pdf.text(x, 40, ":")
+    pdf.text(x + pdf.get_string_width(":") + 0.58, 40, "FIKes/Transkrip/2025")
+    pdf.set_font("Helvetica", size=24)
+    x = 20.0
+    for letter in "Rector":
+        pdf.text(x, 100, letter)
+        x += pdf.get_string_width(letter) + 0.9
+    source = tmp_path / "hairline-gaps.pdf"
+    pdf.output(source)
+
+    with pdfplumber.open(source) as document:
+        blocks = textlayer.extract_blocks(document.pages[0], 1)
+
+    assert [block["text"] for block in blocks] == [
+        ":FIKes/Transkrip/2025", "Rector"]
+
+
 # --- page_kind boundary: sparse text is not, by itself, a scan -------------
 #
 # Regression coverage for Task 6: page_kind used to treat MIN_CHARS_DIGITAL
@@ -571,7 +653,11 @@ class _FakeTextPage:
         self.width = width
         self.chars = chars if chars is not None else []
 
-    def extract_words(self, extra_attrs=None):
+    def extract_words(self, extra_attrs=None, **kwargs):
+        # **kwargs so a tolerance setting (x_tolerance_ratio, and anything
+        # added later) reaches a real Page without this double having to
+        # reimplement it: the words are handed in already segmented, so
+        # there is nothing here for a tolerance to act on.
         return self._words
 
 

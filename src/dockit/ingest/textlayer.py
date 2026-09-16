@@ -13,6 +13,40 @@ MIXED_GUTTER_MIN_LINES = 2  # one wide word gap is not a column section
 MIXED_GUTTER_CENTER_RANGE = (1.0 / 3.0, 2.0 / 3.0)
 STYLE_SIZE_TOLERANCE = 0.5  # points of font-size change that starts a block
 
+# Where one word ends and the next begins, as a fraction of the font's own
+# size (an em) rather than as a flat number of points.
+#
+# pdfplumber's own default is absolute: 3pt, whatever the type size. That
+# number is only ever right for one size. A source that sets a space by
+# moving the text cursor instead of drawing a space glyph -- routine, and
+# what every PDF producer does when it justifies a line -- leaves a gap
+# roughly one space-advance wide, which SCALES with the font. At 8.5pt
+# body type a real space measures about 2.4pt, comfortably under 3, so
+# pdfplumber welds the two words together and no consumer downstream can
+# tell they were ever apart: tes8's "Beban SKS Maks Sem. yang akan Datang
+# 24" arrived as "...Datang24" (real gap 2.78pt, poppler's pdftotext -bbox
+# reads the same two words separately), and tes's ruled-table header pair
+# "Huruf"/"Angka" arrived as "HurufAngka" (gap 2.75pt at 9pt type) -- a
+# merge tables._font_of already carried a hand-written workaround for.
+#
+# Measured on the eight-document corpus, the two populations this
+# threshold has to separate are far apart, and neither is near 3pt:
+#
+#   real space advance, per font:  0.184 - 0.352 em  (narrowest: tes4)
+#   intra-word letter gaps:        0.000 - 0.039 em  (widest:    tes7)
+#
+# plus one gap that is neither -- tes3's ":FIKes/Transkrip/..." hairline
+# at 0.068 em, which renders as no space at all and must stay welded.
+# 0.125 em (1/8) sits near the geometric centre of the surviving band
+# (0.068, 0.184]: ~3x clear of the widest real letter gap below it and
+# ~1.5x clear of the narrowest real space above it. Sweeping the whole
+# corpus's word lists in 0.02 steps, every value from 0.08 to 0.26 em
+# produces the SAME segmentation -- a ten-step plateau this value sits in
+# the middle of -- so the choice is not balanced on a knife edge. Below
+# 0.04 em tes4's and tes7's words shatter into single letters; at 0.28 em
+# and above the tes2 and tes8 merges come back.
+WORD_GAP_EM = 0.125
+
 # BLOCK_GAP_FACTOR (retired): the original rule compared a line's gap from
 # its predecessor against median(line height) * 1.6. On real documents that
 # threshold is nearly always too big to ever fire: three genuine academic
@@ -582,7 +616,8 @@ def extract_blocks_with_lines(
     no lines of its own -- its content lives in tables/<id>.csv and its
     per-cell geometry in the table's own sidecar.
     """
-    words = page.extract_words(extra_attrs=["fontname", "size"])
+    words = page.extract_words(extra_attrs=["fontname", "size"],
+                               x_tolerance_ratio=WORD_GAP_EM)
     chars = getattr(page, "chars", None) or []
     if table_bboxes:
         words = [w for w in words

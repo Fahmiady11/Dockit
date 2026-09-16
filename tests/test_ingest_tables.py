@@ -400,7 +400,8 @@ class _FakePage:
             raise result
         return result
 
-    def extract_words(self, extra_attrs=None):
+    def extract_words(self, extra_attrs=None, **kwargs):
+        # **kwargs: see the note on test_ingest_digital's _FakeTextPage.
         return []
 
 
@@ -1728,7 +1729,7 @@ def test_low_token_reality_outranks_duplicate_header_on_one_entry():
     ]
     page = _FakePage([[], [_FakeTable(dup_header_rows)]])  # lattice: none, stream: hit
     _word_bbox = {"x0": 0.0, "x1": 10.0, "top": 0.0, "bottom": 5.0}
-    page.extract_words = lambda extra_attrs=None: [
+    page.extract_words = lambda extra_attrs=None, **kwargs: [
         {"text": "Please", **_word_bbox}, {"text": "read", **_word_bbox},
         {"text": "the", **_word_bbox}, {"text": "document", **_word_bbox},
         {"text": "carefully", **_word_bbox}]

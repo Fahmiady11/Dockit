@@ -8,6 +8,7 @@ import re
 from collections import Counter
 
 from . import fonts
+from .textlayer import WORD_GAP_EM
 
 _LATTICE = {"vertical_strategy": "lines", "horizontal_strategy": "lines"}
 _STREAM = {"vertical_strategy": "text", "horizontal_strategy": "text",
@@ -1221,7 +1222,13 @@ def _split_repeated_panels(extracted, bbox_rows):
 def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
     found: list[dict] = []
     warnings: list[str] = []
-    page_words = page.extract_words(extra_attrs=["fontname", "size"])
+    # Same font-relative word gap textlayer segments prose with (see
+    # textlayer.WORD_GAP_EM). A cell's words and a paragraph's words come
+    # off the same page and must break in the same places, or a table's
+    # reconstructed text and the prose around it disagree about where the
+    # spaces are.
+    page_words = page.extract_words(extra_attrs=["fontname", "size"],
+                                    x_tolerance_ratio=WORD_GAP_EM)
     # Colour comes from the characters, not from extra_attrs -- see
     # fonts.color_in. `getattr` tolerates the test doubles that stand in
     # for a real pdfplumber Page (same tolerance as `table.rows` below);
@@ -1234,6 +1241,13 @@ def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
     # text. See `_token_reality`'s docstring for the reproduction. Computed
     # once per page rather than once per stream table, since every stream
     # table on a page would otherwise re-extract it identically.
+    #
+    # Deliberately NOT given `page_words`' x_tolerance_ratio either. This
+    # list exists to agree with `extract_table`, and `extract_table` reads
+    # a cell with pdfplumber's own default gap. Tightening one side alone
+    # would make a page word list that splits where the cell text does not,
+    # which is the very mismatch this separate list was added to avoid --
+    # only now inverted, and scoring a correct table as unreal.
     page_words_plain = page.extract_words()
     for strategy, settings, confidence in (("lattice", _LATTICE, 0.9),
                                            ("stream", _STREAM, 0.6)):
