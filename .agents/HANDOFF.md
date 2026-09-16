@@ -4340,3 +4340,269 @@ membangun rows sama sekali.
   `(tinggi_baris - ukuran_font)` lebih rendah di dalam kotaknya.
   Terkoreksi kalau suatu saat itu dimodelkan; 1.6pt di kotak 9.75pt
   tidak terlihat.
+
+## Pembaruan Claude — 2026-09-16 (tiga sisa entri sebelumnya: masthead rata kiri, halaman kedua kosong, template 2 halaman)
+
+Konteks: entri di atas menutup dengan tiga cacat yang dicatat "SISA,
+BELUM DIPERBAIKI". Sesi ini menelusuri ketiganya sampai akar dan
+memperbaiki semuanya. Metodenya sama: MERENDER dan MELIHAT, lalu
+mengukur baris per baris terhadap sumber — tak satu pun dari ketiganya
+ternyata seperti dugaan di entri sebelumnya.
+
+Dua alat dipakai di seluruh pass ini, keduanya mencocokkan baris sumber
+dan baris hasil lewat teksnya:
+
+- **Sebaran horizontal diukur pada TITIK TENGAH baris, bukan pada x0.**
+  LibreOffice mengganti muka huruf, jadi lebar baris hasil bukan lebar
+  sumber (`tes4` 'Telah menyelesaikan ...' meleset 140pt), dan x0 baris
+  yang terpusat dengan BENAR pun meleset separuh selisih itu — kesalahan
+  substitusinya, bukan kesalahan tata letaknya. Titik tengah kebal
+  terhadapnya. Membaca x0 dulu sempat membuat tiga dokumen tampak
+  MEMBURUK oleh fix yang sebenarnya memperbaiki semuanya.
+- **Sebaran vertikal diukur hanya pada baris yang mendarat di halaman
+  yang sama dengan sumbernya**, supaya luapan halaman terbaca sebagai
+  luapan dan bukan sebagai offset raksasa.
+
+**1. Masthead tes10 rata kiri — `41fea68`**
+
+Entri sebelumnya menduga masthead itu "dipusatkan pada kolom nosional
+yang lebih sempit dari sel tempatnya". Yang benar kebalikannya: ia
+dipusatkan pada 304.17 sementara sel yang memuatnya berpusat di 345.81 —
+kolom nosionalnya lebih LEBAR dari sel, karena `_emit_image_row`
+(`152cc30`) baru saja mengiris teks masthead dari kolom halaman tepat di
+tepi kanan crest.
+
+Dua cacat, satu bentuk.
+
+- **Deteksi.** `infer_alignment` memutuskan perataan tengah dari sebuah
+  KOTAK: pusat kolom, atau pusat halaman. Tak satu pun yang ditawarkan
+  membenarkan 304.17 — terhadap kolom halaman meleset 3.58pt dan
+  terhadap pusat halaman 6.41pt, dua-duanya kurang dari satu poin dari
+  ambangnya — jadi blok itu disebut "left" dan didorong ke tepi kiri sel.
+
+  `centred_by_measurement` membaca perataan dari BLOKNYA. Baris rata kiri
+  berbagi TEPI kiri dan titik tengahnya berpencar sejauh panjangnya
+  berbeda; baris rata tengah berbagi TITIK TENGAH dan tepinya yang
+  berpencar. Jadi ujinya komparatif dan tak perlu kotak: titik tengah
+  harus sepakat jauh lebih baik daripada kedua tepinya. Di seluruh
+  korpus cuma ada enam blok multi-baris yang tepinya berbeda sama
+  sekali, dan rasionya membelah mereka dengan pita kosong antara 0.131
+  dan 0.465:
+
+  | blok | midspread/edgespread | rata tengah? |
+  |---|---|---|
+  | `tes8` p1 alamat (3 baris) | 0.000 | ya |
+  | `tes3` 'Bandung,' / 'Dekan' | 0.000 | ya (tapi buktinya cuma 5.10pt) |
+  | `tes5` p2 'Pekanbaru, ...' / 'Dekan' | 0.022 | ya |
+  | `tes10` p1 masthead (6 baris) | **0.131** | ya |
+  | `tes5` p2 'Mengetahui' / 'Rektor' | **0.465** | tidak (sumbunya beda 5.96pt) |
+  | `tes6` p1 legenda footer / no. halaman | 1.008 | tidak |
+  | `tes6` p2 nilai biodata (10 baris) | 1.240 | tidak |
+
+  Ambang 0.25 duduk di pita kosong itu. Gerbang `ALIGN_TOL` pada
+  edge-spread menahan `tes3`: ia memang rata tengah, tapi di atas 5.10pt
+  bukti, dan tepi yang sepakat dalam `ALIGN_TOL` adalah tepi yang sama
+  bagi setiap uji lain di modul ini.
+
+- **Reproduksi, dan ini yang lebih tua.** `paragraph_indents` memusatkan
+  SETIAP blok di KOLOM, apa pun bukti yang dipakai `infer_alignment`.
+  Jadi blok yang ditemukan rata tengah oleh uji HALAMAN pun direproduksi
+  pada sumbu kolom. Di mana kedua kotak berimpit tak ada yang kelihatan;
+  di mana tidak, bloknya bergeser sejauh seluruh selisihnya:
+
+  | blok | sumbu sumber | sumbu kolom | meleset |
+  |---|---|---|---|
+  | `tes10` p1 masthead | 304.17 | 345.81 | 41.64 |
+  | `tes9` baris judul sertifikat | 415.21 | 395.66 | 19.55 |
+  | `tes5` p2 'Pekanbaru' / 'Dekan' | 462.04 | 454.96 | 7.08 |
+  | `tes4` p1 masthead dan badan | 467.70 | 474.42 | 6.72 |
+  | `tes8` p1 alamat | 340.27 | 335.86 | 4.41 |
+
+  Kotak Word sekarang dipangkas SIMETRIS sampai pusatnya jatuh di sumbu
+  sumber, dijepit supaya baris terlebar tetap muat (kotak yang menyempit
+  itu kotak tempat teks bisa membungkus, dan baris yang membungkus tidak
+  mendarat 41.64pt lebih tepat — ia mendarat di baris berikutnya). Pada
+  masthead tes10 pangkasan 83.27pt menyisakan 330.88pt untuk baris
+  terlebar 326.34pt, 4.54pt lega.
+
+  `measured_center` memberi sumbunya sebagai MEDIAN titik tengah baris.
+  tes10 mencetak 'FAKULTAS KEDOKTERAN DAN KEDOKTERAN HEWAN' 14.87pt di
+  kanan sumbu yang dipakai lima baris lainnya — sumbernya sendiri yang
+  begitu, dan kelihatan di sumbernya. Rata-rata tertarik 2.48pt olehnya
+  dan titik tengah bbox 6.35pt; median mendarat di 304.17, tempat lima
+  dari enam baris sudah berada.
+
+  Di dalam `ALIGN_TOL` sumbu kolom dan sumbu blok adalah sumbu yang
+  SAMA, dan tak ada indent yang ditulis — paragraf rata tengah yang tak
+  perlu bergerak tetap seperti dulu: `w:jc="center"` dan tak satu pun
+  atribut indent. Perkecualiannya blok yang dibaca rata tengah OLEH
+  PENGUKURAN: tak ada kotak yang pernah membenarkannya, jadi sumbunya
+  sendiri yang menang sedekat apa pun ia ke sumbu kolom.
+
+Sebaran horizontal (titik tengah) terhadap sumber:
+
+| dokumen | rerata sebelum | rerata sesudah | maks sebelum | maks sesudah |
+|---|---|---|---|---|
+| tes10 | 8.76 | **2.79** | 114.08 | **17.11** |
+| tes9 | 16.05 | **7.12** | 55.56 | 55.56 |
+| tes4 | 7.19 | **1.84** | 15.99 | 15.99 |
+| tes5 | 0.73 | **0.55** | 25.54 | **12.46** |
+| tes | 4.76 | **4.49** | 15.67 | 15.67 |
+| tes8 | 0.27 | **0.21** | 1.23 | **0.98** |
+| tes7 | 1.15 | **1.14** | 5.20 | 5.20 |
+| tes2, tes3, tes6 | tak bergerak | | | |
+
+Sisa 17.11pt tes10 itu baris 'FAKULTAS' tadi. Codegen ikut memakai
+`infer_alignment`: jumlah halaman dan output kedua modenya tak berubah
+sama sekali di seluruh korpus.
+
+`test_stable_multiline_centre_away_from_page_centre_stays_left`
+menegaskan kebalikan dari ini dan DIBALIK, dengan alasannya dicatat di
+dalamnya: bentuknya tiga baris yang tepi kirinya melangkah 80, 100, 120
+sementara titik tengahnya tak bergerak sama sekali, dan tak ada bacaan
+rata-kiri untuk bentuk itu. Separuh maksudnya yang masih berlaku — blok
+yang titik tengahnya berpencar LEBIH JAUH dari tepinya tetap rata kiri —
+jadi test sendiri.
+
+**2. Halaman kedua tes9 yang "kosong" — `49b3a10`**
+
+Halaman itu tidak kosong. Isinya satu hal: baris 1pt 'Powered by TCPDF
+(www.tcpdf.org)' yang generator cetak di pojok kiri bawah sumbernya.
+Pada 1pt itu terbaca sebagai kertas kosong.
+
+Klaim entri sebelumnya bahwa ini pre-existing DIVERIFIKASI ulang, bukan
+dipercaya: dikonversi dari tujuh commit berturut-turut (`40494da` sampai
+`370fee0`) dan dua halaman di semuanya.
+
+Akarnya `w:lineRule="exact"` — yang `line_spacing_value` pilih untuk
+setiap paragraf yang punya ukuran font untuk di-eksak-kan. Word memberi
+tiap baris kotak setinggi persis `spacing` dan mendudukkan teksnya di
+KAKI kotak. Paragraf n baris jadi setinggi `n * spacing` sementara
+tintanya mengukur `(n-1) * pitch + satu baris`, dan selisihnya berdiri
+DI ATAS baris pertama, DI DALAM kotak. Tak ada yang memodelkan itu:
+puncak kotak ditaruh di tempat tinta baris pertama mulai. Dua akibat:
+
+- setiap baris paragraf multi-baris dirender `spacing - baris` terlalu
+  rendah — itu justru sisa 1.6pt penempatan checkbox tes10 yang entri
+  sebelumnya catat sebagai "terkoreksi kalau suatu saat dimodelkan";
+- jumlah yang sama ditambahkan ke tinggi dokumen, per paragraf
+  multi-baris dan TIDAK saling menghapus turun alur, karena itu
+  kotaknya dan bukan celahnya.
+
+`exact_line_lead` mengukurnya dari bbox baris, bukan dari ukuran font —
+tinta sebuah baris bukan ukuran nominalnya, dan barislah yang membangun
+kotak itu. Tak pernah negatif: 'di' di sebelah 'Surabaya' pada tes9 satu
+BARIS yang bbox gabungannya 4.52pt lebih tinggi dari kotak tempatnya
+diset, dan paragraf tak bisa mulai di atas alur yang memuatnya.
+
+Separuh keduanya halaman itu. `bottom_margin` menyerahkan seluruh sisa
+celah kecil ke margin, jadi area teks tes9 keluar 581.50pt untuk rentang
+isi 581.49: seperseratus poin kelonggaran. Ambangnya memang sudah
+ceiling justru karena ini — meminta 20pt di tempat isinya menyisakan 1pt
+akan menembok keluar blok yang justru ingin dipertahankan — dan meminta
+1pt itu melakukan hal yang persis sama. Margin setipis itu bukan margin
+yang dibaca siapa pun; itu isi yang mencapai kertas. Sekarang: floornya,
+atau tidak sama sekali.
+
+Aritmetika tes9 ujung ke ujung: tiga paragraf dua-baris masing-masing
+2.30pt, alur mendeklarasikan 588.90pt di area teks 581.50pt — 7.40pt
+yang tak dipunyainya. Dengan lead dimodelkan alurnya 582.00, dan dengan
+satu poin terakhir kembali dari margin areanya 582.50. **Satu halaman.**
+
+Sebaran vertikal (baris yang mendarat di halaman sumbernya):
+
+| dokumen | rerata sebelum | rerata sesudah | maks sebelum | maks sesudah |
+|---|---|---|---|---|
+| tes9 | 2.02 | **0.45** | 4.64 | **1.79** |
+| tes10 | 7.17 | **3.05** | 16.98 | **4.76** |
+| tes4 | 3.97 | **1.91** | 20.79 | **15.29** |
+| tes3 | 10.30 | **9.16** | 14.69 | **13.34** |
+| tes | 9.95 | **8.65** | 34.21 | **32.71** |
+| tes7 | 0.54 | **0.37** | 2.39 | **1.04** |
+| tes8 | 21.19 | **16.64** | 30.26 | **26.01** |
+| tes2, tes5, tes6 | tak bergerak | | | |
+
+Jumlah halaman: tes9 2 → **1** (sama dengan sumbernya), tes6 4 → 3,
+dokumen lain tak berubah. Codegen punya `_bottom_margin` sendiri dan tak
+membaca satu pun dari ini.
+
+Satu lagi yang ikut: section break juga dibawa sebuah paragraf, dan ia
+datang tanpa spacing sendiri — ~22pt default Word per break, default
+yang sama yang `_emit_table_separator` ada untuk menahannya.
+`_add_section` menyetelnya. LibreOffice TIDAK menghormati default itu
+untuk paragraf break, jadi yang ini terlihat di dokumennya dan bukan di
+render renderer ini: tiga break tes9 menurunkan tinggi alur
+terdeklarasinya dari 653.85pt ke 588.90.
+
+**3. `tes.pdf` `--mode template` 2 halaman — `dd92de8`**
+
+Bukan `GAP_EPSILON` (tindihan tes cuma 0.68mm), dan bukan pula
+"pembungkusan baris akibat substitusi font saat render" seperti dugaan
+entri sebelumnya. Alurnya berakhir 47mm di atas dasar halaman, dan 47mm
+di atas dasar halaman ITULAH pokoknya: `_bottom_margin` menyerahkan
+seluruh clearance di bawah alur kepada pemicu auto-break, jadi pemicunya
+duduk persis di bawah baris terakhir — lalu TCPDF melangkah lebih jauh
+dari yang diramalkan `_flow_bottom`, dan baris yang seharusnya terakhir
+jatuh menembusnya.
+
+`Cell()` menaikkan tinggi apa pun yang di bawah tinggi fontnya sendiri
+ke tinggi font itu, diam-diam, di dalam `Cell()` sendiri. File yang
+dihasilkan menyetel `setCellHeightRatio(1)` dan `SetCellPadding(0)`,
+jadi floor itu persis ukuran fontnya. Dua sel `tes` ada di bawahnya:
+satu baris grid diminta 3.00mm di bawah muka 9pt mengambil 3.175, dan
+satu baris teks 3.88mm di bawah muka 11pt mengambil 3.8806. Bersama
+**0.1756mm** — dan marginnya keluar 47.90mm, menaruh pemicu di 285.10mm
+pada halaman 333mm, **0.59mm DI ATAS** baris terakhir sumbernya sendiri
+di 285.69.
+
+Ditelusuri ujung ke ujung dengan mencetak `GetY()` file PHP yang
+dihasilkan di setiap `Cell` dan `Ln` lalu mensimulasikan file yang sama
+di sebelahnya: dengan floor dimodelkan simulasi dan TCPDF sepakat sampai
+281.2956mm tanpa selisih di mana pun sepanjang 556 baris, dan tanpa
+floor keduanya berpisah persis di dua sel itu.
+
+`_taken_height` adalah BATAS ATAS dan mengatakannya. Cuma SATU sel dalam
+satu baris yang membawa `ln=1` dan menggerakkan kursor, dan yang mana
+tergantung di mana colspan baris itu jatuh — lima dari tujuh baris grid
+9pt `tes` berakhir pada colspan yang muka 7pt-nya justru yang diwarisi
+break itu, dan cuma dua yang benar-benar dinaikkan. Membaca itu dari ops
+berarti menyusuri `covered_until` milik emitter di tempat kedua yang
+harus terus sepakat dengannya. Font tertinggi baris itu tak perlu apa
+pun selain barisnya, dan salah ke ATAS itu arah yang aman: dibaca
+terlalu tinggi marginnya sedikit kecil dan pemicunya turun lebih jauh di
+kertas; dibaca terlalu rendah, itu halaman yang tak pernah ada di
+sumbernya. Pada `tes` batasnya 1.19mm melawan 0.18mm yang benar-benar
+diambil, dan pemicunya bergerak 1mm turun di halaman 333mm.
+
+`$mar_bot` 47.90 → 46.71, dan `tes` dirender **1 halaman** dengan setiap
+baris dalam 1.53pt dari posisi sumbernya — tak berubah dari sebelumnya,
+karena tak ada yang bergerak selain breaknya. Di seluruh korpus, 40 file
+yang dihasilkan (10 dokumen x tcpdf/fpdf x template/absolute)
+**identik byte** sebelum dan sesudah kecuali dua baris config template
+`tes` itu, dan 20 file mode flow identik byte semuanya.
+
+**Verifikasi keseluruhan.**
+
+- Suite penuh: **1271 passed, 7 skipped, 1 failed**. Yang merah cuma
+  `test_every_corpus_document_has_a_baseline` — pre-existing, tes8/9/10
+  belum punya baseline, di luar scope.
+- `tests.fidelity.report`: jumlah halaman kini cocok dengan sumber untuk
+  SETIAP dokumen di SETIAP mode — pertama kalinya; `tes` template yang
+  jadi perkecualian di entri sebelumnya sudah masuk.
+- Tiap fix dirender dan DILIHAT sebelum/sesudah, dibanding sumber
+  (soffice + pdftoppm untuk Word, php + pdftoppm untuk codegen).
+
+**Sisa yang diketahui, BELUM diperbaiki.**
+
+- Baris 'FAKULTAS KEDOKTERAN DAN KEDOKTERAN HEWAN' tes10 mendarat 14.87pt
+  di kiri posisi sumbernya. Ia memang 14.87pt di luar sumbu masthead-nya
+  sendiri DI SUMBER, dan satu paragraf Word punya satu perataan, jadi
+  memusatkannya bersama lima baris lain berarti menerima itu. Memindahnya
+  perlu memecah masthead jadi dua paragraf pada bukti horizontal, yang
+  `paragraph_line_groups` (memecah pada celah VERTIKAL) tak punya.
+- docx-layout masih melebihi jumlah halaman sumber pada tes (2/1),
+  tes2 (3/2), tes5 (3/2), tes6 (3/2). Semuanya membaik atau tetap di
+  sesi ini (tes6 turun dari 4), tapi tak satu pun ditelusuri: luapannya
+  besar, bukan sepersekian poin seperti tes9, jadi penyebabnya lain.
+- Sebaran vertikal tes8 (16.64pt rerata) dan tes2/tes5/tes6 (16-27pt)
+  tetap besar dan belum ditelusuri sama sekali.
