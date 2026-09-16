@@ -236,6 +236,39 @@ def test_table_uses_measured_column_widths_and_fonts(tmp_path):
             'font-weight:700;color:#000000">') in markup
 
 
+def test_a_seal_beside_a_title_stays_beside_it(tmp_path):
+    """A logo the page printed BESIDE text must not stack above it.
+
+    `tes8`'s letterhead -- the seal at x 22.75-90.8, y 57.71-127.17 with
+    'UNIVERSITAS PASUNDAN' at x 245.65, y 61.39 -- came out of the docx
+    converter stacked, because a Word flow puts one thing under the next
+    and an image was one entry in that flow. HTML has no such flow: a
+    figure and a block are each `position:absolute` at their own bbox, so
+    the two land abreast for free. Pinned because the docx fix
+    deliberately did NOT change this file, and the reason it did not is
+    exactly this property.
+    """
+    title = _block("b1", "heading", "UNIVERSITAS PASUNDAN",
+                   (245.65, 61.39, 434.9, 76.5))
+    pack = _html_pack(
+        tmp_path,
+        [title],
+        images=[{
+            "name": "p0001_i01.png",
+            "bbox": [22.75, 57.71, 90.8, 127.17],
+            "src": "content",
+        }],
+    )
+
+    markup = convert.to_html(pack, tmp_path / "out.html").read_text()
+
+    assert ('<figure class="image" style="position:absolute;left:22.75pt;'
+            'top:57.71pt;width:68.05pt;min-height:69.46pt">') in markup
+    # The title keeps its own left and its own top: nothing about the
+    # figure preceding it in the markup pushes it down or across.
+    assert "position:absolute;left:245.65pt;top:61.39pt" in markup
+
+
 def test_image_uses_its_bbox_size_and_source_order(tmp_path):
     heading = _block("b1", "heading", "Heading", (50, 80, 150, 100))
     pack = _html_pack(

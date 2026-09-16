@@ -578,6 +578,38 @@ def test_an_image_is_emitted_with_a_dir_relative_path(tmp_path,
             "42.33, 19.76);") in php
 
 
+def test_a_seal_beside_a_title_does_not_take_a_row_of_its_own(
+        tmp_path, letterhead_image_pdf):
+    """A logo printed BESIDE text must not push that text down.
+
+    The docx converter had to grow a two-cell row for `tes8`'s letterhead,
+    because a Word flow puts one thing under the next and the seal was one
+    entry in it. Template mode cannot have that defect by construction:
+    `GRAPHIC_KINDS` lifts every image into the anchored layer, where
+    `Image()` takes its own coordinates and never moves the cursor, so the
+    FIRST flowing row is still the title's. Pinned because the obvious
+    'fix' -- interleaving images into the rows so they keep reading order
+    -- would reintroduce it.
+    """
+    from dockit.ingest import ingest
+    ingest(letterhead_image_pdf, tmp_path / "dp")
+    ir = common.build_ir(DocPack.open(tmp_path / "dp"), mode="template")
+    php = template.generate(ir)
+
+    # The seal at x=25, y=58 sized 70x69pt -> 8.82, 20.46, 24.69, 24.34 mm.
+    image = "$pdf->Image(__DIR__ . '/images/p0001_i01.png', 8.82, 20.46,"
+    assert image in php
+    assert php.index(image) < php.index("$pdf->Cell(")
+    # The first flowing Cell that carries any text at all is the title:
+    # the picture took no row, so nothing stands between the top of the
+    # flow and the name the page printed beside it. (The Cells before it
+    # are the empty left-hand pads that carry the title to its own x.)
+    flow = php[php.index("$pdf->Cell("):].splitlines()
+    spoken = [line for line in flow
+              if "$pdf->Cell(" in line and ", '', " not in line]
+    assert "UNIVERSITAS PASUNDAN" in spoken[0]
+
+
 def test_graphics_precede_the_first_row_and_stay_cursor_free(tmp_path,
                                                              ruled_page_pdf):
     """`geometry.order_ops` puts graphics in a background layer so a filled
