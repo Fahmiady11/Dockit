@@ -3724,18 +3724,31 @@ def _beside_image(image, item) -> bool:
     and it is the test that keeps every stacked masthead logo
     (`tes.pdf`: image ending at y 75.8, title starting at y 99.9, no
     overlap at all) on the ordinary centred-paragraph path it has always
-    taken. Horizontally they must be disjoint by a real gutter, the same
-    `COLUMN_GUTTER_MIN_PT` the IR uses to tell two columns from one: a
-    page-wide header line that happens to cross a logo's band overlaps
-    it in x and is not beside it.
+    taken. Horizontally the two must not overlap: a page-wide header line
+    that crosses a logo's band runs THROUGH it in x and is not beside it.
+
+    Disjointness is the whole horizontal test. It used to be the IR's
+    `COLUMN_GUTTER_MIN_PT` (12pt), which answers a different question --
+    how wide a blank strip must be before it divides a text flow into two
+    columns -- and a logo with text beside it is not two text columns, it
+    is one row. The borrowed bar cost `tes10` page 1 its university
+    crest: the crest ends at x 138.72 and the address block begins at
+    140.94, so they share 100% of the crest's band and clear each other
+    by 2.22pt, and the crest was stacked ABOVE the masthead instead of
+    printed beside it, pushing the whole page down by its full height.
+
+    Every image/paragraph pair in the corpus that shares any band at all
+    is one of four: `tes10`'s crest at +2.22pt, `tes8`'s seal at +154.85
+    and +26.82 (both already drawn as a row), and `tes3`'s logo against a
+    page-wide header line at -300.47, which overlaps it outright. The
+    12pt bar separated none of them that the band test had not already
+    settled -- only the crest, which it got wrong.
 
     Only a paragraph qualifies. A table beside a logo is imaginable but
     unattested, and a second image beside the first would need a frame
     with two picture cells; both are left on the existing path rather
     than guessed at.
     """
-    from .layout_ir import COLUMN_GUTTER_MIN_PT
-
     if item.kind != "paragraph":
         return False
     ix0, itop, ix1, ibottom = image.bbox
@@ -3744,8 +3757,7 @@ def _beside_image(image, item) -> bool:
     shorter = min(ibottom - itop, bbottom - btop)
     if shorter <= 0 or overlap < shorter * IMAGE_ROW_BAND_OVERLAP:
         return False
-    gutter = max(bx0 - ix1, ix0 - bx1)
-    return gutter >= COLUMN_GUTTER_MIN_PT
+    return max(bx0 - ix1, ix0 - bx1) > 0
 
 
 def _image_rows(items) -> dict[int, dict]:

@@ -2264,13 +2264,24 @@ def test_a_page_wide_line_crossing_a_logo_s_band_is_not_beside_it():
     assert dl._image_rows(items) == {}
 
 
-def test_text_touching_a_logo_s_column_is_not_beside_it():
-    """The bands agree, but the gap is 4pt: below `COLUMN_GUTTER_MIN_PT`
-    there is no gutter to read, and a frame would invent one."""
-    items = _image_row_items([22.75, 57.71, 90.8, 127.17],
-                             [94.8, 61.39, 434.9, 76.5])
+def test_text_narrowly_clearing_a_logo_is_still_beside_it():
+    """`tes10` page 1's university crest, verbatim: it ends at x 138.72
+    and the masthead's address block begins at 140.94, so the two clear
+    each other by 2.22pt while sharing 100% of the crest's band.
 
-    assert dl._image_rows(items) == {}
+    Disjointness is the whole horizontal test. It used to be the IR's
+    `COLUMN_GUTTER_MIN_PT` (12pt), which answers a different question --
+    how wide a blank strip divides a text FLOW into two columns -- and a
+    logo with text beside it is not two text columns. Under the borrowed
+    bar the crest was stacked above the masthead instead of printed
+    beside it, pushing the whole page down by its full height."""
+    items = _image_row_items([62.6, 10.12, 138.72, 84.37],
+                             [140.94, 7.51, 480.1, 123.73])
+
+    rows = dl._image_rows(items)
+    assert list(rows) == [0]
+    assert rows[0]["image_first"] is True
+    assert rows[0]["bbox"] == (62.6, 7.51, 480.1, 123.73)
 
 
 def test_text_on_both_sides_of_an_image_is_left_alone():
