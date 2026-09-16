@@ -1945,6 +1945,50 @@ def test_a_zero_gap_still_produces_a_visible_separator():
     assert abs(paragraph.paragraph_format.line_spacing.pt - 1.0) <= 0.05
 
 
+def test_the_gap_above_a_columnar_table_gives_back_its_lead_too(tmp_path):
+    """`_emit_columnar_table` sets its cells exactly the way
+    `_emit_kv_table` does -- `infer_spacing` through
+    `line_spacing_value`, one median pitch for every row -- so its first
+    row hangs off the table's top with the same lead above its ink, and
+    the separator above it is the only place that can give it back.
+
+    Three rows at a 14.00pt pitch over 11.00pt of ink stand 3.00pt, and a
+    38.00pt gap becomes a 35.00pt separator. On `tes5` page 2 the same
+    lead put the grade legend's header 2.60pt below where the source
+    prints it, and the four rows under it with it.
+    """
+    from docx.oxml.ns import qn
+
+    head = _fidelity_block("b0", (10, 10, 190, 22), "Legend")
+    lines = [_fidelity_line("b0", head["bbox"], head["text"])]
+    texts = ["A 4 excellent", "B 3 good", "C 2 fair"]
+    for top, text in zip((60.0, 74.0, 88.0), texts):
+        lines.append({
+            "block": "b1", "bbox": [10.0, top, 150.0, top + 11.0],
+            "runs": [{"text": text,
+                      "words": [[10.0, 18.0], [40.0, 48.0], [80.0, 150.0]],
+                      "font": {"name": "Times New Roman", "size": 10.0}}]})
+    body = _fidelity_block("b1", (10, 60, 150, 99), "\n".join(texts))
+    pack = _manual_fidelity_pack(
+        tmp_path, [{"n": 1, "width": 200.0, "height": 300.0,
+                    "blocks": [head, body], "lines": lines}])
+
+    rows = [line for line in lines if line["block"] == "b1"]
+    spacing = dl.cell_line_spacing(body, rows)
+    assert spacing.pt == pytest.approx(14.0, abs=0.05)
+    assert dl.table_lead(spacing, rows) == pytest.approx(3.0, abs=0.05)
+
+    body_xml = Document(
+        str(dl.to_docx_layout(pack, tmp_path / "columnar.docx"))).element.body
+    table = body_xml.find(qn("w:tbl"))
+    assert table is not None, "the columnar block did not become a table"
+    separator = table.getprevious()
+    assert separator is not None and separator.tag == qn("w:p")
+    spacing_el = separator.find(qn("w:pPr")).find(qn("w:spacing"))
+    assert int(spacing_el.get(qn("w:line"))) / 20 == pytest.approx(35.0,
+                                                                   abs=0.1)
+
+
 def test_the_gap_above_a_key_value_table_gives_back_its_first_rows_lead(
         key_value_pdf, tmp_path):
     """The separator carries the source's gap MINUS the table's own lead.

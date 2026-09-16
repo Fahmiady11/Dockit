@@ -4185,37 +4185,59 @@ def _sub_block(block: dict, lines: list[dict]) -> dict:
                      max(line["bbox"][3] for line in lines)]}
 
 
-def _leading_table_lead(item, kv_by_block: dict) -> float:
+def _leading_table_lead(item, kv_by_block: dict,
+                        decorations: dict[str, dict]) -> float:
     """`table_lead` for the table `item` STARTS with, else 0.
 
     Only the first thing an item emits can owe the gap above the item,
-    and only a table owes it at all -- a paragraph gives it back through
-    its own `space_before` (`_emit_paragraph`). So this answers zero for
-    an image, for a block whose key/value run has prose above it (that
-    prose is the first thing emitted, and it is a paragraph), and for
-    a grid `_emit_table` writes, whose rows carry their own measured
-    `trHeight` and place their ink inside it.
+    and only a table whose first row is sized by its own cell paragraph
+    owes it at all. So this answers zero for an image; for a grid
+    `_emit_table` writes, whose rows carry their own measured `trHeight`
+    and place their ink inside it; for a boxed block, whose one row is
+    the BOX's height with the text centred in it; and for a block whose
+    key/value run has prose above it, because then the first thing
+    emitted is a paragraph and a paragraph gives its own lead back
+    through `space_before`.
 
-    Read here rather than inside the key/value emitter because the gap is
-    spent before that emitter is called -- and, on a page laid out in
-    native columns, spent by `lead_gap_as_spacer` one branch earlier
-    still. `tes8`'s two biodata grids are reached that way, and subtracting
-    the lead only at the branch that usually carries it left them 4.06pt
-    low with the fix apparently applied.
+    The two that do owe it are the key/value grid and the columnar one,
+    which set their cells at `line_spacing_value`'s exact points for the
+    reason that function documents.
+
+    Read here rather than inside those emitters because the gap is spent
+    before either is called -- and, on a page laid out in native columns,
+    spent by `lead_gap_as_spacer` one branch earlier still. `tes8`'s two
+    biodata grids are reached only that way, and subtracting the lead at
+    the branch that usually carries it left them 4.06pt low with the fix
+    apparently applied. `tes5`'s grade legend comes through the ordinary
+    branch and was 2.60pt low for the plainer reason that the columnar
+    grid had never been asked for its lead at all.
+
+    The gates below are `_render_ir_column`'s own dispatch, in its order,
+    and have to stay that way: what this answers for must be what that
+    emits.
     """
     if item.kind != "paragraph":
         return 0.0
     block = item.payload.get("block") or {}
     source_id = item.payload.get("source_block_id", block.get("id"))
-    if block.get("id") != source_id or source_id not in kv_by_block:
+    is_split = block.get("id") != source_id
+    lines = list(item.payload.get("lines", ()))
+    if not lines:
         return 0.0
-    start, stop = kv_by_block[source_id]["span"]
-    if start:
+    if not is_split and source_id in kv_by_block:
+        start, stop = kv_by_block[source_id]["span"]
+        run = lines[start:stop]
+        if start or not run:
+            return 0.0
+        return table_lead(cell_line_spacing(_sub_block(block, run), run), run)
+    deco = decorations.get(source_id, {})
+    if not is_split and deco.get("box_bbox") is not None:
         return 0.0
-    run = list(item.payload.get("lines", ()))[start:stop]
-    if not run:
+    if source_id in kv_by_block or deco.get("underline") is not None:
         return 0.0
-    return table_lead(cell_line_spacing(_sub_block(block, run), run), run)
+    if columnar_groups(lines) is None:
+        return 0.0
+    return table_lead(cell_line_spacing(block, lines), lines)
 
 
 # How much of the SHORTER of an image and a text block must lie in the
@@ -4488,7 +4510,8 @@ def _render_ir_column(
         item_bbox = list(item.bbox if image_row is None else image_row["bbox"])
         if index == 0 and lead_gap_as_spacer:
             gap = round(max(0.0, infer_gaps(prev_block, {"bbox": item_bbox})
-                            - _leading_table_lead(item, kv_by_block)), 2)
+                            - _leading_table_lead(item, kv_by_block,
+                                                  decorations)), 2)
             if gap > 0:
                 _emit_table_separator(document, gap)
             # The spacer owns the gap now: measure the item from its
@@ -4543,7 +4566,8 @@ def _render_ir_column(
         # the first thing this item emits.
         if (item.kind == "table" or emits_kv) and not leading:
             gap = round(max(0.0, infer_gaps(prev_block, block)
-                            - _leading_table_lead(item, kv_by_block)), 2)
+                            - _leading_table_lead(item, kv_by_block,
+                                                  decorations)), 2)
             if prev_emitted_table or gap > 0:
                 _emit_table_separator(document, gap)
 
@@ -4622,7 +4646,9 @@ def _render_ir_column(
         if source_id not in kv_by_block and deco.get("underline") is None:
             groups = columnar_groups(lines)
         if groups is not None:
-            gap = infer_gaps(prev_block, block)
+            gap = round(max(0.0, infer_gaps(prev_block, block)
+                            - _leading_table_lead(item, kv_by_block,
+                                                  decorations)), 2)
             if prev_emitted_table or gap > 0:
                 _emit_table_separator(document, gap)
             _emit_columnar_table(document, block, lines, groups,
