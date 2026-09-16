@@ -1749,3 +1749,95 @@ def test_a_split_cell_whose_lines_already_fit_keeps_its_size(tmp_path):
     pack, entry = _table_pack(tmp_path, rows, cells, name="td2")
     table = ops.table_ops(pack, entry, [])[0][0]
     assert table["fonts"][0][0] == ["times", "", 8.0]
+
+
+def _glued_line(second_x=184.02):
+    """tes9 page 1's "Direktur,/Director," line, with the comma's x open.
+
+    Two runs on one line: "Director" at size 9, inking 146.76-187.29, and
+    a "," at size 10.5 starting at `second_x`. At the source's own 184.02
+    the comma is glued 3.27pt INSIDE the word's ink -- a differently sized
+    trailing mark the page sets tight against the word, unusual but real.
+    """
+    def font(size):
+        return {"name": "AAAA+Montserrat", "family": "Montserrat",
+                "size": size, "bold": False, "italic": False,
+                "color": "#231f20"}
+
+    return [{"block": "p0001_b01", "bbox": [146.76, 481.54, 190.04, 492.04],
+             "runs": [{"text": "Director", "words": [[146.76, 187.29]],
+                       "font": font(9.0)},
+                      {"text": ",", "words": [[second_x, second_x + 6.02]],
+                       "font": font(10.5)}]}]
+
+
+def _glued_block():
+    return dict(BLOCK, bbox=[146.76, 481.54, 190.04, 492.04],
+                text="Director,")
+
+
+def test_a_run_is_cut_back_to_where_the_next_run_starts(tmp_path):
+    """`_run_pieces` caps a piece's room at the next PIECE's pinned x, but
+    the run's last piece used to keep its own ink edge whatever the line
+    drew after it. On tes9's signature line that is 3.27pt of ink the
+    comma beside it also claims: "Director" took all 40.53pt of its own
+    extent while the "," was placed at 184.02 regardless.
+
+    In template mode a cell's width is what walks the cursor to the next
+    cell, so those 3.27pt pushed the comma to 187.29 -- clear of the word,
+    with the gap showing, and at a size the source set for a mark it had
+    glued on. Capping the room to 184.02 puts the comma back where the
+    page drew it.
+
+    Catches: measuring a run's last piece against its own ink whenever the
+    line has another run after it."""
+    built, _ = ops.run_ops(
+        _pack(tmp_path, [_glued_block()], _glued_line()), 1)
+    assert [(op["text"], op["x"], op["w"]) for op in built] == [
+        ("Director", 146.76, 37.26), (",", 184.02, 6.02)]
+
+
+def test_word_spaced_runs_keep_their_own_measured_ink(tmp_path):
+    """The negative half, and the common case by far: two runs separated
+    by real white space. The cap only ever CUTS, so a next run that starts
+    after this one ends changes nothing -- "Director" keeps its full
+    40.53pt the moment the comma is moved clear of it.
+
+    Catches: capping every multi-run line to its neighbour, which would
+    re-measure every ordinary line on every page against a gap that is
+    not overlap at all."""
+    built, _ = ops.run_ops(
+        _pack(tmp_path, [_glued_block()], _glued_line(second_x=200.0)), 1)
+    assert [(op["text"], op["x"], op["w"]) for op in built] == [
+        ("Director", 146.76, 40.53), (",", 200.0, 6.02)]
+
+
+def test_a_run_starting_left_of_the_one_before_it_cuts_nothing(tmp_path):
+    """The other guard. A next run whose x is at or left of this piece's
+    OWN start is not a gap to close -- runs that far out of order are a
+    document-shaped surprise -- and a piece cannot be given negative room
+    to fit type into.
+
+    Catches: a cap written as `min(edge, limit)`, which hands `_run_size`
+    a negative width and floors the whole run at `fit.MIN_SCALE` for
+    nothing."""
+    built, _ = ops.run_ops(
+        _pack(tmp_path, [_glued_block()], _glued_line(second_x=140.0)), 1)
+    assert built[0]["w"] == 40.53
+    assert built[0]["size"] == 9.0
+
+
+def test_a_blank_run_never_cuts_the_run_before_it(tmp_path):
+    """`_line_runs` skips a run with no visible text, so nothing is drawn
+    at its x and there is nothing there to overprint. Only a run that gets
+    drawn may cut the one before it short.
+
+    Catches: reading the next run's x straight out of the list, which lets
+    a stray whitespace run -- extraction emits them -- shrink the word in
+    front of it."""
+    lines = _glued_line()
+    lines[0]["runs"].insert(1, {"text": " ", "words": [[150.0, 152.0]],
+                                "font": lines[0]["runs"][0]["font"]})
+    built, _ = ops.run_ops(_pack(tmp_path, [_glued_block()], lines), 1)
+    assert [(op["text"], op["w"]) for op in built] == [
+        ("Director", 37.26), (",", 6.02)]

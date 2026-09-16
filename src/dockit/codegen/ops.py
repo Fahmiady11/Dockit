@@ -57,7 +57,8 @@ def _line_runs(lines, blocks, n) -> tuple[list[dict], list[str]]:
     for line in renderable:
         _, top, _, height = geometry.to_rect(line["bbox"])
         shift = _colon_shift(line, columns)
-        for index, run in enumerate(line.get("runs") or []):
+        line_runs = line.get("runs") or []
+        for index, run in enumerate(line_runs):
             text = run.get("text") or ""
             if not text.strip():
                 continue
@@ -72,7 +73,8 @@ def _line_runs(lines, blocks, n) -> tuple[list[dict], list[str]]:
                 warnings.append(warning)
             size = round(float(font.get("size") or DEFAULT_SIZE), 2)
             pieces = _run_pieces(text, words, index, shift,
-                                 _space_width(family, style, size))
+                                 _space_width(family, style, size),
+                                 _next_run_x(line_runs, index))
             # `room` is the width this piece REALLY had on the page, in
             # the font the page used. `map_font` may have had to
             # substitute a core font for it, and the substitute's advance
@@ -88,9 +90,10 @@ def _line_runs(lines, blocks, n) -> tuple[list[dict], list[str]]:
             # stretch of type the source set at one size, and must not
             # print its label a size away from its value or one column of
             # a legend a size away from the next; and every piece's room
-            # is measured to where the piece beside it is pinned, so a
-            # piece that would overprint its neighbour shrinks instead of
-            # colliding with it.
+            # is measured to where the piece beside it is pinned -- or,
+            # for the run's last piece, to where the next RUN on the line
+            # starts (`_next_run_x`, `_capped`) -- so a piece that would
+            # overprint its neighbour shrinks instead of colliding with it.
             fitted = min(_run_size(piece, family, style, size, room)
                          for piece, _x0, _x1, room in pieces)
             for piece, x0, x1, _room in pieces:
@@ -182,10 +185,56 @@ def _colon_shift(line, columns):
     return run_index, token_index, column["x"] - x
 
 
-def _whole(text, words):
+def _whole(text, words, limit=None):
     x0 = float(words[0][0])
-    x1 = float(words[-1][1])
+    x1 = _capped(x0, float(words[-1][1]), limit)
     return (text, x0, x1, round(x1 - x0, 2))
+
+
+def _capped(x0, edge, limit):
+    """`edge`, cut back to where the next run on the line starts.
+
+    A run's last piece ends at its own ink, which is the room it has ONLY
+    when nothing is drawn after it on that line. `tes9` page 1's
+    "Direktur,/Director," line is the case where something is: it arrives
+    as two runs, "Director" inking 146.76-187.29 at size 9 and a "," at
+    184.02-190.04 at size 10.5 -- a differently sized trailing mark the
+    source glued 3.27pt INSIDE the word's own ink. Each run is measured
+    and placed on its own, so "Director" claimed all 40.53pt of its ink
+    while the comma was pinned at 184.02 regardless, and in template
+    mode, where a row is a chain of `Cell`s and a cell's width is what
+    walks the cursor to the next one, the comma was pushed to 187.29 --
+    3.27pt right of where the page put it, with the gap left over showing.
+
+    This is the rule `_run_pieces` already applies WITHIN a run (a piece's
+    room runs to where the next piece is pinned, not to its own ink),
+    reaching one level up to the run boundary. It only ever cuts: a limit
+    at or beyond the edge is ordinary word-spaced text, where the next run
+    genuinely starts after this one ends, and nothing is changed for it.
+    A limit at or left of `x0` is left alone too -- runs that overlap that
+    far are not a gap to close, and a piece cannot be given negative room.
+    """
+    if limit is None or not x0 < limit < edge:
+        return edge
+    return limit
+
+
+def _next_run_x(runs, index) -> float | None:
+    """Where the next run on this line starts, or None if there is none.
+
+    Only the runs that are actually DRAWN count: a blank run and a run
+    without word geometry are both skipped by `_line_runs`, so neither can
+    be overprinted and neither may cut the run before it short.
+    """
+    for run in runs[index + 1:]:
+        words = run.get("words") or []
+        if not (run.get("text") or "").strip() or not words:
+            continue
+        try:
+            return float(words[0][0])
+        except (TypeError, ValueError, IndexError):
+            return None
+    return None
 
 
 def _space_width(family, style, size) -> float:
@@ -281,7 +330,7 @@ def _cut_points(tokens, words, index, shift, space):
     return cuts, pinned
 
 
-def _run_pieces(text, words, index, shift, space):
+def _run_pieces(text, words, index, shift, space, limit=None):
     """``(text, x0, x1, room)`` for each piece the run at `index` is drawn as.
 
     Both libraries draw a run as one `Cell` at an explicit `x`, so every
@@ -305,7 +354,9 @@ def _run_pieces(text, words, index, shift, space):
     the piece beside it, it is what `tests/fidelity/metrics.py` scores it
     against, and in template mode it is the `Cell` width that walks the
     cursor to the next piece with no gap cell in between. The last piece
-    keeps its own measured width, which is where the run ends.
+    keeps its own measured width, which is where the run ends -- unless
+    `limit`, the x the next RUN on the line starts at, falls inside it,
+    which is the same rule one level up. See `_capped`.
     """
     tokens = text.split(" ")
     if len(tokens) != len(words):
@@ -313,7 +364,7 @@ def _run_pieces(text, words, index, shift, space):
         # the colon path is unreachable through it; keeping the run whole
         # rather than indexing anyway is the same answer `_colon_token`
         # gives, and the gap rule needs the same parallelism.
-        return [_whole(text, words)]
+        return [_whole(text, words, limit)]
 
     cuts, pinned = _cut_points(tokens, words, index, shift, space)
     # A cut at token 0 starts no new piece -- the run already starts
@@ -338,7 +389,13 @@ def _run_pieces(text, words, index, shift, space):
             # colon from 2.60pt to 1.51pt -- under the 2.76pt the
             # substituted face needs for it -- and overprinted the value
             # beside it.
-            edge = float(words[stop - 1][1]) + x0 - float(words[start][0])
+            #
+            # This is the piece the NEXT run can cut short, because it is
+            # the only one whose room is not already bounded by a piece of
+            # its own run.
+            edge = _capped(
+                x0, float(words[stop - 1][1]) + x0 - float(words[start][0]),
+                limit)
         pieces.append((" ".join(tokens[start:stop]), x0, edge,
                        round(max(edge - x0, 0.0), 2)))
     return pieces
