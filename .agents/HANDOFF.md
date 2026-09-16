@@ -3885,3 +3885,44 @@ karakter yang pernah terukur di korpus.
   persis seperti tes7 yang U+2019-nya sudah lama ditangani.
 - `convert/html.py` dan `convert/docx_layout.py` sengaja TIDAK disentuh:
   pada baris tes9 itu keduanya tak punya cacat §2 dalam bentuk parah.
+
+## Pembaruan Claude — 2026-09-16 (u1: kode+nama tabel tertukar)
+
+Konteks: dokumen demo upload "u1" (transkrip 44 mata kuliah, 2 tabel
+lattice per halaman, `unruled_rows: true`) punya bug nyata dilaporkan
+user beberapa sesi lalu: pada baris yang nama mata kuliahnya panjang
+(font dikecilkan otomatis biar muat kolom), urutan "KODE NAMA" jadi
+"NAMA KODE" — dan itu terjadi di FPDF, TCPDF, DAN Word (docx-layout)
+sekaligus, jadi jelas bug di level ingest, bukan per-converter.
+
+Akar masalah: `src/dockit/ingest/tables.py`'s `_band_text` (dipakai
+`_split_unruled_rows` untuk tabel yang kolomnya diberi garis tapi
+barisnya tidak) mengurutkan kata dalam satu band dengan key
+`(pusat-vertikal, x0)` — pusat-vertikal didahulukan. pdfplumber
+menghitung top/bottom kata dari metrik FONT, bukan tinta glyph, jadi
+dua kata di baris yang SAMA tapi ukuran font BEDA (kode 8pt, nama
+disusutkan ke 7pt) punya pusat-vertikal yang beda tipis (66.063pt vs
+66.049pt di kasus nyata, selisih 0.014pt — tak kasat mata) — cukup buat
+sort membalik urutan x0-nya.
+
+Fix: `_band_text` sekarang mengelompokkan kata ke "baris" pakai
+toleransi setengah ukuran font terkecil dulu (pola yang sama seperti
+`_cell_lines`), baru urutkan tiap baris dengan x0 saja. Wrap dua-baris
+sungguhan (`column_ruled_table`'s fixture lama) tetap terbaca atas-ke-
+bawah; run-sebaris beda ukuran font sekarang terbaca kiri-ke-kanan
+walau pusat-vertikalnya jitter.
+
+Sempat regresi test lama (`test_a_table_ruled_only_down_its_columns_
+still_has_rows`) saat percobaan pertama (sort x0 murni, tanpa
+pengelompokan baris) — baris wrap sungguhan jadi ikut diacak. Fixture
+baru `mixed_font_row_table` (kode+nama sebagai dua `cell()` terpisah
+di baris yang sama, bukan wrap) jadi regression test untuk bug asli.
+
+Diverifikasi: render ulang u1 lewat FPDF dan Word (LibreOffice), tiap
+baris kode-lalu-nama sekarang cocok dengan sumber (dicek mata, semua
+44 baris kedua tabel). Full suite: 1231 passed, 7 skipped, 1 failed
+(`test_every_corpus_document_has_a_baseline` — pre-existing, tes8/9/10
+belum ada baseline, tak disentuh pass ini).
+
+Belum dikerjakan: u1's tabel juga (di luar bug ini) belum dicek untuk
+isu lain; user cuma minta bug tertukar-kode-nama ini yang diperbaiki.
