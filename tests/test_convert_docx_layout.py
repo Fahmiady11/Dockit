@@ -6366,6 +6366,38 @@ def test_each_internal_section_repeats_page_size_and_margins(tmp_path):
         assert section.right_margin.pt == pytest.approx(10.0, abs=0.05)
 
 
+def test_every_section_breaks_paragraph_is_sized_including_a_page_break(
+        tmp_path):
+    """`_add_section` sizes the paragraph a break is carried by. A PAGE
+    break is carried by one too, and reached `document.add_section`
+    directly -- so every docpack page after the first ended its flow with
+    an unsized paragraph taking Word's default 11pt at 1.15 lines plus
+    10pt after: 22.65pt of blank paper at the foot of the page it breaks,
+    which nothing in the source asked for.
+
+    Asserted on the FILE, not on a render: LibreOffice does not honour
+    that default for a break paragraph, so this one shows in the document
+    rather than in this renderer's output -- the same split
+    `_add_section`'s own docstring records.
+    """
+    from docx.oxml.ns import qn
+
+    pack = _manual_fidelity_pack(
+        tmp_path, [_two_column_page(1), _two_column_page(2)])
+    document = Document(str(dl.to_docx_layout(pack, tmp_path / "breaks.docx")))
+
+    carriers = [p for p in document.element.body.findall(qn("w:p"))
+                if p.find(qn("w:pPr")) is not None
+                and p.find(qn("w:pPr")).find(qn("w:sectPr")) is not None]
+    assert carriers, "no section break is carried by a paragraph"
+    for carrier in carriers:
+        spacing = carrier.find(qn("w:pPr")).find(qn("w:spacing"))
+        assert spacing is not None, "a break paragraph carries no spacing"
+        assert spacing.get(qn("w:after")) == "0"
+        assert spacing.get(qn("w:lineRule")) == "exact"
+        assert int(spacing.get(qn("w:line"))) == 20
+
+
 def test_accepted_stream_table_is_real_word_table_and_text_occurs_once(tmp_path):
     lines = [_fidelity_line("b1", (25, 44, 175, 54), "A B"),
              _fidelity_line("b1", (25, 64, 175, 74), "1 2")]

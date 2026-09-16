@@ -5642,8 +5642,14 @@ def to_docx_layout(pack, out) -> Path:
                 "docpack is missing page dimensions needed for docx-layout",
                 hint="re-ingest the source PDF")
 
+        # `_add_section`, not `document.add_section`: a page break is
+        # carried by a paragraph too, and an unsized one takes Word's
+        # default 22.65pt off the END of the page it breaks -- see
+        # `_add_section`. The continuous breaks inside a page have been
+        # sized since `49b3a10`; this one was reached by a second call
+        # and was not.
         page_section = (document.sections[0] if index == 0
-                        else document.add_section(WD_SECTION.NEW_PAGE))
+                        else _add_section(document, WD_SECTION.NEW_PAGE))
         # Where this page's own content starts in the body. python-docx
         # keeps a sentinel `w:sectPr` as the body's LAST child and inserts
         # every new paragraph and table in front of it, so the sentinel's
