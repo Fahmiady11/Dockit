@@ -3327,6 +3327,35 @@ def _emit_image(document, pack, record: dict, *,
         paragraph.alignment = WD_ALIGN_PARAGRAPH.LEFT
         paragraph.paragraph_format.left_indent = Pt(max(0.0, x0 - origin))
     run.add_picture(str(path), width=Pt(x1 - x0), height=Pt(bottom - top))
+    if origin is not None:
+        _zero_inline_padding(run)
+
+
+def _zero_inline_padding(run) -> None:
+    """Write `distT/distB/distL/distR="0"` on the run's inline drawings.
+
+    The schema's own default for all four is zero and python-docx omits
+    them, but LibreOffice supplies 0.3cm (8.5pt) for an ABSENT attribute
+    rather than the schema's zero -- measured: the same picture in a bare
+    paragraph at a 14.6pt page margin renders its first ink column at
+    x 23.0pt with the attributes missing and at x 15.1pt with them
+    written, and doubling the picture's width moves neither, so it is a
+    fixed inset and not the file's own white margin.
+
+    It only matters where a picture is placed at a measured x. An image
+    in the flow is CENTRED, and an equal inset either side of a centred
+    thing cancels. `_emit_image_row`'s is left-aligned and indented to
+    its own x0 inside a cell cut to its own column, so the phantom 8.5pt
+    both moved it right of where the page drew it and pushed its right
+    edge past the cell, which clipped 9.4pt off the seal on `tes8`.
+    Written only on that path, so every image that was already correct
+    stays byte-for-byte as it was.
+    """
+    from docx.oxml.ns import qn
+
+    for inline in run._element.iter(qn("wp:inline")):
+        for attribute in ("distT", "distB", "distL", "distR"):
+            inline.set(attribute, "0")
 
 
 def _apply_page_geometry(
@@ -3574,9 +3603,23 @@ def _emit_image_row(document, pack, row, border_rules, kv_by_block,
     and `_emit_signature_frame`: two things the source printed abreast
     cannot be two entries in a flow, because a flow is exactly the thing
     that puts one under the other. `_open_column_frame` supplies the
-    frame, with the boundary at the RIGHT-hand cell's own left edge --
-    the gutter belongs to the left cell, the rule `_open_two_column_frame`
-    already states.
+    frame, with the boundary at the IMAGE's own outer edge: its x1 when
+    the picture is the left-hand cell, its x0 when it is the right-hand
+    one. The image cell is the image's own column and nothing more, and
+    the gutter belongs to the TEXT cell.
+
+    That is the opposite of `_open_two_column_frame`'s rule, and
+    deliberately. There the gutter goes to the left cell because the
+    right cell holds a nested TABLE, which `_emit_table` writes no indent
+    for -- the cell boundary IS where it starts, so the boundary has to
+    be the table's own left edge. Here the right cell holds paragraphs,
+    which carry their own `w:ind` measured from the cell, so the blank
+    gutter is reproduced by the indent either way and the boundary is
+    free to sit where it is honest. Taking the partner's left edge
+    instead cost real width: on `tes8` the seal ends at x 90.8 and the
+    nearest address line starts at x 117.62, so its 68.05pt column was
+    declared 103.05pt -- 51% wider than the picture in it -- and the
+    text column lost the same 26.8pt it had no use for.
 
     Each cell then carries its own drop from the row's top through the
     machinery that already exists: a separator ahead of the picture, and
@@ -3595,7 +3638,7 @@ def _emit_image_row(document, pack, row, border_rules, kv_by_block,
                  max(item.bbox[2] for item in partners),
                  max(item.bbox[3] for item in partners))
     row_top = row["bbox"][1]
-    boundary = text_bbox[0] if row["image_first"] else image.bbox[0]
+    boundary = image.bbox[2] if row["image_first"] else image.bbox[0]
 
     table_row, edges = _open_column_frame(document, [boundary], left, right)
     table_row.height = Pt(max(1.0, row["bbox"][3] - row_top))
@@ -4443,6 +4486,19 @@ def _open_column_frame(document, boundaries: list[float], left: float,
     use, so they need no change; the one thing a fresh cell needs is its
     own empty paragraph removed first, or the nested table arrives
     behind a blank line.
+
+    Every cell is given a `tcW` equal to the grid column it covers, for
+    the reason `align_cell_widths_to_grid` records: `document.add_table`
+    leaves each `tc` at python-docx's default EVEN split, and a row that
+    declares boundaries the grid does not is a contradiction readers
+    settle differently. LibreOffice takes the grid, which is why every
+    frame this function built has always rendered correctly through
+    `soffice`; Word reconciles the row, which is why a seal beside
+    'UNIVERSITAS PASUNDAN' came out of real Word as a 50/50 split -- a
+    logo column three times the logo's own width and a text column too
+    narrow to hold one address line. Writing both hints the same is the
+    fix; it is the same defect, and the same remedy, as the grid
+    converter's.
     """
     from docx.oxml import OxmlElement
 
@@ -4457,8 +4513,9 @@ def _open_column_frame(document, boundaries: list[float], left: float,
     table = document.add_table(rows=1, cols=len(widths))
     table.autofit = False
     _zero_cell_margins(table)
-    _set_grid_widths(table, widths)
+    grid_twips = _set_grid_widths(table, widths)
     _set_table_indent(table, 0.0)
+    align_cell_widths_to_grid(table, grid_twips)
     row = table.rows[0]
     row._tr.get_or_add_trPr().append(OxmlElement("w:cantSplit"))
 

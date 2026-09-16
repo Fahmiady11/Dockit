@@ -2205,6 +2205,111 @@ def test_a_seal_beside_a_title_renders_in_one_two_cell_row(
     assert "KARTU HASIL STUDI" not in text_cell.text
 
 
+def test_a_seal_s_cell_is_cut_to_the_seal_s_own_column(
+        letterhead_image_pdf, tmp_path):
+    """The logo cell is the logo's own width, not the width of whatever
+    the leftmost text partner starts at.
+
+    The fixture's seal spans x 25-95 and its address block starts at
+    x 120, so the boundary used to land at 120 and declare a 70pt picture
+    a 95pt column -- a third wider than the thing in it, with the same
+    width taken off the text beside it. Real Word showed exactly that:
+    a fat empty logo column and an address that wrapped. The boundary
+    belongs at the seal's own right edge; the 25pt of blank the page left
+    between them is reproduced by the text's own indent inside its cell.
+    """
+    from docx.oxml.ns import qn
+
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(letterhead_image_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout",
+              tmp_path / "o.docx")
+    document = Document(str(out))
+
+    table = next(t for t in document.tables
+                 if len(t.rows) == 1 and len(t.columns) == 2
+                 and t.rows[0].cells[0]._tc.findall(".//" + qn("w:drawing")))
+    grid = [int(col.get(qn("w:w"))) / 20.0
+            for col in table._tbl.tblGrid.findall(qn("w:gridCol"))]
+    picture = table.rows[0].cells[0]._tc.findall(
+        ".//" + qn("wp:extent"))[0]
+    drawn = int(picture.get("cx")) / 12700.0
+    indent = table.rows[0].cells[0].paragraphs[-1].paragraph_format.left_indent
+
+    # The cell holds the picture and the drop to its x0, and nothing else:
+    # every point of the 25pt gutter went to the text cell.
+    assert grid[0] == pytest.approx(drawn + indent.pt, abs=0.1)
+    # And the text still starts where the page put it, carried by its own
+    # indent measured from the cell rather than by the cell boundary.
+    detail = table.rows[0].cells[1].paragraphs[0]
+    assert detail.paragraph_format.left_indent.pt > 0
+
+
+def test_a_frame_s_cells_declare_the_grid_s_own_widths(
+        letterhead_image_pdf, tmp_path):
+    """Every `tc` in a borderless frame carries the grid column's width.
+
+    `document.add_table` leaves python-docx's default EVEN split on each
+    `tc`, which contradicts the measured grid. LibreOffice takes the grid
+    and renders correctly either way; Word reconciles the ROW, so a seal
+    beside an institution's name came out of real Word as a 50/50 split.
+    Same defect, and the same remedy, as the grid converter's own
+    `align_cell_widths_to_grid`."""
+    from docx.oxml.ns import qn
+
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(letterhead_image_pdf, tmp_path / "dp")
+    out = run(DocPack.open(tmp_path / "dp"), "docx-layout",
+              tmp_path / "o.docx")
+    document = Document(str(out))
+
+    table = next(t for t in document.tables
+                 if len(t.rows) == 1 and len(t.columns) == 2
+                 and t.rows[0].cells[0]._tc.findall(".//" + qn("w:drawing")))
+    grid = [int(col.get(qn("w:w")))
+            for col in table._tbl.tblGrid.findall(qn("w:gridCol"))]
+    declared = [int(tc.tcPr.find(qn("w:tcW")).get(qn("w:w")))
+                for tc in table._tbl.tr_lst[0].tc_lst]
+
+    assert declared == grid
+    assert grid[0] != grid[1]
+
+
+def test_a_seal_in_a_row_declares_no_spacing_around_its_picture(
+        letterhead_image_pdf, masthead_image_pdf, tmp_path):
+    """`wp:inline` gets explicit zero `dist*`, but only where it matters.
+
+    The schema's default is zero and python-docx omits the attributes;
+    LibreOffice reads an absent one as 0.3cm (8.5pt) and slid the seal
+    that far right of where the page drew it, and past the right edge of
+    a cell cut to the seal's own column, which clipped it. A flow image
+    is CENTRED, where an equal inset either side cancels, so it is left
+    exactly as it was rather than churned."""
+    from docx.oxml.ns import qn
+
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(letterhead_image_pdf, tmp_path / "dp")
+    document = Document(str(run(DocPack.open(tmp_path / "dp"), "docx-layout",
+                                tmp_path / "o.docx")))
+    inline = document.element.body.findall(".//" + qn("wp:inline"))
+    assert len(inline) == 1
+    assert [inline[0].get(name) for name in
+            ("distT", "distB", "distL", "distR")] == ["0"] * 4
+
+    ingest(masthead_image_pdf, tmp_path / "dp2")
+    stacked = Document(str(run(DocPack.open(tmp_path / "dp2"), "docx-layout",
+                               tmp_path / "o2.docx")))
+    flow = stacked.element.body.findall(".//" + qn("wp:inline"))
+    assert len(flow) == 1
+    assert flow[0].get("distL") is None
+
+
 def test_a_masthead_stacked_above_its_title_keeps_its_own_paragraph(
         masthead_image_pdf, tmp_path):
     """The negative of the row rule, at the document level. `tes`/`tes3`
