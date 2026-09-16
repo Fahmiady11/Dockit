@@ -268,3 +268,82 @@ def test_a_promoted_box_leaves_unrelated_rules_alone():
     boxes, left = graphics.rules_to_boxes(rules)
     assert len(boxes) == 1
     assert left == [_rule([31.18, 178.59, 586.77, 178.59], "h")]
+
+
+def test_a_pattern_name_is_read_out_of_a_fill():
+    """pdfplumber's only signal that a fill is a pattern: the bare resource
+    name where a colour would be. Returned slash-prefixed, the way pikepdf
+    keys `/Resources/Pattern`."""
+    assert graphics.pattern_fill_name(
+        {"fill": True, "non_stroking_color": "P1"}) == "/P1"
+
+
+def test_a_pattern_name_survives_the_shapes_pdfplumber_wraps_it_in():
+    """A one-element sequence and bytes are the other forms seen; a name
+    already carrying its slash must not grow a second one."""
+    assert graphics.pattern_fill_name(
+        {"fill": True, "non_stroking_color": ["P1"]}) == "/P1"
+    assert graphics.pattern_fill_name(
+        {"fill": True, "non_stroking_color": b"P1"}) == "/P1"
+    assert graphics.pattern_fill_name(
+        {"fill": True, "non_stroking_color": "/P1"}) == "/P1"
+
+
+def test_a_flat_colour_is_never_mistaken_for_a_pattern():
+    """The load-bearing negative: every ordinary rect goes through here,
+    and one false positive would delete a real box and invent an image."""
+    for colour in ((0.0, 0.0, 1.0), (0.5,), (0.1, 0.2, 0.3, 0.4), [1, 1, 1],
+                   None, ()):
+        assert graphics.pattern_fill_name(
+            {"fill": True, "non_stroking_color": colour}) is None
+
+
+def test_an_unfilled_rect_names_no_pattern():
+    """A stroke-only rect has no fill to be a pattern, whatever its
+    non-stroking colour happens to say."""
+    assert graphics.pattern_fill_name(
+        {"fill": False, "non_stroking_color": "P1"}) is None
+
+
+def test_extract_graphics_keeps_a_pattern_rect_when_no_image_was_taken():
+    """The default. A pattern nobody could extract an image from stays a
+    box exactly as it did before any of this existed."""
+    page = _FakePage(rects=[{"x0": 60.0, "top": 20.0, "x1": 136.0,
+                             "bottom": 94.0, "fill": True, "stroke": False,
+                             "linewidth": 0.0, "non_stroking_color": "P1"}])
+    result, _ = graphics.extract_graphics(page, 1)
+    assert [b["bbox"] for b in result["boxes"]] == [[60.0, 20.0, 136.0, 94.0]]
+    assert result["boxes"][0]["fill"] is None
+
+
+def test_extract_graphics_drops_a_rect_whose_pattern_became_an_image():
+    """Told the key was consumed, the box goes: it is the image now."""
+    page = _FakePage(rects=[{"x0": 60.0, "top": 20.0, "x1": 136.0,
+                             "bottom": 94.0, "fill": True, "stroke": False,
+                             "linewidth": 0.0, "non_stroking_color": "P1"},
+                            {"x0": 200.0, "top": 20.0, "x1": 250.0,
+                             "bottom": 60.0, "fill": True, "stroke": False,
+                             "linewidth": 0.0,
+                             "non_stroking_color": (0.0, 0.0, 1.0)}])
+    result, _ = graphics.extract_graphics(page, 1, pattern_images={"/P1"})
+    assert [b["bbox"] for b in result["boxes"]] == [[200.0, 20.0, 250.0, 60.0]]
+
+
+def test_a_consumed_key_does_not_drop_a_rect_using_a_different_pattern():
+    """Skipping is per pattern NAME, not "any pattern": a page can carry a
+    logo and a gradient at once."""
+    page = _FakePage(rects=[{"x0": 300.0, "top": 20.0, "x1": 360.0,
+                             "bottom": 60.0, "fill": True, "stroke": False,
+                             "linewidth": 0.0, "non_stroking_color": "P2"}])
+    result, _ = graphics.extract_graphics(page, 1, pattern_images={"/P1"})
+    assert [b["bbox"] for b in result["boxes"]] == [[300.0, 20.0, 360.0, 60.0]]
+
+
+class _FakePage:
+    """The minimal pdfplumber page `extract_graphics` reads, matching the
+    `getattr` tolerance it already extends to test doubles."""
+
+    def __init__(self, rects=(), lines=(), curves=()):
+        self.rects = list(rects)
+        self.lines = list(lines)
+        self.curves = list(curves)

@@ -1,17 +1,30 @@
 """Extract images embedded in a page, in page order, with their placement.
 
-Two sources, because one is not enough on real documents: images referenced
-by the page's own resources, and images reachable only through an
-annotation's appearance stream. A university seal placed as a /Screen
-annotation lives entirely in the second, and `Page.get_images()` cannot see
-it -- it recurses form XObjects reachable from page CONTENT, never from
-annotations, and so reports a page with a visible logo as having no images
-at all.
+Three sources, because one is not enough on real documents:
+
+* images referenced by the page's own resources;
+* images reachable only through an annotation's appearance stream -- a
+  university seal placed as a /Screen annotation lives entirely here, and
+  `Page.get_images()` cannot see it: it recurses form XObjects reachable
+  from page CONTENT, never from annotations, and so reports a page with a
+  visible logo as having no images at all;
+* images reachable only through a PATTERN -- `tes10` draws its crest as a
+  plain rect whose FILL is a tiling pattern, and the raster lives in that
+  pattern's own resource dictionary. The page's `/XObject` dict is empty,
+  its content stream has no `Do` and no inline `BI`, so both sources above
+  see nothing, and the rect itself reaches `graphics.extract_graphics` as a
+  fill pdfplumber cannot turn into a colour -- an invisible box. The logo
+  was missing from every converter's output because it was missing from
+  the docpack.
+
+All three land in the same records, so every converter draws a
+pattern-backed logo exactly the way it already draws any other image.
 """
 
 from pathlib import Path
 
 from .. import backends
+from .graphics import pattern_fill_name
 
 # An appearance stream nests a form inside a form on real documents (the
 # sample's logo is two deep). The bound stops a malformed or hostile file
@@ -62,6 +75,45 @@ def _images_in_resources(resources, depth: int = 0) -> list:
         elif subtype == "/Form":
             out.extend(_images_in_resources(obj.get("/Resources"), depth + 1))
     return out
+
+
+def _tiling_pattern_image(pikepdf_page, key: str):
+    """The one image XObject a tiling pattern paints, or None.
+
+    A PatternType 1 (tiling) pattern is a little content stream with its
+    OWN resource dictionary, and an author who wants a logo without a
+    page-level `Do` can put the raster there: `tes10`'s `/P1` is exactly
+    `76.12 0 0 74.25 0 0 cm /X1 Do` over an `/XObject` holding one
+    DCTDecode image. Nothing that walks the PAGE's resources can reach it.
+
+    Deliberately conservative -- None, never a guess, for everything this
+    is not sure of, so the caller falls back to today's behaviour:
+
+    * a PatternType 2 (shading) pattern is a gradient, not a raster. There
+      is no image to take and rasterising the shading ourselves would be
+      inventing pixels the file does not contain.
+    * a tiling pattern painting NO image is a hatch or a texture built
+      from vectors; there is nothing to extract.
+    * a tiling pattern painting SEVERAL images is a genuine tile whose
+      placement cannot be reduced to the single rect the caller has. All
+      of them would be stacked at one bbox, so none of them is taken.
+    * a malformed or unreadable pattern raises here and is swallowed. An
+      ingest that refuses the whole document over one decorative fill is
+      worse than one that leaves the fill out, which is the ingest
+      convention everywhere else in this package.
+    """
+    try:
+        resources = pikepdf_page.resources
+        patterns = resources.get("/Pattern") if resources is not None else None
+        if patterns is None:
+            return None
+        pattern = patterns.get(key)
+        if pattern is None or int(pattern.get("/PatternType", 0)) != 1:
+            return None
+        found = _images_in_resources(pattern.get("/Resources"))
+    except Exception:
+        return None
+    return found[0] if len(found) == 1 else None
 
 
 def _page_extent(plumber_page) -> tuple[float, float]:
@@ -163,7 +215,10 @@ def extract_images(pdf_path, page_no: int,
     page's coordinate space, which the annotation rectangles below need.
 
     `bbox` is None when position could not be established -- an honest
-    "unknown", never a guess. `src` is "content" or "annot".
+    "unknown", never a guess. `src` is "content", "pattern" or "annot".
+    A "pattern" record carries an extra `pattern` key (the /Pattern
+    resource name it came from) for the caller to pass on to
+    `graphics.extract_graphics`; it is not part of the docpack record.
     """
     backends.require("pikepdf", "PIL")
 
@@ -198,6 +253,36 @@ def extract_images(pdf_path, page_no: int,
             out.append({"name": f"p{page_no:04d}_i{index:02d}.png",
                         "data": data, "bbox": bbox,
                         "src": "content"})
+
+        # Pattern-filled rects, read BEFORE annotations because they are
+        # page content and belong in content order. The rect's own bbox is
+        # the placement: a pattern is painted THROUGH the path that names
+        # it, so the path is where the reader sees it, and on `tes10` the
+        # rect ([62.6, 10.12, 138.72, 84.37]) matches the pattern matrix's
+        # own placement of the image to a hundredth of a point.
+        for item in (getattr(plumber_page, "rects", None) or []):
+            key = pattern_fill_name(item)
+            if key is None:
+                continue
+            raw = _tiling_pattern_image(page, key)
+            if raw is None:
+                continue
+            data = _to_png(raw, page_no, warnings)
+            if data is None:
+                continue
+            index += 1
+            out.append({"name": f"p{page_no:04d}_i{index:02d}.png",
+                        "data": data,
+                        "bbox": [round(float(item["x0"]), 2),
+                                 round(float(item["top"]), 2),
+                                 round(float(item["x1"]), 2),
+                                 round(float(item["bottom"]), 2)],
+                        "src": "pattern",
+                        # Read back by the ingest loop, which hands the
+                        # consumed keys to `graphics.extract_graphics` so
+                        # the same rect is not ALSO kept as a box. Not
+                        # written to the docpack.
+                        "pattern": key})
 
         for annot in (page.obj.get("/Annots") or []):
             appearance = (annot.get("/AP") or {}).get("/N")

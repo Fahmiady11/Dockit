@@ -107,7 +107,7 @@ v4 adds a second: each line's own runs (see the table below) gained `words`.
 | --- | --- |
 | `pages/NNNN.lines.json` | one record per text LINE: `{"block": "<block id>", "bbox": [...], "runs": [{"text": ..., "font": {...}, "words": [[x0, x1], ...]}]}`. `blocks.json` keeps one bbox and one font per whole block, so alignment, line spacing, and a line that mixes faces (`JUDUL :` bold, then a regular value) can only be read here. Empty on an OCRed page — scan geometry is too imprecise to infer layout from. |
 | `pages/NNNN.graphics.json` | `{"rules": [...], "boxes": [...]}` — the page's vector strokes, merged back from the thousands of two-point segments a lattice is really drawn as into the rules a reader sees. A rule is `{"bbox", "width", "dir"}`, `dir` being `"h"` or `"v"`; a box adds `stroke` and `fill`. |
-| `pages/NNNN.images.json` | `{"name", "bbox", "src"}` per image — where each file in `images/` actually sits on the page. `src` is `"content"` or `"annot"` (an image reachable only through an annotation's appearance stream, e.g. a seal). `bbox` is `null` when the position could not be established; it is never guessed. |
+| `pages/NNNN.images.json` | `{"name", "bbox", "src"}` per image — where each file in `images/` actually sits on the page. `src` is `"content"`, `"annot"` (an image reachable only through an annotation's appearance stream, e.g. a seal) or `"pattern"` (a logo painted as a rect whose fill is a tiling pattern, the raster living in the pattern's own resources; its bbox is that rect). `bbox` is `null` when the position could not be established; it is never guessed. |
 
 A run's `words` is a list of `[x0, x1]` pairs, one per whitespace-separated
 token of that run's own `text`, in reading order — x only; a word's vertical

@@ -272,17 +272,25 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess_steps=(),
                                 # continuation to the wrong parent.
                                 "adjacent": entry.get("adjacent")}
                                for entry in page_tables]
-            page_graphics, graphics_warnings = graphics.extract_graphics(page, n)
-            warnings.extend(graphics_warnings)
-            pack.write_page_graphics(n, page_graphics)
             # The live pdfplumber page goes in: extract_images used to
             # reopen the whole document once per page to find its content
             # images' rectangles (0.158s per page of duplicate parsing),
             # and that reopened copy was not rotation-aware, so a /Rotate
             # page's annotation rectangles landed in a different coordinate
             # space from every other bbox in the docpack.
+            #
+            # Images are read BEFORE graphics because a rect whose fill is
+            # a tiling pattern painting a raster (tes10's crest) becomes an
+            # IMAGE, and `extract_graphics` has to be told which /Pattern
+            # keys were taken so it does not also keep the rect as a box.
             page_images, image_warnings = images.extract_images(src, n, page)
             warnings.extend(image_warnings)
+            page_graphics, graphics_warnings = graphics.extract_graphics(
+                page, n,
+                pattern_images={r["pattern"] for r in page_images
+                                if r.get("pattern")})
+            warnings.extend(graphics_warnings)
+            pack.write_page_graphics(n, page_graphics)
             for record in page_images:
                 pack.write_image(record["name"], record["data"])
             pack.write_page_images(n, [

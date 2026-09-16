@@ -1923,6 +1923,94 @@ def make_rotated_annot_image_pdf(path) -> Path:
     return Path(path)
 
 
+def make_pattern_image_pdf(path) -> Path:
+    """A logo painted through a TILING PATTERN, plus two control rects.
+
+    Models `tes10` exactly. Its crest is not an image the page places: the
+    page's `/XObject` dict is empty, its content stream has no `Do` and no
+    inline `BI`, and what draws the logo is a plain `re f` whose fill
+    colourspace is `/Pattern`. The raster lives in the pattern's OWN
+    resource dictionary, one level below anything that walks the page's,
+    so every image source missed it and the rect arrived as an invisible
+    box -- a university logo absent from every converter's output.
+
+    Three rects, so one fixture pins the whole rule:
+
+    * `/P1`, a PatternType 1 tiling pattern painting a green image. This
+      one must become a page IMAGE at the rect's own bbox, and must NOT
+      also remain a box.
+    * a flat blue rect, the ordinary case that must stay exactly as it is
+      today -- a box with its own hex fill.
+    * `/P2`, a PatternType 2 SHADING pattern. There is no raster in a
+      gradient, so this must keep today's behaviour (an inert box with
+      `fill: None`) rather than being guessed at or raising.
+
+    The content stream is appended rather than authored from scratch so
+    fpdf2 still supplies the page, its text and its metadata pinning.
+    """
+    import pikepdf
+    from PIL import Image
+
+    png = Path(path).with_suffix(".fixture.png")
+    Image.new("RGB", (32, 32), (0, 150, 60)).save(png)
+    staging = Path(path).with_suffix(".staging.pdf")
+    pdf = _new_pdf()
+    pdf.add_page()
+    pdf.set_font("helvetica", "", 12)
+    pdf.cell(0, 20, "Patterned Letterhead", new_x="LMARGIN", new_y="NEXT")
+    # Placed only so fpdf2 embeds the raster; it is moved into the pattern
+    # below and the operator that draws it here is left behind with it.
+    pdf.image(str(png), x=40, y=600, w=32, h=32)
+    _finish(pdf, staging)
+
+    with pikepdf.open(staging) as src:
+        page = src.pages[0]
+        xobjects = page.obj["/Resources"]["/XObject"]
+        key = list(xobjects.keys())[0]
+        image = xobjects[key]
+        del xobjects[key]
+
+        # The tiling pattern: its content stream scales the image over the
+        # tile, and its /Matrix puts the tile where the rect is.
+        tile = pikepdf.Stream(src, b"76 0 0 74 0 0 cm /X1 Do\n")
+        tile.Type = pikepdf.Name("/Pattern")
+        tile.PatternType = 1
+        tile.PaintType = 1
+        tile.TilingType = 1
+        tile.BBox = pikepdf.Array([0, 0, 76, 74])
+        tile.XStep = 76
+        tile.YStep = 74
+        tile.Matrix = pikepdf.Array([1, 0, 0, 1, 60, 750])
+        tile.Resources = pikepdf.Dictionary(
+            XObject=pikepdf.Dictionary(X1=image))
+
+        shading = pikepdf.Dictionary(
+            Type=pikepdf.Name("/Pattern"),
+            PatternType=2,
+            Shading=pikepdf.Dictionary(
+                ShadingType=2,
+                ColorSpace=pikepdf.Name("/DeviceRGB"),
+                Coords=pikepdf.Array([300, 700, 360, 700]),
+                Function=pikepdf.Dictionary(
+                    FunctionType=2, Domain=pikepdf.Array([0, 1]),
+                    C0=pikepdf.Array([1, 0, 0]), C1=pikepdf.Array([0, 0, 1]),
+                    N=1),
+                Extend=pikepdf.Array([True, True])))
+
+        page.obj["/Resources"]["/Pattern"] = pikepdf.Dictionary(
+            P1=src.make_indirect(tile), P2=src.make_indirect(shading))
+        page.contents_add(pikepdf.Stream(src, (
+            # The logo, painted through the tiling pattern.
+            b"q /Pattern cs /P1 scn 60 750 76 74 re f Q\n"
+            # An ordinary flat fill, which must be untouched by any of this.
+            b"q 0 0 1 rg 200 640 50 40 re f Q\n"
+            # A gradient, which has no raster to extract.
+            b"q /Pattern cs /P2 scn 300 640 60 40 re f Q\n")))
+        src.save(path)
+    staging.unlink()
+    return Path(path)
+
+
 def make_crossed_image_names_pdf(path) -> Path:
     """Two content images whose RESOURCE order is the reverse of their
     PLACEMENT order.

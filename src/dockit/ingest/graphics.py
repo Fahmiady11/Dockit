@@ -266,7 +266,42 @@ def _segment(item: dict) -> dict:
             "width": float(item.get("linewidth") or 0.0)}
 
 
-def extract_graphics(page, page_no: int) -> tuple[dict, list[str]]:
+def pattern_fill_name(item: dict) -> str | None:
+    """The /Pattern resource key a filled path names, or None.
+
+    A path painted with `/Pattern cs /P1 scn ... f` has no colour: its
+    fill is a *pattern*, and pdfplumber says so by putting the bare
+    resource NAME in `non_stroking_color` -- the string `'P1'` where
+    every flat fill is a tuple of numbers (1 gray, 3 RGB, 4 CMYK). That
+    string is the only signal in pdfplumber's object model that a shape
+    is pattern-filled, and it is why `fonts.color_to_hex` returns None
+    for it: there is no colour to report.
+
+    Returned with the leading slash pikepdf keys resources by, so the
+    caller can look it up in `/Resources/Pattern` directly. None for
+    anything that is not a pattern name, which is every ordinary rect --
+    this must never mistake a flat colour for a pattern.
+    """
+    if not item.get("fill"):
+        return None
+    raw = item.get("non_stroking_color")
+    # A one-element sequence holding the name is the other shape
+    # pdfplumber has been seen to use; a longer one is a real colour.
+    if isinstance(raw, (list, tuple)) and len(raw) == 1:
+        raw = raw[0]
+    if isinstance(raw, bytes):
+        try:
+            raw = raw.decode("ascii")
+        except UnicodeDecodeError:
+            return None
+    if not isinstance(raw, str):
+        return None
+    name = raw.strip().lstrip("/")
+    return "/" + name if name else None
+
+
+def extract_graphics(page, page_no: int,
+                     pattern_images: object = ()) -> tuple[dict, list[str]]:
     """One page's rules and boxes, plus any warnings.
 
     `page.curves` is read alongside `page.lines` because a straight rule is
@@ -282,7 +317,21 @@ def extract_graphics(page, page_no: int) -> tuple[dict, list[str]]:
     for a real pdfplumber Page elsewhere in this codebase do not model
     them -- the same tolerance `tables.extract_tables` applies to
     `page.chars` and `table.rows`.
+
+    `pattern_images` is the set of /Pattern resource keys that
+    `images.extract_images` has already turned into page IMAGES for this
+    page (a tiling pattern whose own resources paint a raster logo --
+    see `images._tiling_pattern_image`). A rect naming one of them is
+    that image now, so it is dropped here rather than kept as the inert
+    colourless box it would otherwise become: keeping both would offer
+    every consumer that reads `boxes` -- `kv_box_for`,
+    `classify_decorations`, `_box_beside_section` -- a phantom frame
+    sitting exactly on top of a picture. Every OTHER pattern-filled rect
+    (a shading pattern, a tiling pattern with no single image in it, one
+    whose image would not decode) is absent from this set and keeps
+    today's behaviour untouched: a box with `fill: None`.
     """
+    consumed = frozenset(pattern_images or ())
     raw_lines = list(getattr(page, "lines", None) or [])
     raw_curves = list(getattr(page, "curves", None) or [])
     raw_rects = list(getattr(page, "rects", None) or [])
@@ -297,6 +346,8 @@ def extract_graphics(page, page_no: int) -> tuple[dict, list[str]]:
     segments = [_segment(item) for item in raw_lines + raw_curves]
     boxes = []
     for item in raw_rects:
+        if consumed and pattern_fill_name(item) in consumed:
+            continue
         bbox = _bbox(item)
         if orientation(bbox, THICK_MAX) is not None:
             # A rule drawn as a thin filled rect rather than a stroke. Real

@@ -273,6 +273,11 @@ def rotated_annot_image_pdf(tmp_path):
 
 
 @pytest.fixture
+def pattern_image_pdf(tmp_path):
+    return fixtures.make_pattern_image_pdf(tmp_path / "pattern_image.pdf")
+
+
+@pytest.fixture
 def boxed_heading_pdf(tmp_path):
     return fixtures.make_boxed_heading_pdf(tmp_path / "boxed_heading.pdf")
 

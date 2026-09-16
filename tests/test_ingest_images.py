@@ -183,6 +183,81 @@ def test_an_unplaced_image_resource_is_not_extracted(image_pdf, tmp_path,
     assert list((tmp_path / "dp" / "images").glob("*")) == []
 
 
+def test_a_tiling_patterns_image_becomes_a_page_image(pattern_image_pdf,
+                                                      tmp_path):
+    """A logo painted through a pattern is an image, not an invisible box.
+
+    `tes10`'s crest reached the docpack as nothing at all: the page's
+    `/XObject` dict is empty and its content stream has no `Do`, so both
+    existing image sources saw an imageless page, and the `re f` that
+    actually draws it carries a pattern NAME where a colour would be, so
+    graphics kept it as a box with no fill. Every converter drew a page
+    with no logo because the docpack held no logo to draw.
+    """
+    ingest(pattern_image_pdf, tmp_path / "dp")
+    records = json.loads(
+        (tmp_path / "dp" / "pages" / "0001.images.json").read_text())
+    assert len(records) == 1
+    assert records[0]["src"] == "pattern"
+    # The rect's own bbox: a pattern is painted THROUGH the path naming it,
+    # so the path is where a reader sees it.
+    assert records[0]["bbox"] == [60.0, 17.89, 136.0, 91.89]
+    assert (tmp_path / "dp" / "images" / records[0]["name"]).is_file()
+
+
+def test_a_pattern_image_carries_the_patterns_own_pixels(pattern_image_pdf,
+                                                         tmp_path):
+    """The bytes come from inside the pattern's resources, not a placeholder.
+
+    The fixture's raster is a flat (0, 150, 60) green, so a wrong source --
+    a blank tile, the page rendered, a colour guessed from the fill -- is
+    not merely differently shaped, it is a different colour.
+    """
+    ingest(pattern_image_pdf, tmp_path / "dp")
+    records = json.loads(
+        (tmp_path / "dp" / "pages" / "0001.images.json").read_text())
+    image = Image.open(tmp_path / "dp" / "images" / records[0]["name"])
+    assert image.convert("RGB").getpixel((16, 16)) == (0, 150, 60)
+
+
+def test_a_pattern_backed_rect_is_not_also_kept_as_a_box(pattern_image_pdf,
+                                                         tmp_path):
+    """It is the image now. Left in `boxes` as well it would offer every
+    consumer that reads boxes a phantom frame sitting on top of a picture."""
+    ingest(pattern_image_pdf, tmp_path / "dp")
+    boxes = json.loads(
+        (tmp_path / "dp" / "pages" / "0001.graphics.json").read_text())["boxes"]
+    assert not any(round(b["bbox"][0]) == 60 and round(b["bbox"][1]) == 18
+                   for b in boxes)
+
+
+def test_a_shading_pattern_rect_keeps_todays_inert_box(pattern_image_pdf,
+                                                       tmp_path):
+    """A gradient holds no raster, so there is nothing honest to extract.
+
+    The guard that matters: pattern detection must not reach for a
+    PatternType 2, nor raise on one. It keeps exactly the behaviour every
+    undecodable fill has today -- a box whose `fill` is None.
+    """
+    ingest(pattern_image_pdf, tmp_path / "dp")
+    boxes = json.loads(
+        (tmp_path / "dp" / "pages" / "0001.graphics.json").read_text())["boxes"]
+    shading = [b for b in boxes if round(b["bbox"][0]) == 300]
+    assert len(shading) == 1
+    assert shading[0]["fill"] is None
+
+
+def test_a_flat_filled_rect_beside_a_pattern_is_untouched(pattern_image_pdf,
+                                                          tmp_path):
+    """The ordinary case keeps its colour and stays a box."""
+    ingest(pattern_image_pdf, tmp_path / "dp")
+    boxes = json.loads(
+        (tmp_path / "dp" / "pages" / "0001.graphics.json").read_text())["boxes"]
+    flat = [b for b in boxes if round(b["bbox"][0]) == 200]
+    assert len(flat) == 1
+    assert flat[0]["fill"] == "#0000ff"
+
+
 def test_a_page_with_no_images_still_gets_a_sidecar(text_pdf, tmp_path):
     ingest(text_pdf, tmp_path / "dp")
     records = json.loads(
