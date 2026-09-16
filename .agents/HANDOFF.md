@@ -3473,3 +3473,122 @@ masthead logo above the first heading" — pernah dicoba dikecualikan
 untuk masthead, DIBALIKIN karena disengaja. Belum digarap, nunggu
 konfirmasi user apa mau dibikin fitur baru (gambar+teks sejajar,
 scope besar) atau dibiarkan.
+
+> **SUDAH DIGARAP** di pass berikutnya — user bilang "boleh". Lihat
+> bagian di bawah (`8d6d4b7`). Catatan "pernah dicoba dikecualikan untuk
+> masthead, DIBALIKIN" di atas **KELIRU**: `fbff882` memperbaiki bug
+> LAIN (gambar non-masthead di badan halaman tak pernah diemit sama
+> sekali), bukan mencabut layout sejajar yang pernah jalan. Side-by-side
+> gambar+teks memang belum pernah ada di codebase ini.
+
+---
+
+# Pembaruan Claude — 2026-09-16 (`tes8.pdf`: logo letterhead sejajar judul)
+
+Lanjutan langsung dari bagian di atas. User setuju ini digarap sebagai
+fitur baru, bukan tambalan.
+
+## Masalah
+
+`example_input/tes8.pdf` mencetak stempel universitas di KIRI, sebaris
+dengan 'UNIVERSITAS PASUNDAN' dan blok alamatnya. `docx-layout` mengemit
+SETIAP gambar sebagai paragraf center sendiri dalam urutan baca, jadi
+stempel keluar di ATAS judul — dua-duanya center, letterhead yang tak
+pernah digambar halamannya.
+
+## Aturan deteksi — commit `8d6d4b7`
+
+Gambar dan blok teks itu satu BARIS kalau:
+
+1. **Pita vertikalnya beririsan** minimal `IMAGE_ROW_BAND_OVERLAP = 0.8`
+   dari yang lebih PENDEK di antara keduanya, dan
+2. **Rentang x-nya lepas** dengan gutter nyata — `COLUMN_GUTTER_MIN_PT`
+   (12pt), konstanta yang sama yang dipakai IR untuk memisah dua kolom.
+
+Pita adalah tes yang menentukan, bukan x. Angka aslinya:
+
+| dokumen | gambar (y) | teks (y) | irisan/pendek | x | hasil |
+|---|---|---|---|---|---|
+| `tes8` judul | 57.7-127.2 | 61.4-76.5 | 15.11/15.11 = **1.00** | 90.8 vs 245.7, gutter 154.9 | **BARIS** |
+| `tes8` alamat | 57.7-127.2 | 87.9-121.2 | 33.31/33.31 = **1.00** | 90.8 vs 117.6, gutter 26.8 | **BARIS** |
+| `tes` masthead | 23.8-75.8 | 99.9-111.4 | irisan **negatif** | dua-duanya center | tumpuk (tetap) |
+| `tes3` logo | 34.0-90.7 | 31.5-39.5 | 5.45/8.0 = 0.68 | teks 31.2-586.1 **menembus** logo | tumpuk (tetap) |
+
+`tes`/`tes3` itu logo yang ditumpuk di atas judul, dua-duanya center di
+halaman — kalau hanya x yang diperiksa, keduanya akan disalahbaca jadi
+dua kolom. Pita kosong di antaranya yang bilang satu ada di atas yang
+lain.
+
+Teks di KEDUA sisi gambar = baris tiga sel; nyata (crest di antara dua
+heading) tapi tak terukur di korpus ini, jadi SENGAJA dibiarkan di jalur
+lama.
+
+## Yang dipakai ulang vs yang ditambah
+
+Dipakai ulang, tanpa perubahan:
+
+- `_open_column_frame` — parent 1xN tanpa border, boundary di tepi kiri
+  sel KANAN (aturan `_open_two_column_frame`). Sama persis yang dipakai
+  `_emit_column_beside_box` dan `_emit_signature_frame`.
+- `_render_ir_column` ke dalam `_Cell` dengan `flow_top` = atas baris —
+  jadi `space_before` paragraf pertama otomatis jarak turunnya dari atas
+  baris, persis pola `_emit_signature_frame`.
+- `_emit_table_separator` untuk jarak di atas frame (tabel tak bisa bawa
+  `space_before`) dan untuk turunnya gambar di dalam selnya.
+- `infer_gaps`, `COLUMN_GUTTER_MIN_PT`, `LayoutColumn`.
+
+Ditambah (semua di `src/dockit/convert/docx_layout.py`):
+
+- `IMAGE_ROW_BAND_OVERLAP = 0.8`
+- `_beside_image(image, item)` — dua tes geometri di atas. Hanya
+  `kind == "paragraph"` yang lolos: tabel di samping logo terbayang tapi
+  tak terukur, dan gambar kedua di samping gambar pertama butuh frame
+  dengan dua sel gambar.
+- `_image_rows(items)` — `{indeks pertama: baris}`. Pasangan diambil
+  sebagai RUN yang bersebelahan di urutan baca (bukan gather), semua
+  harus di SISI yang sama.
+- `_emit_image_row(...)` — baris 1x2-nya.
+- `_emit_image(..., origin=...)` — di dalam sel, gambar rata KIRI dan
+  di-indent ke x0-nya sendiri, bukan center; tak ada halaman untuk
+  di-center-kan di dalam sel selebar kolom stempel.
+
+IR (`layout_ir.py`) **tak disentuh**. `_detect_sections` sebenarnya sudah
+mengelompokkan ketiga item ini jadi satu row, tapi `_is_column`
+menolaknya (tepi kiri judul 245.7 vs alamat 117.6, selisih 128pt > 6pt
+toleransi) dan mengembalikannya jadi satu kolom. Melonggarkan
+`_is_column` akan mengubah pembacaan kolom untuk SEMUA dokumen; deteksi
+di writer tidak.
+
+## Verifikasi
+
+- **`tes8`**: render `soffice --headless` + `pdftoppm -r 110`. Sebelum:
+  stempel center di atas, judul di bawahnya. Sesudah: stempel di kiri
+  (x≈23), judul + baris alamat di kanannya — cocok dengan render
+  `example_input/tes8.pdf` sendiri.
+- **`tes` dan `tes3`**: PNG hasil render **byte-identik** sebelum vs
+  sesudah (semua halaman). Logo tetap ditumpuk di atas judul, center.
+- **Seluruh korpus**: `word/document.xml` byte-identik untuk tes, tes2,
+  tes3, tes4, tes5, tes6, tes7, preview_3. Hanya `tes8` berubah.
+- Suite 1209 → **1216 passed**, 5 skipped. 1 failure pre-existing tak
+  terkait (`test_every_corpus_document_has_a_baseline` — `preview_3`/
+  `tes8` belum punya baseline fidelity).
+
+7 test baru: 5 murni atas `_image_rows` pakai angka asli `tes8`/`tes`/
+`tes3` + gutter terlalu sempit + teks di dua sisi, 1 end-to-end positif
+(fixture `make_letterhead_image_pdf`, bentuk `tes8`), 1 end-to-end
+negatif (`masthead_image_pdf` tetap paragraf center sendiri, tanpa
+indent).
+
+## Sisa yang diketahui, BELUM diperbaiki
+
+- **`convert/html.py` dan `codegen/`** punya cacat yang sama bentuknya
+  (gambar ditaruh berurutan, tak pernah sejajar teks) — DI LUAR LINGKUP
+  pass ini, sengaja tak disentuh.
+- **Baris tiga sel** (teks kiri + gambar + teks kanan) tak ditangani.
+- **Tabel di samping gambar** tak ditangani — hanya `paragraph` yang
+  jadi pasangan.
+- **Gambar di samping gambar** (dua logo sebaris) tak ditangani.
+- Baris ke-3 alamat `tes8` ('4208363') di sumber center, di output rata
+  kiri. Sudah begitu SEBELUM pass ini (blok alamatnya tak lolos tes
+  center `infer_alignment` baik di kolom halaman maupun di kolom sel) —
+  bukan regresi.
