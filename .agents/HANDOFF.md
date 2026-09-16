@@ -4606,3 +4606,266 @@ yang dihasilkan (10 dokumen x tcpdf/fpdf x template/absolute)
   besar, bukan sepersekian poin seperti tes9, jadi penyebabnya lain.
 - Sebaran vertikal tes8 (16.64pt rerata) dan tes2/tes5/tes6 (16-27pt)
   tetap besar dan belum ditelusuri sama sekali.
+
+# Pembaruan Claude — 2026-09-16 (docx-layout: tinggi yang tak diminta siapa pun)
+
+Dua sisa dari entri sebelumnya ditelusuri: docx-layout melebihi jumlah
+halaman sumber pada `tes`/`tes2`/`tes5`/`tes6`, dan sebaran vertikalnya
+besar pada `tes2`/`tes5`/`tes6`/`tes8`. Keduanya ternyata satu keluarga
+penyebab — **tinggi yang dideklarasikan file tapi tak ada di sumbernya**
+— dan lima di antaranya diperbaiki, satu commit masing-masing. Dua
+sisanya bukan cacat pengukuran sama sekali; lihat §6.
+
+Pengukurannya sama dengan dua pass sebelumnya: setiap dokumen diingest,
+dikonversi `--to docx-layout`, dirender `soffice --headless
+--convert-to pdf`, lalu barisnya dicocokkan ke sumber berdasarkan teks
+dan dibandingkan posisi atasnya. Harness `tests.fidelity.report` TIDAK
+mencakup docx-layout (hanya codegen PHP) — jadi ia dijalankan terpisah
+untuk memastikan codegen tak bergerak, dan memang tidak: jumlah halaman
+setiap dokumen masih cocok dengan sumbernya di setiap mode.
+
+## Ringkasan seluruh korpus
+
+| dokumen | hal. sumber | hal. sebelum | hal. sesudah | rerata sebelum | rerata sesudah | maks sebelum | maks sesudah |
+|---|---|---|---|---|---|---|---|
+| tes   | 1 | 2 | 2 | 8.65  | **4.53**  | 32.71 | **11.91** |
+| tes2  | 2 | 3 | 3 | 25.90 | **16.66** | 65.57 | **52.82** |
+| tes3  | 2 | 2 | 2 | 8.67  | **3.76**  | 13.34 | **7.04**  |
+| tes4  | 2 | 2 | 2 | 2.00  | 2.00      | 15.29 | 15.29     |
+| tes5  | 2 | 3 | **2** | 16.31 | **5.32** | 31.77 | **28.44** |
+| tes6  | 2 | 3 | 3 | 19.87 | **3.04**  | 37.49 | **3.91**  |
+| tes7  | 2 | 2 | 2 | 0.39  | 0.39      | 1.04  | 1.04      |
+| tes8  | 1 | 1 | 1 | 15.65 | **2.37**  | 26.01 | **9.21**  |
+| tes9  | 1 | 1 | 1 | 0.49  | 0.49      | 1.79  | 1.79      |
+| tes10 | 1 | 1 | 1 | 2.57  | **0.84**  | 4.38  | **2.99**  |
+
+## 1. Paragraf gambar mewarisi default Word — `2d81fcd`
+
+Default dokumen Word adalah `<w:spacing w:after="200" w:line="276"
+w:lineRule="auto"/>`: 10pt setelah SETIAP paragraf dan baris 1.15x.
+Konverter ini menahannya di mana-mana — `_emit_paragraph`,
+`_emit_table_separator`, `_emit_kv_table`, `_add_section` masing-masing
+punya alasan tertulisnya. Paragraf gambarlah satu-satunya yang tersisa
+memakannya.
+
+Dan BARIS sebuah gambar inline adalah gambarnya sendiri, jadi 1.15 itu
+tidak menskalakan font melainkan gambar: stempel `tes8` setinggi 69.46pt
+ada di baris yang `_emit_image_row` deklarasikan 69.45, dan selnya minta
+1.15 × 69.46 + 10. Barisnya membesar, dan rule ganda di bawah kop,
+judul, ketiga belas baris transkrip dan blok tanda tangan ikut turun
+~13.5pt.
+
+`1.0`, bukan `Pt(bottom - top)`: baris exact memotong apa pun yang lebih
+tinggi dari kotaknya, dan tinggi gambar ITULAH barisnya.
+
+tes8 15.65 → 5.93 rerata. Dokumen lain tak bergerak: hanya `tes8` yang
+menaruh gambar di samping teks, dan gambar yang terpusat di alur punya
+utang yang sama tapi tak ada apa pun di bawahnya dalam wadahnya sendiri.
+
+## 2. Baris pertama tabel tak pernah dikembalikan lead-nya — `6c43f85`
+
+`49b3a10` menetapkan bahwa di bawah `w:lineRule="exact"` kotak sebuah
+paragraf lebih tinggi dari tintanya, selisihnya berdiri DI ATAS baris
+pertama di dalam kotak, dan `space_before` tempat mengembalikannya.
+
+Grid key/value adalah paragraf yang sama di dalam sel. `_emit_kv_table`
+menyetel tiap selnya pada titik exact `line_spacing_value` persis karena
+alasan yang fungsi itu dokumentasikan — dan puncak kotak baris PERTAMA
+adalah puncak TABELNYA. Tabel tak punya `space_before`; separator di
+atasnya yang jadi tempatnya, dan separator itu memang sudah pengukuran
+`infer_gaps` sendiri atas celah itu.
+
+Baris pertama saja, dan baris teksnya yang pertama. `exact_line_lead`
+mengambil satu paragraf utuh karena baris-baris satu paragraf berbagi
+satu kotak; baris-baris tabel adalah paragraf terpisah di baris
+terpisah, masing-masing diletakkan oleh baris di atasnya. Dibaca
+per-blok, empat baris biodata `tes8` menjawab 5.61pt melawan 4.95 yang
+benar-benar jadi tumpuan baris pertamanya.
+
+`_leading_table_lead` membacanya dari ITEM, bukan dari emitternya,
+karena celahnya sudah terpakai sebelum emitter itu dipanggil — dan di
+halaman berkolom native, terpakai satu cabang lebih awal lagi oleh
+`lead_gap_as_spacer`. Dua grid biodata `tes8` HANYA lewat jalur itu, dan
+menguranginya di cabang yang biasanya membawa celah meninggalkannya
+tetap 4.06pt rendah dengan fix yang seolah-olah sudah terpasang.
+
+## 3. Tinggi baris bergaris = pitch dikurangi garisnya — `a803044`
+
+Ini penyebab halaman ketiga `tes5` dan `tes6`, dan satu-satunya galat di
+korpus yang benar-benar MENUMPUK.
+
+Bbox sel lattice membentang dari satu goresan rule ke goresan
+berikutnya, jadi `row_heights` mengukur pitch dari PUSAT ke PUSAT dan
+goresannya ada DI DALAM pengukuran itu. `w:trHeight` tidak: sebuah baris
+menempati tinggi yang dideklarasikannya DITAMBAH rule antara ia dan
+baris berikutnya.
+
+Diukur pada `tes6` — pitch 10.49pt, rule 0.57: diminta 10.49 barisnya
+dirender 11.10. File hasil yang SAMA dirender ulang dengan satu-satunya
+perubahan lebar goresan, `w:sz` 5 → 20 (0.625pt → 2.5pt), barisnya jadi
+13.00 — `trHeight` ditambah rule-nya, pas, pada empat kali lebarnya.
+`tes8` ujung satunya: rule 0.25pt, barisnya kelebihan 0.25pt. 0.61pt per
+baris × 49 baris = 30pt di kaki tabel.
+
+Yang terlebar dari top dan bottom baris itu sendiri, karena rule dua sel
+bersebelahan runtuh jadi satu garis yang benar-benar digambar. Nol di
+mana sumbernya tak menggambar rule sama sekali — body hasil inferensi
+tak punya rule horizontal, jadi `uniform_unruled_row_heights` tak
+tersentuh.
+
+**Renderer mana yang membebankan goresan itu diukur pada LibreOffice,
+bukan pada Word**, jadi arahnya penting: salah baca satu goresan terlalu
+tinggi, barisnya kurang 0.6pt dan tabelnya berakhir sedikit di atas;
+salah baca terlalu pendek — dari situ ini bermula — itu halaman yang tak
+pernah ada di sumbernya, pada dua dari sepuluh dokumen.
+
+tes5 3 → **2 halaman** (sama dengan sumbernya). tes6 rerata 19.87 →
+3.04, maks 37.49 → 3.91.
+
+## 4. Paragraf pembawa page break tak pernah diukur — `94dc8d6`
+
+`_add_section` ada karena section break dibawa sebuah paragraf yang
+datang tanpa spacing sendiri dan memakan default Word ~22.65pt. Ia sudah
+mengukur break continuous di dalam satu halaman sejak `49b3a10`.
+
+Break ANTAR halaman docpack dibawa paragraf dengan syarat yang persis
+sama dan memanggil `document.add_section` langsung, satu cabang di
+sebelahnya. Jadi setiap halaman setelah yang pertama mengakhiri halaman
+SEBELUMNYA dengan 22.65pt yang tak diminta sumbernya, duduk di kaki alur
+yang paling sedikit punya sisa.
+
+Diukur pada halaman pertama `tes6`: alurnya mendeklarasikan 664.45pt di
+area teks 663.95 — dan seluruh 0.50 yang tak dipunyainya adalah paragraf
+itu. Dengan diukur 1pt seperti break continuous, alurnya 642.80.
+
+**Tidak menggerakkan output renderer ini.** LibreOffice tak melayout
+default itu untuk paragraf break — pemisahan yang sama yang docstring
+`_add_section` sendiri catat — jadi `tes6` tetap tiga halaman, dan
+seluruh file hasil di korpus tak berubah selain baris ini. Ia 22.65pt
+tinggi nyata di dalam FILE bagi apa pun yang menghormatinya, dan
+testnya memeriksa file, bukan render, justru karena itu.
+
+## 5. Grid columnar juga punya lead — `9c9e886`
+
+`_emit_columnar_table` menyetel selnya dari `infer_spacing` yang sama
+lewat `line_spacing_value` yang sama, satu pitch median untuk setiap
+baris, jadi baris pertamanya menggantung di puncak tabel dengan syarat
+yang persis sama — dan tak pernah ditanya.
+
+Pada `tes5` halaman 2 itu legenda nilai: 'Nilai Huruf / Bobot Nilai /
+Level' dan empat baris di bawahnya mendarat 16.07pt di bawah posisi
+sumbernya, 2.60 di antaranya lead tabel itu sendiri. Sekarang 13.47.
+
+Gerbangnya adalah dispatch `_render_ir_column` sendiri, dalam urutannya,
+dipindah ke `_leading_table_lead` supaya ada SATU jawaban atas "tabel
+yang diawali item ini berutang apa". Blok berkotak menjawab nol dan
+sekarang eksplisit: satu barisnya adalah tinggi KOTAK dengan teks
+terpusat di dalamnya, jadi tintanya diletakkan oleh baris itu, bukan
+oleh puncaknya.
+
+## 6. Sisa yang diketahui, TIDAK diperbaiki — dan kenapa
+
+**`tes` 2 halaman lawan 1: bukan cacat pengukuran, tapi arsitektur.**
+Sumbernya mencetak transkrip sebagai DUA tabel bersebelahan — mata
+kuliah 1-31 di kiri (`b08` [31.2, 338.7, 309.0, 637.8]), 32-57 di kanan
+(`b09` [309.0, 338.7, 586.8, 629.3]). Render menumpuknya: seluruh tabel
+kanan, 290.6pt, di BAWAH yang kiri, lengkap dengan header sendiri.
+Halaman sumbernya cuma punya 134pt kertas kosong di kaki, jadi 290.6pt
+itu sendirian sudah menjelaskan halaman kedua.
+
+Sebabnya di `layout_ir`, bukan di `docx_layout`: kedua tabel bersentuhan
+PERSIS di x=309.0, celahnya nol, jadi `COLUMN_GUTTER_MIN_PT` menolak
+memecah section itu jadi dua kolom — `build_page_layout` mengembalikan
+section 0 sebagai SATU kolom [31.2, 99.8, 586.8, 673.2] berisi
+segalanya — dan `_parallel_table_columns` tak pernah melihat dua kolom
+untuk dijadikan satu baris. Melonggarkannya berarti mengizinkan
+pemecahan kolom bercelah-nol, yang dapat merobek prosa di dokumen mana
+pun, dan sectioning adalah fondasi yang dibaca setiap emitter di modul
+ini. Tidak disentuh.
+
+**`tes2` 3 halaman lawan 2 dan rerata 16.66pt: substitusi font, bukan
+geometri.** `tes2` diset dalam SourceSansPro sebagai subset tertanam.
+Font itu tidak terpasang; LibreOffice mengganti dengan Noto Sans yang
+**13.5% lebih lebar** — diukur kata per kata: 'Penyuluhan' 55.30 →
+63.43pt, 'Keterangan' 53.60 → 60.96. Akibatnya nyata dan seluruhnya
+pembungkusan:
+
+- label 'Nomor Pokok Perguruan Tinggi' membungkus jadi dua baris di
+  kolom labelnya, +15.35pt, dan seluruh transkrip di bawahnya ikut;
+- nilai 'Judul Skripsi' membungkus dari 2 baris jadi 4, +41.7pt, yang
+  mendorong baris 1pt 'Powered by TCPDF' ke halaman ketiga.
+
+Dokumen yang sama dirender ulang dengan satu-satunya perubahan nama font
+(`SourceSansPro` → `Carlito`, yang 4.6% lebih SEMPIT dari sumbernya)
+memuat 432 kata di halaman 1 — persis jumlah sumbernya — dan tak satu
+pun baris membungkus. Kolom nilai sudah membentang ke tepi kolomnya
+(`_emit_kv_table` melakukannya justru untuk ini) dan 13.5% lagi
+melampaui lebar halaman. Tak ada yang bisa dilakukan konverter selain
+menanamkan font yang tak dipunyainya.
+
+Catatan: dengan Carlito pun halaman ketiga tetap ada, dan isinya HANYA
+baris 1pt 'Powered by TCPDF' — bentuk yang sama persis dengan halaman
+kosong `tes9` yang `49b3a10` tutup. Di sana alur halaman 2 melebihi area
+teksnya 2.84pt dari 1.57pt kelonggaran yang dipunyainya
+(`bottom_margin` = 0 karena isinya berhenti 1.01pt di atas tepi kertas).
+Jadi `tes2` punya DUA penyebab bertumpuk, dan yang kedua satu keluarga
+dengan sisa `tes6` di bawah ini.
+
+**`tes6` 3 halaman lawan 2: tersisa 3.25-3.5pt, dan tak ada satu pun
+sumber tunggal.** Sekarang setiap barisnya mendarat dalam **3.91pt** dari
+posisi sumbernya (dari 37.49), dan yang tumpah ke halaman 2 tinggal 7
+kata. Luapannya dibisect pada margin bawah file hasil: halaman 1 utuh
+pada margin 16.5pt, pecah pada 16.75 — jadi alurnya melebihi area teks
+antara 3.25 dan 3.5pt dari celah 24.26pt yang dipunyai sumbernya di kaki
+halaman.
+
+Yang tersisa, terukur dari posisi rule yang dirender:
+
+- **1.0pt** separator antara dua tabel yang di sumbernya rapat (celah 0).
+  `_emit_table_separator` ada karena dua `<w:tbl>` tanpa `<w:p>` di
+  antaranya adalah SATU tabel di OOXML — Word menyatukannya dan
+  merekonsiliasi `tblGrid`-nya. Lantai 1pt-nya syarat format, bukan
+  pilihan, dan mengambilnya dari baris pertama tabel di bawahnya akan
+  memindahkan rule yang terlihat sejauh 10% tinggi barisnya.
+- **~0.57pt** per tabel: goresan atas tabel digambar di bawah puncak
+  tabel, sementara sumbernya menaruh tinta setengah goresan di bawah
+  pusat rule.
+- sisanya sepersekian poin per elemen yang tak lagi menumpuk.
+
+`bottom_margin` menyerahkan 20pt penuh begitu celahnya ≥ 20, jadi
+`tes6` — celah 24.26 — hanya menyisakan 4.26pt untuk alur. Tebing itu
+BARU saja disetel `49b3a10` dan dipatok
+`test_content_running_near_the_sheet_edge_asks_for_no_bottom_margin`
+("The boundary itself resolves to the floor, not past it"). Melonggarkan
+ambangnya akan memuat `tes6` dalam dua halaman, tapi itu membatalkan
+aturan yang baru saja diputuskan dengan alasan tertulisnya sendiri, dan
+bukan hasil pengukuran melainkan penyetelan ulang kebijakan. Tidak
+dilakukan — tapi inilah satu pengungkit yang tersisa untuk `tes6` DAN
+untuk halaman ketiga `tes2`, dan pass berikutnya yang mau menyentuhnya
+harus menyentuhnya sebagai keputusan kebijakan, bukan sebagai bug.
+
+**`tes5` maks 28.44pt** kini seluruhnya satu benda: placeholder 'Foto
+3x4' di halaman 2 (sumber 352.15) — sebuah frame berkotak di dalam
+wilayah dua kolom, bukan paragraf dalam alur. Belum ditelusuri.
+
+**`tes4` maks 15.29pt** dan **`tes9` maks horizontal 55.56pt** tak
+bergerak sesi ini dan tak diperiksa; keduanya sudah tercatat di entri
+sebelumnya.
+
+## Verifikasi
+
+- Suite penuh: **1278 passed, 7 skipped, 1 failed**. Yang merah hanya
+  `test_every_corpus_document_has_a_baseline` — pre-existing, di luar
+  scope, tak tersentuh.
+- Setiap fix dirender sebelum/sesudah dan DILIHAT berdampingan dengan
+  sumbernya (soffice + pdftoppm), lalu seluruh korpus diukur ulang untuk
+  memastikan tak ada dokumen lain mundur. Tak ada.
+- `tests.fidelity.report` (codegen PHP) dijalankan penuh setelahnya:
+  jumlah halaman setiap dokumen masih cocok dengan sumbernya di ketiga
+  mode, dan similarity halaman 1 tak bergerak. Codegen memang tak
+  membaca satu pun dari perubahan ini.
+- Tujuh test baru mematok kelima perilaku ini (1271 → 1278). Dua di
+  antaranya — paragraf page break dan lead columnar — diverifikasi GAGAL
+  dengan fix-nya dibatalkan sementara, karena keduanya nyaris tak
+  menggerakkan renderer ini dan tak ada bukti lain bahwa mereka mematok
+  sesuatu. Lima sisanya memegang angka yang juga terukur di render.
