@@ -4051,3 +4051,292 @@ pattern, kunci yang dikonsumsi tak boleh menjatuhkan rect pattern LAIN.
   aman. Kontrak user-facing di `skills/doc-ingest/SKILL.md` ikut
   diperbarui. Beberapa dokumen spec/plan lama masih menyebut union
   lama `"content"|"annot"` — historis, tak diperbarui.
+
+## Pembaruan Claude — 2026-09-16 (tes9/tes10: kolon hilang, checkbox, kolom tanda tangan, kv sebaris, template 2 halaman)
+
+Konteks: `example_input/tes9.pdf` dan `tes10.pdf` baru masuk korpus.
+Konversinya dicek dengan MERENDER dan MELIHAT (docpack → docx-layout →
+soffice → pdftoppm, dibanding sumber), bukan dengan membaca IR saja, dan
+enam cacat nyata ketemu. Semua diperbaiki di sesi ini. Standar
+verifikasinya sama dengan cara menemukannya: setiap fix dirender
+sebelum/sesudah dan diukur baris per baris terhadap sumber.
+
+Satu alat dipakai di seluruh pass ini: skrip yang mencocokkan baris
+sumber dan baris hasil berdasarkan teksnya lalu melaporkan SEBARAN
+`(top_hasil - top_sumber)`. Offset halaman murni memberi sebaran 0;
+hanya salah-tempat RELATIF di dalam halaman yang menaikkannya. Itu
+yang dipakai membuktikan "dokumen lain tak bergerak" di bawah.
+
+**1. Titik dua di akhir paragraf prosa hilang — `170d0e3`**
+
+`tes10` halaman 1 menutup paragraf prosa tiga baris dengan "... Ujian
+Seminar Proposal Mahasiswa :" (kolon di x 246.57), dan kalimat lain dua
+blok di bawahnya menutup dengan "Oleh dosen penguji yang terdiri atas :"
+(249.56). Tak ada hubungan apa pun antara keduanya selain **2.99pt**,
+sehelai di dalam `KV_COLON_TOL`, dan `colon_columns` menganggap itu saja
+cukup untuk membentuk kolom beranggota dua. `kv_run_of` lalu mencabut
+baris terakhir paragraf itu jadi grid satu baris — dan kolonnya lenyap
+sama sekali dari render.
+
+Dua cacat terpisah, dua-duanya diperbaiki:
+
+- `colon_columns` sekarang membuang klaster yang **tak satu pun**
+  anggotanya mencetak sesuatu di sebelah kolonnya (`line_has_value`).
+  Kolon menggantung itu tanda baca sampai ada yang berdiri di sebelahnya;
+  bentuk dua-sisi `label : value` adalah seluruh buktinya. Anggota yang
+  cuma IKUT kolom tetap tak wajib dua-sisi — "Nama :" dan "NIM :" tes10
+  tak punya value dan tetap milik kolom 163.00 yang dimenangkan
+  'Judul Penelitian : "xxxxxxxx"' untuk bertiga.
+- `_emit_kv_table` men-default `value_x` ke `colon_x` ketika tak satu
+  baris pun bisa mengukur value, yang membuat kolom kolon **nol poin**
+  lebarnya. Sel selebar nol tidak memotong teksnya — ia tak pernah
+  menampilkannya: "Nama :" dan "NIM :" ikut kehilangan kolonnya
+  walaupun perataan bloknya kelihatan sempurna. Tanpa value di mana
+  pun, tak ada kolom value untuk diratakan juga, jadi sisa lebarnya
+  diberikan ke kolon.
+
+Ujinya `line_has_value`, BUKAN `line_value_x(...) is not None`:
+"Keterangan :A" di `tes2` melekatkan kolon dan value jadi SATU token,
+jadi ia punya value tapi tak punya value-x yang terukur.
+
+**2 & 4. Checkbox berdesakan dan kolom tanda tangan lepas sinkron — `8541b26`**
+
+Dua gejala, satu akar. Paragraf Word punya SATU line spacing.
+`infer_spacing` mengambil median pitch blok — tepat untuk blok berjarak
+rata, dan diam-diam salah untuk yang tidak: mediannya mendarat di antara
+dua pitch dan setiap baris setelah yang pertama duduk di tempat yang
+bukan salah satunya.
+
+- **Blok tanda tangan bawah.** Kolom KIRI adalah SATU blok yang puncak
+  barisnya melangkah 13.8, 21.0, 48.4, 13.8 — nama, NIP, ruang tanda
+  tangan kosong, nama berikutnya. Median tunggal 17.4pt memampatkan
+  ruang 48.4pt itu jadi tak ada, mengangkat 'Dr. Xxxxxxxxxxxx' 31pt ke
+  atas. Kolom KANAN kebetulan datang sebagai DUA blok yang terbelah
+  tepat di ruang tanda tangannya sendiri, jadi geometrinya selamat —
+  dan dua kolom yang di sumber melangkah seiring pun berpisah.
+- **Daftar evaluasi.** Ketiga checkbox digambar sebagai frame ber-anchor
+  di koordinat halamannya sendiri dan SELALU benar. Yang berjalan pergi
+  adalah TEKSNYA: butir 1..3 keluar berjarak 18.05 dan 23.75pt melawan
+  13.8 dan 13.8 di sumber, jadi kotak butir 3 berakhir di sebelah celah
+  di atasnya dan kotak butir 1 dan 2 berdempetan. Peringatan
+  "1 box matched no block" yang terlihat di stdout itu **logo**, bukan
+  checkbox — sama sekali bukan gejala ini.
+
+`paragraph_line_groups` memotong blok di setiap celah yang melebihi
+pitch TERRAPAT blok itu sendiri sebesar `PARAGRAPH_BREAK_GAP_EM` (0.35)
+dari ukuran fontnya, dan `_emit_paragraph` mengeluarkan satu paragraf
+Word per grup, jadi jedanya dibawa `space_before` yang TERUKUR alih-alih
+dirata-ratakan ke dalam line spacing. Dikalibrasi atas SETIAP blok
+multi-baris di korpus (58 blok, 13 yang punya variasi sama sekali):
+
+| | sebaran | em |
+|---|---|---|
+| variasi biasa terlebar (`tes4` biodata) | 2.64pt / 15.1pt | 0.175 |
+| `tes5` p2 skala nilai | 1.42 / 8.0 | 0.18 |
+| `tes6` p2 biodata | 1.42 / 9.0 | 0.16 |
+| `tes8` alamat | 0.71 / 8.5 | 0.08 |
+| **jeda nyata tersempit** (`tes6` p1 footer) | 4.54 / 9.0 | **0.50** |
+| `tes10` kolom tanda tangan | 7.01 / 12.0 | 0.58 |
+| `tes10` daftar evaluasi | 8.55 / 12.0 | 0.71 |
+| `tes10` masthead → judul | 14.66 / 12.0 | 1.22 |
+
+Tak ada yang jatuh antara 0.18 dan 0.50; 0.35 tengah-tengah pita kosong
+itu. Diukur terhadap pitch TERRAPAT, bukan median: median blok yang
+punya satu celah besar sudah tertarik separuh masuk ke celah itu, dan
+setelah itu tak ada yang tampak ganjil di sebelahnya.
+
+Blok dua baris cuma punya satu pitch, dan satu pitch tak bisa ganjil di
+sebelah dirinya sendiri, jadi `page_reference_pitches` menyediakan
+median HALAMAN untuk ukuran font itu. Per-ukuran, bukan digabung: kalau
+digabung, median `tes9` 8.91 (tertarik turun oleh item berdampingan yang
+belum digabung IR jadi baris) ada DI BAWAH 12.8pt pitch paragraf badan
+halaman itu dan akan membelah setiap satunya. Per-ukuran, halaman yang
+sama menjawab 12.80 dan tak ada yang terbelah. Dari 34 blok dua baris di
+korpus, **tepat satu** terbelah: `tes10` '3. Batal Ujian / 4. Nilai :
+100' (22.90 lawan batas 18.00, margin +4.90; yang tak terbelah terdekat
+−1.02). Nilainya dititipkan di blok, bukan dijalin lewat lima emitter
+frame antara `to_docx_layout` dan `_emit_paragraph` — `_sub_block` sudah
+menyalin blok utuh.
+
+Hasil ukur: butir 1..3 sekarang melangkah 13.80 dan 14.20 (dulu 18.05
+dan 23.75), dan kedua kolom tanda tangan cocok baris demi baris.
+
+**2 (lanjutan). Kotak di samping alur digantung ke paragrafnya — `08cfe01`**
+
+Persegi ber-posisi-halaman dan dokumen yang mengalir tak akan lama
+sepakat. Word menata teks dari geometri blok ke atas, dan selisih kecil
+per blok yang tersisa — sepersekian poin di tiap separator tabel, lebih
+lagi di tiap kotak baris `exact` — menumpuk turun halaman, sementara
+persegi yang dipaku ke koordinat halaman mutlak tak ikut bergerak sama
+sekali. Setelah fix di atas ketiga checkbox tes10 masih duduk 7.0-7.4pt
+di atas butirnya.
+
+Tiap kotak sisa sekarang digantung ke paragraf alur yang pita sumbernya
+paling banyak ditimpanya (`flow_anchor_for`), diposisikan vertikal dari
+paragraf itu, bukan dari halaman, jadi keduanya hanyut bersama. Offsetnya
+diukur dari puncak KOTAK paragraf, yang berdiri di atas baris pertamanya
+sejauh `space_before`-nya sendiri — itulah arti `wp:positionV
+relativeFrom="paragraph"`, dan mengambil puncak baris pertama malah
+melempar dua kotak pertama 10.31pt lebih ke atas lagi.
+
+Jarak kotak-ke-butir terhadap sumber (1.11 / 1.06 / 1.06pt):
+
+| | kotak 1 | kotak 2 | kotak 3 |
+|---|---|---|---|
+| sebelum | 8.09 | 8.09 | 8.49 |
+| sesudah | **2.74** | **2.69** | **1.29** |
+
+Sengaja ditahan di dua tempat: seksi dua-kolom NATIF tetap pakai
+koordinat halaman (`positionH` selalu halaman, jadi meng-anchor
+`positionV` ke dalam kolom Word memaku satu sumbu ke halaman dan satu ke
+kolom — cuma cocok secara kebetulan; placeholder foto `tes6` p2 berdiri
+di antara dua kolom begitu dan sudah benar di halaman), dan page frame
+tak pernah di-anchor ke paragraf karena ia mengelilingi seksi-seksi utuh
+dan bukan milik salah satunya.
+
+**6. Crest tes10 di samping masthead, bukan di atasnya — `152cc30`**
+
+(Diminta menyusul, setelah fix ingest `40494da` memunculkan logonya.)
+Uji horizontal `_beside_image` adalah `COLUMN_GUTTER_MIN_PT` (12pt)
+milik IR, yang menjawab pertanyaan LAIN: seberapa lebar jalur kosong
+harus sebelum ia membelah ALIRAN TEKS jadi dua kolom. Logo dengan teks
+di sampingnya bukan dua kolom teks; ia satu baris, dan satu-satunya yang
+perlu dibuktikan uji horizontal adalah keduanya tidak bertindihan.
+
+Crest berakhir di x 138.72 dan blok alamat mulai 140.94: berbagi 100%
+pita crest, berjarak **2.22pt** — selokan nyata, cuma bukan selokan
+kolom. Akibatnya crest ditumpuk DI ATAS masthead dan seluruh halaman
+terdorong turun setinggi crest: badan halaman +113.9 sampai +143.1pt
+melawan sumber, dan empat baris terakhir jatuh ke halaman dua. Di
+sampingnya, halaman yang sama kembali ke +1.6 sampai +9.2pt, satu
+halaman.
+
+Seluruh pasangan image/paragraf di korpus yang berbagi pita sama sekali
+ada empat: crest `tes10` +2.22, seal `tes8` +154.85 dan +26.82 (dua-duanya
+memang sudah digambar sebaris, tak berubah), dan logo `tes3` lawan garis
+selebar halaman −300.47, yang bertindihan terang-terangan dan sudah
+ditolak uji pita sebelum selokan diperiksa. Batang 12pt tak memisahkan
+satu pun yang belum diselesaikan uji pita — hanya crest, dan itu
+disalahkannya.
+
+**3. Dua pasang label:value sebaris jadi tumpukan vertikal — `24de982`**
+
+`tes9` mencetak dua pasang label:value mandiri di masing-masing dua
+baris: 'Lahir tanggal' : '03 Juni 1999' di sebelah 'di' : 'Surabaya',
+dan 'diterima tahun' : '1940' di sebelah 'dengan Nomor Induk Mahasiswa' :
+'1029384711'. Dua-duanya keluar sebagai tumpukan — yang kedua jadi enam
+baris terpisah di tempat sumber mencetak satu baris.
+
+**IR-nya tak pernah salah soal ini.** bbox sebuah item adalah gabungan
+baris-barisnya, jadi `_group_rows` dan `_classify_row` SUDAH membaca
+kedua paruhnya sebagai dua kolom satu seksi, dan masih. Yang salah lebih
+sempit: ingest mengelompokkan baris jadi blok hanya dari jarak vertikal
+dan ukuran font (`textlayer._starts_new_block`), jadi sebuah label dan
+value di sebelahnya — beda muka huruf, pita bertindihan tapi tak
+berimpit — datang sebagai DUA baris satu blok, berjarak 4.64pt. Itu
+bukan line pitch apa pun, dan mengeluarkannya sebagai dua baris itulah
+yang menumpuknya.
+
+`side_by_side_rows` membaca blok lewat BARIS VISUAL yang ditempatinya:
+dua baris berurutan satu baris kalau terpisah horizontal, saling
+menimpa pita, dan tak lebih jauh dari `SIDE_BY_SIDE_GAP_MAX_EM` (6.0)
+dari ukuran fontnya. Seluruh pasangan semacam itu di korpus ada enam dan
+**jaraknya memisahkan mereka bersih**:
+
+| pasangan | jarak | em | satu baris? |
+|---|---|---|---|
+| `tes9` 'diterima tahun' / '1940' | 15.56pt | 1.56 | ya |
+| `tes9` 'dengan Nomor Induk Mahasiswa' / '1029384711' | 15.49 | 1.55 | ya |
+| `tes9` 'di' / 'Surabaya' | 31.98 | 2.91 | ya |
+| `tes7` p1 tanggal / placeholder foto | 218.87 | 18.2 | **tidak** |
+| `tes6` p1 legenda footer / nomor halaman | 394.97 | 44.2 | **tidak** |
+| `tes6` p1 legenda / legenda | 397.47 | 44.2 | **tidak** |
+
+Tumpang-tindih pita — bukti yang dipakai `split_side_by_side` — TIDAK
+memisahkan mereka: yang satu baris menimpa 0.54-0.57 dari baris
+terpendek, dan footer `tes6` yang BUKAN satu baris menimpa 0.62.
+
+Potongan kedua sebuah baris ditempatkan oleh TAB STOP di x-nya sendiri,
+instrumen dan pengukuran-dari-tepi-kiri-kolom yang sama dengan
+`hanging_value_lines`. Spasi tak bisa: jaraknya 15.5-32pt dan muka huruf
+yang akan menyetelnya adalah substitusi yang lebarnya bukan lebar
+sumber.
+
+**5. `--mode template` tes9 tumpah ke 2 halaman — `370fee0`**
+
+(Sudah tercatat di daftar "sisa" entri sebelumnya, belum pernah
+ditelusuri.) `--mode absolute` dan sumbernya sama-sama 1 halaman;
+template menjatuhkan `NIDN.` dan `Ph.D` ke halaman dua.
+
+Celah sebuah baris dijepit di nol, atas keyakinan `Ln()` tak bisa naik.
+**Bisa**: TCPDF dan FPDF sama-sama mengimplementasikannya sebagai
+`$this->y += $h`. Jepitan itu berarti di mana pun dua baris sumber
+BERTINDIHAN, alur menabung tindihan itu sebagai tinggi yang tak pernah
+dikembalikan, dan semua di bawahnya duduk sejauh itu lebih rendah.
+
+Sertifikat `tes9` mencetak label dan value yang lebih tinggi di
+sebelahnya sebagai dua baris yang kotaknya bersilangan — 'Lahir tanggal
+/ 03 Juni 1999 / di' di atas 'Surabaya' sebesar 5.98pt, dan lima lagi
+seperti itu. Enam persilangan berjumlah **23.97pt**, dan alur yang
+dikeluarkan mencapai 217.88mm di halaman 210.01mm: lebih 7.87mm, yaitu
+seluruh halaman kedua itu. `_bottom_margin` sudah melaporkan 0.00 dan
+tak bisa berbuat apa-apa, karena luapannya ada di aritmetika yang
+diukurnya, bukan di pemicunya.
+
+`GAP_EPSILON` kini berlaku pada BESARAN celah, jadi tindihan lolos
+sementara derau sub-poin ke dua arah tetap tidak. Tindihannya
+dikeluarkan sebagai `Ln()` negatif — itu cara dokumen mengalir berkata
+"baris ini dicetak di SAMPING yang di atasnya, bukan di bawahnya" — dan
+tetap relatif, jadi barisnya masih bergerak kalau value terikat di
+atasnya berubah panjang.
+
+Diukur ujung ke ujung dengan MENJALANKAN PHP yang dihasilkan: alur tes9
+turun dari 217.88mm ke 209.42mm dan dirender **1 halaman**, dengan
+setiap baris dalam 1.6pt dari posisi sumbernya. Output absolute untuk
+dokumen yang sama **identik byte** sebelum dan sesudah; mode flow tak
+membangun rows sama sekali.
+
+**Verifikasi keseluruhan.**
+
+- Suite penuh: **1262 passed, 7 skipped, 1 failed**. Yang merah cuma
+  `test_every_corpus_document_has_a_baseline` — pre-existing, tes8/9/10
+  belum punya baseline, di luar scope.
+- Sebaran posisi vertikal terhadap sumber (docx-layout, baris dicocokkan
+  lewat teks):
+
+| dokumen | sebelum | sesudah |
+|---|---|---|
+| tes10 | 148.71pt (33 baris cocok) | **20.89pt (39 cocok)** |
+| tes9 | 15.88pt | **5.98pt** |
+| tes, tes2..tes8 | tak bergerak sampai seperseratus poin |  |
+
+- `tests.fidelity.report`: jumlah halaman template DAN absolute kini
+  cocok dengan sumber di seluruh korpus kecuali `tes.pdf` template
+  (2 lawan 1) — sudah 2 halaman SEBELUM pass ini, diverifikasi dengan
+  men-generate ulang dari pohon yang di-stash; cacat terpisah.
+  Similarity halaman 1 tes9 template naik 0.9628 → **0.9687**.
+- Tiap fix dirender dan DILIHAT sebelum/sesudah, dibanding sumber
+  (soffice + pdftoppm untuk Word, php + pdftoppm untuk codegen).
+
+**Sisa yang diketahui, BELUM diperbaiki.**
+
+- **Masthead tes10 rata kiri, sumbernya rata tengah.** 'DAN TEKNOLOGI'
+  (x sumber 255.02) dan 'UNIVERSITAS NUSA CENDANA' (214.30) keluar rapat
+  di tepi kiri blok, 140.95. Pre-existing dan tak bergerak oleh pass ini
+  (out_x-nya 141.05 sebelum maupun sesudah). `infer_alignment` menolak
+  "center" karena masthead itu terpusat di 304.16 sementara sel yang
+  memuatnya berpusat di ~345.8 — teks itu dipusatkan pada kolom nosional
+  yang lebih sempit dari sel tempatnya sekarang. Di luar enam bug ini.
+- **docx-layout tes9 menghasilkan halaman kedua yang KOSONG.** Sudah
+  begitu sebelum pass ini (dicek di empat tahap render berturut-turut);
+  tes10 justru turun dari 2 ke 1 halaman. Belum ditelusuri.
+- **`tes.pdf` `--mode template` 2 halaman, sumbernya 1.** Pre-existing,
+  bukan dari perubahan `GAP_EPSILON` ini (tindihannya cuma 0.68mm dan
+  alurnya berakhir 47mm di atas dasar halaman), jadi penyebabnya lain —
+  kemungkinan pembungkusan baris akibat substitusi font saat render,
+  bukan aritmetika alur. Belum ditelusuri.
+- Selisih sisa 1.6pt pada penempatan checkbox tes10 adalah artefak
+  kotak-baris `w:lineRule="exact"`: baris pertama sebuah paragraf duduk
+  `(tinggi_baris - ukuran_font)` lebih rendah di dalam kotaknya.
+  Terkoreksi kalau suatu saat itu dimodelkan; 1.6pt di kotak 9.75pt
+  tidak terlihat.
