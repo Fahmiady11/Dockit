@@ -514,7 +514,9 @@ def _template_rows(pack, n, page_ops) -> list[dict]:
                 row["gap_before"] = 0.0
             else:
                 gap = row["top"] - previous_bottom
-                row["gap_before"] = round(gap, 2) if gap >= rows.GAP_EPSILON else 0.0
+                row["gap_before"] = (round(gap, 2)
+                                     if abs(gap) >= rows.GAP_EPSILON
+                                     else 0.0)
             row["anchor"] = row["gap_before"] > rows.ANCHOR_GAP
             previous_bottom = row["bottom"]
         built = merged

@@ -1369,6 +1369,38 @@ def test_the_bottom_margin_is_the_tightest_page_not_page_ones():
     assert "$mar_bot   = 192.79;   // mm" in php
 
 
+def test_an_overlapping_row_does_not_lengthen_the_flow():
+    """`tes9`'s certificate, reduced to the shape that broke it. The
+    source prints a label and the taller value beside it as two rows
+    whose boxes CROSS: here the second row's top is 6pt above the
+    first's bottom.
+
+    A row's gap used to be clamped at zero, so the flow banked the
+    overlap as height it never gives back and every row below it sat
+    that much lower. Six such crossings on tes9's one page came to
+    23.97pt, and the flow ran 7.87mm past a 210.01mm page: the
+    generated file rendered on TWO pages where the source and
+    `--mode absolute` both render on one. With the overlap carried as a
+    negative `Ln()` the same file measures 209.42mm and fits.
+
+    Catches: re-flattening the gap, and leaving `_row_advance` reading
+    only positive gaps."""
+    import pytest
+
+    rows_in = [_flow_row(100.0, height=20.0), _flow_row(114.0, height=10.0)]
+    rows_in[1]["gap_before"] = round(114.0 - 120.0, 2)
+    page = {"n": 1, "width": PAGE_W, "height": PAGE_H, "orient": "P",
+            "ops": [c for row in rows_in for c in row["cells"]],
+            "rows": rows_in}
+
+    # The flow ends where the second row does, not 6pt lower. Within the
+    # 0.01mm the per-row 2dp conversion costs -- see `_row_advance`.
+    assert template._flow_bottom(page) == pytest.approx(template.mm(124.0),
+                                                        abs=0.02)
+    php = template.generate({"source": "x.pdf", "pages": [page]})
+    assert "$pdf->Ln(-2.12);" in php
+
+
 def test_a_page_that_places_nothing_does_not_drag_the_trigger_down():
     """ijazah1's page 2 has no runs at all. A blank page measures no
     clearance rather than a clearance of zero, and taking the minimum over

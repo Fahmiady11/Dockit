@@ -87,10 +87,30 @@ def test_a_sub_epsilon_gap_is_flattened_to_zero():
     assert built[1]["gap_before"] == 0.0
 
 
-def test_a_negative_gap_is_flattened_to_zero():
-    """Overlapping lines occur in real documents; Ln() cannot move up.
-    Catches: passing a negative through to Ln()."""
+def test_an_overlapping_row_carries_a_negative_gap():
+    """Overlapping rows occur in real documents, and `Ln()` CAN move up:
+    both TCPDF and FPDF implement it as `$this->y += $h`.
+
+    This test used to assert the opposite, on the belief that a negative
+    was unusable. Flattening it to zero made the flow bank every overlap
+    as height it never gives back. `tes9`'s certificate prints a label
+    and the taller value beside it as two rows whose boxes cross, six
+    times on one page: 23.97pt of overlap, which pushed a one-page
+    certificate onto a second page. Generated with the negative gaps,
+    the same file renders on one page with every line within 1.6pt of
+    its source position.
+
+    Catches: re-flattening, and dropping a real overlap as noise."""
     built = rows.group([_run(0, 100.0, 10, h=30.0), _run(0, 110.0, 10)], tol=6.05)
+    assert built[1]["gap_before"] == -20.0
+
+
+def test_a_hairline_overlap_is_still_noise():
+    """The epsilon is applied to the gap's MAGNITUDE, so sub-point
+    crossing -- the same measurement noise a sub-point gap is -- does not
+    become a visible Ln() either."""
+    built = rows.group([_run(0, 100.0, 10, h=15.0), _run(0, 114.5, 10)],
+                       tol=6.05)
     assert built[1]["gap_before"] == 0.0
 
 

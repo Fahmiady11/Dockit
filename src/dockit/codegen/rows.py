@@ -21,6 +21,16 @@ TOL_CAP = 8.0
 
 # A gap smaller than this is measurement noise, not layout, and must not
 # become a visible Ln() in the generated file.
+#
+# Applied to the gap's MAGNITUDE, so an overlap survives it. Two rows of
+# a source can overlap: `tes9`'s certificate prints a label and the taller
+# value beside it as two rows whose boxes cross by 2.8-6.0pt, six times on
+# one page. Clamping a negative gap to zero made the flow bank every one
+# of those overlaps as extra height it never gives back -- 23.97pt of it,
+# which pushed a one-page certificate onto a second page. A negative
+# `Ln()` is how a flowing document says "this row is printed beside the
+# one above, not under it", and it stays relative, so the row still moves
+# when a bound value above it changes length.
 GAP_EPSILON = 1.0
 
 # The HORIZONTAL window for deciding that a cell's edge sits on the text
@@ -82,7 +92,8 @@ def group(run_ops: list[dict], *, tol: float) -> list[dict]:
 
     for index in range(1, len(built)):
         gap = built[index]["top"] - built[index - 1]["bottom"]
-        built[index]["gap_before"] = round(gap, 2) if gap >= GAP_EPSILON else 0.0
+        built[index]["gap_before"] = (round(gap, 2)
+                                     if abs(gap) >= GAP_EPSILON else 0.0)
     return built
 
 
