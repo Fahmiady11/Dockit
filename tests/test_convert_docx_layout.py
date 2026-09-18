@@ -8876,11 +8876,28 @@ def test_a_candidate_within_the_gap_of_a_body_block_stays_body():
     assert [b["id"] for b in body_blocks] == ["name", "nidn", "under"]
     assert [b["id"] for b in foot] == ["pw"]
 
+    # The same split whatever order the blocks arrive in.
+    assert dl.edge_zone_blocks([powered, under, nidn, name], 595.3)[2] == [powered]
+
     # 12pt exactly is cut off; a hair less is not.
     far = _fidelity_block("far", (147.6, 572.6, 178.9, 580.0), "far")
     assert [b["id"] for b in dl.edge_zone_blocks([name, far], 595.3)[2]] == ["far"]
     near = _fidelity_block("near", (147.6, 572.5, 178.9, 580.0), "near")
     assert dl.edge_zone_blocks([name, near], 595.3)[2] == []
+
+
+def test_a_line_beside_an_image_stays_body():
+    """A letterhead: the address line at y 30-42 is wholly in A4's zone
+    and 58pt clear of the body text, but it shares its span with the
+    logo at y 20-60 -- the page's images are body for the demotion, and
+    an image is never furniture."""
+    line = _fidelity_block("addr", (120.0, 30.0, 400.0, 42.0), "Jl. Raya No. 1")
+    body = _fidelity_block("body", (59.5, 100.0, 531.2, 110.0), "isi")
+
+    with_logo = dl.edge_zone_blocks([line, body], 841.89, [[40.0, 20.0, 100.0, 60.0]])
+    assert [b["id"] for b in with_logo[0]] == ["addr", "body"] and with_logo[1] == []
+    # Without the logo, the same line is the header.
+    assert [b["id"] for b in dl.edge_zone_blocks([line, body], 841.89)[1]] == ["addr"]
 
 
 def test_a_page_with_no_body_has_no_furniture():
@@ -9041,3 +9058,49 @@ def test_a_tier_three_footer_line_is_fitted_like_a_body_run(tmp_path, monkeypatc
     assert len(scales) == 4 and len(set(scales)) == 1 and 70 <= scales[0] <= 95
     assert footer.paragraph_format.right_indent.pt == pytest.approx(
         -(595.28 - 549.94), abs=0.05)
+
+
+def test_a_furniture_block_without_line_records_keeps_its_text(tmp_path):
+    """An OCR'd page carries no line records. Its footer block must not
+    be emitted as an empty paragraph: the block's own text and font
+    stand in, as they do for a body paragraph."""
+    body = _fidelity_block("body", (59.5, 100.0, 531.2, 110.0), "isi")
+    hal = _fidelity_block("hal", (504.5, 895.6, 549.94, 904.6), "Hal 1 dari 2")
+    pack = _manual_fidelity_pack(
+        tmp_path, [{"n": 1, "width": 595.28, "height": 935.43, "ocr_conf": 0.9,
+                    "blocks": [body, hal], "lines": []}])
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        document = Document(str(dl.to_docx_layout(pack, tmp_path / "ocr.docx")))
+
+    assert [p.text for p in document.paragraphs if p.text] == ["isi"]
+    footer = document.sections[0].footer
+    assert footer.is_linked_to_previous is False
+    assert [_furniture_text(p) for p in footer.paragraphs] == ["Hal 1 dari 2"]
+
+
+def test_a_header_line_with_a_font_change_keeps_its_space(tmp_path):
+    """A letterhead line split into a bold run and a regular one: the
+    space between them is stored nowhere but the word positions, and
+    `run_lead_spaces` restores it in the flow. The header takes the
+    same path, so it does not read 'UNIVERSITASNEGERI SURABAYA'."""
+    header = _fidelity_block("hdr", (150.0, 10.0, 460.0, 20.0),
+                             "UNIVERSITAS NEGERI SURABAYA JAWA TIMUR")
+    line = {"block": "hdr", "bbox": [150.0, 10.0, 460.0, 20.0], "runs": [
+        {"text": "UNIVERSITAS", "words": [[150.0, 230.0]],
+         "font": {"name": "Times New Roman", "size": 10.0, "bold": True}},
+        {"text": "NEGERI SURABAYA JAWA TIMUR",
+         "words": [[233.0, 280.0], [283.0, 350.0], [353.0, 400.0], [403.0, 460.0]],
+         "font": {"name": "Times New Roman", "size": 10.0, "bold": False}}]}
+    body = _fidelity_block("body", (59.5, 100.0, 531.2, 110.0), "isi")
+    pack = _manual_fidelity_pack(
+        tmp_path, [{"n": 1, "width": 595.28, "height": 842.0,
+                    "blocks": [header, body],
+                    "lines": [line, _fidelity_line("body", body["bbox"], "isi")]}])
+
+    document = Document(str(dl.to_docx_layout(pack, tmp_path / "lead.docx")))
+
+    paragraph = document.sections[0].header.paragraphs[0]
+    assert _furniture_text(paragraph) == "UNIVERSITAS NEGERI SURABAYA JAWA TIMUR"
+    assert [r.font.bold for r in paragraph.runs] == [True, False]

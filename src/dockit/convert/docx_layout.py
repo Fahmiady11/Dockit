@@ -339,21 +339,26 @@ def _vertical_gap(a: list[float], b: list[float]) -> float:
     return max(a[1] - b[3], b[1] - a[3])
 
 
-def _cut_off_from(block: dict, body: list[dict]) -> bool:
-    """Whether a zone candidate is separated from every body block by
-    `FURNITURE_GAP` or more (a negative gap is an overlap). Never when
-    there is no body at all: furniture is furniture OF a body, and a
-    page whose only text stands in a zone -- a fixture's lone 'Sealed
-    Document' line, a one-line test page -- has nothing for it to be
-    the header or footer of."""
+def _cut_off_from(block: dict, body: list[dict],
+                  spans: list[list[float]] = ()) -> bool:
+    """Whether a zone candidate is separated from every body block, and
+    from every extra body `span` (an image), by `FURNITURE_GAP` or more
+    (a negative gap is an overlap). Never when there is no body BLOCK
+    at all: furniture is furniture OF a body of text, and a page whose
+    only text stands in a zone -- a fixture's lone 'Sealed Document'
+    line, a 'Figure 1' caption above the page's one image -- has
+    nothing for it to be the header or footer of."""
     return bool(body) and all(
-        _vertical_gap(block["bbox"], other["bbox"]) >= FURNITURE_GAP
-        for other in body)
+        _vertical_gap(block["bbox"], other) >= FURNITURE_GAP
+        for other in [b["bbox"] for b in body] + list(spans))
 
 
-def edge_zone_blocks(blocks: list[dict], page_height: float):
+def edge_zone_blocks(blocks: list[dict], page_height: float,
+                     body_spans: list[list[float]] = ()):
     """`(body, header, footer)`: the page's blocks with the furniture
-    taken out.
+    taken out. `body_spans` are bboxes that are body without being
+    blocks -- the page's images: a logo beside an address line keeps the
+    line with it, and an image is never furniture.
 
     A block wholly inside the top zone is a header candidate, wholly
     inside the bottom zone a footer candidate; a block that only
@@ -381,7 +386,7 @@ def edge_zone_blocks(blocks: list[dict], page_height: float):
     while demoted:
         demoted = False
         for candidate in list(candidates):
-            if not _cut_off_from(candidate[1], [b for _, b in body]):
+            if not _cut_off_from(candidate[1], [b for _, b in body], body_spans):
                 candidates.remove(candidate)
                 body.append(candidate)
                 demoted = True
@@ -1092,6 +1097,24 @@ def _run_ink(run: dict) -> tuple[float | None, list[float]]:
     gaps = [float(words[i + 1][0]) - float(words[i][1])
             for i in range(len(words) - 1)]
     return float(words[-1][1]) - float(words[0][0]), gaps
+
+
+def _emit_line_runs(paragraph, line: dict) -> None:
+    """`line`'s runs appended to `paragraph`: each with the space a font
+    change dropped before it (`run_lead_spaces`), its wide gaps widened
+    back out (`expand_wide_gaps`), its font, and its tier-three width
+    fit. The one path a line's runs take into a paragraph, whether the
+    paragraph is in the flow (`_emit_paragraph`) or a section's header
+    or footer (`_furniture_paragraph`)."""
+    from .docx import _apply_font
+
+    leads = run_lead_spaces(line)
+    for lead, run_spec in zip(leads, line["runs"]):
+        text = expand_wide_gaps(run_spec)
+        run = paragraph.add_run(lead + text)
+        _apply_font(run, run_spec.get("font"))
+        ink, gaps = _run_ink(run_spec)
+        _fit_run(run, text, run_spec.get("font"), ink, gaps)
 
 
 def _emit_piece(paragraph, spec: dict):
@@ -3183,13 +3206,7 @@ def _emit_paragraph(document, block: dict, lines: list[dict],
                         paragraph.add_run(" ")
                 elif index in hung:
                     paragraph.add_run("\t")
-                leads = run_lead_spaces(line)
-                for lead, run_spec in zip(leads, line["runs"]):
-                    text = expand_wide_gaps(run_spec)
-                    run = paragraph.add_run(lead + text)
-                    _apply_font(run, run_spec.get("font"))
-                    ink, gaps = _run_ink(run_spec)
-                    _fit_run(run, text, run_spec.get("font"), ink, gaps)
+                _emit_line_runs(paragraph, line)
                 index += 1
         return paragraph
 
@@ -4684,9 +4701,19 @@ def _furniture_paragraph(container, block: dict, lines: list[dict], *,
     indent = block["bbox"][0] - column[0]
     if indent > 0:
         fmt.left_indent = Pt(round(indent, 2))
+    # Always "left": the paragraph is pinned at its x0 by its indent, as
+    # the brief lays furniture out, so a right-aligned page number whose
+    # substitute face grows takes the margin rightwards, not the column
+    # leftwards.
     right = page_edge_right_indent("left", block["bbox"], column, margin_room)
     if right:
         fmt.right_indent = Pt(right)
+    if not lines:
+        # No line records: an OCR'd page. The block's own text and font
+        # are all there is -- the same fallback `_emit_paragraph` keeps,
+        # so a footer is never emitted empty.
+        _apply_font(paragraph.add_run(block.get("text", "")), block.get("font"))
+        return paragraph
     fields = _page_number_runs(block.get("text", "")) if len(lines) == 1 else None
     for index, line in enumerate(lines):
         if index:
@@ -4709,12 +4736,7 @@ def _furniture_paragraph(container, block: dict, lines: list[dict], *,
                 field.append(run._r)
                 paragraph._p.append(field)
             continue
-        for run_spec in runs:
-            text = expand_wide_gaps(run_spec)
-            run = paragraph.add_run(text)
-            _apply_font(run, run_spec.get("font"))
-            ink, gaps = _run_ink(run_spec)
-            _fit_run(run, text, run_spec.get("font"), ink, gaps)
+        _emit_line_runs(paragraph, line)
     return paragraph
 
 
@@ -6945,7 +6967,10 @@ def _write_docx_layout(pack, out, manifest: dict, document, plans) -> Path:
         # built from ALL the page's lines -- the furniture emitter reads
         # it too -- while the IR, which checks that every line it is
         # given is owned by a block it is given, sees the body's only.
-        blocks, header_blocks, footer_blocks = edge_zone_blocks(blocks, height)
+        page_images = pack.page_images(page_no)
+        blocks, header_blocks, footer_blocks = edge_zone_blocks(
+            blocks, height,
+            [r["bbox"] for r in page_images if r.get("bbox") is not None])
         furniture_ids = {b["id"] for b in header_blocks + footer_blocks}
         body_lines = [line for line in page_lines
                       if line.get("block") not in furniture_ids]
@@ -6971,7 +6996,6 @@ def _write_docx_layout(pack, out, manifest: dict, document, plans) -> Path:
 
         graphics = pack.page_graphics(page_no)
         border_rules = graphics["rules"] + box_edges(graphics["boxes"])
-        page_images = pack.page_images(page_no)
 
         column = text_column(blocks)
         # Margins from the content, never zero: flow needs somewhere to
