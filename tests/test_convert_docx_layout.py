@@ -243,6 +243,45 @@ def test_full_width_lines_with_a_short_last_are_justified():
     assert dl.infer_alignment(lines, column) == "justify"
 
 
+def test_two_line_block_filling_its_column_is_not_justified():
+    """`tes11`'s left signature block, at its source coordinates.
+
+    A two-line block offers ONE body line, and a column is measured from
+    the text in it -- here the block is the only one in its native
+    column, so the column's right edge and the name's are the same
+    number by construction. "It fills the column edge to edge" is then
+    the column's own definition read back, not a measurement, and the
+    block is centred: both lines share an axis to within 0.02pt.
+    """
+    column = [94.15, 412.26]
+    lines = [[94.16, 520.18, 412.26, 534.18],
+             [175.45, 536.27, 331.0, 550.27]]
+    assert dl.infer_alignment(lines, column, page_center=504.0) == "center"
+
+    # The right signature block of the same document, whose column edge
+    # is the page margin rather than its own widest line, was never in
+    # doubt -- and still is not.
+    assert dl.infer_alignment(
+        [[522.87, 520.18, 758.52, 534.18], [562.92, 536.27, 718.48, 550.27]],
+        [522.87, 778.75], page_center=504.0) == "center"
+
+
+def test_two_line_block_flush_in_its_column_is_left_not_justified():
+    """The same rule where the block is NOT centred: one body line
+    spanning the column says nothing about justification either way, and
+    left is what a block anchored to the column's left edge renders as.
+
+    A third line -- two body lines that agree on both edges -- is
+    evidence, because the second body line did not set the column and
+    had to land on its right edge anyway. That case still justifies; see
+    `test_full_width_lines_with_a_short_last_are_justified`.
+    """
+    column = [60.0, 540.0]
+    assert dl.infer_alignment(
+        [[60.0, 10.0, 540.0, 22.0], [60.0, 24.0, 250.0, 36.0]],
+        column) == "left"
+
+
 def test_centred_multi_line_block_is_centred():
     column = [60.0, 540.0]
     lines = [[150.0, 10.0, 450.0, 22.0],

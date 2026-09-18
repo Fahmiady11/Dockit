@@ -335,6 +335,29 @@ def infer_alignment(line_bboxes: list[list[float]],
     design still does not guess centre from ONE line: the comparative
     test needs at least two, the same principle as the report-anatomy
     design's "ambiguous regions warn rather than guess".
+
+    "justify" needs two BODY lines for the same reason "right" needs two
+    lines, and it is the same hazard the first paragraph describes one
+    step further in. The column is measured FROM the text -- `text_column`
+    from the body blocks, a native Word column's bounds from its widest
+    line (see `native_column_widths`) -- so the widest line in a column
+    reaches both of that column's edges by construction. A block of two
+    lines offers exactly one body line, and if that line is the widest
+    its column has, "it fills the column edge to edge" is not a
+    measurement of the block, it is the definition of the column read
+    back. `tes11`'s left signature block is that shape: 'Prof. PHILIPHI
+    DE ROZARI, S.Si., M.Si., M.Sc., Ph.D.' over 'NIP. 197411142000021001'
+    is the only block in its native column, so the column IS 94.15-412.26
+    and the name IS 94.16-412.26, and the block was called justified on
+    that arithmetic alone -- then set justified, in a box `slack` narrower
+    than the column (`paragraph_indents`), and 'Ph.D.' wrapped to a line
+    of its own. Two body lines agreeing on both edges is evidence, because
+    the second line did not set the column and had to land there.
+
+    Nothing is lost by the extra line. A single body line that really does
+    span the column is already as wide as justification could stretch it,
+    so left, centred or justified it starts and ends in the same place --
+    the only thing `w:jc="both"` can still do to it is what it did here.
     """
     if not line_bboxes:
         return "left"
@@ -348,8 +371,9 @@ def infer_alignment(line_bboxes: list[list[float]],
         col_x0, col_x1 = column
         # Justified: every line but the last fills the column edge to edge.
         # Checked before centre because a justified block's margins also
-        # happen to agree (both are ~zero).
-        if len(line_bboxes) >= 2:
+        # happen to agree (both are ~zero). Two body lines minimum -- one
+        # is the column's own measurement handed back; see the docstring.
+        if len(line_bboxes) >= 3:
             body = line_bboxes[:-1]
             if all(abs(b[0] - col_x0) <= tol and abs(b[2] - col_x1) <= tol
                    for b in body):
