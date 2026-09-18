@@ -8782,3 +8782,54 @@ def test_a_run_whose_words_disagree_with_its_text_is_not_fitted(tmp_path, monkey
            "font": {"family": "Segoe UI", "size": 9.0}}
     r_pr = _tier_three_pack(tmp_path, monkeypatch, run, {"regular": dejavu})
     assert r_pr is None or r_pr.find(qn("w:w")) is None
+
+
+def test_a_framed_paragraph_carries_page_coordinates_in_twips():
+    from docx import Document
+    from docx.oxml.ns import qn
+    from docx.shared import Pt
+
+    paragraph = Document().add_paragraph("Hal 1 dari 2")
+    paragraph.paragraph_format.space_before = Pt(23.2)
+    paragraph.paragraph_format.line_spacing = Pt(9)
+
+    dl._frame_paragraph(paragraph, x=504.5, box_top=895.6, width=45.44 + 45.38)
+
+    p_pr = paragraph._p.pPr
+    frame = p_pr.find(qn("w:framePr"))
+    assert frame is not None
+    assert frame.get(qn("w:x")) == str(round(504.5 * 20))
+    assert frame.get(qn("w:y")) == str(round(895.6 * 20))
+    assert frame.get(qn("w:w")) == str(round((45.44 + 45.38) * 20))
+    assert frame.get(qn("w:hAnchor")) == "page"
+    assert frame.get(qn("w:vAnchor")) == "page"
+    assert frame.get(qn("w:wrap")) == "none"
+    assert frame.get(qn("w:hRule")) == "auto"
+    # A frame is placed by its coordinates; the flow's spacing must not move it.
+    assert paragraph.paragraph_format.space_before.pt == 0
+    assert paragraph.paragraph_format.space_after.pt == 0
+    # framePr precedes spacing in CT_PPr's sequence.
+    children = [child.tag.split("}")[1] for child in p_pr]
+    assert children.index("framePr") < children.index("spacing")
+
+
+def test_a_framed_table_carries_page_coordinates_and_no_indent():
+    from docx import Document
+    from docx.oxml.ns import qn
+
+    document = Document()
+    table = document.add_table(rows=1, cols=1)
+    dl._set_table_indent(table, 25.5)
+
+    dl._frame_table(table, x=28.35, top=300.53)
+
+    tbl_pr = table._tbl.tblPr
+    pos = tbl_pr.find(qn("w:tblpPr"))
+    assert pos is not None
+    assert pos.get(qn("w:tblpX")) == str(round(28.35 * 20))
+    assert pos.get(qn("w:tblpY")) == str(round(300.53 * 20))
+    assert pos.get(qn("w:horzAnchor")) == "page"
+    assert pos.get(qn("w:vertAnchor")) == "page"
+    assert tbl_pr.find(qn("w:tblInd")) is None
+    children = [child.tag.split("}")[1] for child in tbl_pr]
+    assert children.index("tblpPr") < children.index("tblW")
