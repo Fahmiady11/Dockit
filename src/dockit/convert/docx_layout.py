@@ -44,12 +44,13 @@ from .layout_ir import LayoutColumn, build_page_layout, split_side_by_side
 # keeps using it. Both set the source's widths.
 EMBED_UNDER_SOURCE_NAME = True
 
-# family -> fallback font file, for the document being written; only
-# tier-3 families (spec §3.2) -- an embedded own face or metric clone
-# already sets the source's widths and needs no fitting. Reset by
-# `to_docx_layout` per document, so a family planned for one pack does
-# not fit the runs of the next.
-_WIDTH_FIT: dict[str, Path] = {}
+# family -> the fallback face's files by cut (`fonts_embed.CUTS`), for
+# the document being written; only tier-3 families (spec §3.2) -- an
+# embedded own face or metric clone already sets the source's widths
+# and needs no fitting. Filled by `to_docx_layout` per document and
+# emptied when it returns, so a family planned for one pack fits
+# neither the runs of the next nor a paragraph emitted on its own.
+_WIDTH_FIT: dict[str, dict[str, Path]] = {}
 
 # Points of slack when deciding whether two edges "agree". Sized for the
 # sub-point wobble in extracted line bboxes, not for design tolerance: a
@@ -948,11 +949,25 @@ def _fit_run(run, text: str, font: dict | None, ink: float | None,
     between 8pt Noto Sans words) would be scaled 328%, 'T P' 371% and
     'Predikat :' 502%. Wide is `WIDE_GAP_FACTOR` spaces of the fallback
     face at this size -- the width the emitted " " will actually have.
+
+    `text` is the string the run EMITS, expanded gaps and all, since
+    that is what the fit scales: 'a b c d' with its last gap widened to
+    'a b c   d' fits at 59% of DejaVu Sans, the raw string at 71%.
+    Measured with the cut the run will be set in -- a bold run against
+    the fallback's bold file, whose advances differ from the regular's
+    ('Hal 1 dari 2' fits DejaVu Sans at 87%, DejaVu Sans Bold at 77%)
+    -- falling back to the regular file for a cut the plan lacks.
     """
     family = (font or {}).get("family")
     size = (font or {}).get("size")
-    path = _WIDTH_FIT.get(family)
-    if path is None or not size or ink is None:
+    files = _WIDTH_FIT.get(family)
+    if not files or not size or ink is None:
+        return
+    cut = {(False, False): "regular", (True, False): "bold",
+           (False, True): "italic", (True, True): "bolditalic"}[
+               (bool(font.get("bold")), bool(font.get("italic")))]
+    path = files.get(cut) or files.get("regular")
+    if path is None:
         return
     space = fonts_embed.text_width(" ", float(size), path)
     if not space or any(gap >= WIDE_GAP_FACTOR * space for gap in gaps):
@@ -3068,11 +3083,11 @@ def _emit_paragraph(document, block: dict, lines: list[dict],
                     paragraph.add_run("\t")
                 leads = run_lead_spaces(line)
                 for lead, run_spec in zip(leads, line["runs"]):
-                    run = paragraph.add_run(lead + expand_wide_gaps(run_spec))
+                    text = expand_wide_gaps(run_spec)
+                    run = paragraph.add_run(lead + text)
                     _apply_font(run, run_spec.get("font"))
                     ink, gaps = _run_ink(run_spec)
-                    _fit_run(run, run_spec.get("text") or "",
-                             run_spec.get("font"), ink, gaps)
+                    _fit_run(run, text, run_spec.get("font"), ink, gaps)
                 index += 1
         return paragraph
 
@@ -6523,9 +6538,6 @@ def to_docx_layout(pack, out) -> Path:
     """
     backends.require("docx")
     from docx import Document
-    from docx.enum.section import WD_SECTION
-
-    from .docx import declare_fonts, embed_fonts
 
     pack.require_version(
         4, reason="the per-line, graphics, image placement, per-cell "
@@ -6534,8 +6546,21 @@ def to_docx_layout(pack, out) -> Path:
     document = Document()
     plans = _plan_fonts(pack)
     _WIDTH_FIT.clear()
-    _WIDTH_FIT.update({family: plan.files["regular"]
+    _WIDTH_FIT.update({family: plan.files
                        for family, plan in plans.items() if plan.tier == 3})
+    try:
+        return _write_docx_layout(pack, out, manifest, document, plans)
+    finally:
+        _WIDTH_FIT.clear()
+
+
+def _write_docx_layout(pack, out, manifest: dict, document, plans) -> Path:
+    """The body of `to_docx_layout`, split out so `_WIDTH_FIT` is
+    emptied on every exit."""
+    from docx.enum.section import WD_SECTION
+
+    from .docx import declare_fonts, embed_fonts
+
     # `wp:docPr` ids must be unique across the document.
     shape_id = FRAME_SHAPE_ID_BASE
 

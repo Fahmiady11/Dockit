@@ -8589,3 +8589,77 @@ def test_split_pieces_carry_their_ink_width():
     left, right = dl.split_at_x(line, 30.0)
     assert left[0]["ink"] == pytest.approx(15.0)
     assert right[0]["ink"] == pytest.approx(20.0)
+
+
+def _tier_three_pack(tmp_path, monkeypatch, run, files):
+    """A one-line pack whose family the test pins to a tier-3 plan
+    holding `files`; returns the emitted run's `rPr` (or None)."""
+    monkeypatch.setattr(dl, "_plan_fonts",
+                        lambda pack: {"Segoe UI": dl.fonts_embed.Plan(3, "DejaVu Sans", files)})
+    line = {"block": "b1", "bbox": [run["words"][0][0], 10, run["words"][-1][1], 19],
+            "runs": [run]}
+    block = _fidelity_block("b1", line["bbox"], run["text"],
+                            font={"family": "Segoe UI", "size": 9.0})
+    pack = _manual_fidelity_pack(tmp_path, [{"n": 1, "blocks": [block], "lines": [line]}])
+    document = Document(str(dl.to_docx_layout(pack, tmp_path / "t3.docx")))
+    paragraph = next(p for p in document.paragraphs if p.text.strip())
+    return paragraph.runs[0]._r.rPr
+
+
+def _dejavu_or_skip(cut="DejaVuSans.ttf"):
+    path = Path("/usr/share/fonts/truetype/dejavu") / cut
+    if not path.is_file():
+        pytest.skip(f"{cut} not installed")
+    return path
+
+
+def test_a_paragraph_run_is_fitted_on_the_string_it_emits(tmp_path, monkeypatch):
+    """Reviewer's reproduction: 'a b c d' whose last gap is 3.5pt -- wide
+    against the run's own 1pt median, so `expand_wide_gaps` emits
+    'a b c   d', but under the guard (2.5 DejaVu spaces at 9pt is 7.15pt).
+    The fit must be of the emitted string: 71% for the raw one, 59% for
+    the expanded, and the run is set in the expanded one."""
+    dejavu = _dejavu_or_skip()
+    run = {"text": "a b c d", "words": [[0, 4], [5, 9], [10, 14], [17.5, 21.5]],
+           "font": {"family": "Segoe UI", "size": 9.0}}
+    r_pr = _tier_three_pack(tmp_path, monkeypatch, run, {"regular": dejavu})
+
+    emitted = dl.expand_wide_gaps(run)
+    assert emitted == "a b c   d"
+    expected = dl.fonts_embed.width_fit(emitted, 9.0, 21.5, dejavu)
+    assert expected is not None
+    assert int(r_pr.find(qn("w:w")).get(qn("w:val"))) == expected[0]
+    assert expected[0] != dl.fonts_embed.width_fit("a b c d", 9.0, 21.5, dejavu)[0]
+
+
+def test_a_bold_tier_three_run_is_measured_with_the_bold_cut(tmp_path, monkeypatch):
+    regular = _dejavu_or_skip()
+    bold = _dejavu_or_skip("DejaVuSans-Bold.ttf")
+    run = {"text": "Hal 1 dari 2",
+           "words": [[504.5, 518.0], [520.0, 524.0], [526.0, 540.0], [542.0, 549.94]],
+           "font": {"family": "Segoe UI", "size": 9.0, "bold": True}}
+    r_pr = _tier_three_pack(tmp_path, monkeypatch, run, {"regular": regular, "bold": bold})
+
+    with_bold = dl.fonts_embed.width_fit("Hal 1 dari 2", 9.0, 45.44, bold)[0]
+    with_regular = dl.fonts_embed.width_fit("Hal 1 dari 2", 9.0, 45.44, regular)[0]
+    assert with_bold != with_regular
+    assert int(r_pr.find(qn("w:w")).get(qn("w:val"))) == with_bold
+
+
+def test_a_run_with_a_wide_gap_is_not_fitted(tmp_path, monkeypatch):
+    """tes12's 'T P' (37.6pt between two 9pt words) would be scaled
+    371% to fill its gap; the guard refuses a gap of 2.5 fallback spaces
+    (7.15pt in DejaVu Sans at 9pt) or more."""
+    dejavu = _dejavu_or_skip()
+    run = {"text": "T P", "words": [[10.0, 15.8], [53.4, 57.4]],
+           "font": {"family": "Segoe UI", "size": 9.0}}
+    r_pr = _tier_three_pack(tmp_path, monkeypatch, run, {"regular": dejavu})
+    assert r_pr is None or r_pr.find(qn("w:w")) is None
+
+
+def test_a_run_whose_words_disagree_with_its_text_is_not_fitted(tmp_path, monkeypatch):
+    dejavu = _dejavu_or_skip()
+    run = {"text": "Hal 1 dari 2", "words": [[10.0, 30.0], [32.0, 55.0]],
+           "font": {"family": "Segoe UI", "size": 9.0}}
+    r_pr = _tier_three_pack(tmp_path, monkeypatch, run, {"regular": dejavu})
+    assert r_pr is None or r_pr.find(qn("w:w")) is None
