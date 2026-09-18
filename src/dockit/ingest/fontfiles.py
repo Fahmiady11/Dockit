@@ -111,8 +111,18 @@ def _cid_to_gid_map(descendant) -> dict[int, int] | None:
 
 def _font_programs(reader: PdfReader):
     """Yield `(base_font, font_file_stream, to_unicode_stream,
-    cid_to_gid)` for every distinct FontFile2 in the document, first
-    sighting wins."""
+    descendant)` for every distinct FontFile2 in the document, first
+    sighting wins.
+
+    `descendant` is the raw CIDFont dict, NOT a precomputed
+    `_cid_to_gid_map(descendant)` -- that call reads a stream
+    (`.get_data()`) and belongs inside `extract()`'s own per-font
+    try/except, same as `stream.get_data()` and `_to_unicode_map`'s.
+    Computing it here instead would run it while merely ADVANCING this
+    generator, before that face's try/except is entered, so a corrupted
+    `/CIDToGIDMap` on one face would propagate out of `extract()` and
+    cost every other face in the document -- see `extract()`.
+    """
     seen = set()
     for page in reader.pages:
         resources = _resolve(page.get("/Resources")) or {}
@@ -130,7 +140,7 @@ def _font_programs(reader: PdfReader):
                 continue
             seen.add(key)
             yield (str(font.get("/BaseFont", "")), _resolve(stream),
-                   font.get("/ToUnicode"), _cid_to_gid_map(descendant))
+                   font.get("/ToUnicode"), descendant)
 
 
 # Basic Latin, Latin-1 Supplement, Latin Extended-A and -B -- the range a
@@ -253,41 +263,77 @@ def _set_family_name(font, family: str) -> None:
         font["name"].setName(value, name_id, 3, 1, 0x409)
 
 
-def extract(pdf_path: Path, pack) -> list[dict]:
+def extract(pdf_path: Path, pack, warnings: list[str] | None = None) -> list[dict]:
     """Write every embedded TrueType face to `pack` and return its
-    manifest records -- see the module docstring."""
+    manifest records -- see the module docstring.
+
+    `warnings`, when given, gets one human-readable message appended for
+    every face this call could not fully honour -- ingest() passes its
+    own manifest `warnings` list through here so both land in the one
+    place a caller already reads for every other ingest issue:
+
+    - a STEM COLLISION: two faces `ingest.fonts.describe()` to the same
+      family with the same bold/italic (a Light cut and a Regular cut,
+      say, or a SemiBold cut `describe()` does not recognise as bold).
+      The second face is still written and recorded (suffixed
+      `<stem>-2`, `-3`, ...) rather than silently dropped, which is what
+      happened here before this warning existed.
+    - a PER-FACE EXCEPTION: a corrupted `FontFile2`/`ToUnicode`/
+      `CIDToGIDMap` stream on ONE face. Isolated to that face only (see
+      `_font_programs`'s docstring for why the per-font try/except below
+      has to start before any of those streams' `.get_data()` calls) --
+      every other face in the same document is still extracted.
+    """
     with _quiet_third_party_logs():
         reader = PdfReader(str(pdf_path))
         records: list[dict] = []
         stems: set[str] = set()
-        for base_font, stream, to_unicode, cid_to_gid in _font_programs(reader):
-            described = fontnames.describe(base_font.lstrip("/"))
-            family = (described.get("family")
-                      or fontnames.strip_subset_prefix(base_font.lstrip("/")))
-            font = _rebuild_cmap(stream.get_data(), _to_unicode_map(to_unicode), cid_to_gid)
-            if font is None:
+        for base_font, stream, to_unicode, descendant in _font_programs(reader):
+            try:
+                cid_to_gid = _cid_to_gid_map(descendant)
+                described = fontnames.describe(base_font.lstrip("/"))
+                family = (described.get("family")
+                          or fontnames.strip_subset_prefix(base_font.lstrip("/")))
+                font = _rebuild_cmap(stream.get_data(), _to_unicode_map(to_unicode), cid_to_gid)
+                if font is None:
+                    continue
+                _set_family_name(font, family)
+                cmap = font.getBestCmap() or {}
+                base_stem = re.sub(r"[^A-Za-z0-9]+", "", family) or "font"
+                if described.get("bold"):
+                    base_stem += "-Bold"
+                if described.get("italic"):
+                    base_stem += "-Italic"
+                stem = base_stem
+                if stem in stems:
+                    n = 2
+                    while f"{base_stem}-{n}" in stems:
+                        n += 1
+                    stem = f"{base_stem}-{n}"
+                    if warnings is not None:
+                        warnings.append(
+                            f"fonts: two faces describe as {family} "
+                            f"(bold={bool(described.get('bold'))}, "
+                            f"italic={bool(described.get('italic'))}); "
+                            f"the second is kept as {stem}")
+                stems.add(stem)
+                buffer = io.BytesIO()
+                font.save(buffer)
+                pack.write_font(stem, buffer.getvalue())
+                records.append({
+                    "family": family,
+                    "bold": bool(described.get("bold")),
+                    "italic": bool(described.get("italic")),
+                    "file": f"fonts/{stem}.ttf",
+                    "glyphs": len(font.getGlyphOrder()),
+                    "ascii_coverage": round(
+                        sum(1 for c in ASCII_PRINTABLE if ord(c) in cmap)
+                        / len(ASCII_PRINTABLE), 3),
+                    "fs_type": int(font["OS/2"].fsType) if "OS/2" in font else 0,
+                })
+            except Exception as exc:  # noqa: BLE001 -- one corrupted face must not cost every other face in the document
+                if warnings is not None:
+                    warnings.append(
+                        f"fonts: {base_font}: skipped ({type(exc).__name__}: {exc})")
                 continue
-            _set_family_name(font, family)
-            cmap = font.getBestCmap() or {}
-            stem = re.sub(r"[^A-Za-z0-9]+", "", family) or "font"
-            if described.get("bold"):
-                stem += "-Bold"
-            if described.get("italic"):
-                stem += "-Italic"
-            if stem in stems:
-                continue
-            stems.add(stem)
-            buffer = io.BytesIO()
-            font.save(buffer)
-            pack.write_font(stem, buffer.getvalue())
-            records.append({
-                "family": family,
-                "bold": bool(described.get("bold")),
-                "italic": bool(described.get("italic")),
-                "file": f"fonts/{stem}.ttf",
-                "glyphs": len(font.getGlyphOrder()),
-                "ascii_coverage": round(
-                    sum(1 for c in ASCII_PRINTABLE if ord(c) in cmap) / len(ASCII_PRINTABLE), 3),
-                "fs_type": int(font["OS/2"].fsType) if "OS/2" in font else 0,
-            })
         return records

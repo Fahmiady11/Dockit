@@ -139,3 +139,103 @@ def test_a_full_font_cmap_does_not_overflow_the_bmp_subtable():
     for char, gid in expected_gid.items():
         assert ord(char) in cmap, char
         assert order.index(cmap[ord(char)]) == gid, char
+
+
+def test_a_stem_collision_keeps_both_faces_with_a_warning(tmp_path):
+    """Two embedded faces that `ingest.fonts.describe()` reports as the
+    exact same family/bold/italic must not silently collapse to one
+    manifest record -- before this fix, `if stem in stems: continue`
+    dropped the SECOND face's file and record with nothing in the
+    manifest or warnings to show it ever existed.
+
+    Built by embedding the SAME source font file under two different
+    fpdf2 font keys: fpdf2 derives `/BaseFont` from the font's own
+    internal name table, not from the key it was registered under, so
+    both faces end up with the literal same `/BaseFont`
+    ("MPDFAA+DejaVuSansBook") and `describe()` to the identical
+    family/style -- while still being two separate `FontFile2` streams
+    (different text was set in each, so their subsets differ in size), a
+    genuine collision rather than a dedup-by-identity no-op.
+    """
+    from fpdf import FPDF
+
+    font = Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
+    if not font.is_file():
+        pytest.skip("DejaVuSans.ttf not installed")
+    pdf = FPDF()
+    pdf.add_font("DejaVuA", "", str(font))
+    pdf.add_font("DejaVuB", "", str(font))
+    pdf.add_page()
+    pdf.set_font("DejaVuA", size=12)
+    pdf.cell(0, 10, "Hello A")
+    pdf.set_font("DejaVuB", size=12)
+    pdf.cell(0, 10, "Hello B, a longer and different run of text")
+    src = tmp_path / "collision.pdf"
+    pdf.output(str(src))
+
+    pack = DocPack.create(tmp_path / "dp")
+    warnings: list[str] = []
+    records = fontfiles.extract(src, pack, warnings=warnings)
+
+    assert len(records) == 2
+    assert [r["family"] for r in records] == ["DejaVuSansBook", "DejaVuSansBook"]
+    assert records[0]["file"] == "fonts/DejaVuSansBook.ttf"
+    assert records[1]["file"] == "fonts/DejaVuSansBook-2.ttf"
+    assert (pack.root / records[0]["file"]).is_file()
+    assert (pack.root / records[1]["file"]).is_file()
+    assert warnings == [
+        "fonts: two faces describe as DejaVuSansBook "
+        "(bold=False, italic=False); the second is kept as DejaVuSansBook-2"]
+
+
+def test_a_corrupted_face_is_isolated_from_the_rest_of_the_document(monkeypatch, tmp_path):
+    """A corrupted stream on ONE face must not cost every other face in
+    the same PDF -- before this fix, an exception from any of
+    `stream.get_data()`, `_to_unicode_map()`'s `.get_data()`, or
+    `_cid_to_gid_map()`'s `.get_data()` propagated straight out of
+    `extract()`'s for-loop, through the outer `try/except` in `ingest()`
+    that logs "fonts: extraction skipped", losing every face's record
+    for the WHOLE document over one bad face.
+
+    Simulated by monkeypatching `_to_unicode_map` to raise on its first
+    call -- a stand-in for a corrupted ToUnicode stream on whichever
+    face `_font_programs` happens to reach first; the assertions below
+    do not depend on which of the two that is.
+    """
+    from fpdf import FPDF
+
+    sans = Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
+    serif = Path("/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf")
+    if not (sans.is_file() and serif.is_file()):
+        pytest.skip("DejaVuSans.ttf / DejaVuSerif.ttf not installed")
+    pdf = FPDF()
+    pdf.add_font("Sans", "", str(sans))
+    pdf.add_font("Serif", "", str(serif))
+    pdf.add_page()
+    pdf.set_font("Sans", size=12)
+    pdf.cell(0, 10, "sans face")
+    pdf.set_font("Serif", size=12)
+    pdf.cell(0, 10, "serif face")
+    src = tmp_path / "two_faces.pdf"
+    pdf.output(str(src))
+
+    real_to_unicode_map = fontfiles._to_unicode_map
+    calls = {"n": 0}
+
+    def flaky(stream):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise ValueError("simulated corrupted ToUnicode stream")
+        return real_to_unicode_map(stream)
+
+    monkeypatch.setattr(fontfiles, "_to_unicode_map", flaky)
+
+    pack = DocPack.create(tmp_path / "dp")
+    warnings: list[str] = []
+    records = fontfiles.extract(src, pack, warnings=warnings)
+
+    assert calls["n"] == 2  # both faces were attempted, not just the first
+    assert len(records) == 1  # the OTHER face still made it through
+    assert len(warnings) == 1
+    assert warnings[0].startswith("fonts: ")
+    assert "skipped (ValueError:" in warnings[0]

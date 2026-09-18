@@ -318,7 +318,11 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess_steps=(),
     font_records: list[dict] = []
     if kind != "scanned":
         try:
-            font_records = fontfiles.extract(src, pack)
+            # `warnings` is passed through so a per-face issue extract()
+            # already isolates (a stem collision, a corrupted stream on
+            # one face) surfaces in the same manifest list as every other
+            # ingest warning, not just this outer catch-all.
+            font_records = fontfiles.extract(src, pack, warnings=warnings)
         except Exception as exc:  # noqa: BLE001 -- fonts are an aid, never a reason to fail ingest
             warnings.append(f"fonts: extraction skipped: {exc}")
             font_records = []
