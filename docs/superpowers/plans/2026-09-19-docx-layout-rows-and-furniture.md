@@ -636,4 +636,4 @@ git commit -m "feat: put a page's edge-zone blocks in its section header and foo
 
 ## Decisions
 
-- Task 1: FOOTER_DISTANCE_OK = ?
+- Task 1: FOOTER_DISTANCE_OK = True (LibreOffice 26.2: Hal asked 504.5/895.6 → rendered 504.6/895.1; Powered 933.4 → 934.0; no offset to compensate. Variant with bottom_margin=20 was inconclusive (body too short); Task 3 sets the body bottom margin from the footer top regardless. Word check pending with the user.)
