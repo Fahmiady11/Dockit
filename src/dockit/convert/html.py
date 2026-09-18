@@ -668,9 +668,54 @@ def _table_aligns(cells, column_count: int):
     return out, by_column
 
 
-def _cell_html(tag: str, text, align: str) -> str:
+def _cell_html(tag: str, text, align: str, style: str = "") -> str:
     classes = f' class="{align}"' if align in {"center", "right"} else ""
-    return f"<{tag}{classes}>{_text_html(text)}</{tag}>"
+    styled = f' style="{html.escape(style, quote=True)}"' if style else ""
+    return f"<{tag}{classes}{styled}>{_text_html(text)}</{tag}>"
+
+
+# A source hairline is recorded at width 0 and still prints; the thinnest
+# border a browser strokes cleanly at any zoom.
+MIN_BORDER_PT = 0.5
+
+
+def _cell_border_style(bbox, border_rules) -> str:
+    """The four `border-*` declarations for one cell, read off the page.
+
+    `th, td { border: 1px solid }` drew every edge of every cell, and
+    the source draws what it draws: `tes12` page 2's grade legend is
+    two stroked boxes side by side -- an outer frame and one vertical
+    between them, no rule between its rows -- and came out under a full
+    grid, thirteen lines the page never printed. Each side is answered
+    by `docx_layout.match_borders` against the same rules and box edges
+    the docx converter reads, so a line exists in both targets or in
+    neither. A side no rule lies along is `none`, not inherited. A page
+    with no graphics at all (a scan, a hand-built pack) has nothing to
+    read a border off and keeps the stylesheet's grid -- see `border`
+    in `_table_html`.
+    """
+    from .docx_layout import match_borders
+
+    sides = match_borders([float(v) for v in bbox], border_rules)
+    parts = []
+    for side, css in (("top", "top"), ("bottom", "bottom"),
+                      ("start", "left"), ("end", "right")):
+        width = sides[side]
+        if width is None:
+            parts.append(f"border-{css}:none")
+        else:
+            parts.append(f"border-{css}:{_number(max(MIN_BORDER_PT, width))}"
+                         "pt solid #222")
+    return ";".join(parts)
+
+
+def page_border_rules(graphics: dict) -> list[dict]:
+    """The page's rules plus the four edges of each stroked box, the
+    rule list `match_borders` reads -- `docx_layout.box_edges`' shape,
+    so a lattice drawn as rectangles borders its cells here too."""
+    from .docx_layout import box_edges
+
+    return [*graphics.get("rules", []), *box_edges(graphics.get("boxes", []))]
 
 
 def _aligns_for(aligns, index: int, width: int) -> list[str]:
@@ -680,7 +725,7 @@ def _aligns_for(aligns, index: int, width: int) -> list[str]:
 
 
 def _table_html(entry, rows, cells=None, layout_style: str = "",
-                header_cells=None) -> str:
+                header_cells=None, border_rules=None) -> str:
     # The header comes from the manifest entry, never blindly from rows[0]:
     # a continuation table's CSV is entirely data rows.
     header, body = table_with_header(entry, rows)
@@ -713,14 +758,29 @@ def _table_html(entry, rows, cells=None, layout_style: str = "",
                        else by_column.get(column, "left")
                        for column, align in
                        enumerate(_aligns_for(parent, 0, len(header)))]
-    head = "".join(_cell_html("th", c, align)
-                   for c, align in zip(header, head_aligns))
+    # Per-cell borders only where there is geometry to read them off:
+    # `cells` is parallel to the CSV rows (header included unless this is
+    # a continuation), and a position with no bbox keeps the stylesheet's
+    # default edge.
+    def border(row_index: int, column: int) -> str:
+        if not border_rules or not cells or row_index >= len(cells):
+            return ""
+        row = cells[row_index]
+        cell = row[column] if column < len(row) else None
+        bbox = (cell or {}).get("bbox") if isinstance(cell, dict) else None
+        return _cell_border_style(bbox, border_rules) if bbox else ""
+
+    head = "".join(_cell_html("th", c, align, border(0, column) if offset
+                              else "")
+                   for column, (c, align) in enumerate(zip(header,
+                                                           head_aligns)))
     head_style = html.escape(_font_style(entry.get("header_font")), quote=True)
     body_html = "".join(
         "<tr>" + "".join(
-            _cell_html("td", c, align)
-            for c, align in zip(row, _aligns_for(aligns, index + offset,
-                                                 len(row)))) + "</tr>"
+            _cell_html("td", c, align, border(index + offset, column))
+            for column, (c, align) in enumerate(
+                zip(row, _aligns_for(aligns, index + offset, len(row)))))
+        + "</tr>"
         for index, row in enumerate(body))
     styles = [style for style in (
         _font_style(entry.get("font")), layout_style) if style]
@@ -1063,6 +1123,7 @@ def to_html(pack, out, *, embed_images: bool = False) -> Path:
             f'<section class="page" id="page-{page["n"]}" '
             f'style="{page_style}">')
         parts.append('<div class="page-content native-layout">')
+        border_rules = page_border_rules(pack.page_graphics(page["n"]))
         parts.extend(_graphics_html(pack.page_graphics(page["n"]),
                                     _drawn_tables(pack,
                                                   tables_by_page.get(page["n"],
@@ -1136,6 +1197,7 @@ def to_html(pack, out, *, embed_images: bool = False) -> Path:
                             pack.table_cells(entry["id"]),
                             layout_style,
                             _parent_cells(pack, tables_by_id, entry),
+                            border_rules,
                         ))
                 continue
             text = _text_html(block["text"])
@@ -1175,6 +1237,7 @@ def to_html(pack, out, *, embed_images: bool = False) -> Path:
                 pack.table_cells(entry["id"]),
                 _layout_style(entry.get("bbox")),
                 _parent_cells(pack, tables_by_id, entry),
+                border_rules,
             ))
         parts.append("</div>")
         parts.append("</section>")

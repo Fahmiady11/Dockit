@@ -1,3 +1,4 @@
+import re
 import pytest
 from docx import Document
 
@@ -71,13 +72,17 @@ def test_html_uses_the_manifest_header_for_a_continuation_table(
     markup = out.read_text(encoding="utf-8")
     truth = fixtures.GROUND_TRUTH["continued_table"]
 
-    # Two tables, both headed by the real column names.
+    # Two tables, both headed by the real column names. Cells carry the
+    # borders the page draws as inline style, so match on tag and text.
+    def cells(tag, values):
+        return "".join(f"<{tag}[^>]*>{re.escape(c)}</{tag}>" for c in values)
+
     assert markup.count("<table>") == 2
-    assert markup.count("".join(f"<th>{c}</th>" for c in truth["header"])) == 2
+    assert len(re.findall(cells("th", truth["header"]), markup)) == 2
     # The continuation's would-be-header row stays a data row, and stays.
     first = truth["page2_rows"][0]
-    assert "".join(f"<th>{c}</th>" for c in first) not in markup
-    assert "<tr>" + "".join(f"<td>{c}</td>" for c in first) + "</tr>" in markup
+    assert not re.search(cells("th", first), markup)
+    assert re.search("<tr>" + cells("td", first) + "</tr>", markup)
 
 
 def test_html_omits_table_stub_placeholder_text(table_pack, tmp_path):

@@ -236,6 +236,65 @@ def test_table_uses_measured_column_widths_and_fonts(tmp_path):
             'font-weight:700;color:#000000">') in markup
 
 
+def test_a_table_strokes_only_the_edges_the_source_drew(tmp_path):
+    """`tes12` page 2's grade legend: pdfplumber found a 14x2 lattice from
+    two stroked boxes standing side by side -- an outer frame and one
+    vertical between them, and NOT ONE horizontal rule between rows. The
+    stylesheet's `th, td { border: 1px solid }` then drew a full grid over
+    it: thirteen ruled lines the source never printed.
+
+    Every cell reads its four sides off the page's rules and box edges
+    through the same `match_borders` the docx converter uses, so the two
+    targets agree on which lines exist. Here: a box round the whole table
+    and one vertical down the middle, so the outer edges and the middle
+    are stroked and the row boundary is not.
+    """
+    cells = [[{"bbox": [10, 40, 100, 60]}, {"bbox": [100, 40, 190, 60]}],
+             [{"bbox": [10, 60, 100, 80]}, {"bbox": [100, 60, 190, 80]}]]
+    pack = _html_pack(
+        tmp_path,
+        [_table_stub()],
+        tables=[{"id": "t1", "page": 1, "bbox": [10, 40, 190, 80],
+                 "header": ["Nilai", "Bobot"],
+                 "rows": [["Nilai", "Bobot"], ["A", "4.00"]],
+                 "cells": cells}],
+        graphics={"rules": [{"bbox": [100, 40, 100, 80], "width": 0.5,
+                             "dir": "v"}],
+                  "boxes": [{"bbox": [10, 40, 190, 80], "width": 0.75,
+                             "stroke": True, "fill": None}]},
+    )
+
+    markup = convert.to_html(pack, tmp_path / "out.html").read_text()
+
+    assert ('<th style="border-top:0.75pt solid #222;border-bottom:none;'
+            'border-left:0.75pt solid #222;border-right:0.5pt solid #222">'
+            'Nilai</th>') in markup
+    assert ('<th style="border-top:0.75pt solid #222;border-bottom:none;'
+            'border-left:0.5pt solid #222;border-right:0.75pt solid #222">'
+            'Bobot</th>') in markup
+    assert ('<td style="border-top:none;border-bottom:0.75pt solid #222;'
+            'border-left:0.75pt solid #222;border-right:0.5pt solid #222">'
+            'A</td>') in markup
+    # The lattice the table now draws itself is not drawn again as graphics.
+    assert 'class="graphic' not in markup
+
+
+def test_a_table_without_cell_geometry_keeps_the_default_grid(tmp_path):
+    """No per-cell bboxes means nothing to match rules against; the
+    stylesheet's full grid stands, as it always has."""
+    pack = _html_pack(
+        tmp_path,
+        [_table_stub()],
+        tables=[{"id": "t1", "page": 1, "bbox": [10, 40, 190, 80],
+                 "header": ["A", "B"], "rows": [["A", "B"], ["1", "2"]]}],
+    )
+
+    markup = convert.to_html(pack, tmp_path / "out.html").read_text()
+
+    assert "<th>A</th>" in markup and "<td>1</td>" in markup
+    assert "border-top" not in markup.split("<table>")[1]
+
+
 def test_a_seal_beside_a_title_stays_beside_it(tmp_path):
     """A logo the page printed BESIDE text must not stack above it.
 
