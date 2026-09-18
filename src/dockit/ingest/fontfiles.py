@@ -16,7 +16,9 @@ those. `FontFile3` (CFF/OpenType) faces are left out and get no record.
 
 from __future__ import annotations
 
+import contextlib
 import io
+import logging
 import re
 from pathlib import Path
 
@@ -26,6 +28,36 @@ from pypdf.generic import IndirectObject
 from . import fonts as fontnames
 
 ASCII_PRINTABLE = [chr(c) for c in range(0x20, 0x7F)]
+
+
+@contextlib.contextmanager
+def _quiet_third_party_logs():
+    """Raise pypdf's and fontTools' own loggers to ERROR for the
+    duration of one `extract()` call, restoring their prior level after.
+
+    Neither library is misbehaving -- both log a WARNING through the
+    stdlib `logging` module when they apply a documented recovery for a
+    non-strict input (pypdf: a dict with a repeated key, e.g.
+    `example_input/tes12.pdf`'s duplicate `/PageMode`; fontTools: a
+    `head` table with trailing padding bytes). With no handler
+    configured, `logging`'s lib-level "handler of last resort" prints
+    those straight to stderr, on every ingest of an ordinary real-world
+    PDF -- not a signal this module's caller can act on, so it is
+    quieted here rather than left to spam test output and CLI runs.
+    Scoped to this call (not module import time) so nothing outside
+    extraction is silently muted, and restored afterwards so a caller
+    that DOES want to see these (e.g. debugging a specific file) can
+    still turn its own logging back up.
+    """
+    loggers = [logging.getLogger("pypdf"), logging.getLogger("fontTools")]
+    previous = [logger.level for logger in loggers]
+    try:
+        for logger in loggers:
+            logger.setLevel(logging.ERROR)
+        yield
+    finally:
+        for logger, level in zip(loggers, previous):
+            logger.setLevel(level)
 
 
 def _resolve(obj):
@@ -101,6 +133,83 @@ def _font_programs(reader: PdfReader):
                    font.get("/ToUnicode"), _cid_to_gid_map(descendant))
 
 
+# Basic Latin, Latin-1 Supplement, Latin Extended-A and -B -- the range a
+# format 4 (3,1) subtable falls back to when even the BMP-only mapping is
+# too fragmented to fit its 16-bit idRangeOffset/glyphIndexArray (see
+# `_build_cmap_tables`). Wide enough for the languages this repo's own
+# fixtures actually set text in (Indonesian, English); anything outside
+# it is still reachable through the (3,10) format 12 subtable below, just
+# not through the narrower table some very old readers look at first.
+_LATIN_FALLBACK_RANGE = range(0x0020, 0x0250)
+
+
+def _build_cmap_tables(mapping: dict[int, str], font):
+    """The `cmap` subtables Word/LibreOffice need: a (3,1) format 4
+    covering the BMP for ordinary Latin text, and a (3,10) format 12
+    covering the WHOLE mapping (32-bit, so it never overflows).
+
+    TCPDF embeds the full font program, not just the glyphs a page uses,
+    so `mapping` (built from that PDF's ToUnicode) can carry thousands of
+    fragmented ranges -- `example_input/tes12.pdf`'s fonts overflow
+    format 4's 16-bit idRangeOffset/glyphIndexArray outright
+    (`OverflowError: unsigned short is greater than maximum` from
+    fontTools' `cmap_format_4.compile`) when asked to carry their whole
+    BMP subset: TCPDF's own ToUnicode there is a blanket identity map
+    over ALL 65536 possible CIDs, and its `/CIDToGIDMap` sends the vast
+    majority of them to glyph 0 with only a few hundred real glyphs
+    scattered across the range -- exactly the shape that defeats format
+    4's run-length encoding (a long constant-glyph run is NOT the
+    "monotonically increasing by one" run format 4 optimises for, so it
+    falls back to one glyphIndexArray entry per codepoint). A
+    synthetic mapping with that same shape, built from DejaVuSans alone
+    (`tests/test_ingest_fontfiles.py`), hits a sibling failure in the
+    same `compile()` -- `struct.error: 'H' format requires 0 <= number
+    <= 65535` packing the subtable's own byte length -- so both are
+    caught here, not just the one the real corpus happened to raise.
+    Format 12 has no such limit (uint32 start/end/startGlyphID groups),
+    so it always carries the complete mapping; format 4 is tried against
+    the full BMP subset first and only narrowed to
+    `_LATIN_FALLBACK_RANGE` if compiling THAT still overflows -- some
+    fonts' BMP fragmentation is fine, and narrowing unconditionally would
+    drop characters format 4 could have carried.
+    """
+    import struct
+
+    from fontTools.ttLib.tables._c_m_a_p import cmap_format_4, cmap_format_12
+
+    full = dict(mapping)
+    bmp = {cp: gid for cp, gid in full.items() if cp <= 0xFFFF}
+
+    def _try_format_4(cmap: dict[int, str]):
+        sub = cmap_format_4(4)
+        sub.platformID, sub.platEncID, sub.language = 3, 1, 0
+        sub.cmap = cmap
+        # Same "too big for 16 bits" failure, two call sites in fontTools:
+        # OverflowError building idRangeOffset/glyphIndexArray itself (the
+        # real corpus case), struct.error packing the subtable's own
+        # length header (the synthetic worst case below) -- see the
+        # docstring above.
+        sub.compile(font)
+        return sub
+
+    format4 = None
+    for candidate in (bmp, {cp: gid for cp, gid in bmp.items()
+                            if cp in _LATIN_FALLBACK_RANGE}):
+        if not candidate:
+            continue
+        try:
+            format4 = _try_format_4(candidate)
+            break
+        except (OverflowError, struct.error):
+            continue
+
+    format12 = cmap_format_12(12)
+    format12.platformID, format12.platEncID, format12.language = 3, 10, 0
+    format12.cmap = full
+
+    return [t for t in (format4, format12) if t is not None]
+
+
 def _rebuild_cmap(ttf_bytes: bytes, cid_to_text: dict[int, str],
                   cid_to_gid: dict[int, int] | None):
     """A TTFont whose cmap maps every ToUnicode character to its glyph,
@@ -111,7 +220,7 @@ def _rebuild_cmap(ttf_bytes: bytes, cid_to_text: dict[int, str],
     `_cid_to_gid_map` for why that translation cannot be assumed away.
     """
     from fontTools.ttLib import TTFont
-    from fontTools.ttLib.tables._c_m_a_p import cmap_format_4, table__c_m_a_p
+    from fontTools.ttLib.tables._c_m_a_p import table__c_m_a_p
 
     try:
         font = TTFont(io.BytesIO(ttf_bytes))
@@ -127,10 +236,7 @@ def _rebuild_cmap(ttf_bytes: bytes, cid_to_text: dict[int, str],
         return None
     cmap = table__c_m_a_p()
     cmap.tableVersion = 0
-    sub = cmap_format_4(4)
-    sub.platformID, sub.platEncID, sub.language = 3, 1, 0
-    sub.cmap = mapping
-    cmap.tables = [sub]
+    cmap.tables = _build_cmap_tables(mapping, font)
     font["cmap"] = cmap
     return font
 
@@ -150,36 +256,38 @@ def _set_family_name(font, family: str) -> None:
 def extract(pdf_path: Path, pack) -> list[dict]:
     """Write every embedded TrueType face to `pack` and return its
     manifest records -- see the module docstring."""
-    reader = PdfReader(str(pdf_path))
-    records: list[dict] = []
-    stems: set[str] = set()
-    for base_font, stream, to_unicode, cid_to_gid in _font_programs(reader):
-        described = fontnames.describe(base_font.lstrip("/"))
-        family = described.get("family") or fontnames.strip_subset_prefix(base_font.lstrip("/"))
-        font = _rebuild_cmap(stream.get_data(), _to_unicode_map(to_unicode), cid_to_gid)
-        if font is None:
-            continue
-        _set_family_name(font, family)
-        cmap = font.getBestCmap() or {}
-        stem = re.sub(r"[^A-Za-z0-9]+", "", family) or "font"
-        if described.get("bold"):
-            stem += "-Bold"
-        if described.get("italic"):
-            stem += "-Italic"
-        if stem in stems:
-            continue
-        stems.add(stem)
-        buffer = io.BytesIO()
-        font.save(buffer)
-        pack.write_font(stem, buffer.getvalue())
-        records.append({
-            "family": family,
-            "bold": bool(described.get("bold")),
-            "italic": bool(described.get("italic")),
-            "file": f"fonts/{stem}.ttf",
-            "glyphs": len(font.getGlyphOrder()),
-            "ascii_coverage": round(
-                sum(1 for c in ASCII_PRINTABLE if ord(c) in cmap) / len(ASCII_PRINTABLE), 3),
-            "fs_type": int(font["OS/2"].fsType) if "OS/2" in font else 0,
-        })
-    return records
+    with _quiet_third_party_logs():
+        reader = PdfReader(str(pdf_path))
+        records: list[dict] = []
+        stems: set[str] = set()
+        for base_font, stream, to_unicode, cid_to_gid in _font_programs(reader):
+            described = fontnames.describe(base_font.lstrip("/"))
+            family = (described.get("family")
+                      or fontnames.strip_subset_prefix(base_font.lstrip("/")))
+            font = _rebuild_cmap(stream.get_data(), _to_unicode_map(to_unicode), cid_to_gid)
+            if font is None:
+                continue
+            _set_family_name(font, family)
+            cmap = font.getBestCmap() or {}
+            stem = re.sub(r"[^A-Za-z0-9]+", "", family) or "font"
+            if described.get("bold"):
+                stem += "-Bold"
+            if described.get("italic"):
+                stem += "-Italic"
+            if stem in stems:
+                continue
+            stems.add(stem)
+            buffer = io.BytesIO()
+            font.save(buffer)
+            pack.write_font(stem, buffer.getvalue())
+            records.append({
+                "family": family,
+                "bold": bool(described.get("bold")),
+                "italic": bool(described.get("italic")),
+                "file": f"fonts/{stem}.ttf",
+                "glyphs": len(font.getGlyphOrder()),
+                "ascii_coverage": round(
+                    sum(1 for c in ASCII_PRINTABLE if ord(c) in cmap) / len(ASCII_PRINTABLE), 3),
+                "fs_type": int(font["OS/2"].fsType) if "OS/2" in font else 0,
+            })
+        return records

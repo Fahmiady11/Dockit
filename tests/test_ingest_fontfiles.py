@@ -1,3 +1,4 @@
+import io
 from pathlib import Path
 
 import pytest
@@ -79,3 +80,62 @@ def test_an_older_pack_answers_no_fonts(tmp_path):
                          "pages": 0, "kind": "pdf", "ocr": None, "toc": [],
                          "pages_index": [], "tables": [], "warnings": []})
     assert pack.fonts() == []
+
+
+def test_a_full_font_cmap_does_not_overflow_the_bmp_subtable():
+    """Reproduces, without a TCPDF file, the crash a controller
+    spot-check found on `example_input/tes12.pdf`: `fontfiles.extract`
+    raised `OverflowError: unsigned short is greater than maximum` from
+    fontTools' `cmap_format_4.compile` while rebuilding a cmap for
+    tes12's embedded fonts.
+
+    Diagnosing tes12 directly (not committed to this repo -- it is a
+    local corpus sample, not a fixture) showed why: TCPDF embeds the
+    WHOLE font program, and its `/ToUnicode` there is a blanket identity
+    map over all 65536 possible CIDs, while its `/CIDToGIDMap` sends the
+    vast majority of them to glyph 0 (`.notdef`) with only a few hundred
+    real glyphs scattered across the range (measured on tes12's
+    PlayfairDisplay-Bold: 65045 of 65536 CIDs mapped to glyph 0, 492
+    distinct real glyphs scattered through the rest). A long CONSTANT
+    run is not the monotonically-increasing-by-one run format 4's
+    idDelta encoding optimises for, so nearly every codepoint falls back
+    to its own glyphIndexArray entry -- tens of thousands of them --
+    which overflows format 4's 16-bit fields outright.
+
+    Built here from DejaVuSans alone, with that same shape: almost every
+    BMP codepoint forced onto glyph 0, a scatter of distinct real glyphs
+    breaking up the run, and three real characters ('K', 'é', an EN
+    DASH) given their own correct glyphs to confirm the fix does not
+    just avoid crashing but keeps those glyphs right.
+    """
+    font_path = Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
+    if not font_path.is_file():
+        pytest.skip("DejaVuSans.ttf not installed")
+
+    reference = TTFont(str(font_path))
+    order = reference.getGlyphOrder()
+    real_cmap = reference.getBestCmap()
+
+    # Almost every BMP CID collapses onto glyph 0 -- the constant run
+    # that defeats format 4 -- with a real, distinct glyph scattered in
+    # every 137th slot so the run is fragmented rather than one clean
+    # block (tes12's own CIDToGIDMap is scattered the same way).
+    cid_to_gid = {cid: 0 for cid in range(0x20, 0x10000)}
+    for i, cp in enumerate(range(0x20, 0x10000, 137)):
+        cid_to_gid[cp] = (i % (len(order) - 1)) + 1
+    expected_gid = {}
+    for char in ("K", "é", "–"):  # 'K', 'é', EN DASH
+        gid = order.index(real_cmap[ord(char)])
+        cid_to_gid[ord(char)] = gid
+        expected_gid[char] = gid
+    # TCPDF's own ToUnicode here: identity over the whole CID range.
+    cid_to_text = {cid: chr(cid) for cid in range(0x20, 0x10000)}
+
+    font = fontfiles._rebuild_cmap(font_path.read_bytes(), cid_to_text, cid_to_gid)
+
+    assert font is not None
+    font.save(io.BytesIO())  # must not raise (OverflowError or struct.error)
+    cmap = font.getBestCmap()
+    for char, gid in expected_gid.items():
+        assert ord(char) in cmap, char
+        assert order.index(cmap[ord(char)]) == gid, char
