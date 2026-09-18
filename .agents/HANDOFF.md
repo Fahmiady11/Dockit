@@ -5229,3 +5229,153 @@ di sel kanan).
 - `9fcc3b8` fix: hand a columnar grid its native column's slack
 - `f4320fe` fix: declare every face the document uses in its font table
 - `d797b92` fix: let a table anchor a row, and pair paragraphs printed abreast
+
+
+---
+
+# Pembaruan Claude — 2026-09-18 (`tes12.pdf` putaran 2: border header, tanda tangan, border legenda html)
+
+Permintaan user setelah melihat lembar perbandingan: "fix ttd dan border
+header mk word, dan fix ada tambahan border di skala html yang harusnya
+gak ada". Tiga commit: `175c44f` (html), `ece895d` (border band Word),
+`4ecdf2b` (tanda tangan Word).
+
+## 1. `175c44f` — html menggaris SEMUA tepi sel
+
+`th, td { border: 1px solid }` menggambar empat tepi setiap sel. Legenda
+nilai `tes12` hal. 2 adalah dua kotak bergaris berdampingan — bingkai
+luar + satu vertikal di tengah, TANPA rule antar-baris — dan dirender
+di bawah grid penuh: 13 garis yang tak pernah dicetak sumbernya. `tes3`
+(vertikal + rule header saja) kena hal yang sama.
+
+Fix: setiap sel membaca empat sisinya dari rule + tepi kotak halaman
+lewat `docx_layout.match_borders` yang sama dengan converter docx
+(`_cell_border_style`, `page_border_rules`), inline `border-*:Wpt
+solid`/`none`. Halaman tanpa grafik sama sekali (scan, pack buatan
+tangan) mempertahankan grid stylesheet — tak ada yang bisa dibaca. Sapuan
+korpus: `tes`/`tes2`/`tes5`/`tes8` lattice penuh → semua sisi tetap
+tergaris (kini selebar sumber); `tes3` 484 sisi `none` (benar per
+sumber); `tes6` 24 `none` (sel header yang di-merge). Satu test lama
+(`test_html_uses_the_manifest_header_for_a_continuation_table`) dibuat
+agnostik atribut karena `<th>` kini membawa style.
+
+## 2. `ece895d` — rule selebar halaman di seksi dua kolom
+
+Tabel mata kuliah = seksi dua kolom Word (Kode/Nama | SKS…Huruf) dengan
+rule selebar halaman di atas header, di bawah header, dan (hal. 2) di
+bawah baris terakhir. Rule itu melintasi KEDUA kolom Word; `w:pBdr` di
+satu kolom tak bisa. `classify_decorations` menggantungkannya ke blok
+terdekat → rule header hanya di kolom kanan, rule baris hanya di kolom
+kiri — dan blok bergaris bawah tak boleh jadi grid, jadi 3 baris hal. 2
+tetap paragraf.
+
+- `band_rules(sections, rules)`: rule horizontal yang mencakup lebar
+  seksi (kedua ujung ≤ ALIGN_TOL) dan (a) berada DI DALAM seksi di
+  antara dua baris → seksi dibelah di y itu (`_split_section_at`; batal
+  bila ada teks melintas atau satu kolom jadi kosong), (b) dalam
+  `UNDERLINE_MAX_GAP` dari tepi atas/bawah DAN lebih dekat ke tepi itu
+  daripada ke seksi tetangga → menempel ke tepi. Dikembalikan sebagai
+  `before[index]` (indeks ke tuple seksi baru; `len` = setelah yang
+  terakhir) dan dihapus dari `unconsumed_rules` sebelum
+  `classify_decorations`. Seksi satu kolom tak pernah mengklaim.
+- `_emit_band_rule`: paragraf satu kolom 1pt exact, `space_before` dari
+  `flow_top`, indent ke bentang rule, `w:pBdr bottom` sz=lebar×8,
+  stroke DIPUSATKAN di y rule (border digambar di bawah kotak);
+  mengembalikan kaki stroke sebagai kelanjutan aliran (`frame_bottoms`).
+  Butuh seksi Word satu kolom: pakai ulang bila seksi Word sebelumnya
+  satu kolom (`one_word_column`/`band_rule_open`), kalau tidak
+  `_add_section` kontinu. Untuk seksi 0: `page_section` dipakai rule-nya,
+  seksi layout 0 lalu `_add_section` bila dua kolom; `flow_top` seksi 0
+  = `frame_bottoms.get(-1, top_margin)`.
+- Header band jadi pendek (< 24pt) → `_emit_short_two_columns` (frame
+  1x2); body tetap kolom native dan, tak lagi bergaris bawah, jadi grid.
+
+Ditemukan saat merender: frame band pendek mengalirkan selnya dari
+puncak band, jadi paragraf pertama yang kotaknya berdiri `exact_line_lead`
+di atas tintanya kehilangan lead itu (clamp 0) dan duduk rendah — 5.2pt
+untuk header dua baris 'SKS … Huruf / T P' (line exact 14.15 × 2 atas
+23.1 tinta), dan seluruh body ikut. `_leading_lead` (paragraf → lead
+exact; grid → `_leading_table_lead`) + `_short_band_lead` (maks lead
+item pertama tiap kolom): frame berdiri setinggi itu di atas band,
+pemanggil (`short` branch, `_emit_paragraph_row`) membelanjakannya dari
+gap. `test_a_short_band_s_lower_column_keeps_its_offset…` diperbarui:
+kanan kini 8.0 (bukan 7), kiri tepat di band (dulu terjepit 1pt).
+
+Korpus: `document.xml` hanya `tes12` yang berubah oleh band; `tes6`/`tes9`
+berubah satu separator (pembulatan lead) dan render identik (tes9
+mean|dy| 0.77→0.81).
+
+Biaya yang TERUKUR dan diterima: rule "setelah" seksi (hal. 2, 218.33,
+0.97pt di bawah baris) mendarat +3 (1pt kotak paragraf + 1pt paragraf
+pembawa section break + clamp), dan kv 'Jumlah SKS' di bawahnya +5.3
+(lead exact-line kv 8pt > celah sumber 4.9). Body +1.5 (carrier + lead
+grid 3.4 > celah 2.4 dari rule header). Paragraf pembawa `sectPr` milik
+seksi SEBELUMNYA (dua kolom), jadi border tak bisa menumpang padanya.
+
+## 3. `4ecdf2b` — blok tanda tangan: kotak selebar tintanya sendiri, lima kali
+
+Dirender dengan face apa pun selain Segoe UI: 'Dr. Ali Hamzah S.Kp.,
+MNS' patah di 'MNS', NIP kanan di angkanya, 'Ketua Jurusan Keperawatan'
+jadi tiga baris, 'Hal 1 dari 2' di '2'; kedua nama tanpa garis bawah.
+
+- **`split_wide_gap_blocks`** (sebelum IR, di `to_docx_layout`): blok
+  satu baris tanpa titik dua, celah kata ≥ `WIDE_GAP_SPLIT_EM`=5 × ukuran
+  font, ≥ `WIDE_GAP_SPLIT_WORDS`=3 kata tiap sisi → dua blok `__partN`
+  dengan baris sendiri (`_halve_line_at`). Disapu korpus: hanya kedua
+  nama `tes12` (50.2pt, 5.6×, 5|5 kata) lolos; `tes7` kv (titik dua),
+  `tes9` 'Born on | June 03, 1999' (2|3), header `tes12` 'Kode MK | Nama
+  Mata Kuliah' (2|3) tidak.
+- **`classify_decorations`** kini menguji `spans_block` pada SETIAP
+  kandidat lalu mengambil yang terdekat — dua blok di satu baseline
+  sama dekatnya; rule nama kanan dulu diuji pada nama kiri, gagal,
+  hilang.
+- **`_rule_is_the_texts_own`**: rule yang kedua ujungnya dalam ALIGN_TOL
+  dari tinta blok satu baris (tanpa `w:br`) → `w:u single` pada run,
+  bukan `w:pBdr` (yang lewat `underline_indents` menjepit kotak ke rule
+  = lebar tinta). Rule lebih lebar dari teks (masthead `tes2`) tetap
+  border. Ini juga mengubah rule 'TRANSKRIP AKADEMIK' `tes5` (245.4–349.9
+  = tintanya persis) jadi `w:u`; test-nya diperbarui (border tetap diuji
+  dengan rule 20pt lebih lebar).
+- **`_emit_paragraph_row`**: boundary di titik tengah gutter (partner
+  paragraf membawa `w:ind` sendiri — alasan `_emit_image_row`), dan bila
+  tinta partner kanan mencapai tepi kolom, frame diperpanjang `overhang`
+  ke margin kanan halaman (aturan kolom nilai `_emit_kv_table`).
+  `_centre_indents` memangkas kotak simetris di sumbu sumber = 2 × jarak
+  TERPENDEK sumbu ke tepi sel; dengan boundary di x0 partner dan sel
+  berakhir di margin (= tinta), kotak itu ADALAH tinta. `_emit_image_row`
+  meneruskan `overhang` ke sel teks bila sel itu di kanan.
+- **`page_edge_right_indent`**: paragraf rata kiri yang tintanya mencapai
+  tepi kanan kolom (ALIGN_TOL) mendapat right indent NEGATIF sebesar
+  margin kanan halaman (`margin_room` = `overhang` hanya di aliran
+  halaman: bukan `confined`, bukan kolom kiri native yang overhang-nya =
+  slack yang sudah di dalam kolom Word-nya). Word dan LibreOffice
+  menghormati indent negatif.
+
+Korpus: `tes2` kehilangan satu bungkus (mean|dy| 15.27→12.71);
+`tes`/`tes6`/`tes9`/`tes10`/`tes11` mendapat indent negatif, render
+identik; `tes5` garis bawah heading → `w:u`, render tak diukur berbeda.
+
+## Hasil `tes12` docx-layout (LibreOffice, Noto Sans pengganti)
+
+- Hal. 1: 'Hal 1 dari 2' satu baris di hal. 1; rule atas/bawah header
+  selebar halaman di 356.9/393.9 (sumber 356.95/393.8); baris +1.2.
+- Hal. 2: rule 147.1/184.0/221.3 (sumber 147.2/184.1/218.3); 3 baris
+  mata kuliah kini grid; legenda 28.7; 'Direktur' 322 (314.5), nama dan
+  NIP satu baris di baris-nya masing-masing, kedua nama bergaris bawah;
+  'Hal 2 dari 2' di hal. 2.
+- **Masih 3 halaman**: hal. 3 hanya berisi baris 1pt 'Powered by TCPDF'
+  (y 933.4 dari 935.43, margin bawah 0). Konten hal. 2 turun ~+7
+  (lihat biaya §2), baris 1pt itu tak punya ruang 0.6pt-nya lagi.
+  Keluarga yang sama dengan catatan `tes9` di `_add_section`.
+- Suite penuh: **1299 passed, 11 skipped, 1 failed** (baseline
+  pre-existing). 1289 → 1299 = 10 test baru.
+
+## Yang TERLIHAT tapi tak dikerjakan
+
+- Header 'SKS Jam Pembelajaran Nilai Huruf / T P' masih satu paragraf
+  spasi tunggal di frame-nya (bukan grid; dua baris, gap kata kecil).
+- Hairline kv 'Jumlah SKS / IPK / Predikat' (y 235/252/269) masih
+  "matched no block": 2.5pt di bawah tinta sel kv, di luar BORDER_TOL 2.
+- Baris legenda html rapat (tinggi baris tak dibawa dari sel) —
+  pre-existing.
+- `Powered by TCPDF` 1pt di halaman 3 (di atas).
