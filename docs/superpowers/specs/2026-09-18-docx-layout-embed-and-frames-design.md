@@ -38,9 +38,13 @@ place (§4), and a docx-layout metric with a held-out corpus that says,
 in a number, whether the converter got more general or merely learnt one
 more document (§5).
 
-Reader target: Word AND LibreOffice, both must be right. Priority: looks
-like the source over edits like a Word document (frames stay editable
-but do not reflow). Fonts may be embedded when their licence allows.
+Reader target: Word AND LibreOffice, both must be right. Priority
+(revised 2026-09-19): a document that FLOWS -- one that can serve as a
+template, where content that grows pushes what is below it -- outranks
+one that merely looks like the source. Page-anchored frames were the
+first answer to §4 and were withdrawn on that ground: a frame anchored
+to the page stays put when the text above it grows. Fonts may be
+embedded when their licence allows.
 
 ## 2. Scope
 
@@ -142,58 +146,73 @@ Nothing is removed. `FIT_MARGIN_PT`, `slack`, `overhang`,
 a pack without fonts and for a face no tier covers. With a face
 embedded they simply never fire.
 
-## 4. Selective frames
+## 4. What the flow cannot place: rows and page furniture
 
 Same emitters (`_emit_paragraph`, `_emit_table`, the kv and columnar
-tables); the change is WHERE a section's items are placed.
+tables); the change is the CONTAINER the flow puts them in. Two shapes
+defeat a plain top-to-bottom flow, and each has a template-native
+container that Word and LibreOffice both reflow:
 
-### 4.1 Mechanism
+### 4.1 Items printed abreast -> one 1xN row
 
-`_frame_item(document, item, page)`: emit the item as today, then give
-its paragraph `<w:framePr w:x w:y w:w w:hAnchor="page" w:vAnchor="page"
-w:wrap="none" w:hRule="auto"/>` from the source bbox: `x` = bbox x0,
-`y` = bbox top less the paragraph's `exact_line_lead`, `w` = bbox width
-plus the page margin past it when the ink reaches the column's edge
-(the `margin_room` rule). A table item gets `<w:tblpPr w:tblpX w:tblpY
-w:horzAnchor="page" w:vertAnchor="page"/>` on its `tblPr`. Both are
-read by Word and LibreOffice; the text stays editable; neither is
-DrawingML.
+A one-column section (or a run of items inside one column) whose items
+share a band and clear each other in x -- three signature labels on
+one baseline, a legend beside a signature stack -- is one ROW of the
+page, and a row is a borderless 1xN table: each item in its own cell,
+cells grow with their content, and the row pushes what is below it.
+`_paragraph_rows` (pairs) and the table-anchored `_image_rows` are
+this shape for N = 2; `_abreast_rows` generalises it: a maximal run of
+consecutive paragraph items, each sharing a band with the previous
+(`_beside_image`'s test, overlap >= 0.8 of the shorter) and disjoint in
+x, no taller than `SHORT_SECTION_MAX_HEIGHT_PT`, becomes one row with
+N partners ordered by x. Boundaries at the gutter midpoints
+(`_open_column_frame`); the last cell takes the page margin as room
+when its ink reaches the column's edge (the `overhang` rule); each cell
+flows from the band's top less the tallest first lead
+(`_short_band_lead`). A cell is a real Word cell: a longer name wraps
+inside it rather than overprinting its neighbour.
 
-### 4.2 Gate: `_section_needs_frames(section, page)`
+Page-anchored frames (`w:framePr vAnchor="page"`) are NOT used for
+this: measured on tes12 they place the items exactly, and a frame is
+exactly what does not move when the paragraph above it gains a line.
 
-Evaluated AFTER every existing section gate (signature, paired,
-parallel, short, beside, band rules) and after `_image_rows` /
-`_paragraph_rows` inside a column, so nothing that is placed correctly
-today changes. A section is framed, item by item, when either:
+### 4.2 Items in the page's edge zones -> the section's header/footer
 
-1. it is one column and its items are not a vertical stack -- some two
-   items share a band (`_beside_image`'s test, overlap >= 0.8 of the
-   shorter). This is `tes12`'s legend-beside-signatures and
-   'Direktur | Bandung' without a gate for each;
-2. an item lies wholly in the page's edge zone -- the top or bottom 6%
-   of the page height ('Hal 1 dari 2', 'Powered by TCPDF', a repeated
-   header). These never flow in the source and are the items most
-   often pushed onto a page of their own.
+An item lying wholly inside the top or bottom `EDGE_ZONE_FRACTION` =
+0.06 of the page ('Hal 1 dari 2', 'Powered by TCPDF', a repeated
+header) never flowed in the source and is page furniture. docx-layout
+already opens one Word section per page; that page's section(s) get
+their own header/footer (`is_linked_to_previous = False` on every
+section of the page, so whichever section a reader consults for the
+page's furniture, it is the same), holding the item's text at the
+item's own x (left indent from the page's left margin) and alignment,
+with `header_distance` / `footer_distance` set from the item's own
+edge: `footer_distance` = page height - item bottom, `header_distance`
+= item top. The BODY's top and bottom margins are then derived from
+the body's own content (the edge items excluded), so the furniture
+lives inside the margin the way Word expects and the flow never has to
+reach it.
 
-Not framed: prose, key/value, tables, columnar grids, native two-column
-sections, anything a cell contains (`w:framePr` is not honoured inside
-a table cell).
+A footer whose text matches `^(Hal(aman)?|Page)\s*(\d+)\s*(dari|of|/)
+\s*(\d+)$` is written with `PAGE` and `NUMPAGES` fields in place of the
+two numbers, so a template that grows a page still numbers itself.
+Any other text is copied verbatim.
 
-### 4.3 Flow after a frame
+### 4.3 What is not changed
 
-A framed section takes no flow space (`wrap="none"`), so the flow
-receives a separator the section's own height (`_emit_table_separator`)
-and the next flowing section lands where it should. Edge-zone items get
-no separator: they are outside the flow, and `bottom_margin` already
-accounts for them. Drift can still accumulate between two FLOWING
-sections; it can no longer pass through a framed one.
+Prose, key/value, tables, columnar grids in a stack, and native
+two-column sections flow as today. Nothing inside a table cell is
+touched. `_paragraph_rows` and the table-anchored `_image_rows` stay
+(`_abreast_rows` subsumes the pair case only when the measurement in
+§5 shows it places those documents at least as well; until then the
+pair path runs first and `_abreast_rows` sees only what it leaves).
 
 ### 4.4 Existing gates
 
-`_paragraph_rows`, table-anchored `_image_rows`, the signature gates and
-`band_rules` stay in this phase. After §5 has measured phase 2, any
-gate whose documents the frames place at least as well is listed in the
-handoff as a removal candidate. Not removed here.
+The signature gates and `band_rules` stay in this phase. After §5 has
+measured phase 2, any gate whose documents the rows and footers place
+at least as well is listed in the handoff as a removal candidate. Not
+removed here.
 
 ## 5. Metric and held-out corpus
 
@@ -263,8 +282,10 @@ is added and measured, the phase is reverted if that document's
    Embed by hand into today's `tes12` docx, render, `pdffonts`. If not:
    tier 2 embeds the clone under its OWN name and rewrites `w:rFonts` to
    it (Word on Windows then loses the real face; widths still match).
-2. Do `w:framePr` and `w:tblpPr` relative to the page render at the same
-   position in LibreOffice and Word? One hand-written docx, two renders
+2. (Historical -- answered True on both readers on 2026-09-19, then
+   withdrawn with §4's revision; kept for the record.) Do `w:framePr`
+   and `w:tblpPr` relative to the page render at the same position in
+   LibreOffice and Word? One hand-written docx, two renders
    (the user opens the Word one). If LibreOffice misplaces them, frames
    fall back to DrawingML `wps:txbx` through the existing `_anchor_frame`
    mechanism.
