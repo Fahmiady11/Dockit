@@ -140,7 +140,7 @@ _CLASS_HINTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     (("sans", "grotesk", "grotesque", "gothic", "helvet", "arial",
       "futura", "avenir", "verdana", "tahoma"), _SANS_TAIL),
     (("serif", "roman", "times", "garamond", "georgia", "slab",
-      "minion", "baskerville", "caslon"), _SERIF_TAIL),
+      "minion", "baskerville", "caslon", "playfair"), _SERIF_TAIL),
 )
 
 # The tail for a family whose name gives no hint at all. Sans, for two
@@ -172,6 +172,30 @@ def _quote(name: str) -> str:
     return name if name in _GENERIC else f'"{name}"'
 
 
+def substitutes_for(family: str | None) -> tuple[str, ...]:
+    """The faces that stand in for `family` when it is missing, most
+    faithful first, ending in the CSS generic keyword for its class --
+    the same order `stack_for` writes, without `family` itself.
+
+    Empty exactly when there is no family. `convert/docx.py` declares
+    each face it uses from this: the generic keyword is the class a
+    reader substitutes by, and the first named substitute is the one a
+    reader asks for by name before it falls back on the class.
+    """
+    key = _key(family)
+    if not key:
+        return ()
+    entries = _STACKS.get(key)
+    if entries is None:
+        entries = _DEFAULT_TAIL
+        for hints, candidates in _CLASS_HINTS:
+            if any(hint in key for hint in hints):
+                entries = candidates
+                break
+    return tuple(entry for entry in entries
+                 if entry.lower() != family.lower())
+
+
 def stack_for(family: str | None) -> str | None:
     """A complete CSS `font-family` value for `family`, or None.
 
@@ -188,16 +212,9 @@ def stack_for(family: str | None) -> str | None:
     Pro" -- they are two different CSS family names and only the second
     one resolves anywhere.
     """
-    key = _key(family)
-    if not key:
+    entries = substitutes_for(family)
+    if not entries:
         return None
-    entries = _STACKS.get(key)
-    if entries is None:
-        entries = _DEFAULT_TAIL
-        for hints, candidates in _CLASS_HINTS:
-            if any(hint in key for hint in hints):
-                entries = candidates
-                break
     seen: set[str] = set()
     stack = []
     for entry in (family, *entries):

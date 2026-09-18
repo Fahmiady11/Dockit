@@ -189,6 +189,71 @@ def _resolve_group(pack, continuations_by_parent, adjacent_next, head,
     return header, rows
 
 
+# `w:family` for each CSS generic `webfonts` ends a stack in: the
+# classification a reader substitutes by when the named face is missing.
+_FAMILY_CLASS = {"serif": "roman", "sans-serif": "swiss",
+                 "monospace": "modern", "cursive": "script"}
+_FONT_TABLE_PARTNAME = "/word/fontTable.xml"
+
+
+def declare_fonts(document) -> None:
+    """Add a `w:font` entry to `word/fontTable.xml` for every face the
+    document's runs name and the table does not yet declare.
+
+    A run's `w:rFonts` is only a NAME. What a reader does without that
+    face is decided from the font table: Word reads `w:altName`, and
+    LibreOffice reads `w:family` (measured on `tes12`, set in Segoe UI:
+    with no entry every run came out in Noto Serif, 9.6% wider than the
+    source's ink word for word; `w:family="swiss"` alone moved them all
+    to Noto Sans, and `w:altName` alone moved nothing). python-docx's
+    template table declares eight faces of its own and nothing else, so
+    every face the corpus embeds arrived undeclared. The class and the
+    named substitute both come from `webfonts.substitutes_for`, the same
+    priority the html converter writes, so the two targets degrade the
+    same way on the same machine.
+
+    Faces the table already declares are left exactly as they are.
+    """
+    from docx.oxml.ns import qn
+    from lxml import etree
+
+    from . import webfonts
+
+    body = document.element.body
+    ascii_attr = qn("w:ascii")
+    used: list[str] = []
+    for rfonts in body.iter(qn("w:rFonts")):
+        name = rfonts.get(ascii_attr)
+        if name and name not in used:
+            used.append(name)
+    if not used:
+        return
+    part = next((p for p in document.part.package.iter_parts()
+                 if str(p.partname) == _FONT_TABLE_PARTNAME), None)
+    if part is None:
+        return
+    table = etree.fromstring(part.blob)
+    declared = {font.get(qn("w:name")) for font in table.iter(qn("w:font"))}
+    for name in used:
+        if name in declared:
+            continue
+        substitutes = webfonts.substitutes_for(name)
+        if not substitutes:
+            continue
+        font = etree.SubElement(table, qn("w:font"))
+        font.set(qn("w:name"), name)
+        generic = substitutes[-1]
+        if len(substitutes) > 1:
+            etree.SubElement(font, qn("w:altName")).set(
+                qn("w:val"), substitutes[0])
+        etree.SubElement(font, qn("w:family")).set(
+            qn("w:val"), _FAMILY_CLASS.get(generic, "auto"))
+        etree.SubElement(font, qn("w:pitch")).set(
+            qn("w:val"), "fixed" if generic == "monospace" else "variable")
+    part._blob = etree.tostring(table, xml_declaration=True,
+                                encoding="UTF-8", standalone=True)
+
+
 def _apply_font(run, font: dict | None) -> None:
     """Set a run's face from a docpack font dict.
 

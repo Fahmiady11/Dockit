@@ -6363,6 +6363,69 @@ def test_a_columnar_grid_in_a_native_left_column_takes_the_columns_slack(
     assert 10.0 + sum(grid_pt) == pytest.approx(220.0, abs=0.05)
 
 
+def test_every_face_the_document_uses_is_declared_with_its_class(tmp_path):
+    """`word/fontTable.xml` names each face the runs use, with the class
+    a reader substitutes by and the substitute `webfonts` would pick.
+
+    A run's `w:rFonts` is a NAME; what a reader without that face does
+    with it is decided from the font table, and python-docx's template
+    table knows only its own eight faces. `tes12` is set in Segoe UI,
+    which no Linux box has: with no entry, LibreOffice set all 71 runs
+    in Noto SERIF, 9.6%% wider than the source's ink word for word,
+    where Liberation Sans is 2.7%% -- and wrapped 'Hal 1 dari 2',
+    both NIP lines and a name onto second lines. `w:family` is the
+    field LibreOffice reads (measured: `swiss` alone moved every run to
+    Noto Sans); `w:altName` is the one Word reads when the face is
+    missing. Both are written; a face the template already declares is
+    left as it is.
+    """
+    from lxml import etree
+
+    blocks = []
+    lines = []
+    for index, (family, text) in enumerate(
+            (("Segoe UI", "Direktur"), ("Courier New", "NIP 1"),
+             ("Times New Roman", "Rektor"))):
+        top = 10.0 + 20.0 * index
+        font = {"name": family, "family": family, "size": 10.0}
+        block = _fidelity_block(f"b{index}", (10, top, 190, top + 12),
+                                text, font=font)
+        line = _fidelity_line(block["id"], block["bbox"], text)
+        line["runs"][0]["font"] = font
+        blocks.append(block)
+        lines.append(line)
+    pack = _manual_fidelity_pack(
+        tmp_path,
+        [{"n": 1, "width": 200, "height": 300,
+          "blocks": blocks, "lines": lines}],
+    )
+
+    out = dl.to_docx_layout(pack, tmp_path / "faces.docx")
+
+    with zipfile.ZipFile(out) as archive:
+        table = etree.fromstring(archive.read("word/fontTable.xml"))
+    ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+    fonts = {font.get(qn("w:name")): font
+             for font in table.findall("w:font", ns)}
+    assert len(fonts) == len(table.findall("w:font", ns)), "duplicate entry"
+
+    segoe = fonts["Segoe UI"]
+    assert segoe.find("w:family", ns).get(qn("w:val")) == "swiss"
+    assert segoe.find("w:pitch", ns).get(qn("w:val")) == "variable"
+    assert segoe.find("w:altName", ns).get(qn("w:val")) == "Selawik"
+
+    courier = fonts["Courier New"]
+    assert courier.find("w:family", ns).get(qn("w:val")) == "modern"
+    assert courier.find("w:pitch", ns).get(qn("w:val")) == "fixed"
+    assert courier.find("w:altName", ns).get(qn("w:val")) == "Courier"
+
+    # The template declares Times New Roman itself (by panose, with the
+    # family left `auto`); it is not rewritten.
+    times = fonts["Times New Roman"]
+    assert times.find("w:altName", ns) is None
+    assert times.find("w:panose1", ns) is not None
+
+
 def test_signature_only_page_keeps_source_page_geometry_and_one_column(tmp_path):
     from docx.oxml.ns import qn
 

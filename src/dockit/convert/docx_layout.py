@@ -5813,6 +5813,8 @@ def to_docx_layout(pack, out) -> Path:
     from docx import Document
     from docx.enum.section import WD_SECTION
 
+    from .docx import declare_fonts
+
     pack.require_version(
         4, reason="the per-line, graphics, image placement, per-cell "
                   "text extent and per-word position data")
@@ -6323,5 +6325,6 @@ def to_docx_layout(pack, out) -> Path:
                 _emit_image(document, pack, record)
 
     out = Path(out)
+    declare_fonts(document)
     document.save(str(out))
     return out
