@@ -276,6 +276,11 @@ def embed_fonts(document, plans: dict, embed_under_source_name: bool = True
     `False` path -- embed under the clone's own name and rewrite every
     `w:rFonts` that named the source -- is kept for the case a future
     reader does not extend that trust.
+
+    A `w:font` entry this function creates fresh carries only `w:name`
+    plus its `w:embed*` children, no `w:altName`/`w:family`/`w:pitch` --
+    callers that want those run `declare_fonts` first (or after; either
+    order leaves both sets of children on the same entry).
     """
     import docx.opc.pkgwriter as pkgwriter
     from docx.opc.packuri import PackURI
@@ -319,6 +324,18 @@ def embed_fonts(document, plans: dict, embed_under_source_name: bool = True
             entry = etree.SubElement(table, qn("w:font"))
             entry.set(qn("w:name"), name)
         for cut, path in plan.files.items():
+            # Same "leave what's declared alone" rule as declare_fonts's
+            # `if name in declared: continue`: two source families can
+            # share one `plan.family` (Calibri and Cambria both clone to
+            # Carlito, say) and land on the SAME entry above, and
+            # `embed_fonts` can be called again over fonts a prior call
+            # already embedded. CT_Font's embed elements are singular
+            # per cut -- a second `w:embedRegular` on one entry is
+            # schema-invalid -- so a cut already present on this entry is
+            # skipped outright, including not spending a part/counter on
+            # it (no orphan .odttf left unreferenced in the package).
+            if entry.find(qn(_EMBED_TAGS[cut])) is not None:
+                continue
             counter += 1
             key = fonts_embed.new_font_key()
             blob = fonts_embed.obfuscate(path.read_bytes(), key)

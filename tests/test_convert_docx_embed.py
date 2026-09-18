@@ -76,6 +76,47 @@ def test_the_fallback_embeds_under_the_clone_name_and_rewrites_runs(tmp_path):
         assert table.find("w:font[@w:name='Selawik']/w:embedRegular", NS) is not None
 
 
+def test_two_source_families_sharing_a_clone_embed_the_cut_once(tmp_path):
+    document = Document()
+    document.add_paragraph().add_run("x").font.name = "Calibri"
+    document.add_paragraph().add_run("y").font.name = "Cambria"
+    plans = {
+        "Calibri": fe.Plan(2, "Carlito", {"regular": _dejavu()}),
+        "Cambria": fe.Plan(2, "Carlito", {"regular": _dejavu()}),
+    }
+
+    mapping = dx.embed_fonts(document, plans, embed_under_source_name=False)
+    out = tmp_path / "e.docx"
+    document.save(str(out))
+
+    assert mapping == {"Calibri": "Carlito", "Cambria": "Carlito"}
+    with zipfile.ZipFile(out) as z:
+        odttf = [n for n in z.namelist() if n.startswith("word/fonts/")]
+        assert len(odttf) == 1
+        table = etree.fromstring(z.read("word/fontTable.xml"))
+        entries = table.findall("w:font[@w:name='Carlito']/w:embedRegular", NS)
+        assert len(entries) == 1
+
+
+def test_embedding_the_same_plans_twice_does_not_duplicate_the_embed(tmp_path):
+    document = Document()
+    run = document.add_paragraph().add_run("x")
+    run.font.name = "Segoe UI"
+    plans = {"Segoe UI": fe.Plan(2, "Selawik", {"regular": _dejavu()})}
+
+    dx.embed_fonts(document, plans)
+    dx.embed_fonts(document, plans)
+    out = tmp_path / "e.docx"
+    document.save(str(out))
+
+    with zipfile.ZipFile(out) as z:
+        odttf = [n for n in z.namelist() if n.startswith("word/fonts/")]
+        assert len(odttf) == 1
+        table = etree.fromstring(z.read("word/fontTable.xml"))
+        entries = table.findall("w:font[@w:name='Segoe UI']/w:embedRegular", NS)
+        assert len(entries) == 1
+
+
 def test_no_plans_leaves_the_package_untouched(tmp_path):
     document = Document()
     document.add_paragraph().add_run("x").font.name = "Segoe UI"
