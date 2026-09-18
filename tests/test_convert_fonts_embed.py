@@ -62,6 +62,55 @@ def test_segoe_ui_maps_to_selawik_from_the_vendor_dir(tmp_path):
     assert plan.files["bolditalic"] == vendor / "Selawik-BoldItalic.ttf"
 
 
+def test_a_free_face_the_pdf_subsetted_is_embedded_as_itself_from_the_vendor_dir(tmp_path):
+    """tes8 carries LiberationSans at ascii_coverage 0.65: too thin for
+    tier 1, but the full face is in vendor/fonts and IS the source's
+    widths -- tier 2 as itself, never the class fallback."""
+    vendor = tmp_path / "vendor"
+    vendor.mkdir()
+    (vendor / "LiberationSans-Regular.ttf").write_bytes(b"\0" * 16)
+    (vendor / "LiberationSans-Bold.ttf").write_bytes(b"\0" * 16)
+    pack = _pack(tmp_path, [{"family": "LiberationSans", "bold": False, "italic": False,
+                             "file": "fonts/LiberationSans.ttf", "glyphs": 60,
+                             "ascii_coverage": 0.6, "fs_type": 0}])
+    plan = fe.plan_for("LiberationSans", pack, vendor_dir=vendor)
+    assert plan.tier == 2
+    assert plan.family == "LiberationSans"
+    assert plan.files["regular"] == vendor / "LiberationSans-Regular.ttf"
+    assert plan.files["bold"] == vendor / "LiberationSans-Bold.ttf"
+
+
+def test_a_free_face_is_embedded_as_itself_from_fontconfig_under_the_pdf_spelling(tmp_path, monkeypatch):
+    """The PDF spells it 'LiberationSans'; fontconfig answers 'Liberation
+    Sans'. The two are one `webfonts._key`, and the answer is accepted."""
+    real = tmp_path / "LiberationSans-Regular.ttf"
+    real.write_bytes(b"\0" * 16)
+
+    class _Out:
+        stdout = f"Liberation Sans|{real}"
+
+    monkeypatch.setattr(fe.shutil, "which", lambda name: "/usr/bin/fc-match")
+    monkeypatch.setattr(fe.subprocess, "run", lambda *a, **k: _Out())
+    plan = fe.plan_for("LiberationSans", _pack(tmp_path), vendor_dir=tmp_path / "empty")
+    assert plan.tier == 2 and plan.files["regular"] == real
+
+
+def test_a_proprietary_face_is_never_embedded_as_itself(tmp_path, monkeypatch):
+    """Even when fontconfig has the real Segoe UI: it is not on
+    FREE_FAMILIES, so tier 2a does not apply, and with no Selawik and a
+    fontconfig that answers Segoe UI for everything nothing else does."""
+    real = tmp_path / "segoeui.ttf"
+    real.write_bytes(b"\0" * 16)
+
+    class _Out:
+        stdout = f"Segoe UI|{real}"
+
+    monkeypatch.setattr(fe.shutil, "which", lambda name: "/usr/bin/fc-match")
+    monkeypatch.setattr(fe.subprocess, "run", lambda *a, **k: _Out())
+    plan = fe.plan_for("Segoe UI", _pack(tmp_path), vendor_dir=tmp_path / "empty")
+    assert plan is None or (plan.family != "Segoe UI" and real not in plan.files.values())
+
+
 def test_an_unknown_face_falls_back_to_its_class(tmp_path):
     vendor = tmp_path / "vendor"
     vendor.mkdir()

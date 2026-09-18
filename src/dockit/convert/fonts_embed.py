@@ -1,8 +1,10 @@
 """Which font file a docx-layout document embeds for each face it uses.
 
 Three tiers, in order (spec §3.2): the source's own face when it is free
-to embed, a metric-compatible free clone shipped with dockit, or the
-class fallback (with per-run width fitting -- `width_fit` below). The
+to embed (from the pack, or the full face shipped with dockit when the
+pack's subset is too thin), a metric-compatible free clone shipped with
+dockit, or the class fallback (with per-run width fitting -- `width_fit`
+below). The
 point of all three is the same: the face a reader sets the text in is
 IN the file, so its advance widths are known here, at conversion time,
 on Word and LibreOffice alike.
@@ -71,8 +73,13 @@ def vendor_font(family: str, vendor_dir: Path | None) -> dict[str, Path]:
     first, then whatever fontconfig resolves the family to. Each cut
     independently tries vendor_dir first, and falls back to fontconfig
     (accepting only an answer whose family is the requested one, not a
-    substitute) when the vendor file is not found."""
+    substitute) when the vendor file is not found.
+
+    The answer is matched by `webfonts._key`, not spelling: a PDF names
+    its face the way its producer wrote it -- `tes8` says 'LiberationSans'
+    -- and fontconfig answers 'Liberation Sans' for it. Same face."""
     stem = family.replace(" ", "")
+    key = webfonts._key(family)
     files: dict[str, Path] = {}
     for cut, suffix in CUTS.items():
         if vendor_dir is not None:
@@ -85,12 +92,28 @@ def vendor_font(family: str, vendor_dir: Path | None) -> dict[str, Path]:
                 ["fc-match", "-f", "%{family}|%{file}", f"{family}{FC_STYLES[cut]}"],
                 capture_output=True, text=True)
             answered, _, path = out.stdout.partition("|")
-            if family.lower() in answered.lower() and path and Path(path).is_file():
+            if (key and key in webfonts._key(answered)
+                    and path and Path(path).is_file()):
                 files[cut] = Path(path)
     return files
 
 
 def plan_for(family: str, pack, vendor_dir: Path | None) -> Plan | None:
+    """The `Plan` for `family`, by tier: 1, the pack's own copy of a free
+    face; 2, a free face that sets the source's widths and ships with
+    dockit -- the family ITSELF when it is free (2a), else its metric
+    clone (2b); 3, the class fallback, to be width-fitted per run.
+
+    2a exists because a PDF usually carries a subset: `tes8`, `tes10` and
+    `tes11` carry Liberation Sans/Serif at ascii_coverage 0.56-0.66,
+    below tier 1's gate, and with no self-entry in `CLONES` they fell to
+    Noto -- embedded under the Liberation name, which LibreOffice honours
+    over the real face it has installed. mean_dy regressed 2.87->7.11,
+    0.93->12.94 and 3.09->4.69pt; the full vendored face is an exact
+    clone of itself and brings all three back to baseline. Only a
+    `FREE_FAMILIES` face qualifies: a proprietary face fontconfig
+    happens to have is not ours to embed.
+    """
     key = webfonts._key(family)
     if not key:
         return None
@@ -109,7 +132,12 @@ def plan_for(family: str, pack, vendor_dir: Path | None) -> Plan | None:
             files[cut] = pack.root / record["file"]
         if "regular" in files:
             return Plan(1, family, files)
-    # Tier 2: a shipped metric clone.
+    # Tier 2a: the source's own free face, the full file.
+    if key in FREE_FAMILIES:
+        files = vendor_font(family, vendor_dir)
+        if "regular" in files:
+            return Plan(2, family, files)
+    # Tier 2b: a shipped metric clone.
     clone = CLONES.get(key)
     if clone:
         files = vendor_font(clone, vendor_dir)
