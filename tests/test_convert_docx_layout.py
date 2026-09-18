@@ -3393,7 +3393,11 @@ def test_a_left_paragraph_ending_at_the_page_edge_may_run_into_the_margin(
     takes. Only when the ink reaches the edge, only in the page's own
     flow (a cell's text must stay in its cell), and never in a native
     left column, whose "overhang" is the half gutter its Word column
-    already holds."""
+    already holds.
+
+    The line is the page's FOOTER since furniture left the flow
+    (`edge_zone_blocks`), and the footer paragraph takes the same
+    room by the same rule (`_furniture_paragraph`)."""
     footer = _fidelity_block("b10", (504.5, 895.6, 549.9, 904.6),
                              "Hal 1 dari 2")
     body = _fidelity_block("b01", (39.7, 100.0, 300.0, 109.0),
@@ -3408,11 +3412,10 @@ def test_a_left_paragraph_ending_at_the_page_edge_may_run_into_the_margin(
 
     document = Document(str(dl.to_docx_layout(pack, tmp_path / "hal.docx")))
 
-    hal = next(p for p in document.paragraphs if p.text == "Hal 1 dari 2")
+    hal = next(p for p in document.sections[0].footer.paragraphs
+               if _furniture_text(p) == "Hal 1 dari 2")
     fmt = hal.paragraph_format
-    # 504.5 - 39.7, less the `FIT_MARGIN_PT` a box exactly as wide as
-    # its line absorbs into its left indent (`_absorbed_left_indent`).
-    assert fmt.left_indent.pt == pytest.approx(504.5 - 39.7 - 0.5, abs=0.05)
+    assert fmt.left_indent.pt == pytest.approx(504.5 - 39.7, abs=0.05)
     # The page's right margin is 595.28 - 549.9 = 45.38, and the box
     # runs that far past the column.
     assert fmt.right_indent.pt == pytest.approx(-(595.28 - 549.9), abs=0.05)
@@ -8796,3 +8799,245 @@ def test_a_run_whose_words_disagree_with_its_text_is_not_fitted(tmp_path, monkey
            "font": {"family": "Segoe UI", "size": 9.0}}
     r_pr = _tier_three_pack(tmp_path, monkeypatch, run, {"regular": dejavu})
     assert r_pr is None or r_pr.find(qn("w:w")) is None
+
+
+def _furniture_text(paragraph) -> str:
+    """A header/footer paragraph's visible text, page-number fields
+    included: `Paragraph.text` reads only the direct `w:r` children, and
+    a `w:fldSimple` keeps its cached result in a run of its own."""
+    from docx.oxml.ns import qn
+    return "".join(t.text or "" for t in paragraph._p.iter(qn("w:t")))
+
+
+def test_edge_zone_blocks_split_a_page_into_body_header_and_footer():
+    """The bottom zone of a 935.43pt page starts at 879.3. The straddling
+    block ends 12.6 above 'Hal', the table in the zone stands 12.4 from
+    both footer lines: every gap clears `FURNITURE_GAP`, so the zone
+    alone decides."""
+    body = _fidelity_block("body", (59.5, 396.2, 531.2, 872.4), "rows")
+    hal = _fidelity_block("hal", (504.5, 895.6, 549.9, 904.6), "Hal 1 dari 2")
+    powered = _fidelity_block("pw", (2.8, 933.4, 19.0, 934.4), "Powered by TCPDF")
+    header = _fidelity_block("hdr", (200.0, 10.0, 400.0, 20.0), "UNIVERSITAS")
+    straddle = _fidelity_block("s", (59.5, 860.0, 531.2, 883.0), "half in")
+    table = _fidelity_block("t1", (30.0, 917.0, 200.0, 921.0), "[table t1]",
+                            role="table", table_id="t1")
+
+    body_blocks, head, foot = dl.edge_zone_blocks(
+        [powered, header, body, hal, straddle, table], 935.43)
+
+    assert [b["id"] for b in body_blocks] == ["body", "s", "t1"]
+    assert [b["id"] for b in head] == ["hdr"]
+    assert [b["id"] for b in foot] == ["hal", "pw"]
+
+
+def test_a_heading_in_the_zone_is_never_furniture():
+    """`text_pdf`: fpdf2's default margin puts an 18pt heading at
+    y 31.5-49.5 of A4's 50.5pt zone."""
+    heading = _fidelity_block("h", (31.2, 31.5, 278.3, 49.5), "Quarterly",
+                              role="heading")
+    body = _fidelity_block("b", (31.2, 100.0, 564.1, 120.0), "text")
+
+    body_blocks, head, foot = dl.edge_zone_blocks([heading, body], 841.89)
+
+    assert [b["id"] for b in body_blocks] == ["h", "b"]
+    assert head == [] and foot == []
+
+
+def test_a_candidate_sharing_a_band_with_a_body_block_stays_body():
+    """`tes5` page 1's 2x2 top band: the first row (34.2-43.2) is wholly
+    in the zone, the second (43.2-51.2) straddles it. Their spans
+    touch, so the first row stays with the second."""
+    boxes = [(36.9, 34.2, 184.6, 43.2), (413.9, 34.2, 547.3, 43.2),
+             (36.9, 43.2, 142.2, 51.2), (413.9, 43.2, 526.1, 51.2)]
+    blocks = [_fidelity_block(f"b{i}", box, "label") for i, box in enumerate(boxes)]
+    below = _fidelity_block("body", (36.9, 200.0, 547.3, 210.0), "isi")
+
+    body_blocks, head, foot = dl.edge_zone_blocks(blocks + [below], 841.9)
+
+    assert [b["id"] for b in body_blocks] == ["b0", "b1", "b2", "b3", "body"]
+    assert head == [] and foot == []
+
+
+def test_a_candidate_within_the_gap_of_a_body_block_stays_body():
+    """`tes9`: a signature's name ends at 560.6 on a 595.3pt page and
+    its 'NIDN.' line starts 4.1 lower, inside the zone (from 559.6);
+    the line stays with its name. A block a full gap below both is
+    still furniture -- and one that would have been cut off from the
+    name is pulled down with the line it stands 1.8pt under (the
+    fixpoint); 'Powered by TCPDF' stands 12.3 below that and stays."""
+    name = _fidelity_block("name", (147.6, 550.0, 200.0, 560.6), "Nama")
+    nidn = _fidelity_block("nidn", (147.6, 564.7, 178.9, 575.2), "NIDN.")
+    under = _fidelity_block("under", (147.6, 577.0, 178.9, 581.0), "sub")
+    powered = _fidelity_block("pw", (2.8, 593.3, 19.0, 594.3), "Powered by TCPDF")
+
+    body_blocks, head, foot = dl.edge_zone_blocks(
+        [name, nidn, under, powered], 595.3)
+
+    assert [b["id"] for b in body_blocks] == ["name", "nidn", "under"]
+    assert [b["id"] for b in foot] == ["pw"]
+
+    # 12pt exactly is cut off; a hair less is not.
+    far = _fidelity_block("far", (147.6, 572.6, 178.9, 580.0), "far")
+    assert [b["id"] for b in dl.edge_zone_blocks([name, far], 595.3)[2]] == ["far"]
+    near = _fidelity_block("near", (147.6, 572.5, 178.9, 580.0), "near")
+    assert dl.edge_zone_blocks([name, near], 595.3)[2] == []
+
+
+def test_a_page_with_no_body_has_no_furniture():
+    """`annot_image_pdf`: 'Sealed Document' at y 32.4-44.4 is the page's
+    only text, and there is nothing for it to be the header of."""
+    only = _fidelity_block("only", (31.2, 32.4, 126.6, 44.4), "Sealed Document")
+    assert dl.edge_zone_blocks([only], 841.89) == ([only], [], [])
+
+
+def test_a_numbered_footer_becomes_page_fields():
+    assert dl._page_number_runs("Hal 1 dari 2") == [
+        ("Hal ", None), ("1", "PAGE"), (" dari ", None), ("2", "NUMPAGES")]
+    assert dl._page_number_runs("Halaman 3 / 10") == [
+        ("Halaman ", None), ("3", "PAGE"), (" / ", None), ("10", "NUMPAGES")]
+    assert dl._page_number_runs("Page 2 of 2") == [
+        ("Page ", None), ("2", "PAGE"), (" of ", None), ("2", "NUMPAGES")]
+    assert dl._page_number_runs("Powered by TCPDF") is None
+    assert dl._page_number_runs("Hal 1") is None
+
+
+def test_the_footer_leaves_the_body_and_lands_in_the_section_footer(tmp_path):
+    """`tes12` page 1: 'Hal 1 dari 2' and the 1pt 'Powered by TCPDF' line
+    are the page's furniture. The body flows without them, the section's
+    footer holds them at their own x and distance from the page's foot,
+    and the body's bottom margin keeps the flow above the footer."""
+    from docx.oxml.ns import qn
+
+    body = _fidelity_block("body", (59.5, 396.2, 531.2, 405.2), "KURINS10 Pendidikan")
+    hal = _fidelity_block("hal", (504.5, 895.6, 549.94, 904.6), "Hal 1 dari 2")
+    powered = _fidelity_block("pw", (2.8, 933.4, 19.0, 934.4), "Powered by TCPDF")
+    lines = [_fidelity_line(b["id"], b["bbox"], b["text"]) for b in (body, hal, powered)]
+    pack = _manual_fidelity_pack(
+        tmp_path, [{"n": 1, "width": 595.28, "height": 935.43,
+                    "blocks": [body, hal, powered], "lines": lines}])
+
+    document = Document(str(dl.to_docx_layout(pack, tmp_path / "footer.docx")))
+
+    texts = [p.text for p in document.paragraphs]
+    assert "Hal 1 dari 2" not in texts and "Powered by TCPDF" not in texts
+    section = document.sections[0]
+    assert section.footer.is_linked_to_previous is False
+    footer_paragraphs = [p for p in section.footer.paragraphs]
+    assert [_furniture_text(p) for p in footer_paragraphs] == [
+        "Hal 1 dari 2", "Powered by TCPDF"]
+    hal_p = footer_paragraphs[0]
+    # x: the page's left margin is the ink's own leftmost, 2.8 here.
+    assert hal_p.paragraph_format.left_indent.pt == pytest.approx(504.5 - 2.8, abs=0.05)
+    fields = hal_p._p.findall(".//" + qn("w:fldSimple"))
+    assert [f.get(qn("w:instr")).strip() for f in fields] == ["PAGE", "NUMPAGES"]
+    assert section.footer_distance.pt == pytest.approx(935.43 - 934.4, abs=0.05)
+    # The body's bottom margin reaches the footer's top, so the flow
+    # cannot run into it; the body is not walled off above its content.
+    assert section.bottom_margin.pt >= 935.43 - 895.6 - 0.05
+    body_p = next(p for p in document.paragraphs if p.text == "KURINS10 Pendidikan")
+    assert body_p.paragraph_format.space_before.pt < 300
+
+
+def test_a_repeated_header_lands_in_the_section_header(tmp_path):
+    header = _fidelity_block("hdr", (200.0, 10.0, 400.0, 20.0), "UNIVERSITAS")
+    body = _fidelity_block("body", (59.5, 100.0, 531.2, 110.0), "isi")
+    lines = [_fidelity_line(b["id"], b["bbox"], b["text"]) for b in (header, body)]
+    pack = _manual_fidelity_pack(
+        tmp_path, [{"n": 1, "width": 595.28, "height": 842.0,
+                    "blocks": [header, body], "lines": lines}])
+
+    document = Document(str(dl.to_docx_layout(pack, tmp_path / "header.docx")))
+
+    section = document.sections[0]
+    assert section.header.is_linked_to_previous is False
+    assert [p.text for p in section.header.paragraphs] == ["UNIVERSITAS"]
+    assert section.header_distance.pt <= 10.0 + 0.05
+    assert section.top_margin.pt >= 20.0 - 0.05
+    assert "UNIVERSITAS" not in [p.text for p in document.paragraphs]
+
+
+def test_every_section_of_a_page_carries_the_same_footer(tmp_path):
+    """A page with a native two-column band produces several Word
+    sections; a reader may take a page's footer from any of them, so all
+    of them carry it, unlinked."""
+    hal = _fidelity_block("hal", (504.5, 895.6, 549.94, 904.6), "Hal 1 dari 2")
+    left = _fidelity_block("l", (40.0, 100.0, 250.0, 400.0), "kiri\n" * 10)
+    right = _fidelity_block("r", (300.0, 100.0, 540.0, 400.0), "kanan\n" * 10)
+    below = _fidelity_block("b", (40.0, 450.0, 540.0, 460.0), "bawah")
+    lines = []
+    for block in (left, right):
+        for i in range(10):
+            lines.append(_fidelity_line(
+                block["id"],
+                [block["bbox"][0], 100.0 + 30 * i, block["bbox"][2], 110.0 + 30 * i],
+                "kiri" if block is left else "kanan"))
+    lines += [_fidelity_line(b["id"], b["bbox"], b["text"]) for b in (below, hal)]
+    pack = _manual_fidelity_pack(
+        tmp_path, [{"n": 1, "width": 595.28, "height": 935.43,
+                    "blocks": [left, right, below, hal], "lines": lines}])
+
+    document = Document(str(dl.to_docx_layout(pack, tmp_path / "multi.docx")))
+
+    assert len(document.sections) >= 2
+    for section in document.sections:
+        assert section.footer.is_linked_to_previous is False
+        assert [_furniture_text(p) for p in section.footer.paragraphs] == ["Hal 1 dari 2"]
+
+
+def test_a_page_without_furniture_does_not_inherit_the_previous_page_s(tmp_path):
+    """`tes3`: page 1 carries a header line, page 2 none. A new Word
+    section inherits the previous section's header unless it holds a
+    definition of its own, so page 2 gets an empty one, and so does
+    every page after it: once a document has a header, no page may be
+    left to inherit."""
+    header = _fidelity_block("hdr", (200.0, 10.0, 400.0, 20.0), "UNIVERSITAS")
+    body1 = _fidelity_block("b1", (59.5, 100.0, 531.2, 110.0), "isi satu")
+    body2 = _fidelity_block("b2", (59.5, 100.0, 531.2, 110.0), "isi dua")
+    body3 = _fidelity_block("b3", (59.5, 100.0, 531.2, 110.0), "isi tiga")
+    pages = [{"n": n, "width": 595.28, "height": 842.0, "blocks": blocks,
+              "lines": [_fidelity_line(b["id"], b["bbox"], b["text"]) for b in blocks]}
+             for n, blocks in ((1, [header, body1]), (2, [body2]), (3, [body3]))]
+    pack = _manual_fidelity_pack(tmp_path, pages)
+
+    document = Document(str(dl.to_docx_layout(pack, tmp_path / "inherit.docx")))
+
+    first, second, third = document.sections
+    assert [p.text for p in first.header.paragraphs] == ["UNIVERSITAS"]
+    assert second.header.is_linked_to_previous is False
+    assert [p.text for p in second.header.paragraphs if p.text] == []
+    assert [p.text for p in third.header.paragraphs if p.text] == []
+    # No footer anywhere: nothing was written for one.
+    assert all(s.footer.is_linked_to_previous for s in document.sections)
+
+
+def test_a_tier_three_footer_line_is_fitted_like_a_body_run(tmp_path, monkeypatch):
+    """`tes12`'s 'Hal 1 dari 2' as the page's footer: each piece of the
+    page-number line -- text and field alike -- carries the ONE fit of
+    the whole run, and the paragraph takes the page's right margin as
+    the body paragraph did (`page_edge_right_indent`)."""
+    from docx.oxml.ns import qn
+
+    dejavu = _dejavu_or_skip()
+    monkeypatch.setattr(dl, "_plan_fonts", lambda pack: {
+        "Segoe UI": dl.fonts_embed.Plan(3, "DejaVu Sans", {"regular": dejavu})})
+    line = {"block": "hal", "bbox": [504.5, 895.6, 549.94, 904.6],
+            "runs": [{"text": "Hal 1 dari 2",
+                      "words": [[504.5, 518.0], [520.0, 524.0], [526.0, 540.0], [542.0, 549.94]],
+                      "font": {"name": "Segoe UI", "family": "Segoe UI", "size": 9.0}}]}
+    hal = _fidelity_block("hal", line["bbox"], "Hal 1 dari 2",
+                          font={"family": "Segoe UI", "size": 9.0})
+    body = _fidelity_block("body", (39.7, 100.0, 300.0, 109.0), "Nama : Dinda")
+    pack = _manual_fidelity_pack(
+        tmp_path, [{"n": 1, "width": 595.28, "height": 935.43,
+                    "blocks": [body, hal],
+                    "lines": [_fidelity_line("body", body["bbox"], body["text"]), line]}])
+
+    document = Document(str(dl.to_docx_layout(pack, tmp_path / "fitfoot.docx")))
+
+    footer = document.sections[0].footer.paragraphs[0]
+    assert _furniture_text(footer) == "Hal 1 dari 2"
+    scales = [int(r.find(qn("w:rPr")).find(qn("w:w")).get(qn("w:val")))
+              for r in footer._p.iter(qn("w:r"))]
+    assert len(scales) == 4 and len(set(scales)) == 1 and 70 <= scales[0] <= 95
+    assert footer.paragraph_format.right_indent.pt == pytest.approx(
+        -(595.28 - 549.94), abs=0.05)

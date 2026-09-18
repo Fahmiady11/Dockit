@@ -29,6 +29,7 @@ preserved, not rewrapping) rather than the aspirational one.
 """
 
 import dataclasses
+import re
 import statistics
 import warnings
 from pathlib import Path
@@ -305,6 +306,102 @@ def bottom_margin(page_height: float, content_bottom: float) -> float:
     """
     gap = max(0.0, page_height - content_bottom)
     return BOTTOM_MARGIN_FLOOR if gap >= BOTTOM_MARGIN_FLOOR else 0.0
+
+
+# The top and bottom slice of a page whose blocks are its furniture --
+# page numbers, 'Powered by TCPDF', a repeated header -- and never flow
+# in the source. `tes12`'s 'Hal 1 dari 2' sits at y 895.6 on a 935.43pt
+# page (the bottom 4.3%) and its 1pt 'Powered by TCPDF' at 933.4; both
+# were pushed onto a page of their own by drift they had no part in.
+EDGE_ZONE_FRACTION = 0.06
+
+# The zone alone is not a furniture test: fpdf2's default margin puts an
+# 18pt heading at y 31.5-49.5 of A4's 50.5pt zone, `tes5`'s 2x2 top band
+# starts at 34.2, and `tes9`'s signature names stand in the bottom 6% of
+# a landscape page. What separates furniture from those is that it is
+# CUT OFF from the body: a block in the zone that is a heading, that
+# shares a vertical span with a body block, or that stands closer than
+# this to one is body. Measured on the corpus: the body blocks the zone
+# alone took have gaps of 1.0 (`tes7` 'NSIN'), 2.3 and 4.1 (`tes9`'s
+# signature lines) and 4.2 (`tes6` page 1's footer note) to the block
+# beside them; real furniture has 23.2 (`tes12` page 1's 'Hal 1 dari
+# 2'), 29.2, 32.7 and more.
+FURNITURE_GAP = 12.0
+
+_PAGE_NUMBER = re.compile(
+    r"^(?P<prefix>(?:Hal(?:aman)?|Page)\s*)(?P<page>\d+)"
+    r"(?P<sep>\s*(?:dari|of|/)\s*)(?P<total>\d+)$", re.IGNORECASE)
+
+
+def _vertical_gap(a: list[float], b: list[float]) -> float:
+    """How far apart two boxes stand vertically, x ignored: negative
+    when their spans overlap, else the space between them."""
+    return max(a[1] - b[3], b[1] - a[3])
+
+
+def _cut_off_from(block: dict, body: list[dict]) -> bool:
+    """Whether a zone candidate is separated from every body block by
+    `FURNITURE_GAP` or more (a negative gap is an overlap). Never when
+    there is no body at all: furniture is furniture OF a body, and a
+    page whose only text stands in a zone -- a fixture's lone 'Sealed
+    Document' line, a one-line test page -- has nothing for it to be
+    the header or footer of."""
+    return bool(body) and all(
+        _vertical_gap(block["bbox"], other["bbox"]) >= FURNITURE_GAP
+        for other in body)
+
+
+def edge_zone_blocks(blocks: list[dict], page_height: float):
+    """`(body, header, footer)`: the page's blocks with the furniture
+    taken out.
+
+    A block wholly inside the top zone is a header candidate, wholly
+    inside the bottom zone a footer candidate; a block that only
+    straddles a zone stays in the body, and a table or a heading is
+    never furniture. A candidate is then demoted to the body when it
+    is not cut off from it -- its vertical span overlaps a body block's
+    (`tes5`'s 2x2 top band, whose first row is in the zone and whose
+    second straddles), or the nearest body block stands closer than
+    `FURNITURE_GAP` (`tes9`'s signature lines under the names), or the
+    page has no body block at all (`_cut_off_from`). Demoted to a
+    fixpoint: a demoted candidate is body, and can then pull its own
+    neighbour down with it. Header and footer come back sorted by top,
+    the body in its original order."""
+    zone = page_height * EDGE_ZONE_FRACTION
+    body, candidates = [], []
+    for index, block in enumerate(blocks):
+        top, bottom = block["bbox"][1], block["bbox"][3]
+        if block.get("role") in ("table", "heading"):
+            body.append((index, block))
+        elif bottom <= zone or top >= page_height - zone:
+            candidates.append((index, block))
+        else:
+            body.append((index, block))
+    demoted = True
+    while demoted:
+        demoted = False
+        for candidate in list(candidates):
+            if not _cut_off_from(candidate[1], [b for _, b in body]):
+                candidates.remove(candidate)
+                body.append(candidate)
+                demoted = True
+    header = [b for _, b in candidates if b["bbox"][3] <= zone]
+    footer = [b for _, b in candidates if b["bbox"][3] > zone]
+    header.sort(key=lambda b: b["bbox"][1])
+    footer.sort(key=lambda b: b["bbox"][1])
+    return [b for _, b in sorted(body, key=lambda pair: pair[0])], header, footer
+
+
+def _page_number_runs(text: str):
+    """`[(text, field), ...]` for a page-number line, else None: the two
+    numbers become `PAGE` and `NUMPAGES` fields with the source's numbers
+    as their cached text, so a template that grows a page still numbers
+    itself."""
+    match = _PAGE_NUMBER.match(text.strip())
+    if match is None:
+        return None
+    return [(match.group("prefix"), None), (match.group("page"), "PAGE"),
+            (match.group("sep"), None), (match.group("total"), "NUMPAGES")]
 
 
 def text_column(blocks: list[dict]) -> list[float] | None:
@@ -4549,6 +4646,142 @@ def _apply_page_geometry(
     section.bottom_margin = Pt(bottom)
 
 
+def _furniture_paragraph(container, block: dict, lines: list[dict], *,
+                         column: list[float], margin_room: float,
+                         gap_above: float):
+    """One header/footer paragraph for a furniture block: its lines
+    joined by hard breaks, its runs' fonts, its x as a left indent from
+    the page margin, exact line spacing, and the gap down from the
+    furniture above it as `space_before` less the exact-line lead --
+    the same accounting `_emit_paragraph` keeps for the flow.
+
+    Its right edge is treated exactly as a body paragraph's too: the
+    negative right indent a left-aligned line whose ink reaches the
+    page's right margin takes (`page_edge_right_indent`; `column` is
+    the page's text column and `margin_room` its right margin, as the
+    page's own single-column flow hands them to `_emit_paragraph`), and
+    the tier-three width fit (`_fit_run`). `tes12`'s 'Hal 1 dari 2' is
+    the line both exist for, and it is furniture now. A page-number
+    line's pieces share the ONE fit of the whole run -- the fit is a
+    uniform scale, so the pieces set as the run would have.
+    """
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    from docx.shared import Pt
+
+    from .docx import _apply_font
+
+    paragraphs = container.paragraphs
+    paragraph = (paragraphs[0] if paragraphs and not paragraphs[0].text
+                 and not paragraphs[0].runs else container.add_paragraph())
+    size = (block.get("font") or {}).get("size")
+    bboxes = [line["bbox"] for line in lines] or [block["bbox"]]
+    spacing = line_spacing_value(infer_spacing(bboxes, size), size)
+    fmt = paragraph.paragraph_format
+    fmt.line_spacing = spacing
+    fmt.space_before = Pt(round(max(0.0, gap_above - exact_line_lead(spacing, bboxes)), 2))
+    fmt.space_after = Pt(0)
+    indent = block["bbox"][0] - column[0]
+    if indent > 0:
+        fmt.left_indent = Pt(round(indent, 2))
+    right = page_edge_right_indent("left", block["bbox"], column, margin_room)
+    if right:
+        fmt.right_indent = Pt(right)
+    fields = _page_number_runs(block.get("text", "")) if len(lines) == 1 else None
+    for index, line in enumerate(lines):
+        if index:
+            paragraph.add_run().add_break()
+        runs = line.get("runs") or []
+        if fields is not None:
+            run_spec = runs[0] if runs else {}
+            font = run_spec.get("font")
+            whole = expand_wide_gaps(run_spec)
+            ink, gaps = _run_ink(run_spec) if len(runs) == 1 else (None, [])
+            for text, instr in fields:
+                run = paragraph.add_run(text)
+                _apply_font(run, font)
+                _fit_run(run, whole, font, ink, gaps)
+                if instr is None:
+                    continue
+                field = OxmlElement("w:fldSimple")
+                field.set(qn("w:instr"), f" {instr} ")
+                paragraph._p.remove(run._r)
+                field.append(run._r)
+                paragraph._p.append(field)
+            continue
+        for run_spec in runs:
+            text = expand_wide_gaps(run_spec)
+            run = paragraph.add_run(text)
+            _apply_font(run, run_spec.get("font"))
+            ink, gaps = _run_ink(run_spec)
+            _fit_run(run, text, run_spec.get("font"), ink, gaps)
+    return paragraph
+
+
+def _emit_page_furniture(document, sections, header: list[dict],
+                         footer: list[dict], lines_by_block: dict, *,
+                         page_width: float, page_height: float,
+                         left_margin: float, right_margin: float) -> None:
+    """Write a page's header and footer blocks into EVERY Word section
+    the page produced, unlinked, with the distances the blocks measure.
+
+    One page is several sections whenever it holds a two-column band or a
+    band rule (continuous breaks), and Word and LibreOffice do not agree
+    on which of a page's sections supplies its furniture -- so all of
+    them carry the same content, and the question never arises. The
+    distances are the blocks' own: `header_distance` is where the first
+    header block's box starts, `footer_distance` how far the last footer
+    block's bottom stands above the page's foot (LibreOffice was measured
+    to honour that within 0.6pt -- the footer-distance spike -- so no
+    compensation is applied).
+
+    A page with NO header (or footer) still gets one -- empty -- when a
+    page before it had one: a new section inherits the previous
+    section's furniture (`add_section` strips the references, and Word
+    reads absence as "linked to previous"), so without it `tes3`'s
+    second page repeated the first's 'Nomor Ijazah Nasional' line and
+    `tes7`'s its '${BLOCKCODE}'. Only the page's first section needs
+    the empty definition; the sections after it inherit that.
+    """
+    from docx.shared import Pt
+
+    # The page's text column and the room past its right edge, as the
+    # page's own single-column flow computes them for `_emit_paragraph`.
+    column = [left_margin, page_width - right_margin]
+    earlier = list(document.sections)[:len(document.sections) - len(sections)]
+    for section in sections:
+        for name, blocks in (("header", header), ("footer", footer)):
+            part = getattr(section, name)
+            if not blocks:
+                if section is sections[0] and any(
+                        not getattr(s, name).is_linked_to_previous
+                        for s in earlier):
+                    part.is_linked_to_previous = False
+                continue
+            part.is_linked_to_previous = False
+            for paragraph in list(part.paragraphs)[1:]:
+                paragraph._p.getparent().remove(paragraph._p)
+            previous_bottom = None
+            for block in blocks:
+                lines = lines_by_block.get(block["id"], [])
+                gap = (0.0 if previous_bottom is None
+                       else max(0.0, block["bbox"][1] - previous_bottom))
+                _furniture_paragraph(part, block, lines, column=column,
+                                     margin_room=right_margin, gap_above=gap)
+                previous_bottom = block["bbox"][3]
+            if name == "header":
+                first = blocks[0]
+                bboxes = ([l["bbox"] for l in lines_by_block.get(first["id"], [])]
+                          or [first["bbox"]])
+                size = (first.get("font") or {}).get("size")
+                lead = exact_line_lead(
+                    line_spacing_value(infer_spacing(bboxes, size), size), bboxes)
+                section.header_distance = Pt(round(max(0.0, first["bbox"][1] - lead), 2))
+            else:
+                section.footer_distance = Pt(
+                    round(max(0.0, page_height - blocks[-1]["bbox"][3]), 2))
+
+
 def _set_word_columns(section, widths, gutter: float) -> None:
     """Configure one or two native Word columns on ``section``."""
     from docx.oxml import OxmlElement
@@ -6688,6 +6921,10 @@ def _write_docx_layout(pack, out, manifest: dict, document, plans) -> Path:
         # and was not.
         page_section = (document.sections[0] if index == 0
                         else _add_section(document, WD_SECTION.NEW_PAGE))
+        # The page's first Word section; the page's furniture goes into
+        # this one and every section the page adds after it -- see
+        # `_emit_page_furniture`.
+        page_first_section = len(document.sections) - 1
         # Where this page's own content starts in the body. python-docx
         # keeps a sentinel `w:sectPr` as the body's LAST child and inserts
         # every new paragraph and table in front of it, so the sentinel's
@@ -6702,6 +6939,16 @@ def _write_docx_layout(pack, out, manifest: dict, document, plans) -> Path:
         # Two texts ingest joined on one baseline become two blocks
         # before anything reads them -- see `split_wide_gap_blocks`.
         blocks, page_lines = split_wide_gap_blocks(blocks, page_lines)
+        # The page's furniture -- what sits wholly in its top or bottom
+        # edge zone -- leaves the flow here and becomes the section's
+        # header and footer at the end of the page. `lines_by_block` is
+        # built from ALL the page's lines -- the furniture emitter reads
+        # it too -- while the IR, which checks that every line it is
+        # given is owned by a block it is given, sees the body's only.
+        blocks, header_blocks, footer_blocks = edge_zone_blocks(blocks, height)
+        furniture_ids = {b["id"] for b in header_blocks + footer_blocks}
+        body_lines = [line for line in page_lines
+                      if line.get("block") not in furniture_ids]
         lines_by_block: dict[str, list[dict]] = {}
         for line in page_lines:
             lines_by_block.setdefault(line["block"], []).append(line)
@@ -6749,15 +6996,36 @@ def _write_docx_layout(pack, out, manifest: dict, document, plans) -> Path:
         # tells us nothing about where the margins are, so it must not
         # pull them anywhere.
         placed_images = [r for r in page_images if r.get("bbox") is not None]
-        content = ([b["bbox"] for b in blocks]
-                   + [r["bbox"] for r in placed_images]
-                   or [[0.0, 0.0, width, height]])
-        left_margin = max(0.0, min(b[0] for b in content))
-        right_margin = max(0.0, width - max(b[2] for b in content))
+        body_content = ([b["bbox"] for b in blocks]
+                        + [r["bbox"] for r in placed_images])
+        # Left and right are measured from ALL the page's ink, furniture
+        # included: a footer at x 2.8 defines the page's left edge, and
+        # the header/footer paragraphs are indented from that edge. Top
+        # and bottom come from the body and images only -- the furniture
+        # stands outside the text area, and its own zone is what sets
+        # the text area's floor and ceiling below. A page with nothing
+        # at all falls back to the sheet.
+        ink = (body_content + [b["bbox"] for b in header_blocks + footer_blocks]
+               or [[0.0, 0.0, width, height]])
+        content = body_content or ink
+        left_margin = max(0.0, min(b[0] for b in ink))
+        right_margin = max(0.0, width - max(b[2] for b in ink))
         top_margin = max(0.0, min(b[1] for b in content))
         # The BOTTOM margin is the one this target does not measure --
         # see `bottom_margin` for why the asymmetry is deliberate.
         page_bottom_margin = bottom_margin(height, max(b[3] for b in content))
+        # The text area may not reach into the furniture: the top margin
+        # is at least the last header block's bottom, and the bottom
+        # margin at least the sheet below the first footer block's top,
+        # so the flow can never run into a footer that stands in the
+        # page's own bottom margin. Kept as the floors they are and
+        # re-applied wherever the bottom margin is set again.
+        furniture_top = (max(b["bbox"][3] for b in header_blocks)
+                         if header_blocks else 0.0)
+        furniture_bottom = (height - min(b["bbox"][1] for b in footer_blocks)
+                            if footer_blocks else 0.0)
+        top_margin = max(top_margin, furniture_top)
+        page_bottom_margin = max(page_bottom_margin, furniture_bottom)
         margins = (left_margin, right_margin, top_margin, page_bottom_margin)
 
         # `classify_decorations` must see only the rules and boxes NO TABLE
@@ -6835,7 +7103,7 @@ def _write_docx_layout(pack, out, manifest: dict, document, plans) -> Path:
             width=width,
             height=height,
             blocks=blocks,
-            lines=page_lines,
+            lines=body_lines,
             images=placed_images,
             stream_tables=stream_tables,
             infer_layout=not is_ocr_page,
@@ -6946,7 +7214,7 @@ def _write_docx_layout(pack, out, manifest: dict, document, plans) -> Path:
             for columns, _middle, _deco, _last in signatures.values()
         )
         if paired_bottoms and height - max(paired_bottoms) < PAIRED_GRID_GAP_MIN_PT:
-            page_bottom_margin = 0.0
+            page_bottom_margin = furniture_bottom
             margins = (left_margin, right_margin, top_margin, page_bottom_margin)
 
         # A section that goes in a table -- paired, parallel or short --
@@ -7239,6 +7507,14 @@ def _write_docx_layout(pack, out, manifest: dict, document, plans) -> Path:
         for record in page_images:
             if record.get("bbox") is None:
                 _emit_image(document, pack, record)
+
+        # Every page, furniture or not: a page without any must still
+        # break the link to the page before it -- see the emitter.
+        _emit_page_furniture(
+            document, list(document.sections)[page_first_section:],
+            header_blocks, footer_blocks, lines_by_block,
+            page_width=width, page_height=height,
+            left_margin=left_margin, right_margin=right_margin)
 
     out = Path(out)
     # `declare_fonts` first: it writes the `w:altName`/`w:family` a
