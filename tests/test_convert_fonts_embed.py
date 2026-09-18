@@ -74,3 +74,37 @@ def test_an_unknown_face_falls_back_to_its_class(tmp_path):
 
 def test_nothing_available_means_no_plan(tmp_path):
     assert fe.plan_for("Wholly Unknown", _pack(tmp_path), vendor_dir=tmp_path / "empty") is None
+
+
+def _dejavu():
+    path = Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
+    if not path.is_file():
+        pytest.skip("DejaVuSans.ttf not installed")
+    return path
+
+
+def test_text_width_reads_the_files_own_advances():
+    width = fe.text_width("Hal 1 dari 2", 9.0, _dejavu())
+    assert width is not None
+    # DejaVu Sans is a wide face: 'Hal 1 dari 2' at 9pt is ~54pt there
+    # against 45.4pt of Segoe UI ink; the exact figure is the file's.
+    assert 50.0 < width < 60.0
+
+
+def test_a_ratio_within_half_a_percent_writes_nothing():
+    width = fe.text_width("Hal 1 dari 2", 9.0, _dejavu())
+    assert fe.width_fit("Hal 1 dari 2", 9.0, width * 1.003, _dejavu()) is None
+
+
+def test_a_narrower_ink_scales_the_run_down_and_spends_the_rest_as_spacing():
+    width = fe.text_width("Hal 1 dari 2", 9.0, _dejavu())
+    w_pct, spacing = fe.width_fit("Hal 1 dari 2", 9.0, width * 0.85, _dejavu())
+    assert w_pct == 85
+    # 12 characters; the remainder after whole-percent scaling is spread
+    # over 11 gaps, in twips (20 per pt), and is small.
+    assert -6 <= spacing <= 6
+
+
+def test_a_character_the_file_lacks_makes_the_run_unmeasurable():
+    assert fe.text_width("中", 9.0, _dejavu()) is None
+    assert fe.width_fit("中", 9.0, 10.0, _dejavu()) is None

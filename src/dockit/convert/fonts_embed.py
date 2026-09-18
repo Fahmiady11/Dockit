@@ -13,6 +13,7 @@ from __future__ import annotations
 import shutil
 import subprocess
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 
 from . import webfonts
@@ -112,3 +113,49 @@ def plan_for(family: str, pack, vendor_dir: Path | None) -> Plan | None:
     if "regular" in files:
         return Plan(3, fallback, files)
     return None
+
+
+@lru_cache(maxsize=32)
+def _metrics(font_path: str):
+    from fontTools.ttLib import TTFont
+
+    font = TTFont(font_path, lazy=True)
+    return font.getBestCmap() or {}, font["hmtx"], font["head"].unitsPerEm
+
+
+def text_width(text: str, size_pt: float, font_path: Path) -> float | None:
+    """`text` set at `size_pt` in the face at `font_path`, in points, from
+    the file's own advance widths; None when a character has no glyph."""
+    cmap, hmtx, upem = _metrics(str(font_path))
+    total = 0
+    for char in text:
+        glyph = cmap.get(ord(char))
+        if glyph is None:
+            return None
+        total += hmtx[glyph][0]
+    return total * size_pt / upem
+
+
+FIT_TOLERANCE = 0.005
+
+
+def width_fit(text: str, size_pt: float, ink_pt: float,
+              font_path: Path) -> tuple[int, int] | None:
+    """`(w_percent, spacing_twips)` that set `text` in the fallback face
+    to the source's `ink_pt`: whole-percent character scaling (`w:w`)
+    first, the remainder spread over the gaps as `w:spacing` (twips per
+    character, negative allowed). None within `FIT_TOLERANCE` of 1, or
+    when the face cannot measure the text."""
+    if not text.strip() or ink_pt <= 0:
+        return None
+    measured = text_width(text, size_pt, font_path)
+    if not measured:
+        return None
+    ratio = ink_pt / measured
+    if abs(ratio - 1.0) <= FIT_TOLERANCE:
+        return None
+    w_percent = max(1, min(600, round(ratio * 100)))
+    scaled = measured * w_percent / 100.0
+    gaps = max(1, len(text) - 1)
+    spacing_twips = round((ink_pt - scaled) / gaps * 20)
+    return w_percent, spacing_twips
