@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# bin/docx-baselines -- (re)write tests/baselines/<doc>.docx.json from the current build.
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT" && exec "$ROOT/.venv/bin/python" - <<'EOF'
+import json, tempfile
+from pathlib import Path
+from tests.fidelity import docx_metrics, pipeline
+out = Path("tests/baselines")
+for pdf in pipeline.corpus():
+    with tempfile.TemporaryDirectory() as tmp:
+        m = docx_metrics.measure(pdf, tmp)
+    if m is None:
+        raise SystemExit("soffice not installed")
+    keep = {k: m[k] for k in ("pages", "mean_dy", "extra_wraps", "matched")}
+    (out / f"{pdf.stem}.docx.json").write_text(json.dumps(keep, indent=2, sort_keys=True) + "\n")
+    print(pdf.stem, keep)
+EOF
