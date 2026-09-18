@@ -1,0 +1,262 @@
+# Design: docx-layout that generalises -- deterministic fonts, selective frames, a held-out gate
+
+Status: approved, not implemented
+Date: 2026-09-18
+Branch: `dockit-implementation`
+
+## 1. Purpose
+
+Every new corpus document has cost a session of hand-written gates:
+`tes11` three fixes, `tes12` seven. Each fix answers one shape the IR read
+wrong or one box that was exactly as wide as its own line. That is
+accumulation, not generalisation, and the user's question was the right
+one: "sangat melelahkan jika setiap pdf harus train."
+
+The defects of the last two sessions fall into two classes, and both are
+architectural rather than per-document:
+
+1. **Width.** A docpack bbox is the ink of the SOURCE's face; the box a
+   reader wraps in is the advance width of whatever face it substitutes.
+   Segoe UI rendered as Noto Serif was 9.6% wider on `tes12` word for
+   word; every one of `FIT_MARGIN_PT`, `slack`, `overhang`, the negative
+   right indent and the run underline is a defence against this one
+   unknown. The unknown is removable: put the face, or a metric clone of
+   it, or a known fallback, INTO the file.
+2. **Position.** docx-layout places everything by flow: each block's
+   `space_before` is measured from the block before it, so every lead,
+   break carrier and clamp accumulates down the page (`tes12` page 2:
+   +7pt by the foot, a 1pt line pushed onto a third page), and any shape
+   the IR reads as a single column but which is not a vertical stack
+   (a legend beside a signature block) needs a gate of its own to be
+   placed at all. Commercial converters do not flow what they cannot
+   read: they anchor it to the page.
+
+This design keeps `docx-layout` -- the same emitters, the same IR, the
+same gates -- and adds three things under it: deterministic fonts with
+per-run width fitting (§3), a frame fallback for what the flow cannot
+place (§4), and a docx-layout metric with a held-out corpus that says,
+in a number, whether the converter got more general or merely learnt one
+more document (§5).
+
+Reader target: Word AND LibreOffice, both must be right. Priority: looks
+like the source over edits like a Word document (frames stay editable
+but do not reflow). Fonts may be embedded when their licence allows.
+
+## 2. Scope
+
+In: `ingest` (font extraction to the docpack), `convert/docx.py` and a
+new `convert/fonts_embed.py`, `convert/docx_layout.py` (frame gate and
+emitter), `tests/fidelity/` (docx metric, baselines, held-out report).
+
+Out: removing any existing gate (candidates are recorded after
+measurement, §6); html and codegen; scanned/OCR pages (no face is known
+there -- tier 3 only); DrawingML text boxes (used only if the spike in
+§6 fails).
+
+## 3. Fonts and width
+
+New module `convert/fonts_embed.py`; `docx.declare_fonts` extended; a
+new ingest step.
+
+### 3.1 Ingest: keep the face
+
+`dockit ingest` extracts each embedded font program (`FontFile2`,
+`FontFile3`) to `docpack/fonts/<family>[-Bold][-Italic].ttf` with its
+`ToUnicode` map. A CID subset's cmap is rebuilt from `ToUnicode` with
+fontTools so the file is a usable TrueType, not a bag of glyph ids.
+Recorded in the manifest under `fonts: [{family, file, glyphs,
+ascii_coverage, fs_type, licence}]`. A pack without `fonts/` (older
+packs, scans) behaves as today.
+
+### 3.2 Three tiers, in order, per family the runs use
+
+1. **The source's own face**, when it is free to embed: its family is
+   on the whitelist (Noto*, Liberation*, DejaVu*, Open Sans, Source
+   Sans/Serif/Code, Roboto, Lato, Carlito, Caladea, Selawik, Gelasio,
+   EB Garamond, Playfair Display, Montserrat, Cinzel -- OFL/MIT/Apache
+   families; the list lives in `fonts_embed.py` and is extended by
+   evidence), AND `OS/2.fsType` is 0 (installable), AND the subset
+   covers >= 90% of printable ASCII (a subset with fewer glyphs shows
+   boxes the moment a user types a letter it lacks; such a face falls
+   to tier 2/3).
+2. **A metric-compatible free clone shipped with dockit** under
+   `vendor/fonts/`: Segoe UI -> Selawik, Calibri -> Carlito, Cambria ->
+   Caladea, Arial/Helvetica -> Liberation Sans, Times -> Liberation
+   Serif, Courier -> Liberation Mono, Georgia -> Gelasio. The clone is
+   embedded UNMODIFIED under the source face's `w:name`. A Word that has
+   the real face uses it; one that does not, and LibreOffice, use the
+   embedded clone; all three set the same advance widths.
+3. **The class fallback**, Noto Sans / Noto Serif / Noto Sans Mono
+   (shipped, embedded under the source face's name), PLUS per-run width
+   fitting: for each run, `ratio = source ink width / width of the run's
+   text in the fallback` (fontTools `hmtx`, the same measurement the
+   `webfonts` table was built from); written as `w:w` (character
+   scaling, whole percent) with the remainder as `w:spacing` (twips per
+   character). Because the fallback is IN the file the substitute is the
+   same in Word and LibreOffice, so the ratio is exact rather than a
+   guess about the reader's machine. A ratio within 0.5% of 1 writes
+   nothing.
+
+Bold/italic: a tier-1 subset that lacks a cut gets the synthetic one
+(as today). Tier 2/3 clones ship all four cuts.
+
+### 3.3 Embedding mechanics
+
+`word/fonts/<n>.odttf` = the TTF with its first 32 bytes XORed against
+the font key GUID; `<w:font w:name=...><w:embedRegular r:id w:fontKey
+w:subsetted="0"/>` (and `embedBold`/`embedItalic`/`embedBoldItalic`);
+`word/_rels/fontTable.xml.rels`; `w:embedTrueTypeFonts` in
+`settings.xml`. `declare_fonts` keeps writing `w:altName`/`w:family`
+for a face no tier could embed. Size: one family ~50-300 KB; documents
+in the corpus use 2-4 families.
+
+### 3.4 What this does to the existing width defences
+
+Nothing is removed. `FIT_MARGIN_PT`, `slack`, `overhang`,
+`page_edge_right_indent`, `_rule_is_the_texts_own` stay as the guard for
+a pack without fonts and for a face no tier covers. With a face
+embedded they simply never fire.
+
+## 4. Selective frames
+
+Same emitters (`_emit_paragraph`, `_emit_table`, the kv and columnar
+tables); the change is WHERE a section's items are placed.
+
+### 4.1 Mechanism
+
+`_frame_item(document, item, page)`: emit the item as today, then give
+its paragraph `<w:framePr w:x w:y w:w w:hAnchor="page" w:vAnchor="page"
+w:wrap="none" w:hRule="auto"/>` from the source bbox: `x` = bbox x0,
+`y` = bbox top less the paragraph's `exact_line_lead`, `w` = bbox width
+plus the page margin past it when the ink reaches the column's edge
+(the `margin_room` rule). A table item gets `<w:tblpPr w:tblpX w:tblpY
+w:horzAnchor="page" w:vertAnchor="page"/>` on its `tblPr`. Both are
+read by Word and LibreOffice; the text stays editable; neither is
+DrawingML.
+
+### 4.2 Gate: `_section_needs_frames(section, page)`
+
+Evaluated AFTER every existing section gate (signature, paired,
+parallel, short, beside, band rules) and after `_image_rows` /
+`_paragraph_rows` inside a column, so nothing that is placed correctly
+today changes. A section is framed, item by item, when either:
+
+1. it is one column and its items are not a vertical stack -- some two
+   items share a band (`_beside_image`'s test, overlap >= 0.8 of the
+   shorter). This is `tes12`'s legend-beside-signatures and
+   'Direktur | Bandung' without a gate for each;
+2. an item lies wholly in the page's edge zone -- the top or bottom 6%
+   of the page height ('Hal 1 dari 2', 'Powered by TCPDF', a repeated
+   header). These never flow in the source and are the items most
+   often pushed onto a page of their own.
+
+Not framed: prose, key/value, tables, columnar grids, native two-column
+sections, anything a cell contains (`w:framePr` is not honoured inside
+a table cell).
+
+### 4.3 Flow after a frame
+
+A framed section takes no flow space (`wrap="none"`), so the flow
+receives a separator the section's own height (`_emit_table_separator`)
+and the next flowing section lands where it should. Edge-zone items get
+no separator: they are outside the flow, and `bottom_margin` already
+accounts for them. Drift can still accumulate between two FLOWING
+sections; it can no longer pass through a framed one.
+
+### 4.4 Existing gates
+
+`_paragraph_rows`, table-anchored `_image_rows`, the signature gates and
+`band_rules` stay in this phase. After §5 has measured phase 2, any
+gate whose documents the frames place at least as well is listed in the
+handoff as a removal candidate. Not removed here.
+
+## 5. Metric and held-out corpus
+
+### 5.1 `tests/fidelity/docx_metrics.py`
+
+Per document: convert to docx-layout, render with `soffice --headless
+--convert-to pdf`, read words with pdfplumber, and against the source:
+
+| metric | meaning |
+| --- | --- |
+| `pages` | rendered page count vs the source's (must be equal) |
+| `mean_dx`, `mean_dy`, `p95_dy` | over words unique by (page, text) present in both: mean and 95th percentile of the absolute offset, pt |
+| `extra_wraps` | source words that in the render start a new line relative to the previous word where the source did not -- the wrap count |
+| `matched` | share of source words found in the render (lost or split text) |
+
+Without `soffice` the metric is skipped with a note, as the report's
+php panels are.
+
+### 5.2 Baselines and the regression test
+
+`tests/baselines/<doc>.docx.json` for the twelve corpus documents,
+re-pinned after phase 1 and after phase 2.
+`test_docx_layout_does_not_regress` fails when `pages` rises,
+`mean_dy` rises by more than 0.5pt, or `extra_wraps` rises.
+
+### 5.3 Held-out
+
+`example_holdout/`: 20-30 PDFs from the target domain (SIAKAD
+transcripts, certificates, letters), supplied by the user. NEVER used
+to motivate a fix; only measured. `bin/fidelity-report --holdout`
+prints the table and a pass rate, a document passing when `pages` is
+equal AND `mean_dy` < 3pt AND `extra_wraps` = 0. When a held-out
+document shows a shape someone wants to fix, that document MOVES to the
+corpus and the held-out set shrinks by one; the two sets never overlap.
+
+### 5.4 Phase gates
+
+Phase 1 (fonts) is kept when the corpus does not regress AND held-out
+`extra_wraps` falls. Phase 2 (frames) is kept when the corpus does not
+regress AND the held-out pass rate rises. A phase that fails its gate is
+reverted, not rescued with another gate -- that is the per-document
+training this design exists to end.
+
+## 6. Order, spikes, testing
+
+### 6.1 Spikes first (throwaway, half a day)
+
+1. Does LibreOffice use an embedded font for the `w:name` it is declared
+   under when the file is a different family (Selawik under "Segoe UI")?
+   Embed by hand into today's `tes12` docx, render, `pdffonts`. If not:
+   tier 2 embeds the clone under its OWN name and rewrites `w:rFonts` to
+   it (Word on Windows then loses the real face; widths still match).
+2. Do `w:framePr` and `w:tblpPr` relative to the page render at the same
+   position in LibreOffice and Word? One hand-written docx, two renders
+   (the user opens the Word one). If LibreOffice misplaces them, frames
+   fall back to DrawingML `wps:txbx` through the existing `_anchor_frame`
+   mechanism.
+
+### 6.2 Order
+
+spikes -> phase 1 (ingest font extraction -> `fonts_embed` tiers ->
+`declare_fonts` embedding -> per-run `w:w`/`w:spacing`) -> pin docx
+baselines -> phase 2 (gate + `_frame_item`) -> re-pin -> held-out
+report. Each phase follows the repo's TDD workflow and the
+designer/developer/QA passes of
+`2026-09-18-dockit-role-agents-design.md`.
+
+### 6.3 Tests
+
+Unit, no soffice: font extraction from a fixture PDF (fontTools opens
+the result; every `ToUnicode` character is in the cmap); whitelist and
+`fsType` decisions; odttf obfuscation round-trips; `w:w`/`w:spacing`
+from a ratio (1.0 writes nothing; 0.93 writes `w:w="93"` plus the
+remainder); `_section_needs_frames` (a vertical stack -> False; two
+items sharing a band -> True; an edge-zone item -> True; a cell's
+content -> False); `framePr`/`tblpPr` attributes from a bbox less the
+lead; the flow separator's height. Integration, skipped without
+soffice: `tes12` at 2/2 pages with `extra_wraps` 0; the corpus
+baselines.
+
+### 6.4 Risks, stated
+
+- File size (+100-400 KB per document).
+- A tier-1 subset lacks glyphs the user later types; mitigated by the
+  90% ASCII rule, and by tier 2/3 shipping complete fonts.
+- Licence: only OFL/MIT/Apache families are ever embedded; Segoe UI,
+  Calibri and the other proprietary faces never are, whatever the PDF
+  carried.
+- `w:framePr` is ignored inside a table cell; the gate never frames cell
+  content.
+- Both spikes may fail; each has a named fallback above.
