@@ -5691,7 +5691,9 @@ berubah; gate 14 passed), sehingga perolehan itu kini terkunci.
    mengonfirmasi penempatan yang sama. `w:framePr` relatif halaman
    adalah mekanisme frame plan 2; DrawingML `wps:txbx` tidak diperlukan.
 3. Gate fase 2 (§5.4): korpus tak regresi ∧ pass rate held-out NAIK.
-   Angka acuan: pass rate 9/31, `extra_wraps` 606, tabel di atas.
+   Angka acuan: pass rate 8/31 (9/31 di tabel di atas dihitung dengan
+   aturan lama; `0fdfea0` mensyaratkan `matched > 0` dan mencoret
+   `holdout29`), `extra_wraps` 606, tabel di atas.
    Kandidat yang frame sasar: `holdout04/23/24/30` (2–3 halaman dari 1
    sumber), `tes12` hal. 3 'Powered by TCPDF'.
 4. Status fase 1 ditentukan controller; plan 2 harus tahu apakah
@@ -5746,3 +5748,290 @@ menggeser tier 3; (ii) Selawik rename → Segoe UI tier 2 (mengubah
 tes12); (iii) entry tier 3 yang dibuat `embed_fonts` tak punya
 `w:family` (`declare_fonts` berjalan sebelum rename) — reader tanpa
 dukungan embed dan tanpa Noto jatuh ke default, bukan ke kelasnya.
+
+---
+
+# Pembaruan Claude — 2026-09-19 (fase baris & furnitur halaman docx-layout)
+
+## Tujuan
+
+Fase 2 spec `docs/superpowers/specs/2026-09-18-docx-layout-embed-and-frames-design.md`
+§4 (direvisi 2026-09-19) — apa yang tidak bisa ditempatkan flow.
+Jawaban pertama §4 adalah frame selektif (`w:framePr` relatif halaman;
+`FRAMEPR_OK = True` di LibreOffice dan Word). Frame DITARIK sebelum
+diukur, bukan karena gagal, tetapi karena prioritas user berubah:
+dokumen yang MENGALIR — bisa jadi template, isi yang bertambah mendorong
+apa yang di bawahnya — lebih penting daripada yang sekadar mirip sumber,
+dan frame yang dijangkarkan ke halaman adalah tepat benda yang tidak
+bergerak ketika paragraf di atasnya bertambah satu baris. Dua commit
+frame plan lama di-revert (`32fbb5c`, `c65d6fe`); §4 ditulis ulang
+(`7727e5d`) menjadi dua wadah yang di-reflow Word dan LibreOffice:
+baris 1×N untuk item yang dicetak sejajar, dan header/footer seksi untuk
+item di zona tepi halaman. Plan:
+`docs/superpowers/plans/2026-09-19-docx-layout-rows-and-furniture.md`;
+ledger: `.superpowers/sdd/2026-09-19-docx-layout-rows-and-furniture/progress.md`.
+
+**Hasil gate (§5.4 spec): fase DIPERTAHANKAN.** Korpus tak regresi (14
+passed; tes2 dan tes12 membaik, sepuluh lainnya identik), pass rate
+held-out naik 8 → 9 (dokumen yang hadir: 29, lihat catatan di bawah).
+Baseline korpus dipin ulang (`667caae`, hanya `tes2`).
+
+## Apa yang dibangun, per commit (`git log --oneline c65d6fe..HEAD`)
+
+- `7727e5d` docs: §4 spec ditulis ulang — frame → baris & furnitur.
+- `45a55c5` docs: plan fase ini (menggantikan plan frame selektif).
+- `69e60f9` docs: hasil spike jarak footer dicatat di plan.
+- `5b97828` feat: **`_abreast_rows` / `_emit_abreast_row`** — run ≥ 3
+  paragraf berurutan dalam satu kolom yang berbagi band (uji
+  `_beside_image`, overlap ≥ 0.8 yang lebih pendek) dan saling lepas
+  di x, tak lebih tinggi dari `SHORT_SECTION_MAX_HEIGHT_PT`, menjadi
+  SATU baris tabel 1×N tanpa border; batas sel di tengah gutter
+  (`_open_column_frame`), sel terakhir mengambil margin halaman bila
+  tintanya mencapai tepi kolom (`overhang`), tiap sel mengalir dari
+  puncak band dikurangi lead pertama tertinggi (`_short_band_lead`).
+  Dihitung SEBELUM `_paragraph_rows` (pasangan): dihitung sesudahnya,
+  pasangan rakus mengambil dua item pertama run dan menyisakan item
+  ketiga sendirian (fixture 'Mengetahui'/'Menyetujui'/'Mahasiswa').
+- `2b306af` feat: **`edge_zone_blocks` + `_furniture_paragraph` +
+  `_emit_page_furniture`** — blok yang seluruhnya di 6% atas/bawah
+  halaman (`EDGE_ZONE_FRACTION`) adalah KANDIDAT furnitur; kandidat
+  turun kembali ke body bila (a) `role == "heading"`, (b) rentang
+  vertikalnya bertumpuk dengan blok body atau gambar halaman, atau
+  (c) celah vertikalnya ke blok body/gambar terdekat < `FURNITURE_GAP`
+  = 12pt; dihitung sampai fixpoint. Tabel dan gambar tak pernah
+  furnitur; halaman tanpa blok body tak punya furnitur. Yang lolos
+  masuk header/footer SETIAP seksi Word halaman itu
+  (`is_linked_to_previous = False`), teks di x-nya sendiri (indent kiri
+  dari margin kiri halaman) dan alignment-nya; `header_distance` =
+  puncak item, `footer_distance` = tinggi halaman − dasar item, TANPA
+  kompensasi (hasil spike). `Hal N dari M` / `Page N of M` → `w:fldSimple`
+  PAGE dan NUMPAGES. Margin atas/bawah body diturunkan dari isi body
+  saja, dengan lantai (floor) di `_write_docx_layout` agar flow tak
+  mencapai furnitur. Halaman tanpa furnitur setelah halaman yang punya
+  mendapat definisi kosong tak-tertaut (python-docx membuang referensi;
+  reader memperlakukan absen sebagai tertaut).
+- `f45101d` test: baseline `tes12` dipin ulang — semua metrik membaik
+  (pages 3→2, matched 0.972→0.991, mean_dy 2.10→2.01, mean_dx
+  4.99→4.89, wraps 6→5).
+- `b41e629` fix: tiga temuan review — (C1) blok furnitur tanpa record
+  baris (halaman OCR) dulu jadi paragraf kosong, kini fallback teks
+  blok seperti `_emit_paragraph`; (I1) loop run furnitur menyalin
+  `_emit_paragraph` minus `run_lead_spaces` sehingga run berbeda font
+  dilas ('UNIVERSITASNEGERI') — keduanya kini memakai satu
+  `_emit_line_runs`; (I2) gambar halaman tak terlihat demosi sehingga
+  baris alamat di samping logo keluar dari flow sementara logonya
+  tinggal — bbox gambar kini rentang body untuk uji overlap/celah
+  (gambar tak pernah furnitur; baris kop `tes3` tinggal bersama
+  logonya, metriknya kembali ke base).
+- `667caae` test: baseline `tes2` dipin ulang (fase ini).
+
+## Spike (throwaway, scratchpad, tak di-commit)
+
+**`FOOTER_DISTANCE_OK = True` (LibreOffice 26.2.5.2).** Dokumen
+python-docx dengan `footer_distance` = H − 904.6 dan dua baris footer:
+'Hal' diminta top 895.6 → render 895.1 (−0.5pt), dasar +1.5pt;
+'Powered' diminta 933.4 → 934.0 (+0.6pt). LibreOffice menaruh tinta
+footer di tempat `footer_distance` (konvensi tinggi halaman − dasar
+tinta) memprediksinya; tak ada offset konstan, tak perlu kompensasi.
+Varian 2 (`bottom_margin` lebih kecil dari kebutuhan footer) TIDAK
+konklusif: body 60 baris tak pernah mencapai batas mana pun, jadi
+"dorong ke atas vs limpah ke halaman 2" belum teramati — Task 3
+memasang lantai margin bawah dari furnitur sebagai jaga-jaga.
+Pemeriksaan Word ada pada user; belum dijawab.
+
+## Korpus sebelum/sesudah (`.venv/bin/python -m pytest -q tests/test_docx_layout_fidelity.py`: 14 passed)
+
+Sebelum = baseline `0fdfea0` (pasca-font). Sesudah = `b41e629`.
+
+| dok | pages | mean_dy | mean_dx | extra_wraps | matched | |
+|---|---|---|---|---|---|---|
+| tes | 2→2 | 124.03→124.03 | 106.56→106.56 | 47→47 | 0.780→0.780 | sama |
+| tes2 | 3→**2** | 1.11→**1.12** | 2.81→**2.76** | 1→**0** | 0.977→**0.995** | membaik (footer keluar dari flow); mean_dy +0.01 |
+| tes3 | 2→2 | 3.82→3.82 | 7.11→7.11 | 8→8 | 1.000→1.000 | sama (baris kop tinggal bersama logo) |
+| tes4 | 2→2 | 0.89→0.89 | 4.24→4.24 | 1→1 | 0.948→0.948 | sama |
+| tes5 | 2→2 | 5.06→5.06 | 0.99→0.99 | 0→0 | 0.994→0.994 | sama |
+| tes6 | 3→3 | 5.69→5.69 | 1.47→1.47 | 21→21 | 0.707→0.707 | sama (footer hal. 1 jadi furnitur, metrik tak bergerak) |
+| tes7 | 2→2 | 0.38→0.38 | 2.36→2.36 | 0→0 | 1.000→1.000 | sama (satu header) |
+| tes8 | 1→1 | 2.87→2.87 | 0.63→0.63 | 3→3 | 0.981→0.981 | sama |
+| tes9 | 1→1 | 0.81→0.81 | 8.31→8.31 | 2→2 | 1.000→1.000 | sama (baris tanda tangan tetap body — demosi celah) |
+| tes10 | 1→1 | 0.93→0.93 | 5.55→5.55 | 17→17 | 0.602→0.602 | sama |
+| tes11 | 1→1 | 3.09→3.09 | 0.23→0.23 | 0→0 | 0.987→0.987 | sama |
+| tes12 | 3→**2** | 2.10→**2.01** | 4.99→**4.89** | 6→**5** | 0.972→**0.991** | membaik (3 pasangan + 3 footer) |
+
+Suite penuh `.venv/bin/python -m pytest -q`: **1384 passed, 11 skipped,
+1 failed** — yang gagal `test_every_corpus_document_has_a_baseline`
+(pre-existing, baseline codegen tes8–tes12 tak ada).
+
+Di korpus, furnitur menyala pada `tes2`, `tes6`, `tes7`, `tes12` saja;
+`_paragraph_rows` (pasangan) hanya pada `tes12` (tiga pasangan);
+`_abreast_rows` (≥ 3 sejajar) pada TIDAK SATU PUN dokumen korpus —
+run tiga-sejajar korpus dibaca IR sebagai seksi kolumnar/tanda tangan
+dan tak pernah sampai ke satu kolom. Fungsinya terbukti pada fixture
+(`test_three_labels_abreast_render_as_one_row_table_and_reflow`), belum
+pada dokumen nyata.
+
+## Held-out sebelum/sesudah (`./bin/fidelity-report --holdout`, 0 FAILED)
+
+Sebelum = tabel entri font (`905a7d1`, pass dihitung ulang dengan
+aturan `matched > 0` dari `0fdfea0`: 8/31, `extra_wraps` 606). Sesudah
+= `b41e629`.
+
+**`example_holdout/` kini memuat 29 PDF, bukan 31: `holdout27.pdf` dan
+`holdout28.pdf` tidak ada lagi di direktori maupun `MANIFEST.tsv`
+(direktori di `.git/info/exclude`, tak ada jejak git; MANIFEST
+ber-mtime 2026-09-19 04:13). Tak ada entri handoff/ledger yang mencatat
+penghapusannya.** Keduanya `pass no` (holdout27 6 wraps, holdout28 237
+wraps), jadi pada 29 dokumen yang hadir angka acuannya 8/29 dan
+`extra_wraps` 363.
+
+| dok | pages | mean_dy | wraps | matched | pass | mean_dx | |
+|---|---|---|---|---|---|---|---|
+| holdout01 | 4/3→4/3 | 18.25→18.25 | 37→37 | 0.833→0.833 | no→no | 2.99→2.99 | sama |
+| holdout02 | 3/3→3/3 | 3.26→**3.21** | 41→41 | 0.961→0.961 | no→no | 6.78→6.78 | dy membaik |
+| holdout03 | 5/4→4/4 | 12.74→**12.33** | 42→**41** | 0.940→**0.971** | no→no | 7.79→**7.81** | pages turun; dy membaik; wraps membaik; matched membaik; dx memburuk |
+| holdout04 | 2/1→1/1 | 0.93→**0.96** | 3→**2** | 0.964→**1.000** | no→no | 8.56→**8.26** | pages turun; dy memburuk; wraps membaik; matched membaik; dx membaik |
+| holdout05 | 2/2→2/2 | 4.49→4.49 | 0→0 | 1.000→1.000 | no→no | 3.84→3.84 | sama |
+| holdout06 | 2/2→2/2 | 0.00→0.00 | 1→1 | 0.000→0.000 | no→no | 0.00→0.00 | sama |
+| holdout07 | 2/2→2/2 | 0.06→**1.16** | 0→0 | 1.000→1.000 | yes→yes | 0.15→0.15 | dy memburuk |
+| holdout08 | 2/2→2/2 | 0.06→**1.16** | 0→0 | 1.000→1.000 | yes→yes | 0.15→0.15 | dy memburuk |
+| holdout09 | 2/2→2/2 | 0.05→**1.37** | 2→2 | 0.833→0.833 | no→no | 0.10→0.10 | dy memburuk |
+| holdout10 | 5/3→5/3 | 57.14→57.14 | 25→25 | 0.492→0.492 | no→no | 0.11→0.11 | sama |
+| holdout11 | 5/3→5/3 | 57.14→57.14 | 25→25 | 0.492→0.492 | no→no | 0.11→0.11 | sama |
+| holdout12 | 5/3→4/3 | 4.35→4.35 | 28→**29** | 0.679→0.679 | no→no | 4.18→4.18 | pages turun; wraps memburuk |
+| holdout13 | 10/6→10/6 | 15.78→15.78 | 68→**69** | 0.617→0.617 | no→no | 4.01→4.01 | wraps memburuk |
+| holdout14 | 2/2→2/2 | 1.30→1.30 | 0→0 | 0.980→0.980 | yes→yes | 12.91→12.91 | sama |
+| holdout15 | 3/2→3/2 | 104.82→**103.03** | 17→17 | 0.752→**0.765** | no→no | 31.48→**30.94** | dy membaik; matched membaik; dx membaik |
+| holdout16 | 3/2→3/2 | 104.82→**103.03** | 17→17 | 0.752→**0.765** | no→no | 31.48→**30.94** | dy membaik; matched membaik; dx membaik |
+| holdout17 | 1/1→1/1 | 2.37→2.37 | 2→2 | 1.000→1.000 | no→no | 1.84→1.84 | sama |
+| holdout18 | 1/1→1/1 | 0.39→**0.46** | 0→0 | 1.000→1.000 | yes→yes | 6.20→6.20 | dy memburuk |
+| holdout19 | 1/1→1/1 | 1.41→**1.46** | 5→5 | 1.000→1.000 | no→no | 29.37→29.37 | dy memburuk |
+| holdout20 | 2/2→2/2 | 0.41→**0.44** | 0→0 | 1.000→1.000 | yes→yes | 3.16→3.16 | dy memburuk |
+| holdout21 | 2/2→2/2 | 2.61→2.61 | 0→0 | 0.955→0.955 | yes→yes | 1.20→1.20 | sama |
+| holdout22 | 3/2→2/2 | 5.27→**5.18** | 9→**8** | 0.967→**0.993** | no→no | 5.54→**5.39** | pages turun; dy membaik; wraps membaik; matched membaik; dx membaik |
+| holdout23 | 3/1→3/1 | 13.49→13.49 | 4→4 | 0.849→0.849 | no→no | 11.85→11.85 | sama |
+| holdout24 | 2/1→2/1 | 278.88→278.88 | 30→30 | 0.472→0.472 | no→no | 24.65→24.65 | sama |
+| holdout25 | 1/1→1/1 | 0.22→**0.74** | 0→0 | 1.000→1.000 | yes→yes | 0.11→0.11 | dy memburuk |
+| holdout26 | 1/1→1/1 | 1.03→**1.17** | 0→0 | 1.000→1.000 | yes→yes | 62.57→62.57 | dy memburuk |
+| holdout27 | 6/6→— | 7.28→— | 6→— | 1.000→— | no→— | 4.79→— | TIDAK ADA lagi di `example_holdout/` |
+| holdout28 | 15/6→— | 201.35→— | 237→— | 0.035→— | no→— | 174.22→— | TIDAK ADA lagi di `example_holdout/` |
+| holdout29 | 1/1→1/1 | 0.00→0.00 | 0→0 | 0.000→0.000 | no→no | 0.00→0.00 | sama |
+| holdout30 | 2/1→2/1 | 70.67→70.67 | 6→6 | 0.920→0.920 | no→no | 5.43→5.43 | sama |
+| holdout31 | 5/4→4/4 | 0.61→**0.62** | 1→**0** | 0.962→**0.973** | no→yes | 3.71→**3.67** | pages turun; dy memburuk; wraps membaik; matched membaik; dx membaik; pass no→yes |
+
+**Pass rate 8/29 (28%) → 9/29 (31%); terhadap acuan spec 8/31 (26%) →
+9/29 (31%). Jumlah `extra_wraps` 363 → 361 (606 → tak terukur; dua
+dokumen hilang menyumbang 243).** Yang baru lolos: `holdout31` (pages
+5→4 = sumber, wraps 1→0). Jumlah halaman berubah pada LIMA dokumen,
+semuanya TURUN, tak satu pun naik: holdout03 5→4 (sumber 4), holdout04
+2→1 (1), holdout12 5→4 (3), holdout22 3→2 (2), holdout31 5→4 (4) —
+semuanya karena footer 'Powered by TCPDF' / 'Hal N dari M' keluar
+dari flow dan tak lagi mendorong halaman tambahan. Furnitur menyala
+pada 19 dari 29 dokumen held-out; `_paragraph_rows` pada holdout05/12/
+13/30; `_abreast_rows` pada TIDAK SATU PUN.
+
+Yang memburuk, semuanya kecil dan di bawah ambang pass:
+- mean_dy holdout07/08 0.06→1.16, holdout09 0.05→1.37, holdout25
+  0.22→0.74, holdout26 1.03→1.17, holdout18/19/20 +0.03–0.07. Diperiksa
+  pada holdout07 dan holdout25: seluruhnya baris footer 'Powered by
+  TCPDF (www.tcpdf.org)' yang render 1.2–1.7pt LEBIH TINGGI dari sumber
+  (top 790.0→788.3; 933.4→932.2) pada sampel kata unik yang sangat kecil
+  (6 dan 9 kata; kata body ≤ 0.4pt). Sebelumnya baris itu ditempatkan
+  flow, kini `footer_distance` tanpa kompensasi + lead baris footer.
+- extra_wraps holdout12 28→29, holdout13 68→69 (+1 masing-masing; pages
+  holdout12 turun 5→4).
+- mean_dx holdout03 7.79→7.81.
+
+## Keputusan gate
+
+§5.4: "Phase 2 is kept when the corpus does not regress AND the
+held-out pass rate rises." Korpus: 14 passed, dua membaik, nol
+memburuk — TERPENUHI. Pass rate: 8 → 9 pada set yang sama (29 dok),
+dan 9/29 > 8/31 pada acuan spec — TERPENUHI. **Fase DIPERTAHANKAN.**
+`./bin/docx-baselines` dijalankan; hanya `tes2` berubah (pages 3→2,
+wraps 1→0, matched 0.977→0.995, mean_dx 2.81→2.76, mean_dy 1.11→1.12);
+gate 14 passed pada baseline baru; commit `667caae`.
+
+Catatan jujur tentang bobot bukti: kenaikan pass rate adalah SATU
+dokumen (holdout31), dan seluruh perolehan held-out (lima dokumen
+kehilangan halaman ekstra, matched naik pada empat) datang dari
+furnitur halaman, bukan dari baris sejajar. Set held-out juga menyusut
+dua dokumen tanpa catatan — angka 8/31 dan 606 di spec tak lagi bisa
+diukur ulang apa adanya.
+
+## Kandidat penghapusan (§4.4 spec) — diukur, tak diubah
+
+Diukur di worktree scratch `git worktree add <scratchpad>/cand 667caae`
+(`example_input/`, `vendor/`, `example_holdout/` di-symlink;
+`PYTHONPATH=<worktree>/src`; kontrol tanpa perubahan: 14 passed), lalu
+`_paragraph_rows` dibuat `return {}` dan gate korpus dijalankan:
+
+| dok | tanpa `_paragraph_rows` | gate |
+|---|---|---|
+| tes12 | mean_dy 2.01→**2.61**, extra_wraps 5→**7**, pages 2, matched 0.991, mean_dx 4.89 | **GAGAL** (dy +0.60 > 0.5, wraps naik) |
+| tes7 | identik dengan baseline | lolos (tak pernah memakai pasangan) |
+| 10 lainnya | identik dengan baseline | lolos |
+
+Jadi `_paragraph_rows` BUKAN kandidat penghapusan: `_abreast_rows` tak
+mengambil pasangan (run < 3) dan flow menaruh tiga pasangan `tes12`
+satu di bawah yang lain. Gate tanda tangan dan `band_rules` tidak
+diukur (di luar brief Task 4); tak ada dokumen korpus/held-out yang
+kini ditempatkan `_abreast_rows`, jadi tak ada gate yang bisa disebut
+"ditempatkan sama baiknya oleh baris" — daftar kandidat kosong.
+Worktree dihapus (`git worktree remove`).
+
+## Rulings selama plan
+
+- Tanpa worktree untuk kerja; `.gitignore` user (semua baris
+  dikomentari, uncommitted) tak disentuh — jangan `git add -A`.
+- Frame ditarik atas prioritas template-ability; biaya bila keliru:
+  drift vertikal antar seksi yang mengalir tetap ada.
+- `_abreast_rows` dihitung SEBELUM `_paragraph_rows`; kalimat spec §4.3
+  "the pair path runs first" salah dan diamandemen di commit ini.
+- Zona 6% saja mengambil blok body: baris tanda tangan `tes9` (celah
+  ke body 2.3/4.1pt), baris atas 2×2 `tes5` (band bertumpuk dengan
+  body), heading fixture → tiga demosi (heading; overlap; celah <
+  `FURNITURE_GAP` 12pt). Bukti: celah furnitur asli korpus
+  23.2/29.2/32.7/465/468/503/511pt; blok body yang salah ambil
+  1.0/2.3/4.1/4.2pt atau overlap band. `tes6` catatan footer hal. 1
+  (celah 4.2) dan `tes7` 'NSIN' (celah 1.0) kembali ke body. Biaya bila
+  keliru: footer yang rapat di bawah baris body terakhir tetap body.
+- Baris atas `tes3` (celah 60.4 ke teks) tinggal di body karena
+  bertumpuk dengan logo — perilaku kop surat yang diinginkan.
+- Gambar mendemosi kandidat tetapi TIDAK dihitung body untuk aturan
+  "halaman tanpa body tak punya furnitur".
+- `_furniture_paragraph` membawa perlakuan tepi kanan paragraf body
+  (`page_edge_right_indent` + fit lebar tier 3) — brief melewatkannya;
+  tanpa itu tes3/tes6/tes7 bertambah wrap.
+- Baseline hanya boleh dipin ulang bila semua metrik sama atau lebih
+  baik (tes12 di Task 3); tes2 (mean_dy +0.01) ditunda ke pin fase ini.
+
+## Yang TERLIHAT tapi tak dikerjakan
+
+- **Footer render 1.2–1.7pt lebih tinggi dari sumber** (holdout07/08/
+  09/25, lihat di atas): `footer_distance` = H − dasar tinta, tetapi
+  baris footer punya lead/descender sendiri. Satu kompensasi konstan
+  (≈ lead baris) akan menariknya kembali; belum diukur di Word.
+- LibreOffice vs Word: spike hanya LibreOffice (offset ≤ 0.6pt); Word
+  belum dijawab user. Bila Word mengukur `footer_distance` ke kotak,
+  bukan tinta, seluruh footer bergeser sebesar descender.
+- Footer yang teksnya BERBEDA per halaman selain nomornya (mis. nama
+  file/tanggal cetak yang berubah): tiap halaman punya seksi dan
+  definisi sendiri, jadi benar secara visual, tetapi bukan satu footer
+  template; belum ada kasus di korpus.
+- Font header/footer: `_furniture_paragraph` memakai `_emit_line_runs`
+  yang sama dengan body (font per run terbawa), tetapi baris nomor
+  halaman multi-run memakai font potongan pertama untuk field
+  PAGE/NUMPAGES (minor M1 review).
+- Lead baris footer belum masuk lantai margin bawah (M2);
+  `colon_columns` masih melihat baris furnitur (M3); lead tak dihitung
+  ulang setelah furnitur keluar dari body (M4).
+- `_emit_abreast_row` menduplikasi loop open-frame/band `_emit_short_two_columns`
+  (bisa jadi helper N-ary); `_abreast_rows` belum pernah menyala pada
+  dokumen nyata — kalau ada dokumen dengan tiga label tanda tangan
+  dalam satu kolom IR, itulah ujiannya.
+- `holdout27`/`holdout28` hilang dari `example_holdout/` tanpa catatan;
+  kalau disengaja, catat di `MANIFEST.tsv`/handoff; kalau tidak,
+  kembalikan sebelum gate fase berikutnya (holdout28 menyumbang 237
+  dari 606 wraps acuan).
+- Spike varian 2 (body mencapai footer: dorong atau limpah?) belum
+  dijawab; lantai margin bawah adalah jaga-jaga, bukan pengukuran.

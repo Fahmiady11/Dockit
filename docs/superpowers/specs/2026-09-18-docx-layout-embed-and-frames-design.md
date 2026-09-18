@@ -204,8 +204,14 @@ Prose, key/value, tables, columnar grids in a stack, and native
 two-column sections flow as today. Nothing inside a table cell is
 touched. `_paragraph_rows` and the table-anchored `_image_rows` stay
 (`_abreast_rows` subsumes the pair case only when the measurement in
-§5 shows it places those documents at least as well; until then the
-pair path runs first and `_abreast_rows` sees only what it leaves).
+§5 shows it places those documents at least as well). Order (amended
+2026-09-19, measured in Task 2): `_abreast_rows` runs FIRST and
+`_paragraph_rows` sees only what it leaves. The pair path scans two
+items at a time and has no notion of a longer run; run first over
+three labels on one baseline it greedily pairs the first two and
+leaves the third alone, which is the defect §4.1 exists to fix. A run
+of exactly two is never claimed by `_abreast_rows`, so the pair path's
+behaviour on pairs is unchanged.
 
 ### 4.4 Existing gates
 
@@ -213,6 +219,19 @@ The signature gates and `band_rules` stay in this phase. After §5 has
 measured phase 2, any gate whose documents the rows and footers place
 at least as well is listed in the handoff as a removal candidate. Not
 removed here.
+
+Phase 2 measurement (2026-09-19): the candidate list is EMPTY.
+`_paragraph_rows` was disabled in a scratch worktree and the corpus
+gate run: tes12 fails it (mean_dy 2.01 -> 2.61, extra_wraps 5 -> 7;
+its three signature pairs are runs of two, which `_abreast_rows` never
+claims, so the flow sets them one under the other); the other eleven
+documents, tes7 included, measure identically because only tes12
+reaches the pair path at all. `_abreast_rows` fires on no corpus and
+no held-out document -- every three-abreast run in those documents is
+read by the IR as a columnar or signature section and never reaches a
+single column -- so no signature gate or `band_rules` entry can yet be
+shown to be placed at least as well by a row. The signature gates and
+`band_rules` were not measured separately.
 
 ## 5. Metric and held-out corpus
 
@@ -272,6 +291,25 @@ PROVISIONALLY on the corpus evidence. Revert condition: when a held-out
 document with a proprietary face (Calibri, Cambria, Segoe UI, Georgia)
 is added and measured, the phase is reverted if that document's
 `extra_wraps` does not fall.
+
+Phase 2 outcome (2026-09-19, rows and page furniture in place of
+frames): KEPT. The corpus did not regress (14 passed; tes2 3 -> 2
+pages, extra_wraps 1 -> 0, matched 0.977 -> 0.995; tes12 3 -> 2 pages,
+matched 0.972 -> 0.991; the other ten identical) and the held-out pass
+rate rose: 8 -> 9 on the 29 documents present (holdout31 now passes:
+5 -> 4 pages, extra_wraps 1 -> 0), 9/29 against the 8/31 reference.
+Five held-out documents lost a page (holdout03 5 -> 4, holdout04
+2 -> 1, holdout12 5 -> 4, holdout22 3 -> 2, holdout31 5 -> 4), none
+gained one; held-out `extra_wraps` 363 -> 361 on those 29. Two
+caveats the number does not show: the held-out set shrank from 31 to
+29 (holdout27 and holdout28 are no longer in `example_holdout/`, both
+previously failing, 243 of the 606 wraps), and the whole gain comes
+from the page furniture -- `_abreast_rows` fires on no corpus or
+held-out document. Small movements against: the footer line renders
+1.2-1.7pt above the source (holdout07/08/09/25 mean_dy up to +1.3pt
+over a handful of unique words, all still under the 3pt bar);
+holdout12 and holdout13 each gain one wrap. Baselines re-pinned
+(667caae, tes2 only; tes12 in f45101d).
 
 ## 6. Order, spikes, testing
 
