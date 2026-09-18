@@ -5476,7 +5476,7 @@ sebelumnya. Fase font:
   untuk run "Segoe UI". LibreOffice menghormati file yang di-embed
   walau `name` internalnya berbeda dari nama deklarasi. (Selawik tak
   bisa diunduh: `curl: (6) Could not resolve host: github.com`.)
-- **Spike 2 — `FRAMEPR_OK = True` (LibreOffice); Word MENUNGGU user.**
+- **Spike 2 — `FRAMEPR_OK = True` (LibreOffice); Word: penempatan SAMA, dikonfirmasi user 2026-09-19.**
   `w:framePr` `hAnchor/vAnchor="page"` x=300 y=500 → LibreOffice
   menaruhnya di 300.1/501.6 (+lead baris). Pemeriksaan Word ada pada
   user; belum dijawab.
@@ -5686,10 +5686,10 @@ berubah; gate 14 passed), sehingga perolehan itu kini terkunci.
    tepi 6% atas/bawah halaman; TIDAK untuk prosa, kv, tabel, grid
    kolumnar, dua kolom native, isi sel; §4.3 separator setinggi seksi
    (`_emit_table_separator`), tanpa separator untuk item zona tepi.
-2. `FRAMEPR_OK = True` untuk LibreOffice (300/500 → 300.1/501.6);
-   jawaban Word masih pada user — plan 2 tak boleh menganggapnya
-   terjawab. Fallback bila Word gagal: DrawingML `wps:txbx` lewat
-   `_anchor_frame`.
+2. `FRAMEPR_OK = True` untuk LibreOffice (300/500 → 300.1/501.6) DAN
+   Word — user membuka `spike_frame.docx` di Word pada 2026-09-19 dan
+   mengonfirmasi penempatan yang sama. `w:framePr` relatif halaman
+   adalah mekanisme frame plan 2; DrawingML `wps:txbx` tidak diperlukan.
 3. Gate fase 2 (§5.4): korpus tak regresi ∧ pass rate held-out NAIK.
    Angka acuan: pass rate 9/31, `extra_wraps` 606, tabel di atas.
    Kandidat yang frame sasar: `holdout04/23/24/30` (2–3 halaman dari 1
