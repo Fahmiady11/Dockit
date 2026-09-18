@@ -13,6 +13,7 @@ examples/samples/
 .superpowers/
 .worktrees/
 /custom-report-ai/
+.agents/
 
 # Real source documents used for manual verification. Listed here as well as
 # further down because this worktree was branched before the entry below was
@@ -75,3 +76,7 @@ examples/samples/
 # PDF, for eyeballing. Regenerated on demand, and it renders real
 # documents -- same reason as the two entries above.
 /codegen_review/
+
+# Generated .docx outputs from manual verification runs. Regenerated on
+# demand, not source.
+/example_result/
