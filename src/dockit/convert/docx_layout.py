@@ -1471,6 +1471,126 @@ def side_by_side_rows(lines: list[dict],
     return rows
 
 
+# A one-line block is cut into two at a word gap of at least this many
+# times its font size, with at least `WIDE_GAP_SPLIT_WORDS` words each
+# side. `tes12` page 2's two names share one baseline 50.2pt apart at 9pt
+# (5.6x), five words each; nothing else in the corpus reaches both bars
+# without a colon: `tes7`'s 'Nomor Induk Mahasiswa : ${nim}' (4.0x) is a
+# key/value row, `tes9`'s 'Born on   June 03, 1999' (7.1x) two and three
+# words, `tes12`'s own 'Kode MK   Nama Mata Kuliah' (10.9x) two and three.
+WIDE_GAP_SPLIT_EM = 5.0
+WIDE_GAP_SPLIT_WORDS = 3
+
+
+def split_wide_gap_blocks(blocks: list[dict], lines: list[dict]
+                          ) -> tuple[list[dict], list[dict]]:
+    """`(blocks, lines)` with every one-line block that holds two texts
+    printed abreast cut into two `__partN` blocks, each with its own
+    line; other blocks and lines are the same objects.
+
+    Ingest joins words on one baseline into one line when nothing but
+    space separates them, so `tes12` page 2's 'Dr. Pramita Iriana S.Kp.,
+    M.Biomed' and 'Dr. Ali Hamzah S.Kp., MNS' -- 50.2pt apart on a line
+    whose word gaps are 2.5pt -- arrived as one block. As one paragraph
+    the second name stood where twenty spaces of the reader's face put
+    it, and neither name could carry the rule the source draws under
+    each (`classify_decorations` spans a rule against its BLOCK, and
+    each rule was 46% of the joined one). Cut here, before the IR, the
+    two reach it as items printed abreast (`_paragraph_rows`) and reach
+    `classify_decorations` as the blocks their rules span.
+
+    The gate is `WIDE_GAP_SPLIT_EM` and `WIDE_GAP_SPLIT_WORDS`, and no
+    colon on the line: a `label : value` row with a wide gap is the
+    key/value grid's, whatever its gap. Multi-line blocks are left
+    alone; two columns of lines are `columnar_groups`' shape.
+    """
+    by_block: dict[str, list[dict]] = {}
+    for line in lines:
+        by_block.setdefault(line["block"], []).append(line)
+    replaced: dict[str, tuple[list[dict], list[dict]]] = {}
+    for block in blocks:
+        owned = by_block.get(block["id"], [])
+        if len(owned) != 1 or block.get("role") == "table":
+            continue
+        line = owned[0]
+        if line_colon_x(line) is not None:
+            continue
+        tokens = [(token, x0, x1, font)
+                  for token, x0, x1, font in _tokens_with_x(line) if token]
+        if len(tokens) < 2 * WIDE_GAP_SPLIT_WORDS:
+            continue
+        size = max((float((run.get("font") or {}).get("size") or 0.0)
+                    for run in line.get("runs") or []), default=0.0)
+        if size <= 0:
+            continue
+        gaps = [(tokens[i + 1][1] - tokens[i][2], i)
+                for i in range(len(tokens) - 1)]
+        gap, at = max(gaps)
+        if gap < WIDE_GAP_SPLIT_EM * size:
+            continue
+        if at + 1 < WIDE_GAP_SPLIT_WORDS or len(tokens) - (at + 1) < WIDE_GAP_SPLIT_WORDS:
+            continue
+        cut = (tokens[at][2] + tokens[at + 1][1]) / 2.0
+        halves = _halve_line_at(line, cut)
+        if halves is None:
+            continue
+        new_blocks: list[dict] = []
+        new_lines: list[dict] = []
+        for part, half in enumerate(halves, start=1):
+            part_line = dict(half)
+            part_line["block"] = f"{block['id']}__part{part}"
+            part_block = dict(block)
+            part_block["id"] = part_line["block"]
+            part_block["bbox"] = list(part_line["bbox"])
+            part_block["text"] = " ".join(
+                run["text"] for run in part_line["runs"]).strip()
+            new_blocks.append(part_block)
+            new_lines.append(part_line)
+        replaced[block["id"]] = (new_blocks, new_lines)
+    if not replaced:
+        return blocks, lines
+    out_blocks: list[dict] = []
+    for block in blocks:
+        out_blocks.extend(replaced[block["id"]][0]
+                          if block["id"] in replaced else [block])
+    out_lines: list[dict] = []
+    for line in lines:
+        out_lines.extend(replaced[line["block"]][1]
+                         if line["block"] in replaced else [line])
+    return out_blocks, out_lines
+
+
+def _halve_line_at(line: dict, x: float):
+    """`(left, right)` copies of `line` holding the words left and right
+    of `x`, each run kept with the words that are its own and each
+    half's bbox the union of its words in x and the line's in y; None
+    when either side would be empty. A run whose text and `words`
+    disagree cannot be dealt (`_tokens_with_x`) and voids the split."""
+    halves = ([], [])
+    for run in line.get("runs") or []:
+        tokens = (run.get("text") or "").split(" ")
+        positions = run.get("words") or []
+        if len(tokens) != len(positions):
+            return None
+        sides: tuple[list, list] = ([], [])
+        for token, pair in zip(tokens, positions):
+            sides[0 if float(pair[0]) < x else 1].append((token, pair))
+        for side, taken in zip(halves, sides):
+            taken = [(token, pair) for token, pair in taken if token]
+            if taken:
+                side.append({**run, "text": " ".join(t for t, _ in taken),
+                             "words": [list(pair) for _, pair in taken]})
+    if not halves[0] or not halves[1]:
+        return None
+    out = []
+    for runs in halves:
+        xs = [float(pair[i]) for run in runs for pair in run["words"]
+              for i in (0, 1)]
+        out.append({**line, "runs": runs,
+                    "bbox": [min(xs), line["bbox"][1], max(xs), line["bbox"][3]]})
+    return tuple(out)
+
+
 def page_reference_pitches(blocks: list[dict],
                            lines_by_block: dict[str, list[dict]]
                            ) -> dict[float, float]:
@@ -1793,6 +1913,38 @@ def paragraph_indents(alignment: str, block_bbox: list[float],
     right = fitting_right_indent(right, left, line_bboxes, column, slack)
     return (_absorbed_left_indent(left, right, line_bboxes, column, slack),
             right, first)
+
+
+def page_edge_right_indent(alignment: str, block_bbox: list[float],
+                           column: list[float], margin_room: float) -> float:
+    """The NEGATIVE right indent a left-aligned paragraph takes when its
+    ink reaches the column's right edge, or 0.
+
+    A left-aligned paragraph takes no right indent (`paragraph_indents`:
+    its right edge carries no layout information), so its box ends at
+    the column's edge. When the page's right margin is that edge -- the
+    margin is the ink's own extent, and this block is the ink that set
+    it -- the box is exactly as wide as the line, and any face a point
+    wider wraps it: `tes12`'s 'Hal 1 dari 2' (x 504.5-549.9 on a margin
+    at 549.9) broke '2' onto a second line and once pushed the footer
+    onto a page of its own. Past that edge lies the margin, where
+    nothing stands, and the paragraph takes it: a negative `w:ind
+    w:right`, which Word and LibreOffice both honour. The same room a
+    key/value table's value column takes when the values end at the
+    edge (`overhang`, `_emit_kv_table`).
+
+    Only when the ink reaches the edge within `ALIGN_TOL`, and only for
+    a left-aligned paragraph: a right-aligned or centred one is PLACED
+    by that edge and keeps its box. `margin_room` is zero everywhere
+    but the page's own flow -- a native left column's room is the half
+    gutter its Word column already holds, and a cell's text stays in
+    its cell -- so nothing else moves.
+    """
+    if alignment != "left" or margin_room <= 0:
+        return 0.0
+    if block_bbox[2] < column[1] - ALIGN_TOL:
+        return 0.0
+    return round(-margin_room, 2)
 
 
 # Points of room a paragraph's box keeps beyond its own widest line.
@@ -2344,9 +2496,6 @@ def classify_decorations(blocks: list[dict], rules: list[dict],
                       if b.get("role") in UNDERLINABLE_ROLES
                       and -UNDERLINE_MAX_OVERLAP
                       <= rtop - b["bbox"][3] <= UNDERLINE_MAX_GAP]
-        if not candidates:
-            continue
-        block = min(candidates, key=lambda b: rtop - b["bbox"][3])
         # Full column width, OR most of the width of the block it
         # sits under. A centred heading carries a rule its OWN
         # width, not the column's: `tes2`'s masthead is 224pt of
@@ -2356,15 +2505,25 @@ def classify_decorations(blocks: list[dict], rules: list[dict],
         # the second test honest -- a rule of the right LENGTH drawn
         # off to one side is not this block's underline, it only
         # happens to be near it in y.
-        bx0, _btop, bx1, _bbottom = block["bbox"]
-        spans_block = (
-            rx1 - rx0 >= (bx1 - bx0) * SPAN_FRACTION
-            and rx0 >= bx0 - UNDERLINE_MAX_GAP
-            and rx1 <= bx1 + UNDERLINE_MAX_GAP
-        )
+        #
+        # The span is asked of every candidate, THEN the nearest is
+        # taken: two blocks ending on one baseline are equally near,
+        # and `tes12` page 2's two names each carry a rule their own
+        # width -- asked of the first block alone, the second name's
+        # rule was tested against the first name, failed, and drew
+        # nothing.
         spans_column = span_min is not None and rx1 - rx0 >= span_min
-        if not spans_column and not spans_block:
+
+        def spans_block(b) -> bool:
+            bx0, _btop, bx1, _bbottom = b["bbox"]
+            return (rx1 - rx0 >= (bx1 - bx0) * SPAN_FRACTION
+                    and rx0 >= bx0 - UNDERLINE_MAX_GAP
+                    and rx1 <= bx1 + UNDERLINE_MAX_GAP)
+
+        candidates = [b for b in candidates if spans_column or spans_block(b)]
+        if not candidates:
             continue
+        block = min(candidates, key=lambda b: rtop - b["bbox"][3])
         block_id = block["id"]
         width = float(rule.get("width") or 0.0)
         if block_id in decorations and "underline" in decorations[block_id]:
@@ -2661,11 +2820,16 @@ def _emit_paragraph(document, block: dict, lines: list[dict],
                     column: list[float] | None, prev_block: dict | None,
                     *, page_center: float | None = None,
                     slack: float = 0.0,
-                    paragraph_index: list | None = None):
+                    paragraph_index: list | None = None,
+                    margin_room: float = 0.0):
     """One block -> one real Word paragraph carrying inferred properties.
 
     `slack`: how much wider the Word column is than `column` -- see
     `native_column_widths` and `paragraph_indents`.
+
+    `margin_room`: the page margin past the column's right edge, which a
+    LEFT-aligned paragraph whose ink reaches that edge takes as a
+    NEGATIVE right indent -- see `page_edge_right_indent`.
 
     A block the source left a gap inside becomes SEVERAL paragraphs --
     see `paragraph_line_groups`. The last one is returned, because the
@@ -2751,6 +2915,9 @@ def _emit_paragraph(document, block: dict, lines: list[dict],
     # with no `w:ind` element at all, not one whose every attribute is 0.
     if left:
         fmt.left_indent = Pt(left)
+    if not right and column is not None:
+        right = page_edge_right_indent(alignment, block["bbox"], column,
+                                       margin_room)
     if right:
         fmt.right_indent = Pt(right)
     if first:
@@ -3997,6 +4164,19 @@ def underline_indents(rule_bbox: list[float], block_bbox: list[float],
     return (left_indent, right)
 
 
+def _rule_is_the_texts_own(rule_bbox, block_bbox, paragraph) -> bool:
+    """Whether an underline rule is exactly one line of text's own width:
+    both ends within `ALIGN_TOL` of the block's ink, and the paragraph
+    holds one line (its lines are hard `w:br`s -- see `_emit_paragraph`
+    -- so a second line is a break in the runs)."""
+    from docx.oxml.ns import qn
+
+    if any(run._r.find(qn("w:br")) is not None for run in paragraph.runs):
+        return False
+    return (abs(float(rule_bbox[0]) - float(block_bbox[0])) <= ALIGN_TOL
+            and abs(float(rule_bbox[2]) - float(block_bbox[2])) <= ALIGN_TOL)
+
+
 def _apply_decorations(paragraph, deco: dict, *,
                        bounds: tuple[float, float] | list[float] | None = None,
                        block_bbox: list[float] | None = None) -> None:
@@ -4042,6 +4222,23 @@ def _apply_decorations(paragraph, deco: dict, *,
         # four sides.
         style = "single"
     if not sides:
+        return
+    if (deco.get("box") is None and deco.get("underline_bbox") is not None
+            and block_bbox is not None
+            and _rule_is_the_texts_own(deco["underline_bbox"], block_bbox,
+                                       paragraph)):
+        # A rule that starts and ends where a one-line block's ink does
+        # is the text's underline, and `w:u` follows the text at
+        # whatever width the reader's face gives it. A `w:pBdr` would
+        # span the paragraph's BOX, which `underline_indents` below
+        # would then trim to the rule -- a box exactly as wide as the
+        # line, which any wider face wraps: `tes12` page 2's 'Dr.
+        # Pramita Iriana S.Kp., M.Biomed' broke at 'M.Biomed' under its
+        # own 135.08pt rule. The masthead rule of `tes2` (221pt under a
+        # 224pt heading) and every rule wider than its text stay borders.
+        for run in paragraph.runs:
+            if run.text:
+                run.font.underline = True
         return
     if (deco.get("box") is None and deco.get("underline_bbox") is not None
             and bounds is not None and block_bbox is not None):
@@ -4605,26 +4802,44 @@ def _paragraph_rows(items, skip=frozenset()) -> dict[int, dict]:
 
 def _emit_paragraph_row(document, pack, row, border_rules, kv_by_block,
                         kv_box_by_block, decorations, *, left: float,
-                        right: float) -> None:
+                        right: float, overhang: float = 0.0) -> None:
     """Two paragraphs abreast, as the short two-column band they are.
 
     `_emit_short_two_columns` is the container -- one borderless 1x2
     row, each cell flowing from the band's top so the lower-starting
     partner keeps its offset as `space_before` -- and each partner is a
-    one-item column of it.
+    one-item column of it. Two things differ from a band that holds a
+    nested table, and for `_emit_image_row`'s reason: the partners are
+    paragraphs, which carry their own `w:ind` from the cell, so the
+    boundary is free to sit where it is honest -- the gutter's midpoint
+    -- and when the right partner's ink reaches the column's edge the
+    frame runs on by `overhang`, into the page's right margin, exactly
+    as a key/value table's value column does when the values end at
+    the edge. Both are room, and room is what a centred paragraph's box
+    is made of: `_centre_indents` trims it symmetrically about the
+    source axis, so it is twice the SHORTER distance from the axis to a
+    cell edge, and with the boundary at the partner's own x0 and the
+    cell ending at the margin its ink defines that was the ink itself.
+    `tes12` page 2's 'Ketua Jurusan Keperawatan' wrapped in every face
+    but the source's.
     """
     from .layout_ir import LayoutColumn
 
+    first, second = row["partners"]
     columns = tuple(LayoutColumn(bbox=item.bbox, items=(item,))
                     for item in row["partners"])
+    if second.bbox[2] >= right - ALIGN_TOL:
+        right += max(0.0, overhang)
     _emit_short_two_columns(
         document, pack, columns, border_rules, kv_by_block, kv_box_by_block,
-        decorations, left=left, right=right)
+        decorations, left=left, right=right,
+        boundary=(first.bbox[2] + second.bbox[0]) / 2.0)
 
 
 def _emit_image_row(document, pack, row, border_rules, kv_by_block,
                     kv_box_by_block, decorations, *, left: float,
-                    right: float, page_center: float) -> None:
+                    right: float, page_center: float,
+                    overhang: float = 0.0) -> None:
     """One image and the text beside it, as a single borderless 1x2 row.
 
     Same container, and for the same reason, as `_emit_column_beside_box`
@@ -4697,6 +4912,9 @@ def _emit_image_row(document, pack, row, border_rules, kv_by_block,
         text_cell, pack, LayoutColumn(bbox=text_bbox, items=partners),
         border_rules, kv_by_block, kv_box_by_block, decorations,
         edges[1 - image_index], row_top, page_center, confined=True,
+        # Past the text cell's right edge lies whatever lay past the
+        # column's, when the text is the right-hand cell.
+        overhang=overhang if image_index == 0 else 0.0,
     )
     # A cell must end in a paragraph, so `python-docx` appends an empty
     # one after any nested table the text cell ends with -- at Word's
@@ -4812,6 +5030,7 @@ def _render_ir_column(
                 document, pack, image_row, border_rules, kv_by_block,
                 kv_box_by_block, decorations, left=column_bounds[0],
                 right=column_bounds[1], page_center=page_center,
+                overhang=overhang,
             )
             prev_block = {"bbox": item_bbox}
             prev_emitted_table = True
@@ -4827,7 +5046,7 @@ def _render_ir_column(
             _emit_paragraph_row(
                 document, pack, paragraph_row, border_rules, kv_by_block,
                 kv_box_by_block, decorations, left=column_bounds[0],
-                right=column_bounds[1],
+                right=column_bounds[1], overhang=overhang,
             )
             prev_block = {"bbox": item_bbox}
             prev_emitted_table = True
@@ -4969,6 +5188,11 @@ def _render_ir_column(
             document, block, lines, column_bounds, prev_block,
             page_center=page_center, slack=slack,
             paragraph_index=paragraph_index,
+            # The page's right margin, past a page-wide or right-hand
+            # native column's edge; a left native column's `overhang` is
+            # its slack, already inside its Word column, and a cell's
+            # text stays in its cell.
+            margin_room=(overhang if not confined and not slack else 0.0),
         )
         _apply_decorations(paragraph, deco, bounds=column_bounds,
                            block_bbox=block["bbox"])
@@ -5928,7 +6152,8 @@ def _emit_parallel_tables(document, pack, columns, border_rules, *,
 
 def _emit_short_two_columns(document, pack, columns, border_rules,
                             kv_by_block, kv_box_by_block, decorations, *,
-                            left: float, right: float) -> None:
+                            left: float, right: float,
+                            boundary: float | None = None) -> None:
     """Render a SHORT two-column band into one 1x2 parent table.
 
     Native Word columns are right for tall prose -- the reader is meant
@@ -5952,7 +6177,8 @@ def _emit_short_two_columns(document, pack, columns, border_rules,
     """
     row, edges = _open_two_column_frame(
         document, columns, left, right,
-        boundary=_column_left_edge(columns[1], decorations))
+        boundary=(_column_left_edge(columns[1], decorations)
+                  if boundary is None else boundary))
     band_top = min(layout_column.bbox[1] for layout_column in columns)
     # The frame stands the tallest first lead above the band, so the
     # cell whose first paragraph owes the most lead flows from exactly
@@ -6226,6 +6452,9 @@ def to_docx_layout(pack, out) -> Path:
         page_no = page["n"]
         blocks = pack.page_blocks(page_no)
         page_lines = pack.page_lines(page_no)
+        # Two texts ingest joined on one baseline become two blocks
+        # before anything reads them -- see `split_wide_gap_blocks`.
+        blocks, page_lines = split_wide_gap_blocks(blocks, page_lines)
         lines_by_block: dict[str, list[dict]] = {}
         for line in page_lines:
             lines_by_block.setdefault(line["block"], []).append(line)

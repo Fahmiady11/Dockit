@@ -1466,10 +1466,16 @@ def test_an_underline_records_the_rule_s_own_geometry():
 
 def test_a_centred_heading_s_underline_indents_the_paragraph_to_the_rule():
     """A paragraph's bottom border spans the paragraph's box, and a
-    centred paragraph carries no indents, so `tes5`'s 104.5pt rule
-    rendered 552.7pt wide -- the full column (25.51-578.27). The
-    indents that shrink the box to the rule are the rule's own distance
-    from each column edge: 245.4 - 25.51 and 578.27 - 349.9.
+    centred paragraph carries no indents, so a rule narrower than the
+    box -- here 20pt clear of the heading's ink at either end, so not
+    the text's own (`_rule_is_the_texts_own`) -- rendered 552.7pt wide,
+    the full column (25.51-578.27). The indents that shrink the box to
+    the rule are the rule's own distance from each column edge:
+    225.4 - 25.51 and 578.27 - 369.9.
+
+    `tes5`'s real rule, 245.4-349.9 under a heading whose ink is exactly
+    that, is the text's own and goes as a run underline instead -- the
+    second half.
 
     Catches: the pre-fix `_apply_decorations`, which took no `bounds`
     (TypeError here) and never touched an indent, so the border was
@@ -1481,13 +1487,24 @@ def test_a_centred_heading_s_underline_indents_the_paragraph_to_the_rule():
     paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
     dl._apply_decorations(
         paragraph,
-        {"underline": 0.57, "underline_bbox": [245.4, 155.9, 349.9, 156.9]},
+        {"underline": 0.57, "underline_bbox": [225.4, 155.9, 369.9, 156.9]},
         bounds=(25.51, 578.27), block_bbox=[245.4, 146.7, 349.9, 157.7])
     fmt = paragraph.paragraph_format
-    assert fmt.left_indent.pt == pytest.approx(219.89, abs=0.05)  # twips
-    assert fmt.right_indent.pt == pytest.approx(228.37, abs=0.05)
+    assert fmt.left_indent.pt == pytest.approx(199.89, abs=0.05)  # twips
+    assert fmt.right_indent.pt == pytest.approx(208.37, abs=0.05)
     assert paragraph.alignment == WD_ALIGN_PARAGRAPH.CENTER
     assert "<w:pBdr>" in paragraph._p.xml
+
+    own = Document().add_paragraph("TRANSKRIP AKADEMIK")
+    own.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    dl._apply_decorations(
+        own,
+        {"underline": 0.57, "underline_bbox": [245.4, 155.9, 349.9, 156.9]},
+        bounds=(25.51, 578.27), block_bbox=[245.4, 146.7, 349.9, 157.7])
+    assert own.paragraph_format.left_indent is None
+    assert own.paragraph_format.right_indent is None
+    assert "<w:pBdr>" not in own._p.xml
+    assert all(run.font.underline for run in own.runs)
 
 
 def test_an_underline_wider_than_the_paragraph_box_leaves_the_indents_alone():
@@ -3061,6 +3078,269 @@ def test_band_rules_are_drawn_full_width_between_the_sections(tmp_path):
     # No block carries an underline any more: every pBdr is a band rule.
     assert all(p.find(qn("w:pPr")).find(qn("w:spacing")) is not None
                for p in bordered)
+
+
+def test_two_names_on_one_line_are_split_into_two_blocks():
+    """`tes12` page 2's names: ingest read 'Dr. Pramita Iriana S.Kp.,
+    M.Biomed' and 'Dr. Ali Hamzah S.Kp., MNS' -- one baseline, 50.2pt
+    apart where the line's own word gaps are 2.5 -- as ONE line of one
+    block, and the paragraph that rebuilt it put the second name where
+    twenty spaces of the reader's face landed, and could give neither
+    name the underline the source rules under each (two rules at y
+    412.5, each 46% of the joined block's width: neither spans it).
+
+    `split_wide_gap_blocks` cuts such a block at its gap into `__partN`
+    blocks with their own lines, so they reach the IR as two items
+    printed abreast (`_paragraph_rows`) and `classify_decorations` as
+    two blocks each rule spans. The gate is deliberately narrow -- one
+    line, no colon, a gap of at least `WIDE_GAP_SPLIT_EM` of the font
+    size, and at least `WIDE_GAP_SPLIT_WORDS` words on each side --
+    because a `label : value` line with a wide gap is a key/value
+    row (`tes7`), and 'Born on   June 03, 1999' (`tes9`) is a phrase
+    and its value, not two blocks."""
+    line = {"block": "b11", "bbox": [272.62, 405.23, 562.55, 414.23],
+            "runs": [{"text": "Dr. Pramita Iriana S.Kp., M.Biomed Dr. Ali "
+                              "Hamzah S.Kp., MNS",
+                      "words": [[272.62, 284.01], [286.48, 316.79],
+                                [319.25, 341.21], [343.68, 364.83],
+                                [367.3, 407.7], [457.92, 469.32],
+                                [471.78, 481.94], [484.41, 516.87],
+                                [519.34, 540.49], [542.96, 562.55]],
+                      "font": {"name": "SegoeUI", "family": "Segoe UI",
+                               "size": 9.0}}]}
+    block = {"id": "b11", "role": "body", "bbox": line["bbox"],
+             "text": line["runs"][0]["text"], "font": {"size": 9.0}}
+    born = {"block": "b8", "bbox": [10.0, 10.0, 120.0, 19.0],
+            "runs": [{"text": "Born on June 03, 1999",
+                      "words": [[10.0, 25.0], [27.0, 35.0], [92.0, 105.0],
+                                [107.0, 114.0], [116.0, 120.0]],
+                      "font": {"size": 8.0}}]}
+    born_block = {"id": "b8", "role": "body", "bbox": born["bbox"],
+                  "text": born["runs"][0]["text"], "font": {"size": 8.0}}
+    kv = {"block": "b18", "bbox": [10.0, 30.0, 200.0, 40.0],
+          "runs": [{"text": "Nomor Induk Mahasiswa yang : ${nim} dan lagi",
+                    "words": [[10.0, 30.0], [32.0, 50.0], [52.0, 80.0],
+                              [82.0, 95.0], [97.0, 100.0], [140.0, 160.0],
+                              [162.0, 175.0], [177.0, 200.0]],
+                    "font": {"size": 10.0}}]}
+    kv_block = {"id": "b18", "role": "body", "bbox": kv["bbox"],
+                "text": kv["runs"][0]["text"], "font": {"size": 10.0}}
+
+    blocks, lines = dl.split_wide_gap_blocks(
+        [born_block, kv_block, block], [born, kv, line])
+
+    assert [b["id"] for b in blocks] == ["b8", "b18", "b11__part1",
+                                         "b11__part2"]
+    left, right = blocks[2], blocks[3]
+    assert left["bbox"] == [272.62, 405.23, 407.7, 414.23]
+    assert right["bbox"] == [457.92, 405.23, 562.55, 414.23]
+    assert left["text"] == "Dr. Pramita Iriana S.Kp., M.Biomed"
+    assert right["text"] == "Dr. Ali Hamzah S.Kp., MNS"
+    assert [l["block"] for l in lines] == ["b8", "b18", "b11__part1",
+                                           "b11__part2"]
+    assert lines[3]["runs"][0]["text"] == "Dr. Ali Hamzah S.Kp., MNS"
+    assert lines[3]["runs"][0]["words"][0] == [457.92, 469.32]
+    assert lines[3]["bbox"] == [457.92, 405.23, 562.55, 414.23]
+    # The originals are untouched.
+    assert line["runs"][0]["text"].startswith("Dr. Pramita")
+    assert block["id"] == "b11"
+
+
+def test_split_names_are_paired_abreast_and_each_underlined(tmp_path):
+    """The same line end to end, with the source's two rules: two
+    paragraphs in one 1x2 row, each carrying its rule as an underline."""
+    from docx.oxml.ns import qn
+
+    text = "Dr. Pramita Iriana S.Kp., M.Biomed Dr. Ali Hamzah S.Kp., MNS"
+    line = {"block": "b11", "bbox": [272.62, 405.23, 562.55, 414.23],
+            "runs": [{"text": text,
+                      "words": [[272.62, 284.01], [286.48, 316.79],
+                                [319.25, 341.21], [343.68, 364.83],
+                                [367.3, 407.7], [457.92, 469.32],
+                                [471.78, 481.94], [484.41, 516.87],
+                                [519.34, 540.49], [542.96, 562.55]],
+                      "font": {"name": "Segoe UI", "size": 9.0}}]}
+    block = _fidelity_block("b11", line["bbox"], text)
+    pack = _manual_fidelity_pack(
+        tmp_path,
+        [{"n": 1, "width": 595.28, "height": 935.43,
+          "blocks": [block], "lines": [line]}],
+    )
+    pack.write_page_graphics(1, {"rules": [
+        {"bbox": [272.62, 412.5, 407.7, 413.02], "width": 0.0, "dir": "h"},
+        {"bbox": [457.92, 412.5, 562.55, 413.02], "width": 0.0, "dir": "h"},
+    ], "boxes": []})
+
+    document = Document(str(dl.to_docx_layout(pack, tmp_path / "names.docx")))
+
+    assert len(document.tables) == 1
+    cells = document.tables[0].rows[0].cells
+    assert [cell.text for cell in cells] == [
+        "Dr. Pramita Iriana S.Kp., M.Biomed", "Dr. Ali Hamzah S.Kp., MNS"]
+    for cell in cells:
+        # Each rule is exactly its name's width: a run underline, which
+        # follows the text -- see `_rule_is_the_texts_own`.
+        assert all(run.font.underline for run in cell.paragraphs[0].runs), \
+            cell.text
+
+
+def test_a_rule_the_width_of_a_lines_own_ink_is_a_run_underline(tmp_path):
+    """`tes12` page 2's names again. A `w:pBdr` bottom border spans the
+    paragraph's BOX, so `_apply_decorations` indents the box to the
+    rule's extent -- and a rule that is exactly the text's own width
+    makes a box exactly as wide as its widest line, which any wider face
+    wraps: 'Dr. Pramita Iriana S.Kp., M.Biomed' broke at 'M.Biomed' in
+    Noto Sans. A rule that starts and ends where a one-line block's ink
+    does, within `ALIGN_TOL` at both ends, is the text's own underline,
+    and `w:u` follows the text at whatever width the reader sets it. No
+    border, no indent: the paragraph keeps the box its alignment gave it.
+
+    A rule wider than the ink -- the masthead rule of `tes2`, 221pt under
+    a 224pt heading's column -- is still a border."""
+    from docx.oxml.ns import qn
+
+    text = "Dr. Pramita Iriana S.Kp., M.Biomed"
+    line = {"block": "b1", "bbox": [272.62, 405.23, 407.7, 414.23],
+            "runs": [{"text": text,
+                      "words": [[272.62, 284.01], [286.48, 316.79],
+                                [319.25, 341.21], [343.68, 364.83],
+                                [367.3, 407.7]],
+                      "font": {"name": "Segoe UI", "size": 9.0}}]}
+    block = _fidelity_block("b1", line["bbox"], text)
+    wide = _fidelity_block("b2", (100.0, 500.0, 300.0, 512.0), "Masthead")
+    wide_line = _fidelity_line("b2", wide["bbox"], "Masthead")
+    pack = _manual_fidelity_pack(
+        tmp_path,
+        [{"n": 1, "width": 595.28, "height": 935.43,
+          "blocks": [block, wide], "lines": [line, wide_line]}],
+    )
+    pack.write_page_graphics(1, {"rules": [
+        {"bbox": [272.62, 412.5, 407.7, 413.02], "width": 0.0, "dir": "h"},
+        {"bbox": [60.0, 514.0, 340.0, 514.0], "width": 0.75, "dir": "h"},
+    ], "boxes": []})
+
+    document = Document(str(dl.to_docx_layout(pack, tmp_path / "u.docx")))
+
+    name = next(p for p in document.paragraphs if p.text == text)
+    assert name._p.pPr.find(qn("w:pBdr")) is None
+    assert all(run.font.underline for run in name.runs)
+    # No indent to the rule: the box is the alignment's own -- here run
+    # into the margin, since this line's ink sets the page's right edge
+    # (`page_edge_right_indent`).
+    right = name.paragraph_format.right_indent
+    assert right is None or right.pt < 0
+    masthead = next(p for p in document.paragraphs if p.text == "Masthead")
+    assert masthead._p.pPr.find(qn("w:pBdr")) is not None
+    assert not any(run.font.underline for run in masthead.runs)
+
+
+def test_a_paragraph_row_at_the_page_edge_takes_the_margin_as_room(tmp_path):
+    """`tes12` page 2's 'Direktur' | 'Bandung, / Ketua Jurusan
+    Keperawatan' row. The right partner is centred in its cell, and its
+    box is trimmed symmetrically about its axis (`_centre_indents`) --
+    so the room the box has is twice the SHORTER distance from the axis
+    to a cell edge. With the boundary at the partner's own x0 and the
+    cell ending at the page margin, which the source's ink defines, both
+    distances are half the ink and the box IS the ink: 'Ketua Jurusan
+    Keperawatan' wrapped in every face but the source's.
+
+    Two things `_emit_paragraph_row` does that a nested-table frame
+    cannot: the boundary goes at the gutter's midpoint (the row holds
+    paragraphs, which carry their own indent -- the rule
+    `_emit_image_row` gives), and when a partner's ink reaches the
+    column's right edge the frame runs on into the page's right margin
+    -- the same `overhang` a key/value table takes for a value column
+    that ends at the edge. Nothing stands in the margin; the axis stays
+    where the source put it; the wider box costs nothing that fits."""
+    from docx.oxml.ns import qn
+
+    direktur = _fidelity_block("b10", (324.1, 314.5, 356.2, 323.5),
+                               "Direktur")
+    bandung = _fidelity_block("b09", (455.7, 303.2, 564.8, 323.5),
+                              "Bandung,\nKetua Jurusan Keperawatan")
+    lines = [_fidelity_line("b10", direktur["bbox"], "Direktur"),
+             _fidelity_line("b09", [490.2, 303.2, 530.3, 313.2], "Bandung,"),
+             _fidelity_line("b09", [455.7, 314.5, 564.8, 323.5],
+                            "Ketua Jurusan Keperawatan")]
+    legend = _fidelity_block("t1", [28.35, 300.53, 238.11, 430.36],
+                             "[table p0001_t01]", role="table",
+                             table_id="p0001_t01")
+    table = {"id": "p0001_t01", "page": 1, "strategy": "lattice",
+             "confidence": 0.9, "bbox": legend["bbox"],
+             "rows": [["Nilai", "Bobot"], ["A", "4.00"]],
+             "cells": [[_cell(28.35, 300.53, 133.23, 365.0),
+                        _cell(133.23, 300.53, 238.11, 365.0)],
+                       [_cell(28.35, 365.0, 133.23, 430.36),
+                        _cell(133.23, 365.0, 238.11, 430.36)]]}
+    pack = _manual_fidelity_pack(
+        tmp_path,
+        [{"n": 1, "width": 595.28, "height": 935.43,
+          "blocks": [legend, bandung, direktur], "lines": lines}],
+        [table])
+
+    document = Document(str(dl.to_docx_layout(pack, tmp_path / "row.docx")))
+
+    outer = document.tables[0]
+    stack = outer.rows[0].cells[1]
+    row = stack.tables[0]
+    grid = [int(col.get(qn("w:w"))) / 20.0
+            for col in row._tbl.tblGrid.findall(qn("w:gridCol"))]
+    # The stack cell starts at the legend's edge, 238.11. The boundary
+    # is the gutter's midpoint, (356.2 + 455.7) / 2 = 405.95; the right
+    # cell runs to the page's edge, 595.28, not the margin at 564.8.
+    assert 238.11 + grid[0] == pytest.approx(405.95, abs=0.1)
+    assert 238.11 + sum(grid) == pytest.approx(595.28, abs=0.1)
+    right = row.rows[0].cells[1].paragraphs[0]
+    fmt = right.paragraph_format
+    # Centred on the source axis 510.25 inside 405.95..595.28: the
+    # nearer edge is 85.03 off, so the box is 425.22..595.28 -- a left
+    # indent of 19.27 and no right indent -- 170pt for 109pt of ink.
+    assert right.alignment is not None
+    assert fmt.left_indent.pt == pytest.approx(19.27, abs=0.1)
+    assert fmt.right_indent is None
+
+
+def test_a_left_paragraph_ending_at_the_page_edge_may_run_into_the_margin(
+        tmp_path):
+    """`tes12`'s 'Hal 1 dari 2': a left-aligned line at x 504.5-549.9 on
+    a page whose right margin IS that 549.9, since the margin is the
+    ink's own extent. A left-aligned paragraph takes no right indent
+    (`paragraph_indents`), so its box ran to the margin -- exactly its
+    own width -- and wrapped '2' onto a second line in every face but
+    the source's, and once pushed the footer onto a page of its own.
+
+    The right edge carries no layout information for a left-aligned
+    paragraph, and past the column's edge lies the page's right margin,
+    where nothing stands: the paragraph gets it as a NEGATIVE right
+    indent, the `overhang` a key/value table's value column already
+    takes. Only when the ink reaches the edge, only in the page's own
+    flow (a cell's text must stay in its cell), and never in a native
+    left column, whose "overhang" is the half gutter its Word column
+    already holds."""
+    footer = _fidelity_block("b10", (504.5, 895.6, 549.9, 904.6),
+                             "Hal 1 dari 2")
+    body = _fidelity_block("b01", (39.7, 100.0, 300.0, 109.0),
+                           "Nama : Dinda")
+    lines = [_fidelity_line(b["id"], b["bbox"], b["text"])
+             for b in (body, footer)]
+    pack = _manual_fidelity_pack(
+        tmp_path,
+        [{"n": 1, "width": 595.28, "height": 935.43,
+          "blocks": [body, footer], "lines": lines}],
+    )
+
+    document = Document(str(dl.to_docx_layout(pack, tmp_path / "hal.docx")))
+
+    hal = next(p for p in document.paragraphs if p.text == "Hal 1 dari 2")
+    fmt = hal.paragraph_format
+    # 504.5 - 39.7, less the `FIT_MARGIN_PT` a box exactly as wide as
+    # its line absorbs into its left indent (`_absorbed_left_indent`).
+    assert fmt.left_indent.pt == pytest.approx(504.5 - 39.7 - 0.5, abs=0.05)
+    # The page's right margin is 595.28 - 549.9 = 45.38, and the box
+    # runs that far past the column.
+    assert fmt.right_indent.pt == pytest.approx(-(595.28 - 549.9), abs=0.05)
+    body_p = next(p for p in document.paragraphs if p.text == "Nama : Dinda")
+    assert body_p.paragraph_format.right_indent is None
 
 
 def test_a_seal_beside_a_title_renders_in_one_two_cell_row(
