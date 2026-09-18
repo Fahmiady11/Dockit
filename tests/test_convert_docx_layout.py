@@ -2855,6 +2855,83 @@ def test_two_paragraphs_printed_abreast_in_one_flow_are_one_row():
     assert dl._paragraph_rows(tall) == {}
 
 
+def test_three_labels_on_one_baseline_are_one_row_of_three():
+    """Three signature labels abreast -- 'Mengetahui' | 'Menyetujui' |
+    'Mahasiswa' -- in one column. `_paragraph_rows` pairs only two;
+    `_abreast_rows` takes the whole run as one row, partners by x."""
+    a = _ir_item("a", [40.0, 700.0, 120.0, 710.0])
+    b = _ir_item("b", [240.0, 700.0, 320.0, 710.0])
+    c = _ir_item("c", [440.0, 700.0, 520.0, 710.0])
+    d = _ir_item("d", [40.0, 760.0, 300.0, 770.0])
+
+    rows = dl._abreast_rows([b, a, c, d])
+
+    assert list(rows) == [0]
+    assert rows[0]["partners"] == (a, b, c)
+    assert rows[0]["indices"] == (0, 1, 2)
+    assert rows[0]["bbox"] == (40.0, 700.0, 520.0, 710.0)
+    # Two items only, or a stack, is not this function's shape: the pair
+    # path (`_paragraph_rows`) or the flow keeps them.
+    assert dl._abreast_rows([a, b]) == {}
+    assert dl._abreast_rows([a, d]) == {}
+    # A run taller than a short band stays in the flow.
+    tall = [_ir_item(i, [x, 0.0, x + 60.0, 30.0]) for i, x in (("t1", 10.0), ("t2", 100.0), ("t3", 200.0))]
+    assert dl._abreast_rows(tall) == {}
+    # Indices in `skip` (taken by an image row) never join a run.
+    assert dl._abreast_rows([a, b, c], skip={1}) == {}
+
+
+def test_three_labels_abreast_render_as_one_row_table_and_reflow(tmp_path):
+    """End to end: one borderless 1x3 table, each label in its own cell at
+    its own x, the block below it flowing from the row's foot. Catches:
+    the pre-fix flow, which paired two and set the third a line under
+    them. Cells are real cells: a longer label would wrap inside its
+    cell, not overprint its neighbour -- which is why this is a table
+    and not a page frame."""
+    from docx.oxml.ns import qn
+
+    labels = [("a", (40.0, 700.0, 120.0, 710.0), "Mengetahui"),
+              ("b", (240.0, 700.0, 320.0, 710.0), "Menyetujui"),
+              ("c", (440.0, 700.0, 520.0, 710.0), "Mahasiswa")]
+    below = _fidelity_block("d", (40.0, 760.0, 300.0, 770.0), "Nama Dosen")
+    blocks = [_fidelity_block(i, box, text) for i, box, text in labels] + [below]
+    lines = [_fidelity_line(b["id"], b["bbox"], b["text"]) for b in blocks]
+    pack = _manual_fidelity_pack(
+        tmp_path, [{"n": 1, "width": 595.28, "height": 842.0,
+                    "blocks": blocks, "lines": lines}])
+
+    document = Document(str(dl.to_docx_layout(pack, tmp_path / "abreast.docx")))
+
+    assert len(document.tables) == 1
+    row = document.tables[0].rows[0]
+    assert [cell.text for cell in row.cells] == ["Mengetahui", "Menyetujui", "Mahasiswa"]
+    grid = [int(col.get(qn("w:w"))) / 20.0
+            for col in document.tables[0]._tbl.tblGrid.findall(qn("w:gridCol"))]
+    # Boundaries at the gutter midpoints: (120 + 240) / 2 = 180 and
+    # (320 + 440) / 2 = 380, from the page's left margin 40.
+    edges = [40.0]
+    for width in grid:
+        edges.append(edges[-1] + width)
+    assert edges[1] == pytest.approx(180.0, abs=0.1)
+    assert edges[2] == pytest.approx(380.0, abs=0.1)
+    assert document.tables[0]._tbl.tblPr.find(qn("w:tblBorders")) is None
+    nama = next(p for p in document.paragraphs if p.text == "Nama Dosen")
+    # 760 - 710 less the paragraph's own lead, as any flowing block.
+    assert 44.0 <= nama.paragraph_format.space_before.pt <= 50.0
+
+
+def test_the_pair_path_still_takes_a_pair(tmp_path):
+    """Two items abreast are `_paragraph_rows`' (unchanged): one 1x2 row."""
+    a = _fidelity_block("a", (287.2, 416.6, 393.1, 425.6), "NIP. 1970")
+    b = _fidelity_block("b", (457.3, 416.6, 563.2, 425.6), "NIP. 1971")
+    lines = [_fidelity_line(x["id"], x["bbox"], x["text"]) for x in (a, b)]
+    pack = _manual_fidelity_pack(
+        tmp_path, [{"n": 1, "width": 595.28, "height": 935.43,
+                    "blocks": [a, b], "lines": lines}])
+    document = Document(str(dl.to_docx_layout(pack, tmp_path / "pair.docx")))
+    assert len(document.tables) == 1 and len(document.tables[0].columns) == 2
+
+
 def test_a_signature_stack_beside_a_legend_table_keeps_its_rows(tmp_path):
     """`tes12` page 2 end to end. The legend and the stack share one
     outer 1x2 frame -- the table in the left cell, the stack in the right

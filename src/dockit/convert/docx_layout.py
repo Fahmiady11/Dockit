@@ -4930,6 +4930,82 @@ def _paragraph_rows(items, skip=frozenset()) -> dict[int, dict]:
     return rows
 
 
+def _abreast_rows(items, skip=frozenset()) -> dict[int, dict]:
+    """`{first item index: row}` for every maximal run of THREE or more
+    consecutive paragraphs printed abreast.
+
+    A row is `{"partners", "indices", "bbox"}`, partners ordered by x.
+    Each item after the first shares a band with the one before it and
+    clears it in x (`_beside_image`'s test), and the run stands no
+    taller than a short band. `_render_ir_column` calls this BEFORE
+    `_paragraph_rows`, handing the caller's `skip` back to it: `_paragraph_rows`
+    scans two at a time and has no notion of a longer run, so left to go
+    first it takes a run's first two items as an ordinary pair and
+    leaves the rest a line under them -- which is exactly the bug this
+    function exists to fix, so it must claim the whole run before the
+    pair path can split it. Three signature labels on one baseline --
+    'Mengetahui' / 'Menyetujui' / 'Mahasiswa' -- become one 1xN row, a
+    real table whose cells grow with their content and push what is
+    below (spec §4.1). Page frames were tried for this shape and
+    withdrawn: a frame does not move when the paragraph above it gains
+    a line.
+    """
+    rows: dict[int, dict] = {}
+    index = 0
+    while index < len(items):
+        if index in skip or items[index].kind != "paragraph":
+            index += 1
+            continue
+        end = index
+        while (end + 1 < len(items) and end + 1 not in skip
+               and _beside_image(items[end], items[end + 1])):
+            end += 1
+        run = items[index:end + 1]
+        if len(run) >= 3:
+            partners = tuple(sorted(run, key=lambda item: item.bbox[0]))
+            bbox = (partners[0].bbox[0], min(i.bbox[1] for i in run),
+                    partners[-1].bbox[2], max(i.bbox[3] for i in run))
+            if bbox[3] - bbox[1] < SHORT_SECTION_MAX_HEIGHT_PT:
+                rows[index] = {"partners": partners,
+                               "indices": tuple(range(index, end + 1)),
+                               "bbox": bbox}
+                index = end + 1
+                continue
+        index += 1
+    return rows
+
+
+def _emit_abreast_row(document, pack, row, border_rules, kv_by_block,
+                      kv_box_by_block, decorations, *, left: float,
+                      right: float, overhang: float = 0.0) -> None:
+    """N paragraphs abreast as one borderless 1xN row.
+
+    `_open_column_frame` with the boundaries at the gutter midpoints --
+    partners carry their own `w:ind` from their cell, so the boundary is
+    free to sit where it is honest -- and, when the last partner's ink
+    reaches the column's edge, the frame runs on by `overhang` into the
+    page margin, the room a key/value value column takes for the same
+    reason. Every cell flows from the band's top less the tallest first
+    lead (`_short_band_lead`), so the lower-starting partners keep their
+    offset as `space_before`.
+    """
+    from .layout_ir import LayoutColumn
+
+    partners = row["partners"]
+    boundaries = [(a.bbox[2] + b.bbox[0]) / 2.0 for a, b in zip(partners, partners[1:])]
+    if partners[-1].bbox[2] >= right - ALIGN_TOL:
+        right += max(0.0, overhang)
+    columns = [LayoutColumn(bbox=item.bbox, items=(item,)) for item in partners]
+    table_row, edges = _open_column_frame(document, boundaries, left, right)
+    band_top = row["bbox"][1] - _short_band_lead(columns, kv_by_block, decorations)
+    for cell, column, cell_edges in zip(table_row.cells, columns, edges):
+        _render_ir_column(
+            cell, pack, column, border_rules, kv_by_block, kv_box_by_block,
+            decorations, cell_edges, band_top, (left + right) / 2.0,
+            confined=True,
+        )
+
+
 def _emit_paragraph_row(document, pack, row, border_rules, kv_by_block,
                         kv_box_by_block, decorations, *, left: float,
                         right: float, overhang: float = 0.0) -> None:
@@ -5127,17 +5203,28 @@ def _render_ir_column(
     # row covers, so this loop meets a row where it starts; the rest of
     # its indexes are skipped, having been emitted with it.
     image_rows = _image_rows(column.items)
+    image_indices = {index for row in image_rows.values()
+                     for index in row["indices"]}
+    # A run of three or more is `_abreast_rows`' shape and is decided
+    # before the pair path gets a look -- otherwise a greedy pair takes
+    # the run's first two items (as it did for 'Mengetahui' /
+    # 'Menyetujui' / 'Mahasiswa') and leaves the pair path's own
+    # docstring claim -- that it takes runs "first" -- true only in the
+    # sense that a run of exactly two is never this function's to take.
+    abreast_rows = _abreast_rows(column.items, skip=image_indices)
     paragraph_rows = _paragraph_rows(
-        column.items, skip={index for row in image_rows.values()
-                            for index in row["indices"]})
-    consumed = {index for rows in (image_rows, paragraph_rows)
+        column.items, skip=image_indices | {
+            index for row in abreast_rows.values() for index in row["indices"]})
+    consumed = {index for rows in (image_rows, paragraph_rows, abreast_rows)
                 for row in rows.values() for index in row["indices"][1:]}
     for index, item in enumerate(column.items):
         if index in consumed:
             continue
         image_row = image_rows.get(index)
         paragraph_row = paragraph_rows.get(index)
-        row = image_row if image_row is not None else paragraph_row
+        abreast_row = abreast_rows.get(index)
+        row = image_row if image_row is not None else (
+            paragraph_row if paragraph_row is not None else abreast_row)
         item_bbox = list(item.bbox if row is None else row["bbox"])
         if index == 0 and lead_gap_as_spacer:
             gap = round(max(0.0, infer_gaps(prev_block, {"bbox": item_bbox})
@@ -5179,6 +5266,22 @@ def _render_ir_column(
                 right=column_bounds[1], overhang=overhang,
             )
             prev_block = {"bbox": item_bbox}
+            prev_emitted_table = True
+            continue
+        if abreast_row is not None:
+            gap = round(max(0.0, infer_gaps(prev_block, {"bbox": list(abreast_row["bbox"])})
+                            - _short_band_lead(
+                                [LayoutColumn(bbox=p.bbox, items=(p,))
+                                 for p in abreast_row["partners"]],
+                                kv_by_block, decorations)), 2)
+            if prev_emitted_table or gap > 0:
+                _emit_table_separator(document, gap)
+            _emit_abreast_row(
+                document, pack, abreast_row, border_rules, kv_by_block,
+                kv_box_by_block, decorations, left=column_bounds[0],
+                right=column_bounds[1], overhang=overhang,
+            )
+            prev_block = {"bbox": list(abreast_row["bbox"])}
             prev_emitted_table = True
             continue
         if item.kind == "image":
