@@ -69,10 +69,51 @@ def test_an_unknown_face_falls_back_to_its_class(tmp_path):
     plan = fe.plan_for("PlayfairDisplay", _pack(tmp_path), vendor_dir=vendor)
     assert plan.tier == 3
     assert plan.family == "Noto Serif"
-    assert plan.files == {"regular": vendor / "NotoSerif-Regular.ttf"}
+    # Vendor file takes precedence for regular; other cuts may come from fontconfig
+    # if the system has Noto Serif installed -- we assert the paths exist, not the dict size.
+    assert plan.files["regular"] == vendor / "NotoSerif-Regular.ttf"
+    assert all(p.is_file() for p in plan.files.values())
+
+
+def test_vendor_dir_partial_fill_fontconfig_fills_gaps(tmp_path):
+    # Vendor dir has only regular; fontconfig should fill bold/italic/bolditalic
+    # if available and the family matches (not a substitute).
+    vendor = tmp_path / "vendor"
+    vendor.mkdir()
+    (vendor / "NotoSans-Regular.ttf").write_bytes(b"\0" * 16)
+    files = fe.vendor_font("Noto Sans", vendor)
+    assert files["regular"] == vendor / "NotoSans-Regular.ttf"
+    # Check if fontconfig is available and answers "Noto Sans" for bold
+    import shutil
+    import subprocess
+    if shutil.which("fc-match"):
+        out = subprocess.run(
+            ["fc-match", "-f", "%{family}|%{file}", "Noto Sans:bold"],
+            capture_output=True, text=True)
+        answered, _, path = out.stdout.partition("|")
+        if "noto sans" in answered.lower():
+            # fontconfig found it, so bold should be present
+            assert "bold" in files
+        else:
+            pytest.skip(f"fc-match answered {answered} (not Noto Sans), skipping bold assertion")
+    else:
+        pytest.skip("fc-match not available")
 
 
 def test_nothing_available_means_no_plan(tmp_path):
+    # If fontconfig finds "Noto Sans" (the tier-3 fallback) on the system, a plan
+    # will be created; skip in that case. If fc-match answers with a substitute
+    # (not "Noto Sans"), the guard must reject it.
+    import shutil
+    import subprocess
+    if shutil.which("fc-match"):
+        out = subprocess.run(
+            ["fc-match", "-f", "%{family}|%{file}", "Noto Sans:regular"],
+            capture_output=True, text=True)
+        answered, _, path = out.stdout.partition("|")
+        if "noto sans" in answered.lower() and path:
+            pytest.skip("Noto Sans is available on this system, so plan_for will create a tier-3 plan")
+    # If we reach here, fontconfig is unavailable or doesn't find Noto Sans
     assert fe.plan_for("Wholly Unknown", _pack(tmp_path), vendor_dir=tmp_path / "empty") is None
 
 

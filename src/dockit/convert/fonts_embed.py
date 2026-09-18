@@ -62,8 +62,10 @@ class Plan:
 
 def vendor_font(family: str, vendor_dir: Path | None) -> dict[str, Path]:
     """The files for `family`'s four cuts: `vendor_dir/<Family>-<Cut>.ttf`
-    first, then whatever fontconfig resolves the family to -- accepted
-    only when fontconfig answers with that family, not a substitute."""
+    first, then whatever fontconfig resolves the family to. Each cut
+    independently tries vendor_dir first, and falls back to fontconfig
+    (accepting only an answer whose family is the requested one, not a
+    substitute) when the vendor file is not found."""
     stem = family.replace(" ", "")
     files: dict[str, Path] = {}
     for cut, suffix in CUTS.items():
@@ -71,7 +73,8 @@ def vendor_font(family: str, vendor_dir: Path | None) -> dict[str, Path]:
             path = Path(vendor_dir) / f"{stem}-{suffix}.ttf"
             if path.is_file():
                 files[cut] = path
-        elif shutil.which("fc-match"):
+                continue
+        if shutil.which("fc-match"):
             out = subprocess.run(
                 ["fc-match", "-f", "%{family}|%{file}", f"{family}{FC_STYLES[cut]}"],
                 capture_output=True, text=True)
