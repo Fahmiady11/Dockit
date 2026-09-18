@@ -34,7 +34,22 @@ from pathlib import Path
 
 from .. import backends
 from ..errors import DockitError
+from . import fonts_embed
 from .layout_ir import LayoutColumn, build_page_layout, split_side_by_side
+
+# Whether a planned face is embedded under the SOURCE family's name
+# (`docx.embed_fonts`): Task 1's spike found LibreOffice honours an
+# embedded file declared under a foreign `w:name` (Carlito embedded as
+# "Segoe UI" rendered as Carlito), and a Word that has the real face
+# keeps using it. Both set the source's widths.
+EMBED_UNDER_SOURCE_NAME = True
+
+# family -> fallback font file, for the document being written; only
+# tier-3 families (spec §3.2) -- an embedded own face or metric clone
+# already sets the source's widths and needs no fitting. Reset by
+# `to_docx_layout` per document, so a family planned for one pack does
+# not fit the runs of the next.
+_WIDTH_FIT: dict[str, Path] = {}
 
 # Points of slack when deciding whether two edges "agree". Sized for the
 # sub-point wobble in extracted line bboxes, not for design tolerance: a
@@ -897,6 +912,84 @@ def value_column_x(lines: list[dict]) -> float | None:
     return min(xs) if xs else None
 
 
+def _plan_fonts(pack) -> dict[str, fonts_embed.Plan]:
+    """One plan per family the pack's lines use."""
+    families: set[str] = set()
+    for page in pack.manifest().get("pages_index", []):
+        for line in pack.page_lines(page["n"]):
+            for run in line.get("runs") or []:
+                family = (run.get("font") or {}).get("family")
+                if family:
+                    families.add(family)
+    plans = {}
+    for family in sorted(families):
+        plan = fonts_embed.plan_for(family, pack, fonts_embed.VENDOR_DIR)
+        if plan is not None:
+            plans[family] = plan
+    return plans
+
+
+def _fit_run(run, text: str, font: dict | None, ink: float | None,
+             gaps: list[float] | tuple[float, ...] = ()) -> None:
+    """Scale and track `run` so the fallback face sets `text` at the
+    source's `ink` width (`fonts_embed.width_fit`), for a tier-3 family
+    only. `tes12`'s 'Hal 1 dari 2' is 45.44pt of Segoe UI ink at 9pt;
+    the class fallback sets it ~10% wider, and without the fit every
+    such run pushes the words after it off their measured x.
+
+    Nothing when the family has no fallback file, the size is unknown
+    or the ink is (a run whose text and positions disagree): a wrong
+    fit is worse than none. Nothing either when one of `gaps` -- the
+    source's inter-word gaps -- is wide: the ink across a wide gap is
+    whitespace the run's spaces only approximate (`expand_wide_gaps`
+    states it in source spaces; a run of fewer than four tokens keeps
+    its one), and a fit would put the difference into the glyphs.
+    Measured on `tes12`: the grade rows '2 45 45 3.50 B' (31-34pt
+    between 8pt Noto Sans words) would be scaled 328%, 'T P' 371% and
+    'Predikat :' 502%. Wide is `WIDE_GAP_FACTOR` spaces of the fallback
+    face at this size -- the width the emitted " " will actually have.
+    """
+    family = (font or {}).get("family")
+    size = (font or {}).get("size")
+    path = _WIDTH_FIT.get(family)
+    if path is None or not size or ink is None:
+        return
+    space = fonts_embed.text_width(" ", float(size), path)
+    if not space or any(gap >= WIDE_GAP_FACTOR * space for gap in gaps):
+        return
+    from .docx import apply_width_fit
+
+    apply_width_fit(run, fonts_embed.width_fit(text, float(size), ink, path))
+
+
+def _run_ink(run: dict) -> tuple[float | None, list[float]]:
+    """``(ink, gaps)`` of `run` for `_fit_run`: x1 of its last word minus
+    x0 of its first, and the gap before each word after the first.
+    ``(None, [])`` for a run whose text and positions disagree -- the
+    same rule `_run_pieces` and `expand_wide_gaps` refuse it by -- since
+    its ink then belongs to words other than the ones being set."""
+    words = run.get("words") or []
+    tokens = (run.get("text") or "").split(" ")
+    if not words or len(tokens) != len(words):
+        return None, []
+    gaps = [float(words[i + 1][0]) - float(words[i][1])
+            for i in range(len(words) - 1)]
+    return float(words[-1][1]) - float(words[0][0]), gaps
+
+
+def _emit_piece(paragraph, spec: dict):
+    """A `split_at_xs`/`split_at_colon` piece as a run of `paragraph`,
+    with its font and, for a tier-3 family, its width fit -- the one
+    path the kv and columnar table emitters put a dealt piece through,
+    so a piece is fitted by the same rule as `_emit_paragraph`'s run."""
+    from .docx import _apply_font
+
+    run = paragraph.add_run(spec["text"])
+    _apply_font(run, spec.get("font"))
+    _fit_run(run, spec["text"], spec.get("font"), spec.get("ink"),
+             spec.get("gaps") or ())
+    return run
+
 def _run_pieces(line: dict):
     """Yield ``(run, tokens, positions, separators)`` for each run of
     `line`, `separators` parallel to `tokens` and holding what belongs
@@ -955,10 +1048,11 @@ def split_at_xs(line: dict, xs: list[float],
     ``xs[i] - tol`` goes in group ``i + 1`` at least, so group 0 is
     everything left of the first boundary and the last group everything
     at or right of the last. Same ``{"text", "font"}`` pieces and the
-    same spacing rebuild (`_run_pieces`) as `split_at_colon`, and the
-    same rule that a group's first piece carries no leading separator --
-    it starts a cell, and the gutter it was measured across is the
-    table's, not the text's.
+    same spacing rebuild (`_run_pieces`) as `split_at_colon`, plus each
+    piece's ``"ink"`` (x1 of its last word minus x0 of its first) and
+    ``"gaps"`` for `_fit_run`; and the same rule that a group's first
+    piece carries no leading separator -- it starts a cell, and the
+    gutter it was measured across is the table's, not the text's.
 
     This is how a columnar block's line is dealt into its cells: `tes5`
     page 2's 'Nilai Huruf   Bobot Nilai   Level' is ONE run whose words
@@ -970,21 +1064,36 @@ def split_at_xs(line: dict, xs: list[float],
     for run, tokens, positions, separators in _run_pieces(line):
         font = run.get("font")
         if separators is None:
-            groups[0].append({"text": run.get("text") or "", "font": font})
+            groups[0].append({"text": run.get("text") or "", "font": font,
+                              "ink": None, "gaps": []})
             continue
         taken: list[str] = []
+        # The piece's ink is x1 of its last word minus x0 of its first,
+        # and its gaps those between the words it took -- what
+        # `_fit_run` sets the piece at in a fallback face. The gutter
+        # it was dealt across belongs to the table, not the ink.
+        first_x0 = last_x1 = 0.0
+        gaps: list[float] = []
         side = groups[0]
         for i, token in enumerate(tokens):
             x0 = float(positions[i][0])
             wanted = groups[sum(1 for x in xs if x0 >= x - tol)]
             if wanted is not side:
                 if taken:
-                    side.append({"text": "".join(taken), "font": font})
+                    side.append({"text": "".join(taken), "font": font,
+                                 "ink": last_x1 - first_x0, "gaps": gaps})
                     taken = []
                 side = wanted
+            if not taken:
+                first_x0 = x0
+                gaps = []
+            else:
+                gaps.append(x0 - last_x1)
+            last_x1 = float(positions[i][1])
             taken.append(separators[i] + token if (taken or side) else token)
         if taken:
-            side.append({"text": "".join(taken), "font": font})
+            side.append({"text": "".join(taken), "font": font,
+                         "ink": last_x1 - first_x0, "gaps": gaps})
     return groups
 
 
@@ -2961,6 +3070,9 @@ def _emit_paragraph(document, block: dict, lines: list[dict],
                 for lead, run_spec in zip(leads, line["runs"]):
                     run = paragraph.add_run(lead + expand_wide_gaps(run_spec))
                     _apply_font(run, run_spec.get("font"))
+                    ink, gaps = _run_ink(run_spec)
+                    _fit_run(run, run_spec.get("text") or "",
+                             run_spec.get("font"), ink, gaps)
                 index += 1
         return paragraph
 
@@ -3865,7 +3977,7 @@ def _emit_kv_table(document, block: dict, lines: list[dict], colon_x: float,
         if inset > 0:
             label_para.paragraph_format.left_indent = Pt(inset)
         for spec in label_runs:
-            _apply_font(label_para.add_run(spec["text"]), spec.get("font"))
+            _emit_piece(label_para, spec)
 
         colon_para = cells[1].paragraphs[0]
         _set_spacing(colon_para)
@@ -3874,7 +3986,7 @@ def _emit_kv_table(document, block: dict, lines: list[dict], colon_x: float,
         value_para = cells[2].paragraphs[0]
         _set_spacing(value_para)
         for spec in value_runs:
-            _apply_font(value_para.add_run(spec["text"]), spec.get("font"))
+            _emit_piece(value_para, spec)
         for cell, line in continuations:
             if cell == "label":
                 # A translation line: its words under the label go on as
@@ -3886,13 +3998,11 @@ def _emit_kv_table(document, block: dict, lines: list[dict], colon_x: float,
                 label_more, value_more = split_at_x(line, value_x)
                 label_para.add_run().add_break()
                 for spec in label_more:
-                    _apply_font(label_para.add_run(spec["text"]),
-                                spec.get("font"))
+                    _emit_piece(label_para, spec)
                 if value_more:
                     value_para.add_run().add_break()
                     for spec in value_more:
-                        _apply_font(value_para.add_run(spec["text"]),
-                                    spec.get("font"))
+                        _emit_piece(value_para, spec)
                 continue
             value_para.add_run().add_break()
             # Same spacing rebuild the key line gets through
@@ -4037,7 +4147,7 @@ def _emit_columnar_table(document, block: dict, lines: list[dict],
             if right_inset:
                 fmt.right_indent = Pt(right_inset)
             for spec in pieces[index]:
-                _apply_font(paragraph.add_run(spec["text"]), spec.get("font"))
+                _emit_piece(paragraph, spec)
 
 
 def _emit_boxed_paragraph(document, block: dict, lines: list[dict],
@@ -6415,13 +6525,17 @@ def to_docx_layout(pack, out) -> Path:
     from docx import Document
     from docx.enum.section import WD_SECTION
 
-    from .docx import declare_fonts
+    from .docx import declare_fonts, embed_fonts
 
     pack.require_version(
         4, reason="the per-line, graphics, image placement, per-cell "
                   "text extent and per-word position data")
     manifest = pack.manifest()
     document = Document()
+    plans = _plan_fonts(pack)
+    _WIDTH_FIT.clear()
+    _WIDTH_FIT.update({family: plan.files["regular"]
+                       for family, plan in plans.items() if plan.tier == 3})
     # `wp:docPr` ids must be unique across the document.
     shape_id = FRAME_SHAPE_ID_BASE
 
@@ -6994,6 +7108,11 @@ def to_docx_layout(pack, out) -> Path:
                 _emit_image(document, pack, record)
 
     out = Path(out)
+    # `declare_fonts` first: it writes the `w:altName`/`w:family` a
+    # reader substitutes by, and `embed_fonts` then adds the `w:embed*`
+    # children to the same entry -- alone it would create a bare one.
     declare_fonts(document)
+    embed_fonts(document, plans,
+                embed_under_source_name=EMBED_UNDER_SOURCE_NAME)
     document.save(str(out))
     return out

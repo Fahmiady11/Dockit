@@ -8534,3 +8534,58 @@ def test_a_scattered_box_group_is_still_only_reported(tmp_path):
 
     assert _anchors(document) == []
     assert any("enclose multiple blocks" in str(w.message) for w in caught)
+
+
+def test_a_tier_three_run_is_fitted_to_its_source_ink(tmp_path, monkeypatch):
+    """'Hal 1 dari 2' is 45.44pt of Segoe UI ink; set in DejaVu Sans (the
+    fallback this test pins) it would be ~54pt. The run carries `w:w`
+    and `w:spacing` that bring it back to 45.44."""
+    from docx.oxml.ns import qn
+
+    dejavu = Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
+    if not dejavu.is_file():
+        pytest.skip("DejaVuSans.ttf not installed")
+    monkeypatch.setattr(dl, "_plan_fonts", lambda pack: {"Segoe UI": dl.fonts_embed.Plan(3, "DejaVu Sans", {"regular": dejavu})})
+    line = {"block": "b1", "bbox": [504.5, 895.6, 549.94, 904.6],
+            "runs": [{"text": "Hal 1 dari 2",
+                      "words": [[504.5, 518.0], [520.0, 524.0], [526.0, 540.0], [542.0, 549.94]],
+                      "font": {"name": "Segoe UI", "family": "Segoe UI", "size": 9.0}}]}
+    block = _fidelity_block("b1", line["bbox"], "Hal 1 dari 2",
+                            font={"family": "Segoe UI", "size": 9.0})
+    pack = _manual_fidelity_pack(
+        tmp_path, [{"n": 1, "width": 595.28, "height": 935.43,
+                    "blocks": [block], "lines": [line]}])
+
+    document = Document(str(dl.to_docx_layout(pack, tmp_path / "fit.docx")))
+
+    run = next(p for p in document.paragraphs if p.text == "Hal 1 dari 2").runs[0]
+    r_pr = run._r.rPr
+    w = r_pr.find(qn("w:w"))
+    assert w is not None and 70 <= int(w.get(qn("w:val"))) <= 95
+    assert r_pr.find(qn("w:spacing")) is not None
+
+
+def test_tier_one_and_two_runs_are_not_fitted(tmp_path, monkeypatch):
+    dejavu = Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
+    if not dejavu.is_file():
+        pytest.skip("DejaVuSans.ttf not installed")
+    monkeypatch.setattr(dl, "_plan_fonts", lambda pack: {"Segoe UI": dl.fonts_embed.Plan(2, "Selawik", {"regular": dejavu})})
+    block = _fidelity_block("b1", (10, 10, 100, 19), "Hal 1 dari 2",
+                            font={"family": "Segoe UI", "size": 9.0})
+    line = _fidelity_line("b1", block["bbox"], "Hal 1 dari 2")
+    line["runs"][0]["font"] = {"family": "Segoe UI", "size": 9.0}
+    pack = _manual_fidelity_pack(tmp_path, [{"n": 1, "blocks": [block], "lines": [line]}])
+
+    document = Document(str(dl.to_docx_layout(pack, tmp_path / "nofit.docx")))
+
+    run = next(p for p in document.paragraphs if p.text == "Hal 1 dari 2").runs[0]
+    assert run._r.rPr is None or run._r.rPr.find(qn("w:w")) is None
+
+
+def test_split_pieces_carry_their_ink_width():
+    line = {"block": "b", "bbox": [0, 0, 100, 10],
+            "runs": [{"text": "A B C D", "words": [[0, 5], [10, 15], [50, 55], [60, 70]],
+                      "font": {"size": 8.0}}]}
+    left, right = dl.split_at_x(line, 30.0)
+    assert left[0]["ink"] == pytest.approx(15.0)
+    assert right[0]["ink"] == pytest.approx(20.0)

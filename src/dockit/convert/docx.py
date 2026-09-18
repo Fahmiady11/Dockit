@@ -365,6 +365,50 @@ def embed_fonts(document, plans: dict, embed_under_source_name: bool = True
     return mapping
 
 
+# `CT_RPr`'s child sequence after `w:w` (ECMA-376 17.3.2.28), the
+# successors `apply_width_fit` inserts before.
+_RPR_AFTER_W = ("w:kern", "w:position", "w:sz", "w:szCs", "w:highlight",
+                "w:u", "w:effect", "w:bdr", "w:shd", "w:fitText",
+                "w:vertAlign", "w:rtl", "w:cs", "w:em", "w:lang",
+                "w:eastAsianLayout", "w:specVanish", "w:oMath")
+
+
+def apply_width_fit(run, fit) -> None:
+    """`w:w` (character scaling, percent) and `w:spacing` (twips per
+    character) on a run -- the pair `fonts_embed.width_fit` computed to
+    set the run at the source's ink width in the embedded fallback face.
+    Nothing for None.
+
+    Both are written whenever there IS a fit, a `w:w` of 100 and a
+    `w:spacing` of 0 included: the fit was measured against an unscaled,
+    untracked setting of the text, and an explicit value is what keeps a
+    style's own scaling or tracking from being added on top. `tes12`'s
+    'Hal 1 dari 2' in DejaVu Sans fits at (87, 0) -- the scale alone
+    lands within 0.02pt of the 45.44pt of ink, and the zero says so.
+
+    Placed by schema position rather than appended: `CT_RPr`'s sequence
+    puts `w:spacing` and `w:w` BEFORE `w:sz`, which `_apply_font` has
+    already written by the time a fit is applied, and Word rejects an
+    `rPr` whose children are out of sequence. `_RPR_AFTER_W` is the tail
+    of python-docx's own `CT_RPr._tag_seq` (which it deletes after the
+    class body, so it cannot be imported) from `w:kern` on; `w:spacing`
+    immediately precedes `w:w`.
+    """
+    if fit is None:
+        return
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    w_percent, spacing_twips = fit
+    r_pr = run._r.get_or_add_rPr()
+    spacing = OxmlElement("w:spacing")
+    spacing.set(qn("w:val"), str(int(spacing_twips)))
+    r_pr.insert_element_before(spacing, "w:w", *_RPR_AFTER_W)
+    scale = OxmlElement("w:w")
+    scale.set(qn("w:val"), str(int(w_percent)))
+    r_pr.insert_element_before(scale, *_RPR_AFTER_W)
+
+
 def _apply_font(run, font: dict | None) -> None:
     """Set a run's face from a docpack font dict.
 
