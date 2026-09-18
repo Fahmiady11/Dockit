@@ -4869,3 +4869,170 @@ sebelumnya.
   dengan fix-nya dibatalkan sementara, karena keduanya nyaris tak
   menggerakkan renderer ini dan tak ada bukti lain bahwa mereka mematok
   sesuatu. Lima sisanya memegang angka yang juga terukur di render.
+
+
+# Pembaruan Claude — 2026-09-18 (`tes11.pdf`: kotak selebar barisnya sendiri)
+
+Dokumen korpus baru: `example_input/tes11.pdf`, sebuah ijazah landscape
+1008x612pt, satu halaman. Bagian tanda tangannya di bawah adalah wilayah
+dua kolom Word asli (`w:cols`, jalur `_render_ir_column`), satu blok dua
+baris di tiap kolom: nama lalu NIP. **Sumbernya MEMUSATKAN keduanya** —
+sumbu blok kiri 253.21 lawan 253.225, blok kanan 640.695 lawan 640.7 —
+bukan rata kiri. Ini diukur dari `0001.lines.json`, bukan diduga, dan
+penting karena laporan awalnya membaca NIP kanan sebagai "menjorok" saat
+justru di situlah sumbernya menaruhnya; render kolom kanan sudah cocok
+dengan sumbernya sebelum sesi ini dan tak disentuh.
+
+Yang rusak hanya blok KIRI, dan penyebabnya dua, bertumpuk, satu keluarga.
+Keduanya bentuk yang sama: **sebuah kotak yang lebarnya persis lebar baris
+terlebarnya sendiri.**
+
+## 1. `afd00bb` — satu baris body bukan bukti justify
+
+`infer_alignment` menguji justify dengan "setiap baris kecuali yang
+terakhir mengisi kolom dari tepi ke tepi". Blok dua baris hanya
+menyediakan SATU baris body. Dan sebuah kolom diukur DARI teksnya —
+`text_column` dari blok body, batas kolom Word asli dari baris
+terlebarnya (`native_column_widths`) — jadi baris terlebar dalam sebuah
+kolom mencapai kedua tepi kolom itu secara konstruksi.
+
+Blok kiri `tes11` sendirian di kolomnya: kolomnya 94.15-412.26, namanya
+94.16-412.26. Ujinya membaca definisi kolomnya sendiri. Paragraf pertama
+docstring `infer_alignment` sudah menulis bahaya yang sama satu langkah
+sebelumnya ("satu baris memenuhi kedua aturan tepi secara trivial") dan
+menyusun urutan ujinya di sekitar itu; uji justify tak diberi
+perlindungan yang sama. Sekarang perlu **dua** baris body — sebab yang
+sama "right" perlu dua baris.
+
+Tak ada yang hilang: satu baris body yang benar-benar selebar kolomnya
+sudah selebar yang bisa direnggangkan justify, jadi rata kiri, tengah
+atau justify ia mulai dan berakhir di tempat yang sama. Satu-satunya yang
+masih bisa dilakukan `w:jc="both"` padanya adalah yang sudah dilakukannya
+di sini. Dengan uji itu lewat, `centred_by_measurement` menjawab "center"
+— yang memang sumbernya.
+
+## 2. `2573eb5` — slack yang diberikan kembali tanpa dijepit
+
+`native_column_widths` ADA karena kolom Word yang persis selebar baris
+terlebarnya tak punya ruang; ia memperpanjang kolom kiri setengah gutter
+justru demi baris itu dan mengembalikan kelebihannya sebagai `slack`.
+Lalu setiap cabang `paragraph_indents` menyerahkan seluruh slack itu
+kembali sebagai right indent — jadi paragraf right/center/justify
+dilayout dalam kotak selebar kolom terukur lagi.
+
+`_centre_indents` sudah punya jepitannya ("baris yang terpotong tidak
+mendarat lebih tepat, ia mendarat di baris berikutnya") dan jepitan itu
+TAK PERNAH BISA menyala: ia mengukur ruang terhadap kolom TERUKUR
+sementara kotak yang dilayout Word `slack` lebih lebar, dan slack-nya
+sendiri tak dijepit apa pun.
+
+Pada `tes11`: kolom Word 373.40, right indent 55.31 penuh, kotak 318.10
+lawan baris 318.10. Disapu per twip di LibreOffice, baris itu **terpotong
+pada 318.10 dan muat mulai 318.20** — sementara tintanya sendiri hanya
+317.90, LEBIH SEMPIT dari bbox-nya. bbox docpack adalah TINTA yang
+ditinggalkan face SUMBER; pemotongan baris diputuskan oleh lebar ADVANCE
+face pengganti yang benar-benar dipunyai Word. Dua angka itu tak pernah
+sama, dan kotak seukuran bbox persis bukan pas ketat melainkan tak pas
+sama sekali.
+
+Jadi sekarang ada satu jepitan, `fitting_right_indent`, yang dilewati
+SETIAP right indent yang ditulis file ini, mengukur ruang terhadap kotak
+yang benar-benar dipunyai Word, dan baris terlebarnya menyisakan
+`FIT_MARGIN_PT` = **0.50pt** — lima kali kebutuhan terbesar yang terukur,
+sepuluh kali kuantisasi twip 0.05pt yang dicatat `native_column_widths`
+untuk masalah yang sama, dan seperduabelas `ALIGN_TOL`.
+
+Lewat `min()`, jadi hanya kasus ketat yang bergerak.
+
+## 3. `6bfed2e` — ujung satunya: left indent
+
+Ditemukan dengan MERENDER `tes11` setelah dua fix di atas: blok tanda
+tangan berhenti terpotong, 'Nomor: 001014442012026100021' di kanan atas
+halaman masih terpotong jadi 'Nomor:' + angkanya.
+
+Paragraf rata kiri tak punya right indent untuk dijepit. Kotaknya
+membentang dari tepi kiri bloknya ke tepi kanan kolom, dan setiap tepi di
+kalimat itu diukur dari teks — blok itu benda paling kanan di halaman,
+jadi margin kanan halaman berasal dari tepi kanan DIA sendiri. Kotak
+194.05 untuk baris 194.05.
+
+**Aturannya sengaja BUKAN aturan yang sama.** Right indent yang
+dibelanjakan untuk muat membeli lebar dari sebuah KLAIM penempatan; left
+indent adalah tempat teksnya mulai, terukur, dan memindahkannya berarti
+memindahkan teksnya. Jadi `_absorbed_left_indent` memberi paling banyak
+`FIT_MARGIN_PT`, dan hanya kalau SELURUH kekurangannya muat di dalamnya:
+sebanyak itu adalah koreksi untuk dua mesin yang tak sepakat soal lebar
+sebuah string, sedangkan kekurangan yang lebih lebar adalah baris yang
+memang tak muat di kolomnya dan tak ada indent yang bisa memperbaikinya.
+`tes4` punya satu — kurang 12.5pt — dan mengambil 12.5pt dari left
+indent-nya akan menukar satu pemotongan dengan teks yang mulai 12.5pt
+dari tempat sumbernya memulainya. Ia mempertahankan pemotongannya, dan
+byte-identik.
+
+Ini ASURANSI dan dihargai sebagai asuransi: ia menyala pada setiap kotak
+yang berjarak < `FIT_MARGIN_PT` dari baris terlebarnya, bukan hanya yang
+kebetulan terpotong di satu renderer tempat ini diukur — sebab kotak
+sedekat itu terpotong atau tidak tergantung face apa yang disubstitusi
+pembacanya.
+
+## Verifikasi
+
+- **Korpus docx-layout penuh (11 dokumen) dirender ulang dan dibandingkan
+  XML-nya terhadap `b83bed4`.** Tujuh byte-identik. Yang bergerak:
+  `tes11` (dua paragraf, diperbaiki), `tes8` (satu, 0.5pt), `tes10` (dua,
+  0.4pt), `tes9` (satu, 0.4pt). Jumlah halaman setiap dokumen tak
+  berubah.
+- **`tes11` dirender dan DILIHAT** berdampingan dengan sumbernya
+  (soffice + pdftoppm). 24 baris ter-render jadi 22: 'Ph.D.' dan angka
+  'Nomor:' kembali ke barisnya. Keempat baris tanda tangan kini dalam
+  **0.35pt** dari x sumbernya, dan SETIAP baris halaman itu dalam 0.4pt
+  (satu di 1.88).
+- Yang bergerak tapi tak terpotong diukur terhadap sumbernya, bukan
+  terhadap dirinya sendiri: `tes8` 'IPS/IPK' pindah dari 184.42 ke
+  **185.40 lawan sumber 185.06** — membaik. `tes10` 72.10 → 71.60 lawan
+  72.00 dan `tes9` 580.05 → 579.55 lawan 579.95 — 0.4pt lebih buruk,
+  dibayarkan untuk asuransi di atas.
+- Suite penuh: **1284 passed, 9 skipped, 1 failed**. Yang merah hanya
+  `test_every_corpus_document_has_a_baseline` — pre-existing, di luar
+  scope (tes8/9/10/11 belum punya baseline), tak tersentuh.
+- Enam test baru mematok ketiga perilaku ini. Dua test lama diperbarui:
+  keduanya memegang angka yang persis 0.5pt lebih longgar sekarang, dan
+  salah satunya adalah kolom `tes6` yang pelebarannya justru sedang
+  dibatalkan oleh give-back ini.
+
+## Target lain: html, fpdf, tcpdf — TAK ADA yang perlu diubah
+
+Kelima keluaran lain untuk `tes11` **byte-identik** antara `b83bed4` dan
+HEAD, jadi perubahan ini memang terkurung di docx-layout. Semuanya tetap
+dirender dan dilihat:
+
+- **html**: tak ada `text-align:justify` sama sekali, dan `.block h2,
+  .block p` membawa `white-space: nowrap` — ini keputusan desain
+  `html.py` sendiri yang sudah terdokumentasi (letterhead `tes.pdf` yang
+  butuh 505.7pt di 498.1pt). Mekanisme pemotongannya secara struktural
+  tak bisa terjadi di sini. Di-screenshot dengan chrome headless: nama
+  panjangnya satu baris.
+- **fpdf/tcpdf absolute**: setiap baris `SetXY` + `Cell` (bukan
+  `MultiCell` — `Cell` tak pernah memotong) pada x tintanya sendiri.
+  Keempat baris tanda tangan mendarat di **94.16 / 175.45**, persis
+  sumbernya; pemusatan NIP tereproduksi oleh posisi, bukan oleh
+  alignment. Tak ada model kolom/paragraf yang bisa memotongnya.
+- **fpdf/tcpdf template**: satu baris juga, 'C' pada baris NIP. Blok
+  tanda tangannya mendarat di 171.81 — mode template memang menata ulang
+  isi ke grid baris/sel yang bisa dipakai ulang, bukan setia posisi (itu
+  tugas mode absolute), keduanya sepakat satu sama lain, dan byte-identik
+  dengan sebelum sesi ini.
+
+## Yang TERLIHAT tapi tak dikerjakan
+
+- **`tes11` masih turun ~13-16pt vertikal secara seragam** dari
+  sumbernya (baris pertama +10.79, tanda tangan +16.22). Diff XML sesi
+  ini hanya menyentuh `w:ind` dan `w:jc` — tak satu pun angka vertikal —
+  jadi ini utuh dari sebelum sesi ini dan satu keluarga dengan pekerjaan
+  page-overflow/sebaran vertikal di entri sebelumnya.
+- **html tak memusatkan baris NIP** (render rata kiri, sumbernya
+  memusatkan). Ini BUKAN bug yang sama: `html.py` punya aturan
+  pemusatannya sendiri — sebuah blok dipusatkan hanya bila pusat bbox-nya
+  dalam ~1% dari pusat HALAMAN — dan blok tanda tangan jauh dari sana.
+  Aturan itu jauh lebih kasar dari `infer_alignment`, pre-existing, dan
+  menyentuhnya mengenai setiap dokumen. Di luar scope sesi ini.
