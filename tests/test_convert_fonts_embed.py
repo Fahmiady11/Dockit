@@ -95,6 +95,52 @@ def test_a_free_face_is_embedded_as_itself_from_fontconfig_under_the_pdf_spellin
     assert plan.tier == 2 and plan.files["regular"] == real
 
 
+def _fc_answers(monkeypatch, stdout):
+    class _Out:
+        pass
+    _Out.stdout = stdout
+    monkeypatch.setattr(fe.shutil, "which", lambda name: "/usr/bin/fc-match")
+    monkeypatch.setattr(fe.subprocess, "run", lambda *a, **k: _Out())
+
+
+def test_fontconfig_s_answer_must_be_the_whole_family_not_a_superstring(tmp_path, monkeypatch):
+    """'Noto Sans CJK JP' contains 'Noto Sans' and is a different face
+    in a collection no docx can carry; a substring test took it."""
+    real = tmp_path / "NotoSansCJK-Regular.ttc"
+    real.write_bytes(b"\0" * 16)
+    _fc_answers(monkeypatch, f"Noto Sans CJK JP|{real}")
+    assert fe.vendor_font("Noto Sans", tmp_path / "empty") == {}
+
+
+def test_fontconfig_s_answer_is_matched_per_listed_name(tmp_path, monkeypatch):
+    """`%{family}` lists every name the face has, comma-separated."""
+    real = tmp_path / "NotoSansMono-Regular.ttf"
+    real.write_bytes(b"\0" * 16)
+    _fc_answers(monkeypatch, f"Noto Sans Mono,Noto Mono|{real}")
+    files = fe.vendor_font("Noto Mono", tmp_path / "empty")
+    assert files["regular"] == real
+
+
+def test_a_collection_file_is_never_taken_from_fontconfig(tmp_path, monkeypatch):
+    real = tmp_path / "NotoSans.ttc"
+    real.write_bytes(b"\0" * 16)
+    _fc_answers(monkeypatch, f"Noto Sans|{real}")
+    assert fe.vendor_font("Noto Sans", tmp_path / "empty") == {}
+
+
+def test_a_file_fonttools_cannot_open_measures_nothing_and_warns_once(tmp_path):
+    import warnings
+    bad = tmp_path / "NotoSans-Regular.ttf"
+    bad.write_bytes(b"\0" * 16)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        assert fe.text_width("abc", 9.0, bad) is None
+        assert fe.width_fit("abc", 9.0, 10.0, bad) is None
+        assert fe.text_width("abc", 9.0, bad) is None
+    ours = [w for w in caught if "cannot be measured" in str(w.message)]
+    assert len(ours) == 1 and len(caught) == 1, [str(w.message) for w in caught]
+
+
 def test_a_proprietary_face_is_never_embedded_as_itself(tmp_path, monkeypatch):
     """Even when fontconfig has the real Segoe UI: it is not on
     FREE_FAMILIES, so tier 2a does not apply, and with no Selawik and a

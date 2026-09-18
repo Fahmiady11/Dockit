@@ -15,6 +15,7 @@ from __future__ import annotations
 import shutil
 import subprocess
 import uuid
+import warnings
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -59,6 +60,18 @@ CUTS = {"regular": "Regular", "bold": "Bold", "italic": "Italic",
         "bolditalic": "BoldItalic"}
 FC_STYLES = {"regular": "", "bold": ":bold", "italic": ":italic",
              "bolditalic": ":bold:italic"}
+# File types a docx can carry as an obfuscated font part. fontconfig's
+# `%{file}` is also `.ttc` on a box whose Noto Sans CJK answers for
+# "Noto Sans": a collection is not one face, Word rejects it as an
+# odttf, and fontTools raises on it (see `_metrics`).
+EMBEDDABLE_SUFFIXES = frozenset({".ttf", ".otf"})
+
+
+def cut_for(bold, italic) -> str:
+    """The `CUTS` key a (bold, italic) pair names."""
+    return {(False, False): "regular", (True, False): "bold",
+            (False, True): "italic", (True, True): "bolditalic"}[
+                (bool(bold), bool(italic))]
 
 
 def cut_for(bold, italic) -> str:
@@ -84,7 +97,11 @@ def vendor_font(family: str, vendor_dir: Path | None) -> dict[str, Path]:
 
     The answer is matched by `webfonts._key`, not spelling: a PDF names
     its face the way its producer wrote it -- `tes8` says 'LiberationSans'
-    -- and fontconfig answers 'Liberation Sans' for it. Same face."""
+    -- and fontconfig answers 'Liberation Sans' for it. Same face. Whole
+    family only, per comma-separated name in fontconfig's `%{family}`
+    (a face lists every name it has: "Noto Sans Mono,Noto Mono"): a
+    substring test took "Noto Sans CJK JP" for "Noto Sans" -- a
+    different face, in a `.ttc` no docx can carry."""
     stem = family.replace(" ", "")
     key = webfonts._key(family)
     files: dict[str, Path] = {}
@@ -99,8 +116,11 @@ def vendor_font(family: str, vendor_dir: Path | None) -> dict[str, Path]:
                 ["fc-match", "-f", "%{family}|%{file}", f"{family}{FC_STYLES[cut]}"],
                 capture_output=True, text=True)
             answered, _, path = out.stdout.partition("|")
-            if (key and key in webfonts._key(answered)
-                    and path and Path(path).is_file()):
+            path = path.strip()
+            if (key and any(webfonts._key(part) == key
+                            for part in answered.split(","))
+                    and path and Path(path).is_file()
+                    and Path(path).suffix.lower() in EMBEDDABLE_SUFFIXES):
                 files[cut] = Path(path)
     return files
 
@@ -159,16 +179,43 @@ def plan_for(family: str, pack, vendor_dir: Path | None) -> Plan | None:
 
 @lru_cache(maxsize=32)
 def _metrics(font_path: str):
+    """`(cmap, hmtx, unitsPerEm)` of the file, or None when fontTools
+    cannot open it -- a collection, a truncated download, a file that is
+    not a font at all. Warned once, here, because the cache makes this
+    the one place a path is opened: the alternative was `TTFont` raising
+    out of `text_width` and taking the whole conversion down for one
+    run's fit."""
     from fontTools.ttLib import TTFont
 
-    font = TTFont(font_path, lazy=True)
-    return font.getBestCmap() or {}, font["hmtx"], font["head"].unitsPerEm
+    # The handle is ours, not `TTFont`'s: its constructor opens the path
+    # itself and, when the bytes are not a font, raises with that file
+    # still open (a ResourceWarning at collection). Kept open on success
+    # -- `lazy=True` reads `hmtx` through it later, for as long as the
+    # cache holds the tables.
+    try:
+        handle = open(font_path, "rb")
+    except OSError as exc:
+        warnings.warn(f"fonts: {font_path} cannot be measured ({exc}); "
+                      "its runs are not width-fitted", stacklevel=3)
+        return None
+    try:
+        font = TTFont(handle, lazy=True)
+        return font.getBestCmap() or {}, font["hmtx"], font["head"].unitsPerEm
+    except Exception as exc:  # fontTools raises TTLibError, KeyError...
+        handle.close()
+        warnings.warn(f"fonts: {font_path} cannot be measured ({exc}); "
+                      "its runs are not width-fitted", stacklevel=3)
+        return None
 
 
 def text_width(text: str, size_pt: float, font_path: Path) -> float | None:
     """`text` set at `size_pt` in the face at `font_path`, in points, from
-    the file's own advance widths; None when a character has no glyph."""
-    cmap, hmtx, upem = _metrics(str(font_path))
+    the file's own advance widths; None when a character has no glyph or
+    the file cannot be read."""
+    metrics = _metrics(str(font_path))
+    if metrics is None:
+        return None
+    cmap, hmtx, upem = metrics
     total = 0
     for char in text:
         glyph = cmap.get(ord(char))
