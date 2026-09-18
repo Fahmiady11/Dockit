@@ -2762,6 +2762,160 @@ def test_text_on_both_sides_of_an_image_is_left_alone():
     assert dl._image_rows(items) == {}
 
 
+def test_a_legend_table_with_a_signature_stack_beside_it_is_one_row():
+    """`tes12` page 2, verbatim: the grade legend is a lattice table at x
+    28.4-238.1, y 300.5-430.4, and five paragraphs stand to its right
+    inside that band -- 'Bandung, / Ketua Jurusan Keperawatan' (y
+    303.2-323.5), 'Direktur' (314.5-323.5), the two names on one line
+    (405.2-414.2) and the two NIP lines (416.6-425.6). The IR reads all
+    six as one column: the table's band swallows every row, and the
+    stack's left edges spread 185pt, so `_is_column` refuses it. Rendered
+    in sequence the stack sat UNDER the legend, 130pt low.
+
+    A table beside text is the seal-beside-a-title shape with a table
+    where the picture was, and it is read by the same rule."""
+    from dockit.convert.layout_ir import LayoutItem
+
+    table = LayoutItem(kind="table", bbox=(28.35, 300.53, 238.11, 430.36),
+                       payload={"block": {"id": "t1", "role": "table",
+                                          "bbox": [28.35, 300.53, 238.11,
+                                                   430.36]}})
+    items = sorted([
+        table,
+        _ir_item("b09", [455.7, 303.2, 564.8, 323.5]),
+        _ir_item("b10", [324.1, 314.5, 356.2, 323.5]),
+        _ir_item("b11", [272.6, 405.2, 562.5, 414.2]),
+        _ir_item("b12", [287.2, 416.6, 393.1, 425.6]),
+        _ir_item("b13", [457.3, 416.6, 563.2, 425.6]),
+    ], key=lambda item: (item.bbox[1], item.bbox[0]))
+
+    rows = dl._image_rows(items)
+
+    assert list(rows) == [0]
+    row = rows[0]
+    assert row["image"] is table
+    assert row["image_first"] is True
+    assert row["indices"] == (0, 1, 2, 3, 4, 5)
+    assert row["bbox"] == (28.35, 300.53, 564.8, 430.36)
+
+
+def test_two_paragraphs_printed_abreast_in_one_flow_are_one_row():
+    """`tes12` page 2's 'Direktur' (x 324.1-356.2, y 314.5-323.5) and
+    'Bandung, / Ketua Jurusan Keperawatan' (x 455.7-564.8, y 303.2-323.5)
+    reach `_render_ir_column` as two consecutive items of ONE column --
+    the legend table beside them kept the IR from splitting the row --
+    and were emitted one under the other: 'Direktur' a line below the
+    band it shares with 'Ketua Jurusan Keperawatan', and everything under
+    it a line low with it. The two NIP lines are the same shape.
+
+    The test is `_beside_image`'s: they share a band and clear each other
+    in x. Reading order puts the LEFT one second here (the right one
+    starts higher), so the row is keyed by the first index and orders
+    its cells by x. A pair that merely stacks, or overlaps in x, or
+    stands taller than `SHORT_SECTION_MAX_HEIGHT_PT`, is left in the
+    flow: the last because a 1x2 frame is the SHORT band's container
+    (`_short_two_column_columns`), and nothing has measured a tall one."""
+    direktur = _ir_item("b10", [324.1, 314.5, 356.2, 323.5])
+    bandung = _ir_item("b09", [455.7, 303.2, 564.8, 323.5])
+    names = _ir_item("b11", [272.6, 405.2, 562.5, 414.2])
+    nip_left = _ir_item("b12", [287.2, 416.6, 393.1, 425.6])
+    nip_right = _ir_item("b13", [457.3, 416.6, 563.2, 425.6])
+
+    rows = dl._paragraph_rows([bandung, direktur, names, nip_left, nip_right])
+
+    assert list(rows) == [0, 3]
+    assert rows[0]["partners"] == (direktur, bandung)
+    assert rows[0]["indices"] == (0, 1)
+    assert rows[0]["bbox"] == (324.1, 303.2, 564.8, 323.5)
+    assert rows[3]["partners"] == (nip_left, nip_right)
+
+    # Stacked: 'Bandung,' over the names, no shared band.
+    assert dl._paragraph_rows([bandung, names]) == {}
+    # Overlapping in x: the names line runs under both NIPs.
+    assert dl._paragraph_rows([names, nip_right]) == {}
+    # Taller than a short band: two 30pt paragraphs abreast.
+    tall = [_ir_item("a", [10, 0, 80, 30]), _ir_item("b", [120, 0, 190, 30])]
+    assert dl._paragraph_rows(tall) == {}
+
+
+def test_a_signature_stack_beside_a_legend_table_keeps_its_rows(tmp_path):
+    """`tes12` page 2 end to end. The legend and the stack share one
+    outer 1x2 frame -- the table in the left cell, the stack in the right
+    -- and inside the stack 'Direktur' shares a nested 1x2 row with
+    'Bandung, / Ketua Jurusan Keperawatan', the names stand alone, and
+    the two NIP lines share another. 'Direktur' starts 11.3pt under the
+    band's top, which is its `space_before` in its cell."""
+    from docx.oxml.ns import qn
+
+    legend_bbox = [28.35, 300.53, 238.11, 430.36]
+    legend = _fidelity_block("t1", legend_bbox, "[table p0001_t01]",
+                             role="table", table_id="p0001_t01")
+    table = {"id": "p0001_t01", "page": 1, "strategy": "lattice",
+             "confidence": 0.9, "bbox": legend_bbox,
+             "rows": [["Nilai", "Bobot"], ["A", "4.00"]],
+             "cells": [[_cell(28.35, 300.53, 133.23, 365.0),
+                        _cell(133.23, 300.53, 238.11, 365.0)],
+                       [_cell(28.35, 365.0, 133.23, 430.36),
+                        _cell(133.23, 365.0, 238.11, 430.36)]]}
+    stack = [
+        ("b09", [455.7, 303.2, 564.8, 323.5], "Bandung,\nKetua Jurusan"),
+        ("b10", [324.1, 314.5, 356.2, 323.5], "Direktur"),
+        ("b11", [272.6, 405.2, 562.5, 414.2], "Dr. Pramita Dr. Ali"),
+        ("b12", [287.2, 416.6, 393.1, 425.6], "NIP. 1970"),
+        ("b13", [457.3, 416.6, 563.2, 425.6], "NIP. 1971"),
+    ]
+    blocks = [legend]
+    lines = []
+    for block_id, bbox, text in stack:
+        blocks.append(_fidelity_block(block_id, bbox, text))
+        rows = text.split("\n")
+        pitch = (bbox[3] - bbox[1]) / len(rows)
+        for index, row in enumerate(rows):
+            lines.append(_fidelity_line(
+                block_id, [bbox[0], bbox[1] + index * pitch, bbox[2],
+                           bbox[1] + (index + 1) * pitch], row))
+    pack = _manual_fidelity_pack(
+        tmp_path,
+        [{"n": 1, "width": 595.28, "height": 935.43,
+          "blocks": blocks, "lines": lines}],
+        [table])
+
+    document = Document(str(dl.to_docx_layout(pack, tmp_path / "stack.docx")))
+
+    assert len(document.tables) == 1, "one outer frame, everything nested"
+    frame = document.tables[0]
+    assert len(frame.rows) == 1 and len(frame.columns) == 2
+    legend_cell, stack_cell = frame.rows[0].cells
+    assert len(legend_cell.tables) == 1
+    # The frame's left cell starts at the page margin (x 28.35 is also
+    # the page's leftmost ink here, so the indent is the cell's own 0);
+    # pinned so a later origin cannot silently shift the legend.
+    indent = legend_cell.tables[0]._tbl.tblPr.find(qn("w:tblInd"))
+    assert indent is not None and int(indent.get(qn("w:w"))) == 0
+    assert [[cell.text for cell in row.cells]
+            for row in legend_cell.tables[0].rows] == [["Nilai", "Bobot"],
+                                                       ["A", "4.00"]]
+    nested = stack_cell.tables
+    assert len(nested) == 2
+    assert [cell.text for cell in nested[0].rows[0].cells] == [
+        "Direktur", "Bandung,\nKetua Jurusan"]
+    assert [cell.text for cell in nested[1].rows[0].cells] == [
+        "NIP. 1970", "NIP. 1971"]
+    texts = [p.text for p in stack_cell.paragraphs if p.text]
+    assert texts == ["Dr. Pramita Dr. Ali"]
+    # 11.3pt less the exact line's own lead, which `_emit_paragraph` gives
+    # back the same way for every paragraph; the point is the drop is
+    # carried in the cell, not lost to a flow that put it under 'Bandung'.
+    direktur = nested[0].rows[0].cells[0].paragraphs[0]
+    assert direktur.paragraph_format.space_before.pt == pytest.approx(
+        314.5 - 303.2, abs=1.5)
+    # Nothing in the body flow but the frame and its separator(s).
+    body_text = "".join(p.text for p in document.paragraphs)
+    assert body_text == ""
+    frame_el = frame._tbl
+    assert frame_el.tblPr.find(qn("w:tblBorders")) is None
+
+
 def test_a_seal_beside_a_title_renders_in_one_two_cell_row(
         letterhead_image_pdf, tmp_path):
     """The `tes8` letterhead end to end: the seal must reach the document

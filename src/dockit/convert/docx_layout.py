@@ -4433,10 +4433,14 @@ def _beside_image(image, item) -> bool:
     12pt bar separated none of them that the band test had not already
     settled -- only the crest, which it got wrong.
 
-    Only a paragraph qualifies. A table beside a logo is imaginable but
-    unattested, and a second image beside the first would need a frame
-    with two picture cells; both are left on the existing path rather
-    than guessed at.
+    Only a paragraph qualifies as the partner. A table beside a logo is
+    imaginable but unattested, and a second image beside the first would
+    need a frame with two picture cells; both are left on the existing
+    path rather than guessed at. The ANCHOR may be an image or a table:
+    `tes12` page 2's grade legend is a lattice table at x 28.4-238.1, y
+    300.5-430.4 with the whole signature block standing to its right
+    inside that band, and a 130pt table with text beside it is the
+    seal-beside-a-title shape exactly -- `_image_rows` reads both.
     """
     if item.kind != "paragraph":
         return False
@@ -4449,13 +4453,21 @@ def _beside_image(image, item) -> bool:
     return max(bx0 - ix1, ix0 - bx1) > 0
 
 
+# What may anchor a row of text standing beside it: a picture, or a table
+# -- see `_beside_image`. A paragraph anchors nothing here; two paragraphs
+# abreast are `_paragraph_rows`' shape.
+ROW_ANCHOR_KINDS = frozenset({"image", "table"})
+
+
 def _image_rows(items) -> dict[int, dict]:
-    """`{first item index: row}` for every image a text block stands beside.
+    """`{first item index: row}` for every image or table a text block
+    stands beside.
 
     A row is `{"image", "partners", "image_first", "indices", "bbox"}`,
     keyed by the SMALLEST index it covers so the caller's loop meets it
-    where the row starts, whichever of the image and the text sorts
-    first.
+    where the row starts, whichever of the anchor and the text sorts
+    first. `"image"` is the anchor item whatever its kind -- a table
+    anchors a row in exactly the picture's place (`ROW_ANCHOR_KINDS`).
 
     Partners are taken as the contiguous runs of items either side of
     the image in reading order -- contiguity is what keeps this a row
@@ -4472,7 +4484,7 @@ def _image_rows(items) -> dict[int, dict]:
     rows: dict[int, dict] = {}
     taken: set[int] = set()
     for index, item in enumerate(items):
-        if item.kind != "image" or index in taken:
+        if item.kind not in ROW_ANCHOR_KINDS or index in taken:
             continue
         before: list[int] = []
         position = index - 1
@@ -4505,6 +4517,71 @@ def _image_rows(items) -> dict[int, dict]:
         }
         taken.update(indices)
     return rows
+
+
+def _paragraph_rows(items, skip=frozenset()) -> dict[int, dict]:
+    """`{first item index: row}` for every two CONSECUTIVE paragraphs of
+    one column the source printed abreast.
+
+    A row is `{"partners", "indices", "bbox"}`, partners ordered by x.
+    The test is `_beside_image`'s -- a shared band, clear of each other
+    in x -- on the same pair a flow would otherwise set one under the
+    other. The IR normally reads such a pair as a two-column section and
+    never hands it to one column; it does when a third item's band
+    swallows the row, which is how `tes12` page 2's 'Direktur' (x
+    324.1-356.2, y 314.5-323.5) and 'Bandung, / Ketua Jurusan
+    Keperawatan' (x 455.7-564.8, y 303.2-323.5) arrived here beside a
+    130pt legend table, with the two NIP lines under them the same
+    shape, and each pair was emitted as two lines: 'Direktur' a line
+    under the band it shares, and the names and NIPs a line low with
+    it. Across the corpus the shape occurs nowhere else that a section
+    gate has not already taken (`tes7`'s 'Rektor / Wakil Rektor' is
+    `_unboxed_signature_sections`').
+
+    Pairs only, consecutive only, and no taller than
+    `SHORT_SECTION_MAX_HEIGHT_PT`: a 1x2 frame is the SHORT band's
+    container (`_short_two_column_columns`), and a tall pair abreast in
+    one column is unattested. Indices in `skip` belong to another row
+    already and are not paired.
+    """
+    rows: dict[int, dict] = {}
+    index = 0
+    while index + 1 < len(items):
+        first, second = items[index], items[index + 1]
+        if (index not in skip and index + 1 not in skip
+                and first.kind == "paragraph"
+                and _beside_image(first, second)):
+            left, right = sorted((first, second),
+                                 key=lambda item: item.bbox[0])
+            bbox = (left.bbox[0], min(first.bbox[1], second.bbox[1]),
+                    right.bbox[2], max(first.bbox[3], second.bbox[3]))
+            if bbox[3] - bbox[1] < SHORT_SECTION_MAX_HEIGHT_PT:
+                rows[index] = {"partners": (left, right),
+                               "indices": (index, index + 1),
+                               "bbox": bbox}
+                index += 2
+                continue
+        index += 1
+    return rows
+
+
+def _emit_paragraph_row(document, pack, row, border_rules, kv_by_block,
+                        kv_box_by_block, decorations, *, left: float,
+                        right: float) -> None:
+    """Two paragraphs abreast, as the short two-column band they are.
+
+    `_emit_short_two_columns` is the container -- one borderless 1x2
+    row, each cell flowing from the band's top so the lower-starting
+    partner keeps its offset as `space_before` -- and each partner is a
+    one-item column of it.
+    """
+    from .layout_ir import LayoutColumn
+
+    columns = tuple(LayoutColumn(bbox=item.bbox, items=(item,))
+                    for item in row["partners"])
+    _emit_short_two_columns(
+        document, pack, columns, border_rules, kv_by_block, kv_box_by_block,
+        decorations, left=left, right=right)
 
 
 def _emit_image_row(document, pack, row, border_rules, kv_by_block,
@@ -4564,8 +4641,19 @@ def _emit_image_row(document, pack, row, border_rules, kv_by_block,
     gap = round(image.bbox[1] - row_top, 2)
     if gap > 0:
         _emit_table_separator(image_cell, gap)
-    _emit_image(image_cell, pack, image.payload["image"],
-                origin=edges[image_index][0])
+    if image.kind == "table":
+        # The legend on `tes12` page 2. `_emit_table` writes no `tblInd`
+        # -- in the page flow it stands at the section margin -- but
+        # here the cell's left edge is known, and the table's own x0 is
+        # 25.5pt inside it: the page's margin is set by the 1pt
+        # 'Powered by TCPDF' line at x 2.8, not by the legend.
+        _emit_table(image_cell, pack, image.payload["block"], border_rules)
+        if image_cell.tables:
+            _set_table_indent(image_cell.tables[-1],
+                              image.bbox[0] - edges[image_index][0])
+    else:
+        _emit_image(image_cell, pack, image.payload["image"],
+                    origin=edges[image_index][0])
 
     _render_ir_column(
         text_cell, pack, LayoutColumn(bbox=text_bbox, items=partners),
@@ -4653,13 +4741,18 @@ def _render_ir_column(
     # row covers, so this loop meets a row where it starts; the rest of
     # its indexes are skipped, having been emitted with it.
     image_rows = _image_rows(column.items)
-    consumed = {index for row in image_rows.values()
-                for index in row["indices"][1:]}
+    paragraph_rows = _paragraph_rows(
+        column.items, skip={index for row in image_rows.values()
+                            for index in row["indices"]})
+    consumed = {index for rows in (image_rows, paragraph_rows)
+                for row in rows.values() for index in row["indices"][1:]}
     for index, item in enumerate(column.items):
         if index in consumed:
             continue
         image_row = image_rows.get(index)
-        item_bbox = list(item.bbox if image_row is None else image_row["bbox"])
+        paragraph_row = paragraph_rows.get(index)
+        row = image_row if image_row is not None else paragraph_row
+        item_bbox = list(item.bbox if row is None else row["bbox"])
         if index == 0 and lead_gap_as_spacer:
             gap = round(max(0.0, infer_gaps(prev_block, {"bbox": item_bbox})
                             - _leading_table_lead(item, kv_by_block,
@@ -4681,6 +4774,18 @@ def _render_ir_column(
                 document, pack, image_row, border_rules, kv_by_block,
                 kv_box_by_block, decorations, left=column_bounds[0],
                 right=column_bounds[1], page_center=page_center,
+            )
+            prev_block = {"bbox": item_bbox}
+            prev_emitted_table = True
+            continue
+        if paragraph_row is not None:
+            gap = infer_gaps(prev_block, {"bbox": item_bbox})
+            if prev_emitted_table or gap > 0:
+                _emit_table_separator(document, gap)
+            _emit_paragraph_row(
+                document, pack, paragraph_row, border_rules, kv_by_block,
+                kv_box_by_block, decorations, left=column_bounds[0],
+                right=column_bounds[1],
             )
             prev_block = {"bbox": item_bbox}
             prev_emitted_table = True
@@ -4827,6 +4932,50 @@ def _render_ir_column(
                            block_bbox=block["bbox"])
         prev_block = block
         prev_emitted_table = False
+
+    _tidy_paragraphs_after_nested_tables(document)
+
+
+def _tidy_paragraphs_after_nested_tables(container) -> None:
+    """Take back the paragraphs python-docx puts after a table in a CELL.
+
+    `_Cell.add_table` appends a bare `<w:p/>` after every table it adds,
+    because Word wants a cell to end in a paragraph. At the end of the
+    cell that is right, and `_emit_image_row` already sizes that one
+    like a separator. In the MIDDLE of a cell it is a paragraph in the
+    document's default style -- `pPrDefault` here is 10pt after on a
+    1.15 line, some 22pt -- standing between the nested table and
+    whatever the column emitted next: on `tes12` page 2 the names
+    stood 22pt further under the 'Direktur / Bandung' row than the
+    source's 81.7pt, and the NIP row 22pt further again. A paragraph
+    with no properties and no runs after a table is that one and only
+    that one -- every paragraph this module writes carries its spacing
+    -- so it is removed where something follows it, and sized to a
+    point where it is the cell's last.
+
+    A Document is not a cell and gets no such paragraph; nothing to do.
+    """
+    from docx.oxml.ns import qn
+    from docx.shared import Pt
+    from docx.table import _Cell
+    from docx.text.paragraph import Paragraph
+
+    if not isinstance(container, _Cell):
+        return
+    tc = container._tc
+    for element in list(tc):
+        if element.tag != qn("w:p") or len(element):
+            continue
+        previous = element.getprevious()
+        if previous is None or previous.tag != qn("w:tbl"):
+            continue
+        if element.getnext() is not None:
+            tc.remove(element)
+            continue
+        fmt = Paragraph(element, container).paragraph_format
+        fmt.space_before = Pt(0)
+        fmt.space_after = Pt(0)
+        fmt.line_spacing = Pt(1)
 
 
 def _paired_grid_columns(layout_section, page_height: float):
