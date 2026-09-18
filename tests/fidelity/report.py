@@ -300,10 +300,15 @@ def _document(pdf, tmp):
 
 def passes(metrics: dict) -> bool:
     """The held-out pass bar (spec 2026-09-18 §5.3): page count exact, mean_dy
-    under PASS_DY_PT, and no wraps the source didn't have."""
+    under PASS_DY_PT, no wraps the source didn't have, and at least one
+    word compared. `compare` matches only words UNIQUE on their page and
+    reports mean_dy 0.0 over an empty sample: holdout29 (the word "tes"
+    22 times, nothing else) passed with `matched 0.0`, a document the
+    metric never looked at."""
     return (metrics["pages"] == metrics["pages_source"]
             and metrics["mean_dy"] < PASS_DY_PT
-            and metrics["extra_wraps"] == 0)
+            and metrics["extra_wraps"] == 0
+            and metrics["matched"] > 0)
 
 
 def holdout_table(rows: list[dict]) -> str:

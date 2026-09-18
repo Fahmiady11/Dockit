@@ -12,7 +12,7 @@ for pdf in pipeline.corpus():
         m = docx_metrics.measure(pdf, tmp)
     if m is None:
         raise SystemExit("soffice not installed")
-    keep = {k: m[k] for k in ("pages", "mean_dy", "extra_wraps", "matched")}
+    keep = {k: m[k] for k in ("pages", "mean_dx", "mean_dy", "extra_wraps", "matched")}
     (out / f"{pdf.stem}.docx.json").write_text(json.dumps(keep, indent=2, sort_keys=True) + "\n")
     print(pdf.stem, keep)
 EOF

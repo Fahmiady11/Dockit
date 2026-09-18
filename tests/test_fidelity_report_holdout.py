@@ -11,11 +11,14 @@ def test_holdout_lists_pdfs_under_example_holdout(tmp_path):
     assert [p.name for p in pipeline.holdout(tmp_path)] == ["holdout01.pdf", "holdout02.pdf"]
 
 
-def test_a_document_passes_on_pages_dy_and_wraps():
-    assert report.passes({"pages_source": 2, "pages": 2, "mean_dy": 2.9, "extra_wraps": 0})
-    assert not report.passes({"pages_source": 2, "pages": 3, "mean_dy": 1.0, "extra_wraps": 0})
-    assert not report.passes({"pages_source": 2, "pages": 2, "mean_dy": 3.0, "extra_wraps": 0})
-    assert not report.passes({"pages_source": 2, "pages": 2, "mean_dy": 1.0, "extra_wraps": 1})
+def test_a_document_passes_on_pages_dy_wraps_and_a_nonempty_match():
+    ok = {"pages_source": 2, "pages": 2, "mean_dy": 2.9, "extra_wraps": 0, "matched": 0.5}
+    assert report.passes(ok)
+    assert not report.passes({**ok, "pages": 3, "mean_dy": 1.0})
+    assert not report.passes({**ok, "mean_dy": 3.0})
+    assert not report.passes({**ok, "mean_dy": 1.0, "extra_wraps": 1})
+    # holdout29: nothing unique to compare, mean_dy 0.0 over no words.
+    assert not report.passes({**ok, "mean_dy": 0.0, "matched": 0.0})
 
 
 def test_the_table_ends_with_a_pass_rate():
