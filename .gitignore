@@ -4,6 +4,9 @@ __pycache__/
 .pytest_cache/
 examples/samples/
 
+# Codebase-memory MCP index. Local, regenerated per machine -- not source.
+.codebase-memory/
+
 # Subagent-driven-development scratch: per-plan ledger, task briefs, reports
 # and review packages. Coordination state, not source; git history is the
 # durable record.
@@ -47,8 +50,8 @@ examples/samples/
 # transcripts and proprietary report templates untracked but NOT ignored,
 # one `git add -A` away from being committed to a repo that has a GitHub
 # remote. Keep both lines.
-/example dokumen/
-/example_dokumen/
+# /example dokumen/
+# /example_dokumen/
 
 # Documents dropped in for the fidelity harness to run against. Same reason
 # as the two entries above, and listed BEFORE the directory exists rather
@@ -56,12 +59,12 @@ examples/samples/
 # remote, and the harness is designed so more of them arrive over time.
 # The harness reads from here and writes only NUMBERS to tests/baselines/ --
 # never document text.
-# /example_input/
+/example_input/
 
 # PHP libraries the fidelity harness renders against. composer.json and
 # composer.lock are committed so the versions are pinned and identical for
 # everyone; the ~10MB of third-party code and fonts is not.
-# /vendor/
+/vendor/
 
 # Visual output of bin/fidelity-report. Regenerated on demand, and it
 # renders real documents.
