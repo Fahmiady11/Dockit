@@ -34,7 +34,7 @@ from pathlib import Path
 
 from .. import backends
 from ..errors import DockitError
-from .layout_ir import build_page_layout, split_side_by_side
+from .layout_ir import LayoutColumn, build_page_layout, split_side_by_side
 
 # Points of slack when deciding whether two edges "agree". Sized for the
 # sub-point wobble in extracted line bboxes, not for design tolerance: a
@@ -4392,6 +4392,44 @@ def _leading_table_lead(item, kv_by_block: dict,
     return table_lead(cell_line_spacing(block, lines), lines)
 
 
+def _leading_lead(item, kv_by_block: dict, decorations: dict[str, dict]) -> float:
+    """How far above its first ink the box of the first thing `item`
+    emits stands: `_leading_table_lead` for a grid, and for a plain
+    paragraph `exact_line_lead` on the spacing `_emit_paragraph` will
+    set -- the lead that function gives back through `space_before`,
+    which it cannot when the paragraph is the first in a frame cell
+    flowing from the band's own top: the gap is zero, the clamp holds,
+    and the ink lands `lead` low. `tes12`'s two-line 'SKS ... Huruf / T
+    P' header, 14.15pt exact lines over 23.1pt of ink, stood 5.2pt low
+    in its frame and took the body under it down with it.
+    """
+    table_lead_pt = _leading_table_lead(item, kv_by_block, decorations)
+    if table_lead_pt:
+        return table_lead_pt
+    if item.kind != "paragraph":
+        return 0.0
+    block = item.payload.get("block") or {}
+    lines = list(item.payload.get("lines", ()))
+    if not lines:
+        return 0.0
+    source_id = item.payload.get("source_block_id", block.get("id"))
+    if source_id in kv_by_block:
+        return 0.0
+    if decorations.get(source_id, {}).get("box_bbox") is not None:
+        return 0.0
+    if (decorations.get(source_id, {}).get("underline") is None
+            and columnar_groups(lines) is not None):
+        return 0.0
+    size = (block.get("font") or {}).get("size")
+    rows = side_by_side_rows(lines, size)
+    bboxes = [_row_bbox(row) for row in rows]
+    groups = paragraph_line_groups([{"bbox": b} for b in bboxes], size,
+                                   block.get("reference_pitch"))
+    first = bboxes[:len(groups[0])] if groups else bboxes
+    return exact_line_lead(line_spacing_value(infer_spacing(first, size), size),
+                           first)
+
+
 # How much of the SHORTER of an image and a text block must lie in the
 # other's vertical band before the two count as printed side by side.
 # The evidence is the letterhead on `tes8` page 1: the seal at y
@@ -4779,7 +4817,11 @@ def _render_ir_column(
             prev_emitted_table = True
             continue
         if paragraph_row is not None:
-            gap = infer_gaps(prev_block, {"bbox": item_bbox})
+            gap = round(max(0.0, infer_gaps(prev_block, {"bbox": item_bbox})
+                            - _short_band_lead(
+                                [LayoutColumn(bbox=part.bbox, items=(part,))
+                                 for part in paragraph_row["partners"]],
+                                kv_by_block, decorations)), 2)
             if prev_emitted_table or gap > 0:
                 _emit_table_separator(document, gap)
             _emit_paragraph_row(
@@ -4976,6 +5018,174 @@ def _tidy_paragraphs_after_nested_tables(container) -> None:
         fmt.space_before = Pt(0)
         fmt.space_after = Pt(0)
         fmt.line_spacing = Pt(1)
+
+
+def _split_section_at(section, y: float):
+    """`(upper, lower)` halves of a two-column `section` at `y`, or None.
+
+    None when a line of text crosses `y` (the rule runs THROUGH a row,
+    it is not between two), or when either half would leave a column
+    empty (a rule under the last row of one column only is that column's
+    business). Both halves keep the section's gutter.
+    """
+    from .layout_ir import LayoutColumn, LayoutSection, _items_bbox
+
+    upper_columns = []
+    lower_columns = []
+    for column in section.columns:
+        upper = [item for item in column.items if item.bbox[3] <= y]
+        lower = [item for item in column.items if item.bbox[1] >= y]
+        if len(upper) + len(lower) != len(column.items):
+            return None
+        if not upper or not lower:
+            return None
+        upper_columns.append(upper)
+        lower_columns.append(lower)
+
+    def build(columns):
+        items = [item for column in columns for item in column]
+        return LayoutSection(
+            bbox=_items_bbox(items),
+            columns=tuple(LayoutColumn(bbox=_items_bbox(column),
+                                       items=tuple(column))
+                          for column in columns),
+            gutter=section.gutter)
+
+    return build(upper_columns), build(lower_columns)
+
+
+def band_rules(sections, rules):
+    """The horizontal rules that belong to a two-column BAND, not to a
+    block in one of its columns. Returns `(sections, before, used)`:
+    `sections` with every band split where a rule crosses it, `before`
+    mapping an index into that tuple (`len(sections)` for "after the
+    last") to the rules to draw ahead of it, in y order, and `used` the
+    rules taken, for the caller to keep from `classify_decorations`.
+
+    `tes12`'s course table is a two-column section -- 'Kode MK / Nama
+    Mata Kuliah' over the course rows on the left, 'SKS ... Huruf / T P'
+    over their numbers on the right -- ruled the width of the page above
+    its header, under its header and (page 2) under its last row. Each
+    rule crosses BOTH Word columns, and a paragraph border in one column
+    cannot: `classify_decorations` hung the header rule off the right
+    column's header and the row rule off the left column's rows, each
+    drawn the width of its column only -- and an underlined block
+    cannot be a grid, so the three course rows on page 2 stayed a
+    paragraph while page 1's forty-two were a table.
+
+    A rule is a band's when it spans the band's width (both ends at or
+    beyond the section's, within `ALIGN_TOL`) and lies inside it between
+    two rows (`_split_section_at`), or within `UNDERLINE_MAX_GAP` of its
+    top or bottom edge AND nearer that edge than the neighbouring
+    section's -- a rule 3pt under a one-column paragraph and 9pt above
+    the band is that paragraph's underline. A one-column section claims
+    nothing here: its own block carries such a rule as `w:pBdr`.
+    """
+    horizontals = [rule for rule in rules if rule.get("dir") == "h"]
+    used: list[dict] = []
+    before: dict[int, list[dict]] = {}
+    out: list = []
+
+    def y_of(rule) -> float:
+        return (rule["bbox"][1] + rule["bbox"][3]) / 2.0
+
+    def spans(rule, section) -> bool:
+        rx0, _t, rx1, _b = rule["bbox"]
+        return (rx0 <= section.bbox[0] + ALIGN_TOL
+                and rx1 >= section.bbox[2] - ALIGN_TOL)
+
+    for index, section in enumerate(sections):
+        if len(section.columns) != 2:
+            out.append(section)
+            continue
+        candidates = sorted(
+            (rule for rule in horizontals
+             if rule not in used and spans(rule, section)), key=y_of)
+        top, bottom = section.bbox[1], section.bbox[3]
+        previous = sections[index - 1] if index else None
+        following = sections[index + 1] if index + 1 < len(sections) else None
+        for rule in candidates:
+            y = y_of(rule)
+            if top - UNDERLINE_MAX_GAP <= y < top and (
+                    previous is None
+                    or y - previous.bbox[3] > top - y):
+                before.setdefault(len(out), []).append(rule)
+                used.append(rule)
+        parts = [section]
+        for rule in candidates:
+            y = y_of(rule)
+            if rule in used or not top < y < bottom:
+                continue
+            split = _split_section_at(parts[-1], y)
+            if split is None:
+                continue
+            parts[-1], lower = split
+            parts.append(lower)
+            before.setdefault(len(out) + len(parts) - 1, []).append(rule)
+            used.append(rule)
+        out.extend(parts)
+        for rule in candidates:
+            y = y_of(rule)
+            if rule not in used and bottom <= y <= bottom + UNDERLINE_MAX_GAP and (
+                    following is None
+                    or following.bbox[1] - y > y - bottom):
+                before.setdefault(len(out), []).append(rule)
+                used.append(rule)
+    return tuple(out), before, used
+
+
+def _emit_band_rule(document, rule: dict, flow_top: float, left: float,
+                    right: float) -> float:
+    """One band rule as a full-width paragraph whose bottom border IS the
+    rule, and the y the flow continues from.
+
+    A 1pt exact line whose foot lands half the stroke above the rule's
+    y -- `space_before` covers the drop from `flow_top` -- so the
+    border, which Word draws BELOW the paragraph's box, is centred on
+    the rule the way the source's stroke is; indented to the rule's own
+    extent, so it spans what the source drew and no more; and at the
+    rule's own width (`w:sz` in eighths of a point, never under a
+    hairline's 2). The flow continues from the stroke's foot, which is
+    what the caller is handed. The same border `_apply_decorations`
+    writes for a block's underline, on a paragraph of its own because
+    no block in a two-column band spans both columns.
+    """
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    from docx.shared import Pt
+
+    rx0, rtop, rx1, rbottom = rule["bbox"]
+    y = (rtop + rbottom) / 2.0
+    width = float(rule.get("width") or 0.0)
+    stroke = max(0.25, width)
+    paragraph = document.add_paragraph()
+    fmt = paragraph.paragraph_format
+    fmt.space_before = Pt(max(0.0, round(y - stroke / 2.0 - flow_top - 1.0, 2)))
+    fmt.space_after = Pt(0)
+    fmt.line_spacing = Pt(1.0)
+    if rx0 - left > 0:
+        fmt.left_indent = Pt(round(rx0 - left, 2))
+    if right - rx1 > 0:
+        fmt.right_indent = Pt(round(right - rx1, 2))
+    run = paragraph.add_run()
+    run.font.size = Pt(1)
+    p_pr = paragraph._p.get_or_add_pPr()
+    borders = OxmlElement("w:pBdr")
+    bottom = OxmlElement("w:bottom")
+    bottom.set(qn("w:val"), "single")
+    bottom.set(qn("w:sz"), str(max(2, round(width * 8))))
+    bottom.set(qn("w:space"), "0")
+    bottom.set(qn("w:color"), "auto")
+    borders.append(bottom)
+    p_pr.insert_element_before(
+        borders, "w:shd", "w:tabs", "w:suppressAutoHyphens", "w:kinsoku",
+        "w:wordWrap", "w:overflowPunct", "w:topLinePunct", "w:autoSpaceDE",
+        "w:autoSpaceDN", "w:bidi", "w:adjustRightInd", "w:snapToGrid",
+        "w:spacing", "w:ind", "w:contextualSpacing", "w:mirrorIndents",
+        "w:suppressOverlap", "w:jc", "w:textDirection", "w:textAlignment",
+        "w:textboxTightWrap", "w:outlineLvl", "w:divId", "w:cnfStyle",
+        "w:rPr", "w:sectPr", "w:pPrChange")
+    return round(y + stroke / 2.0, 2)
 
 
 def _paired_grid_columns(layout_section, page_height: float):
@@ -5744,6 +5954,11 @@ def _emit_short_two_columns(document, pack, columns, border_rules,
         document, columns, left, right,
         boundary=_column_left_edge(columns[1], decorations))
     band_top = min(layout_column.bbox[1] for layout_column in columns)
+    # The frame stands the tallest first lead above the band, so the
+    # cell whose first paragraph owes the most lead flows from exactly
+    # where its box must start, and every other cell's `space_before`
+    # carries the rest -- see `_leading_lead` and `_short_band_lead`.
+    band_top -= _short_band_lead(columns, kv_by_block, decorations)
     for index, layout_column in enumerate(columns):
         _render_ir_column(
             row.cells[index], pack, layout_column, border_rules,
@@ -5751,6 +5966,18 @@ def _emit_short_two_columns(document, pack, columns, border_rules,
             edges[index], band_top, (left + right) / 2.0,
             confined=True,
         )
+
+
+def _short_band_lead(columns, kv_by_block: dict,
+                     decorations: dict[str, dict]) -> float:
+    """The lead a short two-column band's frame stands above the band:
+    the largest `_leading_lead` among the columns' first items. The
+    caller spends it out of the gap above the frame; `_emit_short_two_columns`
+    flows the cells from that height."""
+    leads = [_leading_lead(min(column.items, key=lambda item: item.bbox[1]),
+                           kv_by_block, decorations)
+             for column in columns if column.items]
+    return round(max(leads, default=0.0), 2)
 
 
 def _emit_paired_grid(document, columns, *, left: float, right: float,
@@ -6140,6 +6367,16 @@ def to_docx_layout(pack, out) -> Path:
         for message in layout_warnings:
             warnings.warn(message, stacklevel=2)
 
+        # Rules that belong to a two-column band rather than to a block
+        # in one of its columns: drawn full-width between the sections
+        # (`_emit_band_rule`), and held back from `classify_decorations`
+        # so no block is underlined by a rule that is not its own.
+        import dataclasses
+        band_sections, rules_before, band_used = band_rules(
+            layout.sections, unconsumed_rules)
+        layout = dataclasses.replace(layout, sections=band_sections)
+        unconsumed_rules = [r for r in unconsumed_rules if r not in band_used]
+
         # The page frame is looked for among ALL the page's boxes, not
         # just the unconsumed ones: `tes6` page 2's frame stands 2.83pt
         # outside its IPK table's left column, inside `BORDER_TOL`, so
@@ -6261,9 +6498,42 @@ def to_docx_layout(pack, out) -> Path:
         # page's own flow emits, so a leftover box can be hung off the
         # paragraph it stands beside -- see `flow_anchor_for`.
         paragraph_index: list = []
+        # A band rule stands in a one-column Word section of its own
+        # between two layout sections. When one has just been emitted,
+        # the next layout section sees a one-column Word section behind
+        # it -- reusable exactly as after any other one-column section --
+        # and flows from the rule's y (`frame_bottoms`, the same hook a
+        # frame reaching below its section uses).
+        band_rule_open = False
         for section_index, layout_section in enumerate(layout.sections):
             if section_index in consumed_sections:
                 continue
+            for rule in rules_before.get(section_index, []):
+                if band_rule_open or (
+                        section_index > 0 and one_word_column[section_index - 1]):
+                    rule_section = document.sections[-1]
+                elif section_index == 0:
+                    rule_section = page_section
+                    _apply_page_geometry(rule_section, width, height, margins)
+                    _set_word_columns(
+                        rule_section,
+                        (max(1.0, width - right_margin - left_margin),), 0.0)
+                else:
+                    rule_section = _add_section(document, WD_SECTION.CONTINUOUS)
+                    _apply_page_geometry(rule_section, width, height, margins)
+                    _set_word_columns(
+                        rule_section,
+                        (max(1.0, width - right_margin - left_margin),), 0.0)
+                rule_flow_top = (
+                    frame_bottoms.get(section_index - 1, top_margin)
+                    if section_index == 0
+                    else frame_bottoms.get(
+                        section_index - 1,
+                        layout.sections[section_index - 1].bbox[3]))
+                frame_bottoms[section_index - 1] = _emit_band_rule(
+                    document, rule, rule_flow_top, left_margin,
+                    width - right_margin)
+                band_rule_open = True
             signature = signatures.get(section_index)
             paired = paired_columns[section_index]
             parallel = (None if signature is not None or paired is not None
@@ -6277,15 +6547,19 @@ def to_docx_layout(pack, out) -> Path:
                       else _box_beside_section(leftover_boxes, layout_section))
             reuse_previous_one_column = (
                 framed[section_index]
-                and section_index > 0
-                and one_word_column[section_index - 1]
+                and (band_rule_open
+                     or (section_index > 0
+                         and one_word_column[section_index - 1]))
             )
-            if section_index == 0:
+            if section_index == 0 and not band_rule_open:
                 word_section = page_section
             elif reuse_previous_one_column:
                 word_section = document.sections[-1]
+            elif band_rule_open and len(layout_section.columns) == 1:
+                word_section = document.sections[-1]
             else:
                 word_section = _add_section(document, WD_SECTION.CONTINUOUS)
+            band_rule_open = False
             _apply_page_geometry(word_section, width, height, margins)
             available_right = width - right_margin
             column_slack = 0.0
@@ -6328,7 +6602,7 @@ def to_docx_layout(pack, out) -> Path:
                 render_bounds = [(left_margin, available_right)]
 
             flow_top = (
-                top_margin
+                frame_bottoms.get(-1, top_margin)
                 if section_index == 0
                 else frame_bottoms.get(
                     section_index - 1,
@@ -6391,8 +6665,10 @@ def to_docx_layout(pack, out) -> Path:
                 # The frame is a table, and a table cannot carry the
                 # `space_before` a paragraph would: the gap down from the
                 # previous section has to be a separator ahead of it, the
-                # same way `_emit_parallel_tables` is fed.
-                gap = max(0.0, layout_section.bbox[1] - flow_top)
+                # same way `_emit_parallel_tables` is fed -- less the
+                # lead the frame stands above the band (`_short_band_lead`).
+                gap = max(0.0, layout_section.bbox[1] - flow_top
+                          - _short_band_lead(short, kv_by_block, decorations))
                 if gap > 0:
                     _emit_table_separator(document, gap)
                 _emit_short_two_columns(
@@ -6439,6 +6715,21 @@ def to_docx_layout(pack, out) -> Path:
                     paragraph_index=(paragraph_index
                                      if len(render_bounds) == 1 else None),
                 )
+
+        trailing = rules_before.get(len(layout.sections), [])
+        if trailing:
+            last = len(layout.sections) - 1
+            if not one_word_column[last]:
+                rule_section = _add_section(document, WD_SECTION.CONTINUOUS)
+                _apply_page_geometry(rule_section, width, height, margins)
+                _set_word_columns(
+                    rule_section,
+                    (max(1.0, width - right_margin - left_margin),), 0.0)
+            rule_flow_top = frame_bottoms.get(last, layout.sections[last].bbox[3])
+            for rule in trailing:
+                rule_flow_top = _emit_band_rule(
+                    document, rule, rule_flow_top, left_margin,
+                    width - right_margin)
 
         # Boxes the flow could not hold: the page frame, and any empty
         # placeholder no single-column section stands beside. Drawn last,

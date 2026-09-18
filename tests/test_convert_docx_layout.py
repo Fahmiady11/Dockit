@@ -2916,6 +2916,153 @@ def test_a_signature_stack_beside_a_legend_table_keeps_its_rows(tmp_path):
     assert frame_el.tblPr.find(qn("w:tblBorders")) is None
 
 
+def test_a_rule_across_both_columns_splits_the_section_and_is_kept():
+    """`tes12` page 2's course table: a two-column section -- 'Kode MK /
+    Nama Mata Kuliah' over three course rows on the left, 'SKS ... Huruf /
+    T P' over their numbers on the right -- with three rules the width of
+    the page: 147.22 above the header (11.2pt up), 184.07 between header
+    and rows, 218.33 under the rows (0.97pt down). Each rule crosses BOTH
+    Word columns, and a paragraph border in one column cannot: the header
+    rule went to `p0002_b03` as an underline and drew under the right
+    column only, the row rule to `p0002_b05` and drew under the left one
+    only -- and made that block a paragraph, since an underlined block
+    cannot be a grid.
+
+    `band_rules` reads them as the BAND's rules: the one inside splits
+    the section at its y (header band, body band), the ones outside
+    within `UNDERLINE_MAX_GAP` of an edge attach to that edge, and all
+    three come back to be drawn full-width between the sections. A rule
+    a line of text crosses, or one that would leave a column empty on
+    one side, splits nothing."""
+    header_left = _ir_item("b04", [58.6, 161.2, 266.2, 170.2])
+    header_right = _ir_item("b03", [349.8, 158.4, 535.6, 181.5])
+    body_left = _ir_item("b05", [59.5, 186.5, 323.8, 217.4])
+    body_right = _ir_item("b06", [354.9, 186.5, 531.2, 217.4])
+    section = _ir_section([header_left, body_left], [header_right, body_right])
+    rules = [
+        {"bbox": [42.52, 147.22, 555.59, 147.22], "width": 0.0, "dir": "h"},
+        {"bbox": [42.52, 184.07, 555.59, 184.07], "width": 1.13, "dir": "h"},
+        {"bbox": [42.52, 218.33, 555.59, 218.33], "width": 1.13, "dir": "h"},
+        # A rule through the body's text: not a band rule.
+        {"bbox": [42.52, 200.0, 555.59, 200.0], "width": 0.5, "dir": "h"},
+        # One column wide only: a block's own underline, not the band's.
+        {"bbox": [58.6, 171.0, 266.2, 171.0], "width": 0.5, "dir": "h"},
+    ]
+
+    sections, before, used = dl.band_rules((section,), rules)
+
+    assert len(sections) == 2
+    assert [[item.payload["block"]["id"] for item in column.items]
+            for column in sections[0].columns] == [["b04"], ["b03"]]
+    assert [[item.payload["block"]["id"] for item in column.items]
+            for column in sections[1].columns] == [["b05"], ["b06"]]
+    assert sections[0].bbox == (58.6, 158.4, 535.6, 181.5)
+    assert sections[1].bbox == (59.5, 186.5, 531.2, 217.4)
+    assert {index: [rule["bbox"][1] for rule in rules]
+            for index, rules in before.items()} == {
+        0: [147.22], 1: [184.07], 2: [218.33]}
+    assert [rule["bbox"][1] for rule in used] == [147.22, 184.07, 218.33]
+
+
+def test_a_band_rule_closer_to_a_neighbour_stays_that_neighbours(tmp_path):
+    """The 12pt reach is not a claim on every rule near a two-column
+    section: a rule 3pt under a one-column paragraph and 9pt above the
+    band is that paragraph's underline, and stays out of `band_rules`."""
+    above = _ir_item("b01", [58.6, 120.0, 535.6, 140.0])
+    header_left = _ir_item("b04", [58.6, 152.0, 266.2, 161.0])
+    header_right = _ir_item("b03", [349.8, 152.0, 535.6, 161.0])
+    body_left = _ir_item("b05", [59.5, 186.5, 323.8, 217.4])
+    body_right = _ir_item("b06", [354.9, 186.5, 531.2, 217.4])
+    sections = (_ir_section([above]),
+                _ir_section([header_left, body_left],
+                            [header_right, body_right]))
+    rule = {"bbox": [42.52, 143.0, 555.59, 143.0], "width": 0.5, "dir": "h"}
+
+    new_sections, before, used = dl.band_rules(sections, [rule])
+
+    assert new_sections == sections
+    assert before == {} and used == []
+
+
+def test_band_rules_are_drawn_full_width_between_the_sections(tmp_path):
+    """`tes12` page 2's course table end to end. The header band is a
+    short two-column band and goes in its 1x2 frame; the body stays in
+    native columns and, no longer underlined, becomes the grid it is;
+    and the three rules are three full-width paragraphs whose bottom
+    border spans the rule's own extent, each at the rule's own y --
+    `space_before` from where the flow stood to a 1pt line whose foot
+    is the rule."""
+    from docx.oxml.ns import qn
+
+    header_left = _fidelity_block("b04", (58.6, 161.2, 266.2, 170.2),
+                                  "Kode MK Nama Mata Kuliah")
+    header_right = _fidelity_block("b03", (349.8, 158.4, 535.6, 170.2),
+                                   "SKS Nilai Huruf")
+    body_left = _fidelity_block(
+        "b05", (59.5, 186.5, 323.8, 217.4),
+        "WAT105 KEWIRAUSAHAAN\nWAT322 Keperawatan\nWAT415 Karya")
+    body_right = _fidelity_block("b06", (354.9, 186.5, 531.2, 217.4),
+                                 "2 3.25 B+\n3 3.51 A-\n3 3.75 A")
+    blocks = [header_right, header_left, body_left, body_right]
+    lines = []
+    for block in (header_left, header_right):
+        lines.append(_fidelity_line(block["id"], block["bbox"], block["text"]))
+    for block, xs in ((body_left, [[59.53, 90.26], [121.89, 189.11]]),
+                      (body_right, [[354.9, 360.0], [400.0, 420.0],
+                                    [500.0, 510.0]])):
+        rows = block["text"].split("\n")
+        for index, row in enumerate(rows):
+            top = 186.5 + index * 10.3
+            lines.append({"block": block["id"],
+                          "bbox": [block["bbox"][0], top, block["bbox"][2],
+                                   top + 8.0],
+                          "runs": [{"text": row, "words": xs,
+                                    "font": {"name": "NotoSans",
+                                             "size": 8.0}}]})
+    pack = _manual_fidelity_pack(
+        tmp_path,
+        [{"n": 1, "width": 595.28, "height": 935.43,
+          "blocks": blocks, "lines": lines}],
+    )
+    pack.write_page_graphics(1, {"rules": [
+        {"bbox": [42.52, 147.22, 555.59, 147.22], "width": 0.0, "dir": "h"},
+        {"bbox": [42.52, 184.07, 555.59, 184.07], "width": 1.13, "dir": "h"},
+        {"bbox": [42.52, 218.33, 555.59, 218.33], "width": 1.13, "dir": "h"},
+    ], "boxes": []})
+
+    document = Document(str(dl.to_docx_layout(pack, tmp_path / "band.docx")))
+
+    body = document.element.body
+    bordered = [p for p in body.iter(qn("w:p"))
+                if p.find(qn("w:pPr")) is not None
+                and p.find(qn("w:pPr")).find(qn("w:pBdr")) is not None]
+    assert len(bordered) == 3, "one full-width paragraph per band rule"
+    for paragraph in bordered:
+        p_pr = paragraph.find(qn("w:pPr"))
+        bottom = p_pr.find(qn("w:pBdr")).find(qn("w:bottom"))
+        assert bottom is not None and bottom.get(qn("w:val")) == "single"
+        ind = p_pr.find(qn("w:ind"))
+        # Spans 42.52..555.59 on a page whose margins are the ink's own
+        # 42.52 and 555.59 here: no indent either side.
+        assert ind is None or (int(ind.get(qn("w:left")) or 0) == 0
+                               and int(ind.get(qn("w:right")) or 0) == 0)
+    sizes = [int(p.find(qn("w:pPr")).find(qn("w:pBdr")).find(qn("w:bottom"))
+                 .get(qn("w:sz"))) for p in bordered]
+    assert sizes == [2, 9, 9]
+    # The header band is a 1x2 frame; the body's two grids are tables of
+    # their own, so the document holds three tables.
+    assert len(document.tables) == 3
+    frame = document.tables[0]
+    assert [cell.text for cell in frame.rows[0].cells] == [
+        "Kode MK Nama Mata Kuliah", "SKS Nilai Huruf"]
+    grid = document.tables[1]
+    assert len(grid.rows) == 3 and len(grid.columns) == 2
+    assert grid.cell(0, 0).text == "WAT105"
+    # No block carries an underline any more: every pBdr is a band rule.
+    assert all(p.find(qn("w:pPr")).find(qn("w:spacing")) is not None
+               for p in bordered)
+
+
 def test_a_seal_beside_a_title_renders_in_one_two_cell_row(
         letterhead_image_pdf, tmp_path):
     """The `tes8` letterhead end to end: the seal must reach the document
@@ -7208,11 +7355,13 @@ def test_a_short_band_s_lower_column_keeps_its_offset_from_the_band_top(tmp_path
     cell's first paragraph carries the 8pt as `space_before`, which a
     table cell honours; the left cell's carries 0.
 
-    Less the paragraph's own `exact_line_lead` -- its 9pt of ink sits in
-    a 10pt line box, so the box starts 1pt above the ink and the offset
-    that lands the INK 8pt down is 7. The left cell's would be -1 and is
-    clamped: Word rejects a negative space-before, and the flow cannot
-    begin above the band it is in.
+    Each paragraph's 9pt of ink sits in a 10pt exact line box, so its
+    box starts 1pt above its ink. The frame stands that 1pt above the
+    band (`_short_band_lead`), so the left cell flows from exactly where
+    its box begins -- `space_before` 0, ink on the band's top -- and the
+    right cell's `space_before` is the full 8pt between the two boxes.
+    Before the frame took the lead, the left cell's would-be -1 was
+    clamped to 0 and its ink sat 1pt low, and the right's was 7.
 
     Catches: pre-fix, each cell flowed from its OWN column's top, so the
     right paragraph's `space_before` was 0 and the offset was lost
@@ -7239,7 +7388,7 @@ def test_a_short_band_s_lower_column_keeps_its_offset_from_the_band_top(tmp_path
     assert row.cells[0].paragraphs[0].text == "Dekan,"
     assert row.cells[1].paragraphs[0].text == "Rektor,"
     assert left_fmt.space_before.pt == 0.0
-    assert right_fmt.space_before.pt == pytest.approx(8.0 - 1.0, abs=0.05)
+    assert right_fmt.space_before.pt == pytest.approx(8.0, abs=0.05)
 
 
 def test_raw_mixed_columns_pdf_becomes_three_native_word_sections(
