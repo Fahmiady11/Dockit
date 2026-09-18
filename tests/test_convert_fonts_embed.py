@@ -100,21 +100,23 @@ def test_vendor_dir_partial_fill_fontconfig_fills_gaps(tmp_path):
         pytest.skip("fc-match not available")
 
 
-def test_nothing_available_means_no_plan(tmp_path):
-    # If fontconfig finds "Noto Sans" (the tier-3 fallback) on the system, a plan
-    # will be created; skip in that case. If fc-match answers with a substitute
-    # (not "Noto Sans"), the guard must reject it.
-    import shutil
-    import subprocess
-    if shutil.which("fc-match"):
-        out = subprocess.run(
-            ["fc-match", "-f", "%{family}|%{file}", "Noto Sans:regular"],
-            capture_output=True, text=True)
-        answered, _, path = out.stdout.partition("|")
-        if "noto sans" in answered.lower() and path:
-            pytest.skip("Noto Sans is available on this system, so plan_for will create a tier-3 plan")
-    # If we reach here, fontconfig is unavailable or doesn't find Noto Sans
+def test_nothing_available_means_no_plan(tmp_path, monkeypatch):
+    """With no vendor files and no fontconfig, an unknown family has
+    nothing to embed. fontconfig is removed rather than trusted absent:
+    every developer box has Noto Sans, which is exactly tier 3's answer."""
+    monkeypatch.setattr(fe.shutil, "which", lambda name: None)
     assert fe.plan_for("Wholly Unknown", _pack(tmp_path), vendor_dir=tmp_path / "empty") is None
+
+
+def test_an_unknown_face_takes_the_system_fallback_when_fontconfig_has_it(tmp_path):
+    """The same family on a box whose fontconfig answers 'Noto Sans': tier 3."""
+    if fe.shutil.which("fc-match") is None:
+        pytest.skip("fc-match not installed")
+    answered = fe.vendor_font("Noto Sans", None)
+    if "regular" not in answered:
+        pytest.skip("fontconfig has no Noto Sans")
+    plan = fe.plan_for("Wholly Unknown", _pack(tmp_path), vendor_dir=tmp_path / "empty")
+    assert plan is not None and plan.tier == 3 and plan.family == "Noto Sans"
 
 
 def _dejavu():
