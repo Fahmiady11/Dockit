@@ -8,6 +8,7 @@ offsets, and the count of wraps the render added.
 
 from __future__ import annotations
 
+import itertools
 import math
 import shutil
 import statistics
@@ -23,27 +24,47 @@ from dockit.ingest import ingest
 SOFFICE = shutil.which("soffice") or shutil.which("libreoffice")
 
 
+def group_lines(words: list[dict]) -> list[list[tuple[str, float]]]:
+    """Words (pdfplumber's `extract_words()` dicts) into visual lines, each
+    `[(text, x0), ...]` in reading order.
+
+    Clustering and ordering are two different jobs and need two different
+    sort keys. Clustering (which words share a line) has to go by
+    *unrounded* `top` with a 2pt tolerance: sorting by `round(top)` first,
+    as an earlier version did, mixes rounding into the same key as x0, and
+    a pair of words whose tops straddle a rounding boundary in the "wrong"
+    x order (e.g. left word top=100.51 rounds to 101, right word
+    top=100.49 rounds to 100) then sorts the right-hand word first even
+    though they're on the same line. Ordering within a line -- who counts
+    as its starter -- is by `x0` alone, applied only after membership is
+    already fixed.
+    """
+    lines: list[list[dict]] = []
+    current: list[dict] = []
+    current_top = None
+    for word in sorted(words, key=lambda w: w["top"]):
+        if current_top is None or abs(word["top"] - current_top) > 2.0:
+            if current:
+                lines.append(current)
+            current, current_top = [], word["top"]
+        current.append(word)
+    if current:
+        lines.append(current)
+    return [[(w["text"], w["x0"]) for w in sorted(line, key=lambda w: w["x0"])]
+            for line in lines]
+
+
 def words_by_page(pdf_path: Path) -> tuple[dict, list, int]:
     """`({(page, text): [(x0, top), ...]}, lines, page count)`; `lines` is
-    per page a list of lines, each `[(text, x0), ...]` in reading order,
-    grouped by `top` within 2pt."""
+    per page a list of lines from `group_lines`."""
     positions: dict = {}
     lines: list = []
     with pdfplumber.open(str(pdf_path)) as pdf:
         for index, page in enumerate(pdf.pages):
-            page_lines: list = []
-            current: list = []
-            current_top = None
-            for word in sorted(page.extract_words(), key=lambda w: (round(w["top"]), w["x0"])):
+            words = page.extract_words()
+            for word in words:
                 positions.setdefault((index, word["text"]), []).append((word["x0"], word["top"]))
-                if current_top is None or abs(word["top"] - current_top) > 2.0:
-                    if current:
-                        page_lines.append(current)
-                    current, current_top = [], word["top"]
-                current.append((word["text"], word["x0"]))
-            if current:
-                page_lines.append(current)
-            lines.append(page_lines)
+            lines.append(group_lines(words))
         return positions, lines, len(pdf.pages)
 
 
@@ -88,8 +109,13 @@ def extra_wraps(src_lines, out_lines) -> int:
                     counts[line[0][0]] = counts.get(line[0][0], 0) + 1
             out.append(counts)
         return out
+    # zip_longest, not zip: a render page beyond the source's page count is
+    # exactly the case this metric exists to catch -- a wrap pushed content
+    # onto a page the source never had -- so it must not be silently
+    # dropped by stopping at the shorter list.
     extra = 0
-    for s_page, o_page in zip(starters(src_lines), starters(out_lines)):
+    for s_page, o_page in itertools.zip_longest(starters(src_lines), starters(out_lines),
+                                                 fillvalue={}):
         for text, count in o_page.items():
             extra += max(0, count - s_page.get(text, 0))
     return extra
