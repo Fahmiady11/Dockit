@@ -87,18 +87,32 @@ packs, scans) behaves as today.
    the real face uses it; one that does not, and LibreOffice, use the
    embedded clone; all three set the same advance widths.
 3. **The class fallback**, Noto Sans / Noto Serif / Noto Sans Mono
-   (shipped, embedded under the source face's name), PLUS per-run width
+   (shipped, embedded under the FALLBACK's own name, every `w:rFonts`
+   that named the source family rewritten to it), PLUS per-run width
    fitting: for each run, `ratio = source ink width / width of the run's
    text in the fallback` (fontTools `hmtx`, the same measurement the
    `webfonts` table was built from); written as `w:w` (character
    scaling, whole percent) with the remainder as `w:spacing` (twips per
    character). Because the fallback is IN the file the substitute is the
    same in Word and LibreOffice, so the ratio is exact rather than a
-   guess about the reader's machine. A ratio within 0.5% of 1 writes
-   nothing.
+   guess about the reader's machine. The 0.5% tolerance decides whether
+   a fit EXISTS; whenever one does, both `w:w` and `w:spacing` are
+   written, a 100 and a 0 included, so a style's own scaling or
+   tracking is not added on top of the measured one.
+
+The name is decided per plan, not per document. Tier 1 and 2 set the
+source's widths, so the source name is right for them: a reader that
+has the real face and prefers it loses nothing. Tier 3 does not set the
+source's widths -- its runs are scaled for the fallback's advances --
+and Word prefers an INSTALLED face of a name over an embedded one, so
+under the source name every Windows Word would set Segoe UI runs in real
+Segoe UI at the 87-90% the fits chose for Noto Sans. Under the
+fallback's own name the face the fit was measured against is the face
+every reader sets.
 
 Bold/italic: a tier-1 subset that lacks a cut gets the synthetic one
-(as today). Tier 2/3 clones ship all four cuts.
+(as today). Tier 2/3 clones ship all four cuts; a document embeds only
+the cuts its runs use (regular always, as the cut a fit falls back to).
 
 ### 3.3 Embedding mechanics
 
@@ -107,8 +121,19 @@ the font key GUID; `<w:font w:name=...><w:embedRegular r:id w:fontKey
 w:subsetted="0"/>` (and `embedBold`/`embedItalic`/`embedBoldItalic`);
 `word/_rels/fontTable.xml.rels`; `w:embedTrueTypeFonts` in
 `settings.xml`. `declare_fonts` keeps writing `w:altName`/`w:family`
-for a face no tier could embed. Size: one family ~50-300 KB; documents
-in the corpus use 2-4 families.
+for a face no tier could embed, and runs BEFORE `embed_fonts` so the
+`w:embed*` children land on the entry that already carries them. One
+part per FILE: two families that plan the same file (Arial and
+Helvetica -> Liberation Sans; two tier-3 families -> Noto Sans) share
+it, each entry carrying the part's one `fontKey`. Size, measured on the
+corpus with every cut of every family embedded and one copy per family:
+0.9-3.8 MB (tes9, a 23 KB pdf with six families, 16 parts, 3.8 MB;
+tes12 3.3 MB). Trimmed to the cuts the runs use and one part per file:
+0.45-2.8 MB (tes9 0.98 MB, 4 parts; tes12 1.25 MB, 5 parts; tes11
+0.45 MB; the 2.8 MB is `tes`, 2.2 MB of which is its images). A full
+Noto or Liberation cut is 300-650 KB, so a document costs ~0.4 MB per
+distinct cut it uses, not the "+100-400 KB per document" first
+estimated.
 
 ### 3.4 What this does to the existing width defences
 
@@ -192,7 +217,10 @@ php panels are.
 `tests/baselines/<doc>.docx.json` for the twelve corpus documents,
 re-pinned after phase 1 and after phase 2.
 `test_docx_layout_does_not_regress` fails when `pages` rises,
-`mean_dy` rises by more than 0.5pt, or `extra_wraps` rises.
+`mean_dy` or `mean_dx` rises by more than 0.5pt, `extra_wraps` rises,
+or `matched` falls by more than 0.02. `mean_dx` is gated because width
+fitting moves words along x and nothing else here would see it
+(holdout13 went 9.99 -> 4.01 on dx alone).
 
 ### 5.3 Held-out
 
@@ -200,7 +228,10 @@ re-pinned after phase 1 and after phase 2.
 transcripts, certificates, letters), supplied by the user. NEVER used
 to motivate a fix; only measured. `bin/fidelity-report --holdout`
 prints the table and a pass rate, a document passing when `pages` is
-equal AND `mean_dy` < 3pt AND `extra_wraps` = 0. When a held-out
+equal AND `mean_dy` < 3pt AND `extra_wraps` = 0 AND `matched` > 0 (the
+metric compares only words unique on their page; a document with none
+-- holdout29, one word 22 times -- has a `mean_dy` of 0 over nothing
+and must not pass on it). When a held-out
 document shows a shape someone wants to fix, that document MOVES to the
 corpus and the held-out set shrinks by one; the two sets never overlap.
 
@@ -211,6 +242,17 @@ Phase 1 (fonts) is kept when the corpus does not regress AND held-out
 regress AND the held-out pass rate rises. A phase that fails its gate is
 reverted, not rescued with another gate -- that is the per-document
 training this design exists to end.
+
+Phase 1 outcome (2026-09-19): the corpus did not regress (tes2, tes4,
+tes6 improved) and held-out `extra_wraps` stayed 606 -> 606 -- a null
+result, not a failure: every held-out family resolves to the very file
+fontconfig on the measuring machine already substituted (tier 2a
+Liberation/DejaVu, or tier 3 Noto where LibreOffice's fallback was
+already Noto), so the phase could not move those renders. Kept
+PROVISIONALLY on the corpus evidence. Revert condition: when a held-out
+document with a proprietary face (Calibri, Cambria, Segoe UI, Georgia)
+is added and measured, the phase is reverted if that document's
+`extra_wraps` does not fall.
 
 ## 6. Order, spikes, testing
 

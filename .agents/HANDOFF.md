@@ -5449,7 +5449,7 @@ sebelumnya. Fase font:
   atau matched < −0.02.
 - `7deb93c` test: `./bin/fidelity-report --holdout` — tabel 31 dokumen
   `example_holdout/` (di `.git/info/exclude`) dengan `pass` =
-  pages sama ∧ mean_dy ≤ `PASS_DY_PT` ∧ extra_wraps 0.
+  pages sama ∧ mean_dy < `PASS_DY_PT` ∧ extra_wraps 0.
 - `c5d91e5` feat: **wiring** — `to_docx_layout` memanggil `_plan_fonts`
   (satu plan per keluarga yang dipakai run), mengisi `_WIDTH_FIT`
   (keluarga tier 3 → file per cut), fit per run lewat `_fit_run`
@@ -5609,10 +5609,15 @@ proprietari sah menjadi juri fase font.
 
 **Ruling controller (dicatat di ledger; user bisa membatalkan): fase 1
 DITAHAN SEMENTARA.** Syarat §5.4 "extra_wraps held-out turun" ditulis
-untuk mendeteksi generalisasi. Held-out ini hanya memuat face yang
-sudah ada di mesin ini (tier 2a Liberation/DejaVu) — fontconfig sudah
-mensubstitusi file yang IDENTIK sebelum fase ini — jadi di mesin ini
-fase font tak mungkin mengubah 31 render itu ke arah mana pun.
+untuk mendeteksi generalisasi. Di mesin ini fase font tak mungkin
+mengubah 31 render itu ke arah mana pun: untuk keluarga tier 2a
+(Liberation/DejaVu, mayoritas tabel tier di atas) file yang di-embed
+adalah file yang SUDAH disubstitusi fontconfig sebelum fase ini; untuk
+tier 3 (`holdout13/20/27/28` → Noto Sans) fallback LibreOffice memang
+sudah Noto, jadi meng-embed Noto tak mengubah face mana pun dan fit
+lebar tak memindahkan satu wrap pun (hanya mean_dx yang bergerak:
+holdout13 9.99→4.01, holdout28 172.85→174.22); tier 1 `holdout25`
+(DejaVuSans dari pack) identik dengan salinan sistem.
 606 → 606 adalah hasil nol (tak ada bukti), bukan test yang gagal;
 korpus, yang memuat face proprietari/absen, menunjukkan tes2
 12.71→1.11 (wraps 6→1), tes4 1.20→0.89 (wraps 2→1), tes6 6.36→5.69,
@@ -5620,8 +5625,14 @@ nol regresi. Fase ditahan sampai satu dokumen held-out dengan face
 proprietari (Calibri/Cambria/Segoe UI/Georgia) ditambahkan dan diukur;
 bila pengukuran itu tak menunjukkan perbaikan, fase di-revert saat itu.
 Biaya bila ruling ini keliru: setiap docx membesar sebesar file font
-yang di-embed (~100–400 KB) tanpa manfaat di mesin yang sudah punya
-face-nya. Tindak lanjut: baseline korpus dipin ulang
+yang di-embed, tanpa manfaat di mesin yang sudah punya face-nya —
+terukur (`dockit convert --to docx-layout`), SEBELUM putaran perbaikan
+akhir: tes9 23 KB → 3,827,762 B (16 part odttf), tes12 3,309,960,
+tes7 2,046,701, tes5 1,196,402 (12 dokumen: 23.4 MB); SESUDAHNYA
+(hanya cut yang dipakai, satu part per file): tes9 978,651 (4 part),
+tes12 1,247,268 (5), tes7 948,259, tes5 873,835, tes11 451,415 terkecil
+(12 dokumen: 12.5 MB) — ~0.4 MB per cut berbeda yang dipakai dokumen.
+Tindak lanjut: baseline korpus dipin ulang
 (`./bin/docx-baselines`, commit `33310a8` — hanya `tes2`/`tes4`/`tes6`
 berubah; gate 14 passed), sehingga perolehan itu kini terkunci.
 
@@ -5641,6 +5652,10 @@ berubah; gate 14 passed), sehingga perolehan itu kini terkunci.
   ekstra render tak diabaikan); klaster baris sebelum urut x.
 - `apply_width_fit` selalu menulis `w:spacing` (termasuk 0) bersama
   `w:w`.
+- `declare_fonts` SEBELUM `embed_fonts`: `declare_fonts` menulis
+  `w:altName`/`w:family` yang dipakai reader untuk substitusi, lalu
+  `embed_fonts` menambahkan anak `w:embed*` ke entry yang sama —
+  sendirian ia membuat entry telanjang.
 
 ## Yang TERLIHAT tapi tak dikerjakan
 
@@ -5683,3 +5698,51 @@ berubah; gate 14 passed), sehingga perolehan itu kini terkunci.
    `c5d91e5`+`230263c`+`905a7d1` masih ada di HEAD sebelum mengukur
    (baseline korpus `b37888b` berlaku untuk keduanya: dengan font, tiga
    dokumen lebih baik dari baseline; tanpa font, tepat baseline).
+
+## Putaran perbaikan akhir (review seluruh cabang: 0 Critical, 7 Important)
+
+Laporan lengkap: `.superpowers/sdd/2026-09-18-docx-layout-fonts-and-metric/final-fix-report.md`.
+
+1. `4e83ea3` **setup.sh** — `unzip` tak brace-expand (pola Noto
+   `{Regular,Bold,…}` dicocokkan harfiah, exit 11), `releases/latest`
+   Noto LGC adalah keluarga yang terakhir rilis (404), Liberation
+   sebuah tar.gz, Caladea di `master`. Kini satu glob `[RBI][eot]` per
+   keluarga Noto atas rilis yang dipin (v2.015/v2.014), `fetch_tar`
+   untuk Liberation, dan TIDAK menimpa face yang sudah ada di vendor/:
+   Noto rilis GitHub (v2.010–v2.015 semuanya) ber-`usWinDescent`
+   395/389 vs 293 salinan Debian, dan LibreOffice menurunkan setiap
+   baseline tier 3 0.1em karenanya (tes4 mean_dy 0.89→2.15, tes3
+   3.82→4.50 — terukur, bukan efek kode). Selawik: zip cabang hanya
+   sumber; rilis 1.01 memuat `selawk.ttf`/`selawkb.ttf` (nama berbeda,
+   perlu rename) — belum diputuskan.
+2. `a7dd56c` **nama per plan + ukuran** — tier 3 di-embed di bawah nama
+   fallback-nya sendiri dan `w:rFonts` ditulis ulang (Word lebih memilih
+   face TERPASANG bernama sama daripada yang di-embed; Segoe UI asli
+   akan diskalakan 87–90% milik Noto); tier 1/2 tetap nama sumber;
+   `EMBED_UNDER_SOURCE_NAME` dihapus. `_plan_fonts` memangkas plan ke
+   cut yang dipakai run (+regular); `embed_fonts` satu part per FILE
+   (dua keluarga → file sama → satu part, rId+fontKey sama). Ukuran di
+   atas; metrik korpus identik.
+3. `bfbbfe9` **`vendor_font`** — jawaban fc-match dicocokkan per nama
+   (koma) dengan `_key` yang SAMA (bukan substring: "Noto Sans CJK JP"
+   ≠ "Noto Sans"), hanya `.ttf`/`.otf`, dan `_metrics` mengembalikan
+   None + satu `warnings.warn` untuk file yang tak bisa dibuka fontTools
+   (dulu exception menggagalkan seluruh konversi).
+4. `0fdfea0` **gate + pass** — `mean_dx` masuk baseline dan gate
+   (+0.5pt, sama seperti mean_dy); `passes()` juga mensyaratkan
+   `matched > 0` (holdout29 lolos hampa) → pass rate held-out pra-putaran
+   terbaca 8/31 dengan aturan baru (held-out TIDAK diukur ulang).
+   Baseline dipin ulang: semua angka lama identik, `mean_dx` ditambah
+   (tes 106.56, tes2 2.81, tes3 7.11, tes4 4.24, tes5 0.99, tes6 1.47,
+   tes7 2.36, tes8 0.63, tes9 8.31, tes10 5.55, tes11 0.23, tes12 4.99);
+   gate 14 passed.
+5. Dokumen (commit ini): entry ini dikoreksi (klausa "hanya memuat
+   face yang sudah ada", biaya ukuran, ruling `declare_fonts` sebelum
+   `embed_fonts`, `mean_dy <`), spec §3.2/3.3/5.2/5.3/5.4 diamandemen.
+
+Tindak lanjut yang terlihat: (i) kompensasi baseline dari `usWinDescent`
+file yang di-embed (docx-layout tahu file-nya) agar Noto upstream tak
+menggeser tier 3; (ii) Selawik rename → Segoe UI tier 2 (mengubah
+tes12); (iii) entry tier 3 yang dibuat `embed_fonts` tak punya
+`w:family` (`declare_fonts` berjalan sebelum rename) — reader tanpa
+dukungan embed dan tanpa Noto jatuh ke default, bukan ke kelasnya.
