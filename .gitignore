@@ -80,3 +80,6 @@ examples/samples/
 # Generated .docx outputs from manual verification runs. Regenerated on
 # demand, not source.
 /example_result/
+
+# User feedback notes. Local record, not source.
+/feedback/
