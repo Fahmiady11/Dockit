@@ -262,20 +262,33 @@ _EMBED_TAGS = {"regular": "w:embedRegular", "bold": "w:embedBold",
                "italic": "w:embedItalic", "bolditalic": "w:embedBoldItalic"}
 
 
-def embed_fonts(document, plans: dict, embed_under_source_name: bool = True
-                ) -> dict[str, str]:
+def embed_fonts(document, plans: dict) -> dict[str, str]:
     """Put each planned font file into the package and point the font
     table at it. Returns `{source family: family the runs now name}`.
 
-    Under the source name (spec §3.2 tier 2): a Word that has the real
-    face uses it, one that does not -- and LibreOffice -- uses the
-    embedded clone, and all set the same widths. Task 1's spike found
-    LibreOffice DOES honour an embedded file declared under a foreign
-    `w:name` (Carlito embedded under "Segoe UI" rendered as Carlito), so
-    `embed_under_source_name=True` is the production default here; the
-    `False` path -- embed under the clone's own name and rewrite every
-    `w:rFonts` that named the source -- is kept for the case a future
-    reader does not extend that trust.
+    The name an entry is declared under is decided PER PLAN, by tier
+    (spec §3.2). A tier 1 or 2 file sets the source's own widths, so it
+    goes under the SOURCE name: a Word that has the real face uses it, one
+    that does not -- and LibreOffice -- uses the embedded file, and all
+    set the same widths (Task 1's spike: Carlito embedded under "Segoe UI"
+    rendered as Carlito in LibreOffice). A tier 3 file does NOT set the
+    source's widths -- its runs carry `w:w`/`w:spacing` computed against
+    the fallback's advances (`apply_width_fit`) -- and Word prefers an
+    INSTALLED face of a name over an embedded one, so under the source
+    name every Windows Word would set `tes12`'s Segoe UI runs in real
+    Segoe UI scaled to the 87-90% the fits chose for Noto Sans. It goes
+    under the fallback's OWN name instead, and every `w:rFonts` that named
+    the source family is rewritten to it, so the face the fits were
+    measured against is the face every reader sets.
+
+    One package part per FILE, not per entry: two source families can
+    plan the same file (`tes9`: Cinzel and Montserrat both fall back to
+    Noto Sans; Arial and Helvetica both clone to Liberation Sans), and
+    before this each got its own copy -- `tes9` shipped 16 odttf parts
+    for 6 distinct files, 3.8 MB from a 23 KB pdf. A part's `fontKey` is
+    the key its bytes were obfuscated with, so a second entry over the
+    same part carries the same key and the same `r:id`
+    (`relate_to` on a target already related returns the existing rId).
 
     A `w:font` entry this function creates fresh carries only `w:name`
     plus its `w:embed*` children, no `w:altName`/`w:family`/`w:pitch` --
@@ -315,8 +328,9 @@ def embed_fonts(document, plans: dict, embed_under_source_name: bool = True
     mapping: dict[str, str] = {}
     counter = sum(1 for p in package.iter_parts()
                   if str(p.partname).startswith("/word/fonts/"))
+    embedded: dict[Path, tuple[str, str]] = {}   # file -> (rId, fontKey)
     for source_family, plan in plans.items():
-        name = source_family if embed_under_source_name else plan.family
+        name = plan.family if plan.tier == 3 else source_family
         mapping[source_family] = name
         entry = next((f for f in table.iter(qn("w:font"))
                       if f.get(qn("w:name")) == name), None)
@@ -325,9 +339,8 @@ def embed_fonts(document, plans: dict, embed_under_source_name: bool = True
             entry.set(qn("w:name"), name)
         for cut, path in plan.files.items():
             # Same "leave what's declared alone" rule as declare_fonts's
-            # `if name in declared: continue`: two source families can
-            # share one `plan.family` (Calibri and Cambria both clone to
-            # Carlito, say) and land on the SAME entry above, and
+            # `if name in declared: continue`: two tier-3 families with
+            # one fallback land on the SAME entry above, and
             # `embed_fonts` can be called again over fonts a prior call
             # already embedded. CT_Font's embed elements are singular
             # per cut -- a second `w:embedRegular` on one entry is
@@ -336,12 +349,15 @@ def embed_fonts(document, plans: dict, embed_under_source_name: bool = True
             # it (no orphan .odttf left unreferenced in the package).
             if entry.find(qn(_EMBED_TAGS[cut])) is not None:
                 continue
-            counter += 1
-            key = fonts_embed.new_font_key()
-            blob = fonts_embed.obfuscate(path.read_bytes(), key)
-            part = Part(PackURI(f"/word/fonts/font{counter}.odttf"),
-                        _ODTTF_CONTENT_TYPE, blob, package)
-            rel_id = table_part.relate_to(part, _FONT_REL_TYPE)
+            path = Path(path).resolve()
+            if path not in embedded:
+                counter += 1
+                key = fonts_embed.new_font_key()
+                blob = fonts_embed.obfuscate(path.read_bytes(), key)
+                part = Part(PackURI(f"/word/fonts/font{counter}.odttf"),
+                            _ODTTF_CONTENT_TYPE, blob, package)
+                embedded[path] = (table_part.relate_to(part, _FONT_REL_TYPE), key)
+            rel_id, key = embedded[path]
             embed = etree.SubElement(entry, qn(_EMBED_TAGS[cut]))
             embed.set(qn("r:id"), rel_id)
             embed.set(qn("w:fontKey"), key)
@@ -356,12 +372,13 @@ def embed_fonts(document, plans: dict, embed_under_source_name: bool = True
     settings = document.settings.element
     if settings.find(qn("w:embedTrueTypeFonts")) is None:
         settings.insert(0, OxmlElement("w:embedTrueTypeFonts"))
-    if not embed_under_source_name:
+    renamed = {source: name for source, name in mapping.items() if source != name}
+    if renamed:
         for rfonts in document.element.body.iter(qn("w:rFonts")):
             for attr in ("w:ascii", "w:hAnsi", "w:cs", "w:eastAsia"):
                 current = rfonts.get(qn(attr))
-                if current in mapping:
-                    rfonts.set(qn(attr), mapping[current])
+                if current in renamed:
+                    rfonts.set(qn(attr), renamed[current])
     return mapping
 
 

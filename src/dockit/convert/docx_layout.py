@@ -28,6 +28,7 @@ inference, not a mechanical fix, so it is deliberately NOT done here.
 preserved, not rewrapping) rather than the aspirational one.
 """
 
+import dataclasses
 import statistics
 import warnings
 from pathlib import Path
@@ -36,13 +37,6 @@ from .. import backends
 from ..errors import DockitError
 from . import fonts_embed
 from .layout_ir import LayoutColumn, build_page_layout, split_side_by_side
-
-# Whether a planned face is embedded under the SOURCE family's name
-# (`docx.embed_fonts`): Task 1's spike found LibreOffice honours an
-# embedded file declared under a foreign `w:name` (Carlito embedded as
-# "Segoe UI" rendered as Carlito), and a Word that has the real face
-# keeps using it. Both set the source's widths.
-EMBED_UNDER_SOURCE_NAME = True
 
 # family -> the fallback face's files by cut (`fonts_embed.CUTS`), for
 # the document being written; only tier-3 families (spec §3.2) -- an
@@ -914,19 +908,32 @@ def value_column_x(lines: list[dict]) -> float | None:
 
 
 def _plan_fonts(pack) -> dict[str, fonts_embed.Plan]:
-    """One plan per family the pack's lines use."""
-    families: set[str] = set()
+    """One plan per family the pack's lines use, trimmed to the cuts
+    they use.
+
+    A plan comes back with every cut the vendor dir has, and a cut a
+    run never names is 0.3-0.7 MB of embedded file nobody sets: with
+    all four cuts of every family `tes9` (23 KB, six families) wrote a
+    3.8 MB docx and `tes12` 3.3 MB, against the spec's "+100-400 KB".
+    Regular is always kept -- it is the cut `_fit_run` measures against
+    when the plan lacks the run's own, and the one a reader falls back
+    to for any other."""
+    used: set[tuple[str, str]] = set()
     for page in pack.manifest().get("pages_index", []):
         for line in pack.page_lines(page["n"]):
             for run in line.get("runs") or []:
-                family = (run.get("font") or {}).get("family")
-                if family:
-                    families.add(family)
+                font = run.get("font") or {}
+                if font.get("family"):
+                    used.add((font["family"],
+                              fonts_embed.cut_for(font.get("bold"), font.get("italic"))))
     plans = {}
-    for family in sorted(families):
+    for family in sorted({family for family, _ in used}):
         plan = fonts_embed.plan_for(family, pack, fonts_embed.VENDOR_DIR)
         if plan is not None:
-            plans[family] = plan
+            cuts = {cut for fam, cut in used if fam == family} | {"regular"}
+            plans[family] = dataclasses.replace(
+                plan, files={cut: path for cut, path in plan.files.items()
+                             if cut in cuts})
     return plans
 
 
@@ -963,9 +970,7 @@ def _fit_run(run, text: str, font: dict | None, ink: float | None,
     files = _WIDTH_FIT.get(family)
     if not files or not size or ink is None:
         return
-    cut = {(False, False): "regular", (True, False): "bold",
-           (False, True): "italic", (True, True): "bolditalic"}[
-               (bool(font.get("bold")), bool(font.get("italic")))]
+    cut = fonts_embed.cut_for(font.get("bold"), font.get("italic"))
     path = files.get(cut) or files.get("regular")
     if path is None:
         return
@@ -7137,7 +7142,6 @@ def _write_docx_layout(pack, out, manifest: dict, document, plans) -> Path:
     # reader substitutes by, and `embed_fonts` then adds the `w:embed*`
     # children to the same entry -- alone it would create a bare one.
     declare_fonts(document)
-    embed_fonts(document, plans,
-                embed_under_source_name=EMBED_UNDER_SOURCE_NAME)
+    embed_fonts(document, plans)
     document.save(str(out))
     return out

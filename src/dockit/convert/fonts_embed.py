@@ -61,6 +61,13 @@ FC_STYLES = {"regular": "", "bold": ":bold", "italic": ":italic",
              "bolditalic": ":bold:italic"}
 
 
+def cut_for(bold, italic) -> str:
+    """The `CUTS` key a (bold, italic) pair names."""
+    return {(False, False): "regular", (True, False): "bold",
+            (False, True): "italic", (True, True): "bolditalic"}[
+                (bool(bold), bool(italic))]
+
+
 @dataclass(frozen=True)
 class Plan:
     tier: int
@@ -126,9 +133,7 @@ def plan_for(family: str, pack, vendor_dir: Path | None) -> Plan | None:
                 continue
             if record.get("ascii_coverage", 0.0) < MIN_ASCII_COVERAGE:
                 continue
-            cut = {(False, False): "regular", (True, False): "bold",
-                   (False, True): "italic", (True, True): "bolditalic"}[
-                       (bool(record.get("bold")), bool(record.get("italic")))]
+            cut = cut_for(record.get("bold"), record.get("italic"))
             files[cut] = pack.root / record["file"]
         if "regular" in files:
             return Plan(1, family, files)

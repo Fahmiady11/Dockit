@@ -8582,6 +8582,62 @@ def test_tier_one_and_two_runs_are_not_fitted(tmp_path, monkeypatch):
     assert run._r.rPr is None or run._r.rPr.find(qn("w:w")) is None
 
 
+def test_a_tier_three_document_names_the_fallback_it_was_fitted_against(tmp_path, monkeypatch):
+    """End to end, the tier-3 naming rule (spec §3.2): the file is
+    embedded under the FALLBACK's name, the run is renamed to it, and the
+    fit measured against it is on the run -- so Word does not set an
+    installed Segoe UI at the scale computed for DejaVu Sans."""
+    import zipfile
+
+    from lxml import etree
+
+    dejavu = _dejavu_or_skip()
+    monkeypatch.setattr(dl, "_plan_fonts", lambda pack: {
+        "Segoe UI": dl.fonts_embed.Plan(3, "DejaVu Sans", {"regular": dejavu})})
+    line = {"block": "b1", "bbox": [504.5, 895.6, 549.94, 904.6],
+            "runs": [{"text": "Hal 1 dari 2",
+                      "words": [[504.5, 518.0], [520.0, 524.0], [526.0, 540.0], [542.0, 549.94]],
+                      "font": {"name": "Segoe UI", "family": "Segoe UI", "size": 9.0}}]}
+    block = _fidelity_block("b1", line["bbox"], "Hal 1 dari 2",
+                            font={"family": "Segoe UI", "size": 9.0})
+    pack = _manual_fidelity_pack(
+        tmp_path, [{"n": 1, "width": 595.28, "height": 935.43,
+                    "blocks": [block], "lines": [line]}])
+
+    out = dl.to_docx_layout(pack, tmp_path / "t3name.docx")
+
+    run = next(p for p in Document(str(out)).paragraphs if p.text == "Hal 1 dari 2").runs[0]
+    assert run.font.name == "DejaVu Sans"
+    assert run._r.rPr.find(qn("w:w")) is not None
+    ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+    with zipfile.ZipFile(out) as z:
+        table = etree.fromstring(z.read("word/fontTable.xml"))
+        assert table.find("w:font[@w:name='DejaVu Sans']/w:embedRegular", ns) is not None
+        assert table.find("w:font[@w:name='Segoe UI']/w:embedRegular", ns) is None
+
+
+def test_the_plan_keeps_only_the_cuts_the_lines_use_and_regular(tmp_path, monkeypatch):
+    """A cut no run names is 0.3-0.7 MB nobody sets: tes9's six families
+    at four cuts each made a 3.8 MB docx from a 23 KB pdf."""
+    files = {"regular": Path("R.ttf"), "bold": Path("B.ttf"),
+             "italic": Path("I.ttf"), "bolditalic": Path("BI.ttf")}
+    monkeypatch.setattr(dl.fonts_embed, "plan_for",
+                        lambda family, pack, vendor_dir: dl.fonts_embed.Plan(2, family, files))
+    block = _fidelity_block("b1", (10, 10, 100, 19), "x y",
+                            font={"family": "Calibri", "size": 9.0})
+    line = _fidelity_line("b1", block["bbox"], "x y")
+    line["runs"] = [{"text": "x", "words": [[10, 50]],
+                     "font": {"family": "Calibri", "size": 9.0, "italic": True}},
+                    {"text": "y", "words": [[60, 100]],
+                     "font": {"family": "Garamond", "size": 9.0, "bold": True}}]
+    pack = _manual_fidelity_pack(tmp_path, [{"n": 1, "blocks": [block], "lines": [line]}])
+
+    plans = dl._plan_fonts(pack)
+
+    assert set(plans["Calibri"].files) == {"regular", "italic"}
+    assert set(plans["Garamond"].files) == {"regular", "bold"}
+
+
 def test_split_pieces_carry_their_ink_width():
     line = {"block": "b", "bbox": [0, 0, 100, 10],
             "runs": [{"text": "A B C D", "words": [[0, 5], [10, 15], [50, 55], [60, 70]],
