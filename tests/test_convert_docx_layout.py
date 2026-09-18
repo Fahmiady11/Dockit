@@ -1109,6 +1109,44 @@ def test_fitting_right_indent_gives_up_only_what_the_line_needs():
         40.0, 0.0, [[0.0, 0.0, 200.0, 10.0]], column, 0.0) == 0.0
 
 
+def test_left_indent_absorbs_the_last_hair_but_never_relocates_the_text():
+    """`tes11`'s 'Nomor: 001014442012026100021'.
+
+    It is the rightmost thing on the page, so the page's right margin was
+    derived from its own right edge and its left-aligned box came out its
+    own width exactly -- 584.70 to 778.75 against a 194.05pt line, and
+    'Nomor:' wrapped above the number. There is no right indent to clamp,
+    so the left one gives up the hair.
+    """
+    column = [94.15, 778.75]
+    lines = [[584.7, 42.61, 778.75, 56.61]]
+    left, right, first = dl.paragraph_indents(
+        "left", [584.7, 42.61, 778.75, 56.61], lines, column)
+    assert right == 0.0
+    assert left == pytest.approx(584.7 - 94.15 - dl.FIT_MARGIN_PT, abs=0.01)
+    assert (column[1] - column[0]) - left >= (778.75 - 584.7) + dl.FIT_MARGIN_PT
+
+    # A shortfall wider than the margin is not two engines disagreeing,
+    # it is a line that does not fit its column -- `tes4`'s does not.
+    # Moving the text 12.5pt would trade a wrap for a displacement.
+    wide = [[584.7, 42.61, 791.25, 56.61]]
+    left, right, first = dl.paragraph_indents(
+        "left", [584.7, 42.61, 791.25, 56.61], wide, column)
+    assert left == pytest.approx(584.7 - 94.15, abs=0.01)
+
+    # A box with room keeps every point of its measured indent.
+    roomy = [[584.7, 42.61, 700.0, 56.61]]
+    assert dl.paragraph_indents(
+        "left", [584.7, 42.61, 700.0, 56.61], roomy, column)[0] == pytest.approx(
+            584.7 - 94.15, abs=0.01)
+
+    # Only where the right indent has nothing left to give: a right
+    # indent is a placement claim paid in width, a left one is where the
+    # text starts.
+    assert dl._absorbed_left_indent(
+        100.0, 5.0, [[0.0, 0.0, 90.0, 10.0]], [0.0, 100.0], 0.0) == 100.0
+
+
 def test_paragraph_indents_centre_leaves_a_column_vouched_block_alone():
     """Within `ALIGN_TOL` the column's axis and the block's are the SAME
     axis, and a centred paragraph that needs no move keeps the property

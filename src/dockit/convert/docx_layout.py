@@ -1790,8 +1790,9 @@ def paragraph_indents(alignment: str, block_bbox: list[float],
         right = round(max(0.0, column[1] - block_bbox[2]) + slack, 2)
     else:
         left, right, first = 0.0, slack, 0.0
-    return (left, fitting_right_indent(right, left, line_bboxes, column,
-                                       slack), first)
+    right = fitting_right_indent(right, left, line_bboxes, column, slack)
+    return (_absorbed_left_indent(left, right, line_bboxes, column, slack),
+            right, first)
 
 
 # Points of room a paragraph's box keeps beyond its own widest line.
@@ -1852,16 +1853,66 @@ def fitting_right_indent(right: float, left: float,
     what `slack` means, and the margin the widest line keeps is
     `FIT_MARGIN_PT`.
 
-    A `left` indent is passed in rather than clamped alongside: it is the
-    block's real margin from the column edge, the one number here that is
-    a direct measurement rather than a placement claim, and narrowing the
-    box is what the right indent is for.
+    A `left` indent is passed in rather than clamped on the same terms:
+    it is the block's real margin from the column edge, the one number
+    here that is a direct measurement rather than a placement claim, and
+    narrowing the box is what the right indent is for. It gives up ground
+    only where the right indent has none left to give and the whole
+    shortfall is inside `FIT_MARGIN_PT` -- see `_absorbed_left_indent`.
     """
     if right <= 0:
         return 0.0
     widest = max((b[2] - b[0] for b in line_bboxes), default=0.0)
     box = (column[1] - column[0]) + slack - max(0.0, left)
     return round(max(0.0, min(right, box - widest - FIT_MARGIN_PT)), 2)
+
+
+def _absorbed_left_indent(left: float, right: float,
+                          line_bboxes: list[list[float]],
+                          column: list[float], slack: float) -> float:
+    """`left`, less the last hair the widest line needs -- or `left`.
+
+    The other end of `fitting_right_indent`, and deliberately not the
+    same rule. A LEFT-aligned paragraph has no right indent to clamp: its
+    box runs from the block's own left edge to the column's right edge,
+    and a column is measured FROM the text in it, so a block that reaches
+    the column's right edge is again sized to its own widest line with
+    nothing to spare. `tes11`'s 'Nomor: 001014442012026100021' is that
+    block -- it is the rightmost thing on the page, so the page's right
+    margin was derived from ITS right edge -- and 'Nomor:' wrapped to a
+    line of its own above the number.
+
+    The give is capped at `FIT_MARGIN_PT` and the whole shortfall must
+    fit inside it. That cap is the point, not a safety valve. A right
+    indent spent here buys width out of a placement CLAIM; a left indent
+    is where the text starts, measured, and moving it is moving the text.
+    `FIT_MARGIN_PT` is this file's allowance for two engines disagreeing
+    about how wide a string is, so absorbing that much is correcting for
+    the disagreement -- and a shortfall wider than it is not disagreement
+    at all, it is a line that genuinely does not fit its column, which no
+    indent can fix. `tes4` has one: its box is 12.5pt short, and taking
+    12.5pt off its left indent would trade a wrap for text starting
+    12.5pt from where the source starts it. It keeps its wrap.
+
+    It is INSURANCE, and it is priced as such. It fires on every box
+    within `FIT_MARGIN_PT` of its own widest line, not only on the ones
+    that happen to wrap in the one renderer this was measured in -- which
+    is the point, because a box that close to its line wraps or does not
+    wrap according to which face the reader substitutes. In the corpus it
+    moves four blocks: `tes11`'s 'Nomor:' line, which stops wrapping, and
+    three that were not wrapping in LibreOffice and now start 0.4pt left
+    of their source x (`tes10` 72.10 -> 71.60 against 72.00, and two
+    more on the same terms). 0.4pt is a fifteenth of `ALIGN_TOL`, which
+    is this file's own word for "the same edge", and a wrap is a line
+    landing in the wrong place entirely.
+    """
+    if left <= 0 or right > 0:
+        return round(max(0.0, left), 2)
+    widest = max((b[2] - b[0] for b in line_bboxes), default=0.0)
+    short = widest + FIT_MARGIN_PT - ((column[1] - column[0]) + slack - left)
+    if short <= 0 or short > FIT_MARGIN_PT:
+        return round(left, 2)
+    return round(max(0.0, left - short), 2)
 
 
 def _centre_indents(line_bboxes: list[list[float]], column: list[float],
