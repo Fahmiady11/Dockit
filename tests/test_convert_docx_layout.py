@@ -2855,6 +2855,69 @@ def test_two_paragraphs_printed_abreast_in_one_flow_are_one_row():
     assert dl._paragraph_rows(tall) == {}
 
 
+def test_flow_units_treat_a_row_as_one_unit():
+    """`tes12` page 2's legend and signature stack: the table anchors an
+    image row over all six items, so the section is ONE unit and a
+    stack -- nothing here is framed, the row keeps its placement."""
+    from dockit.convert.layout_ir import LayoutItem
+
+    table = LayoutItem(kind="table", bbox=(28.35, 300.53, 238.11, 430.36),
+                       payload={"block": {"id": "t1", "role": "table",
+                                          "bbox": [28.35, 300.53, 238.11, 430.36]}})
+    items = sorted([
+        table,
+        _ir_item("b09", [455.7, 303.2, 564.8, 323.5]),
+        _ir_item("b10", [324.1, 314.5, 356.2, 323.5]),
+        _ir_item("b11", [272.6, 405.2, 562.5, 414.2]),
+        _ir_item("b12", [287.2, 416.6, 393.1, 425.6]),
+        _ir_item("b13", [457.3, 416.6, 563.2, 425.6]),
+    ], key=lambda item: (item.bbox[1], item.bbox[0]))
+
+    units = dl.flow_units(items)
+
+    assert [indices for indices, _ in units] == [(0, 1, 2, 3, 4, 5)]
+    assert units[0][1] == (28.35, 300.53, 564.8, 430.36)
+    assert dl.framed_items(_ir_section(items), 935.43) == frozenset()
+
+
+def test_three_paragraphs_abreast_are_not_a_stack_and_are_framed():
+    """Three labels on one baseline -- 'Mengetahui' | 'Menyetujui' |
+    'Mahasiswa' -- in a one-column section. `_paragraph_rows` pairs the
+    first two; the third shares their band and pairs with nothing, so
+    the section is not a stack and every item is framed."""
+    a = _ir_item("a", [40.0, 700.0, 120.0, 710.0])
+    b = _ir_item("b", [240.0, 700.0, 320.0, 710.0])
+    c = _ir_item("c", [440.0, 700.0, 520.0, 710.0])
+
+    units = dl.flow_units([a, b, c])
+    assert [indices for indices, _ in units] == [(0, 1), (2,)]
+    assert dl.framed_items(_ir_section([a, b, c]), 842.0) == frozenset({0, 1, 2})
+
+
+def test_a_stack_is_not_framed_and_a_two_column_section_never_is():
+    a = _ir_item("a", [40.0, 100.0, 300.0, 110.0])
+    b = _ir_item("b", [40.0, 120.0, 300.0, 130.0])
+    assert dl.framed_items(_ir_section([a, b]), 842.0) == frozenset()
+    left = _ir_item("l", [40.0, 100.0, 200.0, 400.0])
+    right = _ir_item("r", [300.0, 100.0, 500.0, 400.0])
+    assert dl.framed_items(_ir_section([left], [right]), 842.0) == frozenset()
+
+
+def test_an_item_wholly_in_an_edge_zone_is_framed_alone():
+    """`tes12` page 1: 'Hal 1 dari 2' at y 895.6-904.6 on a 935.43pt page
+    lies inside the bottom 6% (from 879.3), the body above it does not.
+    A repeated header in the top 6% is the same shape."""
+    body = _ir_item("body", [59.5, 396.2, 531.2, 872.4])
+    footer = _ir_item("hal", [504.5, 895.6, 549.9, 904.6])
+    header = _ir_item("hdr", [200.0, 10.0, 400.0, 20.0])
+    section = _ir_section([header, body, footer])
+
+    assert dl.framed_items(section, 935.43) == frozenset({0, 2})
+    # An item that merely touches the zone is not wholly inside it.
+    straddling = _ir_item("s", [59.5, 870.0, 531.2, 890.0])
+    assert dl.framed_items(_ir_section([body, straddling]), 935.43) == frozenset()
+
+
 def test_a_signature_stack_beside_a_legend_table_keeps_its_rows(tmp_path):
     """`tes12` page 2 end to end. The legend and the stack share one
     outer 1x2 frame -- the table in the left cell, the stack in the right

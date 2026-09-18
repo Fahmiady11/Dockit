@@ -4930,6 +4930,73 @@ def _paragraph_rows(items, skip=frozenset()) -> dict[int, dict]:
     return rows
 
 
+# The top and bottom slice of a page whose items never flow in the
+# source: page numbers, 'Powered by TCPDF', a repeated header. `tes12`'s
+# 'Hal 1 dari 2' sits at y 895.6 on a 935.43pt page (the bottom 4.3%)
+# and its 1pt 'Powered by TCPDF' at 933.4; both were pushed onto a page
+# of their own by drift they had no part in.
+EDGE_ZONE_FRACTION = 0.06
+
+
+def flow_units(items):
+    """`[(item indices, union bbox), ...]` in item order: what the flow
+    would emit as ONE thing. A row `_image_rows` or `_paragraph_rows`
+    reads is one unit -- those rows are placed correctly today, and a
+    frame must not second-guess them (spec §4.2)."""
+    image_rows = _image_rows(items)
+    paragraph_rows = _paragraph_rows(
+        items, skip={index for row in image_rows.values()
+                     for index in row["indices"]})
+    starts = {row["indices"][0]: row for rows in (image_rows, paragraph_rows)
+              for row in rows.values()}
+    covered = {index for row in starts.values() for index in row["indices"][1:]}
+    units = []
+    for index, item in enumerate(items):
+        if index in covered:
+            continue
+        row = starts.get(index)
+        if row is None:
+            units.append(((index,), tuple(item.bbox)))
+        else:
+            units.append((tuple(row["indices"]), tuple(row["bbox"])))
+    return units
+
+
+def _share_a_band(a_bbox, b_bbox) -> bool:
+    """`_beside_image`'s vertical test on two bboxes: the overlap covers
+    at least `IMAGE_ROW_BAND_OVERLAP` of the shorter one."""
+    overlap = min(a_bbox[3], b_bbox[3]) - max(a_bbox[1], b_bbox[1])
+    shorter = min(a_bbox[3] - a_bbox[1], b_bbox[3] - b_bbox[1])
+    return shorter > 0 and overlap >= shorter * IMAGE_ROW_BAND_OVERLAP
+
+
+def framed_items(section, page_height: float) -> frozenset[int]:
+    """Indices of the section's items to place as page frames.
+
+    A ONE-column section only (a native two-column section is placed by
+    its columns, and everything an earlier section gate takes never
+    reaches this). Two reasons, spec §4.2:
+
+    1. the section's flow units are not a vertical stack: two consecutive
+       units share a band. A flow puts one under the other; the source
+       put them abreast. Every item of such a section is framed -- the
+       stack is the thing that was wrong, not one item of it.
+    2. an item lies WHOLLY inside the top or bottom `EDGE_ZONE_FRACTION`
+       of the page. Such items never flowed in the source and are the
+       ones drift pushes onto a page of their own.
+    """
+    if len(section.columns) != 1:
+        return frozenset()
+    items = section.columns[0].items
+    units = flow_units(items)
+    if any(_share_a_band(a, b) for (_, a), (_, b) in zip(units, units[1:])):
+        return frozenset(range(len(items)))
+    zone = page_height * EDGE_ZONE_FRACTION
+    return frozenset(
+        index for index, item in enumerate(items)
+        if item.bbox[3] <= zone or item.bbox[1] >= page_height - zone)
+
+
 def _emit_paragraph_row(document, pack, row, border_rules, kv_by_block,
                         kv_box_by_block, decorations, *, left: float,
                         right: float, overhang: float = 0.0) -> None:
