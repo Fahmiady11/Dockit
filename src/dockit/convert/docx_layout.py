@@ -4803,8 +4803,17 @@ def _render_ir_column(
                                                   decorations)), 2)
             if prev_emitted_table or gap > 0:
                 _emit_table_separator(document, gap)
+            # The right bound is the Word column's real edge, not the
+            # measured one: in a native left column `render_bounds[1]`
+            # IS the block's widest line, and a grid whose last cell ends
+            # there is a box exactly as wide as its own ink -- `tes12`'s
+            # 'PRAKTEK KLINIK KEPERAWATAN MEDIKAL BEDAH II' wrapped at
+            # 'II' in the source's own face. The half gutter `slack`
+            # measures is the column's; a borderless table's empty
+            # extra width is exactly what the emitter's docstring asks
+            # the room for.
             _emit_columnar_table(document, block, lines, groups,
-                                 render_bounds[0], render_bounds[1])
+                                 render_bounds[0], render_bounds[1] + slack)
             prev_block = block
             prev_emitted_table = True
             continue

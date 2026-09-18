@@ -6309,6 +6309,60 @@ def test_a_tall_two_column_section_keeps_native_word_columns(tmp_path):
     assert len(breaks) == 1
 
 
+def test_a_columnar_grid_in_a_native_left_column_takes_the_columns_slack(
+        tmp_path):
+    """The left Word column is wider than its measured lines by `slack`
+    (`native_column_widths`), and a paragraph set in it hands that back
+    only where its alignment needs the measured edge. A columnar grid
+    took NONE of it: `_emit_columnar_table` ran its last column out to
+    `render_bounds[1]`, which in a native left column IS the block's
+    widest line -- a cell exactly as wide as its own ink, and on `tes12`
+    page 1 'PRAKTEK KLINIK KEPERAWATAN MEDIKAL BEDAH II' (193.16pt in a
+    193.15pt box, in the source's own NotoSans) wrapped at 'II', put
+    every row under it a line off its marks, and pushed 'Hal 1 dari 2'
+    onto a third page.
+
+    Here the grid's widest line ends at 190 and the right column starts
+    at 250, so the Word column runs to the gutter's midpoint, 220. The
+    table's last edge is that 220, not 190.
+    """
+    from docx.oxml.ns import qn
+
+    tops = (0.0, 15.0, 30.0, 45.0)
+    codes = ("K10", "K11", "K12", "K13")
+    names = ("Karakter", "Informatika", "Agama", "Pancasila")
+    lines = []
+    for top, code, name in zip(tops, codes, names):
+        lines.append({
+            "block": "grid", "bbox": [10.0, top, 190.0, top + 11.0],
+            "runs": [{"text": f"{code} {name}",
+                      "words": [[10.0, 40.0], [70.0, 190.0]],
+                      "font": {"name": "Times New Roman", "size": 10.0}}]})
+    grid = _fidelity_block("grid", (10, 0, 190, 56),
+                           "\n".join(f"{c} {n}" for c, n in zip(codes, names)))
+    prose = _fidelity_block("prose", (250, 0, 390, 56),
+                            "one\ntwo\nthree\nfour")
+    for top, word in zip(tops, ("one", "two", "three", "four")):
+        lines.append(_fidelity_line("prose", [250.0, top, 390.0, top + 11.0],
+                                    word))
+    pack = _manual_fidelity_pack(
+        tmp_path,
+        [{"n": 1, "width": 400, "height": 300,
+          "blocks": [grid, prose], "lines": lines}],
+    )
+
+    document = Document(str(dl.to_docx_layout(pack, tmp_path / "grid.docx")))
+
+    cols = document.sections[0]._sectPr.xpath("./w:cols")[0]
+    assert cols.get(qn("w:num")) == "2"
+    assert len(document.tables) == 1
+    table = document.tables[0]
+    assert [cell.text for cell in table.rows[3].cells] == ["K13", "Pancasila"]
+    grid_pt = [int(col.get(qn("w:w"))) / 20.0
+               for col in table._tbl.tblGrid.findall(qn("w:gridCol"))]
+    assert 10.0 + sum(grid_pt) == pytest.approx(220.0, abs=0.05)
+
+
 def test_signature_only_page_keeps_source_page_geometry_and_one_column(tmp_path):
     from docx.oxml.ns import qn
 
