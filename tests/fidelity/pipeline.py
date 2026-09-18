@@ -45,6 +45,13 @@ def corpus(root=None) -> list[Path]:
     return sorted(found, key=key)
 
 
+def holdout(root=None) -> list[Path]:
+    """The held-out PDFs under `example_holdout/`, sorted. Measured, never
+    used to motivate a fix -- spec 2026-09-18 §5.3."""
+    directory = Path(root or ".") / "example_holdout"
+    return sorted(directory.glob("*.pdf")) if directory.is_dir() else []
+
+
 def run(pdf: Path, workdir) -> dict:
     """Ingest `pdf` under `workdir` and return its metrics.
 

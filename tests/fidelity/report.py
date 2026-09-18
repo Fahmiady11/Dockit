@@ -17,6 +17,7 @@ exists so a person can judge what a number means; one that reliably produces
 a false conclusion is worse than none.
 """
 
+import argparse
 import re
 import shutil
 import subprocess
@@ -29,11 +30,14 @@ from PIL import Image, ImageDraw, ImageFont
 
 from dockit.codegen.verify import page_similarity
 
-from . import pipeline
+from . import docx_metrics, pipeline
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 OUT = ROOT / "fidelity_report"
 DPI = "150"
+# The held-out pass bar (spec 2026-09-18 §5.3): page count exact, mean_dy
+# under this many points, and no wraps the source didn't have.
+PASS_DY_PT = 3.0
 # A sheet is looked at, not scrolled forever. Beyond this many pages a panel
 # is truncated and SAYS SO in its label, which is the one thing the previous
 # silent truncation to page 1 failed to do.
@@ -274,6 +278,16 @@ def _document(pdf, tmp):
     lines.append(f"{pdf.stem}: {result['metrics']}")
     lines.append(f"  panels: {[label for label, _ in panels] or 'none'}")
     lines.append(f"  pages: {counts or 'none'}")
+    if docx_metrics.SOFFICE is not None:
+        # A separate subdirectory from `tmp`'s own `dp_<stem>` pack, which
+        # pipeline.run already populated above -- reusing that path would
+        # have this measurement silently re-ingest over it.
+        docx_workdir = Path(tmp) / "docx_layout"
+        docx_workdir.mkdir(exist_ok=True)
+        docx = docx_metrics.measure(pdf, docx_workdir)
+        if docx is not None:
+            lines.append(f"  docx-layout: pages {docx['pages']}/{docx['pages_source']} "
+                         f"mean_dy {docx['mean_dy']} extra_wraps {docx['extra_wraps']}")
     lines.append("  similarity (page 1 only): "
                  f"{similarities or 'not measured (no php/vendor)'}")
     for note in notes:
@@ -284,7 +298,60 @@ def _document(pdf, tmp):
     return lines
 
 
+def passes(metrics: dict) -> bool:
+    """The held-out pass bar (spec 2026-09-18 §5.3): page count exact, mean_dy
+    under PASS_DY_PT, and no wraps the source didn't have."""
+    return (metrics["pages"] == metrics["pages_source"]
+            and metrics["mean_dy"] < PASS_DY_PT
+            and metrics["extra_wraps"] == 0)
+
+
+def holdout_table(rows: list[dict]) -> str:
+    """One row per held-out document plus a trailing pass-rate line, for a
+    person -- this is what Task 12 is judged against, not the gate."""
+    header = f"{'document':12} {'pages':>7} {'mean_dx':>8} {'mean_dy':>8} {'p95_dy':>7} {'wraps':>6} {'matched':>8}  pass"
+    lines = [header]
+    passed = 0
+    for row in rows:
+        ok = passes(row)
+        passed += ok
+        lines.append(f"{row['document']:12} {row['pages']:>3}/{row['pages_source']:<3} "
+                     f"{row['mean_dx']:8.2f} {row['mean_dy']:8.2f} {row['p95_dy']:7.2f} "
+                     f"{row['extra_wraps']:>6} {row['matched']:8.3f}  {'yes' if ok else 'no'}")
+    lines.append(f"pass rate: {passed}/{len(rows)} ({round(100 * passed / len(rows)) if rows else 0}%)")
+    return "\n".join(lines)
+
+
+def holdout_main() -> int:
+    documents = pipeline.holdout(ROOT)
+    if not documents:
+        print("no example_holdout/ corpus")
+        return 1
+    rows = []
+    for pdf in documents:
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                metrics = docx_metrics.measure(pdf, tmp)
+        except Exception as exc:  # noqa: BLE001 -- one document must not blind the report
+            print(f"{pdf.stem}: FAILED {type(exc).__name__}: {exc}")
+            continue
+        if metrics is None:
+            print("soffice not installed")
+            return 1
+        rows.append({"document": pdf.stem, **metrics})
+        print(rows[-1], flush=True)
+    print(holdout_table(rows))
+    return 0
+
+
 def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--holdout", action="store_true",
+                        help="measure example_holdout/ through docx-layout instead of the corpus sheet")
+    args = parser.parse_args()
+    if args.holdout:
+        return holdout_main()
+
     documents = pipeline.corpus(ROOT)
     if not documents:
         print("no corpus found under example_input/ or file_input/")
