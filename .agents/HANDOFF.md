@@ -5379,3 +5379,289 @@ identik; `tes5` garis bawah heading → `w:u`, render tak diukur berbeda.
 - Baris legenda html rapat (tinggi baris tak dibawa dari sel) —
   pre-existing.
 - `Powered by TCPDF` 1pt di halaman 3 (di atas).
+
+# Pembaruan Claude — 2026-09-19 (fase font docx-layout)
+
+## Tujuan
+
+Mengakhiri "training per dokumen" pada docx-layout: renderer pembaca
+(LibreOffice/Word) tak lagi memakai face pengganti yang lebarnya tak
+kita kenal. Ingest menyimpan face TrueType yang di-embed PDF; converter
+memutuskan per keluarga face mana yang di-embed ke docx (milik sendiri,
+klon metrik, atau fallback kelas yang di-fit per run); dan sebuah metrik
+kata-per-kata (`tests/fidelity/docx_metrics.py`) + korpus held-out 31
+dokumen menjadi gate fase, bukan mata manusia. Spesifikasi:
+`docs/superpowers/specs/2026-09-18-docx-layout-embed-and-frames-design.md`;
+plan: `docs/superpowers/plans/2026-09-18-docx-layout-fonts-and-metric.md`.
+
+**Hasil gate (§5.4 spec, mengikat): fase font TIDAK LOLOS.** Korpus tak
+regresi (14 passed; tes2/tes4/tes6 membaik), tetapi jumlah `extra_wraps`
+held-out 606 → 606 — tidak turun. Tidak ada yang di-revert oleh eksekutor
+Task 12; keputusan revert/tahan ada di controller (lihat §Keputusan).
+
+## Apa yang dibangun, per commit (`git log --oneline 7771816..HEAD`)
+
+Empat commit pertama rentang itu (`175c44f`, `ece895d`, `4ecdf2b`,
+`9da0abe`) adalah putaran 2 `tes12` dan sudah dicatat di entri
+sebelumnya. Fase font:
+
+- `bb8a7ef` docs: desain — font deterministik, frame selektif, gate
+  held-out (spec di atas).
+- `72d956e` docs: plan fase font + metrik docx-layout.
+- `0e5ab61` docs: dua keputusan spike dicatat di plan (§Spike).
+- `805b30f` feat: **ingest menyimpan face TrueType** yang di-embed PDF
+  ke `fonts/` docpack + record di manifest (`family`, `bold`, `italic`,
+  `fs_type`, `ascii_coverage`, `file`); `pack.fonts()`.
+- `5984f46` fix: cmap font penuh diberi subtable 32-bit.
+- `32d107f` fix: kegagalan satu face diisolasi; tabrakan stem
+  dipermukakan.
+- `a5163d8` feat: **`fonts_embed.plan_for(family, pack, vendor_dir)`**
+  — tier 1 (subset milik sendiri yang bebas: `FREE_FAMILIES`,
+  `ascii_coverage` ≥ `MIN_ASCII_COVERAGE`=0.90, `fs_type` 0), tier 2
+  (klon metrik dari `CLONES`: Calibri→Carlito, Cambria→Caladea,
+  Arial/Helvetica→Liberation Sans, Times→Liberation Serif,
+  Georgia→Gelasio; Segoe UI→Selawik TIDAK tersedia offline), tier 3
+  (fallback kelas `FALLBACKS`: Noto Sans/Noto Serif). `vendor_font`
+  mencari `vendor/fonts/` dulu, lalu fontconfig (`fc-match`).
+- `a385b1a` feat: **`text_width`/`width_fit`** — mengukur run di face
+  yang akan dipakainya (advance width dari file font) dan mengembalikan
+  `(w:w persen, w:spacing twips)` agar tinta run = tinta sumber.
+- `0c3672d`, `a1dfa24` fix: test deterministik; fallback vendor→fontconfig
+  per cut.
+- `b6e2ffc` feat: **`docx.embed_fonts(document, plans,
+  embed_under_source_name=)`** — part `.odttf` (obfuscasi GUID) per cut
+  + `w:embedRegular/Bold/Italic/BoldItalic` di `fontTable.xml`, di bawah
+  NAMA face sumber (keputusan spike 1).
+- `df9589f` fix: entry font table yang dipakai ulang tak menggandakan
+  `w:embed*`.
+- `fa7caea` chore: `bin/fetch-fonts` — mengambil Carlito/Gelasio (Noto &
+  Selawik URL gagal; sisanya dari salinan sistem). `vendor/fonts/` ada
+  di `.git/info/exclude`, tidak di-commit.
+- `14259ed`, `156a898` test: **metrik docx-layout** — `words_by_page`
+  (pdfplumber), `group_lines` (klaster baris sebelum urut x), `compare`
+  (kata UNIK per halaman: `matched`, `mean_dx`, `mean_dy`, `p95_dy`
+  nearest-rank, halaman `zip_longest`), `extra_wraps` (pembuka baris
+  render yang bukan pembuka baris sumber); `measure(pdf, workdir)`
+  = ingest → docx-layout → soffice → bandingkan.
+- `b37888b` test: **gate regresi** `tests/test_docx_layout_fidelity.py`
+  atas `tests/baselines/*.docx.json` (12 dokumen; `bin/docx-baselines`
+  menulisnya). Gagal bila pages naik, mean_dy > +0.5, extra_wraps naik,
+  atau matched < −0.02.
+- `7deb93c` test: `./bin/fidelity-report --holdout` — tabel 31 dokumen
+  `example_holdout/` (di `.git/info/exclude`) dengan `pass` =
+  pages sama ∧ mean_dy ≤ `PASS_DY_PT` ∧ extra_wraps 0.
+- `c5d91e5` feat: **wiring** — `to_docx_layout` memanggil `_plan_fonts`
+  (satu plan per keluarga yang dipakai run), mengisi `_WIDTH_FIT`
+  (keluarga tier 3 → file per cut), fit per run lewat `_fit_run`
+  (`w:spacing` lalu `w:w` di posisi skema `rPr`, keduanya selalu ditulis
+  bila ada fit), lalu di akhir `declare_fonts` KEMUDIAN `embed_fonts`.
+  Potongan `split_at_xs` membawa `ink`/`gaps`; kv/columnar lewat
+  `_emit_piece`. Guard celah lebar (`WIDE_GAP_FACTOR` × lebar spasi
+  fallback) — tanpa itu 81 run `tes12` diskalakan 116–502%.
+- `230263c` fix: **tier 2a** — face bebas yang di-subset PDF (Liberation
+  di `tes8`/`tes10`/`tes11`, ascii 0.56–0.66 < 0.90) di-embed sebagai
+  file penuh dirinya sendiri dari vendor/fontconfig, bukan Noto di bawah
+  nama Liberation (yang membuat mean_dy 2.87→7.11, 0.93→12.94,
+  3.09→4.69). `vendor_font` menerima jawaban fontconfig lewat
+  `webfonts._key` (`LiberationSans` ≡ `Liberation Sans`).
+- `905a7d1` fix: fit mengukur string yang BENAR-BENAR di-emit
+  (`expand_wide_gaps`), dengan cut run (`bold`/`italic` → file bold);
+  `_WIDTH_FIT` dikosongkan di `finally`.
+
+## Spike (throwaway, `.superpowers/.../spikes/`, tak di-commit)
+
+- **Spike 1 — `EMBED_UNDER_SOURCE_NAME = True`.** LibreOffice 26.2.5.2:
+  Carlito di-embed ke docx `tes12` di bawah nama "Segoe UI" → `pdffonts`
+  render menunjukkan `Carlito-Regular` menggantikan `NotoSans-Regular`
+  untuk run "Segoe UI". LibreOffice menghormati file yang di-embed
+  walau `name` internalnya berbeda dari nama deklarasi. (Selawik tak
+  bisa diunduh: `curl: (6) Could not resolve host: github.com`.)
+- **Spike 2 — `FRAMEPR_OK = True` (LibreOffice); Word MENUNGGU user.**
+  `w:framePr` `hAnchor/vAnchor="page"` x=300 y=500 → LibreOffice
+  menaruhnya di 300.1/501.6 (+lead baris). Pemeriksaan Word ada pada
+  user; belum dijawab.
+
+## Tier per keluarga di korpus (`fonts_embed.plan_for` atas pack ingest)
+
+| dok | keluarga → tier:face |
+|---|---|
+| tes | Garamond → 3:Noto Serif |
+| tes2 | Helvetica → 2:Liberation Sans; SourceSansPro → **1**:SourceSansPro |
+| tes3 | Metropolis → 3:Noto Sans |
+| tes4 | Garamond → 3:Noto Serif; Pristina → 3:Noto Sans |
+| tes5 | Calibri → 2:Carlito |
+| tes6 | Times → 2:Liberation Serif |
+| tes7 | Arial → 2:Liberation Sans; Calibri → 2:Carlito |
+| tes8 | LiberationSans → 2a:LiberationSans |
+| tes9 | Cinzel → 3:Noto Sans; Helvetica → 2:Liberation Sans; LiberationSerif → 2a:LiberationSerif; Montserrat → 3:Noto Sans |
+| tes10 | Liberation Serif → 2a:Liberation Serif |
+| tes11 | Liberation Serif → 2a:Liberation Serif |
+| tes12 | Helvetica → 2:Liberation Sans; NotoSans → **1**:NotoSans; PlayfairDisplay → 3:Noto Serif; Segoe UI → 3:Noto Sans |
+
+Held-out (31 dok): SEMUA keluarga jatuh ke tier 2/2a kecuali `holdout25`
+DejaVuSans (tier 1) dan lima keluarga tier 3: Cinzel+Montserrat
+(`holdout13`), DroidSansFallback (`holdout20`), NotoColorEmoji
+(`holdout27`), Poppins (`holdout28`). Keluarga held-out: DejaVuSans
+(×12), Arial/Helvetica (×26) → Liberation Sans, Times New Roman (×2) →
+Liberation Serif, LiberationSans/Serif (×7). Tak satu pun Calibri,
+Cambria, Segoe, Georgia, Garamond — yaitu tak ada face proprietari yang
+pengganti fontconfig-nya BERBEDA dari klon yang kita embed.
+
+## Korpus sebelum/sesudah (`uv run pytest -q tests/test_docx_layout_fidelity.py`: 14 passed)
+
+Baseline `tests/baselines/*.docx.json` dipin di `b37888b` (pra-font).
+
+| dok | pages | mean_dy | extra_wraps | matched | |
+|---|---|---|---|---|---|
+| tes | 2→2 | 124.03→124.03 | 47→47 | 0.780→0.780 | sama |
+| tes2 | 3→3 | 12.71→**1.11** | 6→**1** | 0.958→**0.977** | membaik (SourceSansPro tier 1 + Liberation Sans) |
+| tes3 | 2→2 | 3.82→3.82 | 8→8 | 1.000→1.000 | sama |
+| tes4 | 2→2 | 1.20→**0.89** | 2→**1** | 0.948→0.948 | membaik |
+| tes5 | 2→2 | 5.06→5.06 | 0→0 | 0.994→0.994 | sama |
+| tes6 | 3→3 | 6.36→**5.69** | 21→21 | 0.707→0.707 | membaik |
+| tes7 | 2→2 | 0.38→0.38 | 0→0 | 1.000→1.000 | sama |
+| tes8 | 1→1 | 2.87→2.87 | 3→3 | 0.981→0.981 | sama (setelah tier 2a) |
+| tes9 | 1→1 | 0.81→0.81 | 2→2 | 1.000→1.000 | sama |
+| tes10 | 1→1 | 0.93→0.93 | 17→17 | 0.602→0.602 | sama (setelah tier 2a) |
+| tes11 | 1→1 | 3.09→3.09 | 0→0 | 0.987→0.987 | sama (setelah tier 2a) |
+| tes12 | 3→3 | 2.10→2.10 | 6→6 | 0.972→0.972 | sama |
+
+Suite penuh `uv run pytest -q`: **1358 passed, 11 skipped, 1 failed** —
+yang gagal `test_every_corpus_document_has_a_baseline` (pre-existing,
+baseline codegen tes8–tes12 tak ada).
+
+## Held-out sebelum/sesudah (`./bin/fidelity-report --holdout`, 31 dok, 0 FAILED)
+
+Sebelum = `7deb93c` (pra-font). Sesudah = `905a7d1`.
+
+| dok | pages | mean_dy | wraps | matched | pass | mean_dx | |
+|---|---|---|---|---|---|---|---|
+| holdout01 | 4/3→4/3 | 18.25→18.25 | 37→37 | 0.833→0.833 | no→no | 2.99→2.99 | sama |
+| holdout02 | 3/3→3/3 | 3.26→3.26 | 41→41 | 0.961→0.961 | no→no | 6.78→6.78 | sama |
+| holdout03 | 5/4→5/4 | 12.74→12.74 | 42→42 | 0.940→0.940 | no→no | 7.79→7.79 | sama |
+| holdout04 | 2/1→2/1 | 0.93→0.93 | 3→3 | 0.964→0.964 | no→no | 8.56→8.56 | sama |
+| holdout05 | 2/2→2/2 | 4.49→4.49 | 0→0 | 1.000→1.000 | no→no | 3.84→3.84 | sama |
+| holdout06 | 2/2→2/2 | 0.00→0.00 | 1→1 | 0.000→0.000 | no→no | 0.00→0.00 | sama |
+| holdout07 | 2/2→2/2 | 0.12→**0.06** | 0→0 | 1.000→1.000 | yes→yes | 0.15→0.15 | dy |
+| holdout08 | 2/2→2/2 | 0.12→**0.06** | 0→0 | 1.000→1.000 | yes→yes | 0.15→0.15 | dy |
+| holdout09 | 2/2→2/2 | 0.12→**0.05** | 2→2 | 0.833→0.833 | no→no | 0.10→0.10 | dy |
+| holdout10 | 5/3→5/3 | 57.14→57.14 | 25→25 | 0.492→0.492 | no→no | 0.11→0.11 | sama |
+| holdout11 | 5/3→5/3 | 57.14→57.14 | 25→25 | 0.492→0.492 | no→no | 0.11→0.11 | sama |
+| holdout12 | 5/3→5/3 | 4.35→4.35 | 28→28 | 0.679→0.679 | no→no | 4.18→4.18 | sama |
+| holdout13 | 10/6→10/6 | 15.78→15.78 | 68→68 | 0.617→0.617 | no→no | 9.99→**4.01** | dx (Cinzel/Montserrat tier 3 di-fit) |
+| holdout14 | 2/2→2/2 | 1.30→1.30 | 0→0 | 0.980→0.980 | yes→yes | 12.91→12.91 | sama |
+| holdout15 | 3/2→3/2 | 104.82→104.82 | 17→17 | 0.752→0.752 | no→no | 31.48→31.48 | sama |
+| holdout16 | 3/2→3/2 | 104.82→104.82 | 17→17 | 0.752→0.752 | no→no | 31.48→31.48 | sama |
+| holdout17 | 1/1→1/1 | 2.37→2.37 | 2→2 | 1.000→1.000 | no→no | 1.84→1.84 | sama |
+| holdout18 | 1/1→1/1 | 0.39→0.39 | 0→0 | 1.000→1.000 | yes→yes | 6.20→6.20 | sama |
+| holdout19 | 1/1→1/1 | 1.41→1.41 | 5→5 | 1.000→1.000 | no→no | 29.37→29.37 | sama |
+| holdout20 | 2/2→2/2 | 0.41→0.41 | 0→0 | 1.000→1.000 | yes→yes | 3.16→3.16 | sama |
+| holdout21 | 2/2→2/2 | 2.61→2.61 | 0→0 | 0.955→0.955 | yes→yes | 1.20→1.20 | sama |
+| holdout22 | 3/2→3/2 | 5.27→5.27 | 9→9 | 0.967→0.967 | no→no | 5.54→5.54 | sama |
+| holdout23 | 3/1→3/1 | 13.49→13.49 | 4→4 | 0.849→0.849 | no→no | 11.85→11.85 | sama |
+| holdout24 | 2/1→2/1 | 278.88→278.88 | 30→30 | 0.472→0.472 | no→no | 24.65→24.65 | sama |
+| holdout25 | 1/1→1/1 | 0.26→**0.22** | 0→0 | 1.000→1.000 | yes→yes | 0.11→0.11 | dy (DejaVuSans tier 1) |
+| holdout26 | 1/1→1/1 | 1.04→**1.03** | 0→0 | 1.000→1.000 | yes→yes | 62.57→62.57 | dy |
+| holdout27 | 6/6→6/6 | 7.28→7.28 | 6→6 | 1.000→1.000 | no→no | 4.79→4.79 | sama |
+| holdout28 | 15/6→15/6 | 201.35→201.35 | 237→237 | 0.035→0.035 | no→no | 172.85→**174.22** | dx memburuk (Poppins tier 3) |
+| holdout29 | 1/1→1/1 | 0.00→0.00 | 0→0 | 0.000→0.000 | yes→yes | 0.00→0.00 | sama |
+| holdout30 | 2/1→2/1 | 70.67→70.67 | 6→6 | 0.920→0.920 | no→no | 5.43→5.43 | sama |
+| holdout31 | 5/4→5/4 | 0.61→0.61 | 1→1 | 0.962→0.962 | no→no | 3.71→3.71 | sama |
+
+**Pass rate 9/31 (29%) → 9/31 (29%). Jumlah `extra_wraps` 606 → 606.**
+Tak satu pun pages, wraps, matched, atau pass berubah; yang bergerak
+hanya mean_dy ≤ 0.07pt pada 5 dokumen dan mean_dx pada 2 dokumen tier 3.
+
+Mengapa nol: held-out ini tidak MENGUJI fase font. Setiap keluarganya
+resolusi ke file yang sudah dipakai fontconfig mesin ini sebelum
+embed (Arial/Helvetica→Liberation Sans, Times→Liberation Serif,
+DejaVuSans/Liberation terpasang), jadi renderer melihat face yang sama
+sebelum dan sesudah; `extra_wraps` held-out (holdout28 237, holdout13
+68, holdout03 42, …) berasal dari penempatan/pecah halaman, bukan lebar
+glyph. Korpus 12 dokumen justru memuat kasus yang fase ini sasar
+(SourceSansPro tier 1 di `tes2`: wraps 6→1) — held-out tidak.
+
+- `holdout06` (ijazah TCPDF): halaman 1 kosong sama sekali (0 char, 0
+  vektor, 0 gambar), hanya Helvetica Type 1 terdeklarasi tanpa embed;
+  satu-satunya teks adalah footer 'Powered by TCPDF' hal. 2 yang
+  diputar 90° (x 3–12pt) → tak ada kata yang cocok, `matched 0.0`,
+  1 wrap dari footer itu.
+- `holdout29` (transkrip LibreOffice, ArialMT embed): seluruh isinya
+  kata 'tes' ×22 — `compare` hanya mencocokkan kata UNIK per halaman,
+  jadi 0 kata unik → `matched 0.0`, dy kosong → mean_dy 0 → `pass yes`
+  secara hampa.
+
+## Keputusan gate
+
+§5.4: "Phase 1 (fonts) is kept when the corpus does not regress AND
+held-out `extra_wraps` falls." Korpus: tak regresi (14 passed, 3 membaik,
+0 memburuk) — TERPENUHI. Held-out `extra_wraps`: 606 → 606 — TIDAK
+turun. Pass rate 9/31 → 9/31 (tak turun). **Syarat kedua gagal → fase
+font TIDAK LOLOS per spec.** Task 12 tidak me-revert (brief menyerahkan
+ke controller), tidak menjalankan `bin/docx-baselines`, tidak mengubah
+`tests/baselines/*.docx.json`. Bila di-revert per brief: `git revert`
+`c5d91e5` (wiring) — `230263c` dan `905a7d1` bergantung padanya — dan
+`fa7caea` (fetch); tahan `805b30f`…`df9589f` (ekstraksi, plan, fit,
+embed) dan `14259ed`…`7deb93c` (metrik, gate, held-out). Bila ditahan:
+korpus membaik pada tiga dokumen dan held-out netral; yang mengikat
+adalah spec, dan perlu diputuskan apakah held-out yang tak memuat face
+proprietari sah menjadi juri fase font.
+
+## Rulings selama plan
+
+- Tanpa worktree; kerja langsung di `dockit-implementation`.
+- `.gitignore` tidak disentuh: `/vendor/fonts/` dan `/example_holdout/`
+  di `.git/info/exclude`; `.gitignore` yang di-commit masih perlu kedua
+  baris itu.
+- Jaringan parsial: URL Selawik dan Noto gagal; Carlito/Gelasio diambil;
+  sisanya salinan sistem (`/usr/share/fonts`). Segoe UI → tier 3 (Noto
+  Sans + fit), bukan Selawik.
+- Tier 2a ditambahkan (face bebas milik sendiri, file penuh).
+- `_WIDTH_FIT` menyimpan file PER CUT (family → {regular, bold, …}).
+- Guard celah lebar pada `_fit_run` (`WIDE_GAP_FACTOR`).
+- `p95_dy` nearest-rank; halaman dipasangkan `zip_longest` (halaman
+  ekstra render tak diabaikan); klaster baris sebelum urut x.
+- `apply_width_fit` selalu menulis `w:spacing` (termasuk 0) bersama
+  `w:w`.
+
+## Yang TERLIHAT tapi tak dikerjakan
+
+- Run lanjutan kv dan potongan `split_at_colon` tak membawa `ink` → tak
+  di-fit (label/nilai kv tier 3 memakai lebar fallback).
+- Run paragraf bercelah lebar (baris tabular via `expand_wide_gaps`) tak
+  di-fit sama sekali; butuh pemecahan per kelompok kata.
+- `holdout06` (halaman kosong + footer terputar) dan `holdout29` (semua
+  kata sama) tak bisa diukur metrik ini; pass `holdout29` hampa.
+- Selawik tak ada offline; Segoe UI tetap tier 3.
+- `.gitignore`: kedua baris exclude belum di-commit. Di working tree
+  saat ini `.gitignore` SELURUH barisnya dikomentari (uncommitted, bukan
+  oleh fase ini) — itulah sebabnya `git status` memuat puluhan direktori
+  untracked; jangan `git add -A`.
+- `holdout28` mean_dx 172.85→174.22 (Poppins → Noto Sans di-fit): satu
+  regresi horizontal kecil, di bawah radar gate.
+- Held-out tak memuat face proprietari; kalau fase font hendak diuji
+  ulang, tambahkan dokumen Calibri/Cambria/Segoe/Georgia ke
+  `example_holdout/` (via `MANIFEST.tsv`) sebelum mengulang gate.
+
+## Yang harus dibaca plan 2 (frames) lebih dulu
+
+1. Spec §4 (Selective frames): §4.1 `_frame_item` (`w:framePr`
+   `hAnchor/vAnchor="page" wrap="none"`; `w:tblpPr` untuk tabel), §4.2
+   gate `_section_needs_frames(section, page)` — dievaluasi SETELAH semua
+   gate seksi yang ada, frame hanya bila (1) satu kolom dan item saling
+   berbagi band (overlap ≥ 0.8 yang lebih pendek) atau (2) item di zona
+   tepi 6% atas/bawah halaman; TIDAK untuk prosa, kv, tabel, grid
+   kolumnar, dua kolom native, isi sel; §4.3 separator setinggi seksi
+   (`_emit_table_separator`), tanpa separator untuk item zona tepi.
+2. `FRAMEPR_OK = True` untuk LibreOffice (300/500 → 300.1/501.6);
+   jawaban Word masih pada user — plan 2 tak boleh menganggapnya
+   terjawab. Fallback bila Word gagal: DrawingML `wps:txbx` lewat
+   `_anchor_frame`.
+3. Gate fase 2 (§5.4): korpus tak regresi ∧ pass rate held-out NAIK.
+   Angka acuan: pass rate 9/31, `extra_wraps` 606, tabel di atas.
+   Kandidat yang frame sasar: `holdout04/23/24/30` (2–3 halaman dari 1
+   sumber), `tes12` hal. 3 'Powered by TCPDF'.
+4. Status fase 1 ditentukan controller; plan 2 harus tahu apakah
+   `c5d91e5`+`230263c`+`905a7d1` masih ada di HEAD sebelum mengukur
+   (baseline korpus `b37888b` berlaku untuk keduanya: dengan font, tiga
+   dokumen lebih baik dari baseline; tanpa font, tepat baseline).
