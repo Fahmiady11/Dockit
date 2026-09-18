@@ -1049,11 +1049,64 @@ def test_paragraph_indents_centre_clamps_the_trim_at_the_widest_line():
     # The clamp bites only where a line overruns the column, which is
     # exactly what `text_column`'s docstring says a centred masthead
     # does. Here the block runs 40pt past the column's left edge, so the
-    # 400pt column has 20pt to give against a 100pt trim.
+    # 400pt column has 20pt to give against a 100pt trim -- less the
+    # `FIT_MARGIN_PT` the widest line keeps, because a box sized to a
+    # bbox exactly is not a tight fit but no fit at all.
     lines = [[60.0, 10.0, 440.0, 22.0], [100.0, 24.0, 400.0, 36.0]]
     left, right, first = dl.paragraph_indents(
         "center", [60.0, 10.0, 440.0, 36.0], lines, [100.0, 500.0])
-    assert right == pytest.approx(20.0, abs=0.01)
+    assert right == pytest.approx(20.0 - dl.FIT_MARGIN_PT, abs=0.01)
+
+
+def test_paragraph_indents_never_narrows_the_box_past_its_widest_line():
+    """`tes11`'s left signature block, at its source coordinates.
+
+    The block is alone in its native column, so the measured column IS
+    its widest line: 94.15-412.26 against a 318.10pt name. Word's column
+    runs half a gutter further (`native_column_widths` widened it for
+    exactly this line's sake), and every branch of `paragraph_indents`
+    hands that slack straight back as a right indent -- which put the
+    line in a box its own measured width, with nothing left for the
+    difference between the source's face and the one Word has. Measured
+    in LibreOffice: it wraps at 318.10pt and fits from 318.20pt up.
+    """
+    column = [94.15, 412.26]
+    lines = [[94.16, 520.18, 412.26, 534.18],
+             [175.45, 536.27, 331.0, 550.27]]
+    widest = max(b[2] - b[0] for b in lines)
+    for alignment in ("center", "right", "justify"):
+        left, right, first = dl.paragraph_indents(
+            alignment, [94.16, 520.18, 412.26, 550.27], lines, column,
+            slack=55.31)
+        box = (column[1] - column[0]) + 55.31 - left - right
+        assert box >= widest + dl.FIT_MARGIN_PT - 0.01, alignment
+
+    # Where the box has the room, the indent the alignment asked for is
+    # paid in full: nothing but the tight cases moves.
+    roomy = [[94.16, 520.18, 300.0, 534.18], [175.45, 536.27, 331.0, 550.27]]
+    assert dl.paragraph_indents(
+        "right", [94.16, 520.18, 331.0, 550.27], roomy, column,
+        slack=55.31)[1] == pytest.approx(55.31 + (412.26 - 331.0), abs=0.01)
+
+
+def test_fitting_right_indent_gives_up_only_what_the_line_needs():
+    column = [0.0, 100.0]
+    lines = [[0.0, 0.0, 90.0, 10.0]]
+    # 10pt of room beyond the widest line, so a 5pt indent is untouched.
+    assert dl.fitting_right_indent(5.0, 0.0, lines, column, 0.0) == 5.0
+    # A 20pt indent would leave the line 80pt; it keeps the margin.
+    assert dl.fitting_right_indent(20.0, 0.0, lines, column, 0.0) == pytest.approx(
+        10.0 - dl.FIT_MARGIN_PT, abs=0.01)
+    # Slack widens the box Word lays out, so the indent it can afford
+    # grows by the same amount.
+    assert dl.fitting_right_indent(40.0, 0.0, lines, column, 25.0) == pytest.approx(
+        35.0 - dl.FIT_MARGIN_PT, abs=0.01)
+    # A left indent has already taken width out of that box.
+    assert dl.fitting_right_indent(40.0, 15.0, lines, column, 25.0) == pytest.approx(
+        20.0 - dl.FIT_MARGIN_PT, abs=0.01)
+    # Never negative: a block wider than its own column asks for nothing.
+    assert dl.fitting_right_indent(
+        40.0, 0.0, [[0.0, 0.0, 200.0, 10.0]], column, 0.0) == 0.0
 
 
 def test_paragraph_indents_centre_leaves_a_column_vouched_block_alone():
@@ -6385,6 +6438,63 @@ def test_paragraph_indents_give_the_column_slack_back_only_where_the_right_edge_
     assert dl.paragraph_indents("center", block, lines, column) == (0.0, 0.0, 0.0)
 
 
+def test_two_line_signature_blocks_in_native_columns_keep_their_lines(tmp_path):
+    """`tes11`'s two signature blocks, reduced to their own section.
+
+    Both are centred on their own axis and each is alone in its column,
+    so each column's right edge is that block's widest line. The left
+    one is the tight case: its box must still hold the name, and both
+    lines must stay centred on the source's axis rather than one of them
+    sliding to an edge.
+    """
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.shared import Pt
+
+    boxes = [(94.16, 520.18, 412.26, 550.27), (522.87, 520.18, 758.52, 550.27)]
+    texts = ["Prof. PHILIPHI DE ROZARI, S.Si., M.Si., M.Sc., Ph.D.\n"
+             "NIP. 197411142000021001",
+             "Prof. Dr. Ir. JEFRI S. BALE, ST., M.Eng.\n"
+             "NIP. 197904212005011002"]
+    blocks = [_fidelity_block(f"b{i}", box, text)
+              for i, (box, text) in enumerate(zip(boxes, texts))]
+    lines = [
+        _fidelity_line("b0", (94.16, 520.18, 412.26, 534.18),
+                       "Prof. PHILIPHI DE ROZARI, S.Si., M.Si., M.Sc., Ph.D."),
+        _fidelity_line("b0", (175.45, 536.27, 331.0, 550.27),
+                       "NIP. 197411142000021001"),
+        _fidelity_line("b1", (522.87, 520.18, 758.52, 534.18),
+                       "Prof. Dr. Ir. JEFRI S. BALE, ST., M.Eng."),
+        _fidelity_line("b1", (562.92, 536.27, 718.48, 550.27),
+                       "NIP. 197904212005011002"),
+    ]
+    pack = _manual_fidelity_pack(
+        tmp_path, [{"n": 1, "width": 1008.0, "height": 612.0,
+                    "blocks": blocks, "lines": lines}])
+
+    document = Document(str(dl.to_docx_layout(pack, tmp_path / "sig.docx")))
+
+    names = {p.text.split("\n")[0][:12]: p for p in document.paragraphs
+             if p.text.startswith("Prof.")}
+    assert len(names) == 2
+    for paragraph in names.values():
+        # Not justified: one body line spanning its column is the
+        # column's own measurement, and stretching it is what wrapped
+        # 'Ph.D.' onto a line of its own.
+        assert paragraph.alignment == WD_ALIGN_PARAGRAPH.CENTER
+        fmt = paragraph.paragraph_format
+        assert (fmt.right_indent or Pt(0)).pt >= 0
+
+    left_block = names["Prof. PHILIP"]
+    fmt = left_block.paragraph_format
+    section = document.sections[-1]
+    word_column = section._sectPr.xpath("./w:cols/w:col")[0]
+    column_pt = int(word_column.get(qn("w:w"))) / 20.0
+    box = column_pt - (fmt.left_indent or Pt(0)).pt - (fmt.right_indent or Pt(0)).pt
+    # The clamp bites exactly here, so the margin is what is left; the
+    # 0.1 absorbs the twips the indent is rounded to on the way out.
+    assert box >= (412.26 - 94.16) + dl.FIT_MARGIN_PT - 0.1
+
+
 def test_left_native_column_line_of_the_column_s_full_width_gets_no_right_indent(tmp_path):
     """`tes6` page 2, reduced: the label column's widest line ends at
     132.3 and the value column starts at 280.6. Before, the left Word
@@ -6428,8 +6538,12 @@ def test_left_native_column_line_of_the_column_s_full_width_gets_no_right_indent
     assert labels.paragraph_format.right_indent is None
     justified = next(p for p in document.paragraphs
                      if p.text.startswith("justified"))
+    # The slack, less the `FIT_MARGIN_PT` its widest line keeps. Giving
+    # back every point of it would hand the wrap this column was widened
+    # to prevent straight back to the justified block -- see
+    # `fitting_right_indent`.
     assert justified.paragraph_format.right_indent.pt == pytest.approx(
-        74.15, abs=0.05)
+        74.15 - dl.FIT_MARGIN_PT, abs=0.05)
 
 
 def test_each_internal_section_repeats_page_size_and_margins(tmp_path):

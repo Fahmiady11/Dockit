@@ -1781,14 +1781,87 @@ def paragraph_indents(alignment: str, block_bbox: list[float],
         return (0.0, 0.0, 0.0)
     slack = round(max(0.0, slack), 2)
     if alignment == "center":
-        return _centre_indents(line_bboxes, column, slack)
-    if alignment in ("left", "justify"):
+        left, right, first = _centre_indents(line_bboxes, column, slack)
+    elif alignment in ("left", "justify"):
         left, first = infer_indent(block_bbox, line_bboxes, column)
-        return (left, slack if alignment == "justify" else 0.0, first)
-    if alignment == "right":
+        right = slack if alignment == "justify" else 0.0
+    elif alignment == "right":
+        left, first = 0.0, 0.0
         right = round(max(0.0, column[1] - block_bbox[2]) + slack, 2)
-        return (0.0, right, 0.0)
-    return (0.0, slack, 0.0)
+    else:
+        left, right, first = 0.0, slack, 0.0
+    return (left, fitting_right_indent(right, left, line_bboxes, column,
+                                       slack), first)
+
+
+# Points of room a paragraph's box keeps beyond its own widest line.
+#
+# Every width compared here was measured twice by two engines that do not
+# agree: a docpack bbox is the INK the SOURCE's face left on the page, and
+# a wrap is decided by the ADVANCE width of the substitute face Word or
+# LibreOffice actually has. `tes11`'s 'Prof. PHILIPHI DE ROZARI, S.Si.,
+# M.Si., M.Sc., Ph.D.' is a 318.10pt bbox that LibreOffice sets as 317.90pt
+# of ink -- NARROWER -- and still wraps in a 318.10pt box; swept a twip at
+# a time, it fits from 318.20 up. So the engine wanted between 0.00 and
+# 0.10pt more than the bbox says, and a box sized to the bbox exactly is
+# not a tight fit but no fit at all.
+#
+# 0.50 is five times the largest need measured and ten times the 0.05pt of
+# twips quantization `native_column_widths` records for the same problem.
+# It is spent out of a right indent, so a right-aligned block lands at most
+# 0.50pt right of its source edge and a centred one at most 0.25pt off its
+# axis -- an order of magnitude inside `ALIGN_TOL`, which is this file's
+# own word for "the same edge".
+#
+# Applied through `min()`, never as a fixed reservation: a paragraph whose
+# box already has this much room keeps every point of the indent its
+# alignment asked for, and nothing in the corpus but the tight cases moves.
+FIT_MARGIN_PT = 0.5
+
+
+def fitting_right_indent(right: float, left: float,
+                         line_bboxes: list[list[float]],
+                         column: list[float], slack: float) -> float:
+    """`right`, reduced until the widest line still fits the box.
+
+    The one clamp every right indent this file writes passes through.
+
+    A right indent is always a claim about PLACEMENT -- where the source
+    put an edge or an axis -- and it is paid for in WIDTH, because Word
+    has only one box and it both places the text and wraps it. Where the
+    two conflict, fitting wins, for the reason `_centre_indents` already
+    gives about its own trim: a wrapped line does not land better placed,
+    it lands on the next line.
+
+    `_centre_indents` had that clamp and it could not fire, because it
+    measured the room against the MEASURED column while the box Word lays
+    out is `slack` wider -- and the slack, handed straight back as a right
+    indent by every one of the branches above, was never clamped by
+    anything. On `tes11` that is the whole of the defect twice over. The
+    left signature block is the only block in its native column, so the
+    column's right edge IS its widest line's right edge (`text_column`
+    and `native_column_widths` both measure a column FROM the text in
+    it); `native_column_widths` then extends the Word column half a
+    gutter past that edge precisely so the line has somewhere to sit, and
+    the give-back took all 55.31pt of it straight back. The box came out
+    318.10pt against a 318.10pt line -- the source's own measurement,
+    with nothing left for the difference between two engines' idea of how
+    wide that text is -- and 'Ph.D.' wrapped.
+
+    So the room is measured against the box Word really has, which is
+    what `slack` means, and the margin the widest line keeps is
+    `FIT_MARGIN_PT`.
+
+    A `left` indent is passed in rather than clamped alongside: it is the
+    block's real margin from the column edge, the one number here that is
+    a direct measurement rather than a placement claim, and narrowing the
+    box is what the right indent is for.
+    """
+    if right <= 0:
+        return 0.0
+    widest = max((b[2] - b[0] for b in line_bboxes), default=0.0)
+    box = (column[1] - column[0]) + slack - max(0.0, left)
+    return round(max(0.0, min(right, box - widest - FIT_MARGIN_PT)), 2)
 
 
 def _centre_indents(line_bboxes: list[list[float]], column: list[float],
@@ -1816,8 +1889,12 @@ def _centre_indents(line_bboxes: list[list[float]], column: list[float],
     if abs(offset) <= ALIGN_TOL and not centred_by_measurement(line_bboxes):
         return (0.0, slack, 0.0)
     # Room the trim may take: what the box has beyond its widest line.
+    # The box is the one WORD lays out, `slack` wider than the measured
+    # column, and the line keeps `FIT_MARGIN_PT` of it -- the same terms
+    # `fitting_right_indent` clamps the right indent on, so a trim spent
+    # on the left and a trim spent on the right cost the same width.
     widest = max((b[2] - b[0] for b in line_bboxes), default=0.0)
-    room = max(0.0, (column[1] - column[0]) - widest)
+    room = max(0.0, (column[1] - column[0]) + slack - widest - FIT_MARGIN_PT)
     trim = min(2.0 * abs(offset), room)
     if offset < 0:
         return (0.0, round(slack + trim, 2), 0.0)
