@@ -5880,7 +5880,10 @@ aturan `matched > 0` dari `0fdfea0`: 8/31, `extra_wraps` 606). Sesudah
 `holdout28.pdf` tidak ada lagi di direktori maupun `MANIFEST.tsv`
 (direktori di `.git/info/exclude`, tak ada jejak git; MANIFEST
 ber-mtime 2026-09-19 04:13). Tak ada entri handoff/ledger yang mencatat
-penghapusannya.** Keduanya `pass no` (holdout27 6 wraps, holdout28 237
+penghapusannya. Penghapusan itu MENDAHULUI fase ini — commit pertama
+fase (7727e5d) bertanggal 04:57, 44 menit setelah mtime MANIFEST — jadi
+bukan ulah fase ini; kemungkinan dihapus manual oleh pemilik direktori.**
+Keduanya `pass no` (holdout27 6 wraps, holdout28 237
 wraps), jadi pada 29 dokumen yang hadir angka acuannya 8/29 dan
 `extra_wraps` 363.
 
@@ -6029,8 +6032,8 @@ Worktree dihapus (`git worktree remove`).
   (bisa jadi helper N-ary); `_abreast_rows` belum pernah menyala pada
   dokumen nyata — kalau ada dokumen dengan tiga label tanda tangan
   dalam satu kolom IR, itulah ujiannya.
-- `holdout27`/`holdout28` hilang dari `example_holdout/` tanpa catatan;
-  kalau disengaja, catat di `MANIFEST.tsv`/handoff; kalau tidak,
+- `holdout27`/`holdout28` hilang dari `example_holdout/` tanpa catatan
+  (sebelum fase ini dimulai, bukan oleh fase ini); kalau disengaja, catat di `MANIFEST.tsv`/handoff; kalau tidak,
   kembalikan sebelum gate fase berikutnya (holdout28 menyumbang 237
   dari 606 wraps acuan).
 - Spike varian 2 (body mencapai footer: dorong atau limpah?) belum
