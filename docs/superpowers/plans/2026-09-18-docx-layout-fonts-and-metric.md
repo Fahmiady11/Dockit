@@ -1781,5 +1781,5 @@ git commit -m "docs: record the fonts phase gate -- corpus and held-out before/a
 
 (Filled in by Tasks 1 and 2 at execution time.)
 
-- Task 1: EMBED_UNDER_SOURCE_NAME = ?
-- Task 2: FRAMEPR_OK = ?
+- Task 1: EMBED_UNDER_SOURCE_NAME = True (LibreOffice 26.2.5.2, Carlito embedded under "Segoe UI" rendered as Carlito-Regular; Selawik unavailable offline)
+- Task 2: FRAMEPR_OK = True (LibreOffice x/y = 300.1/501.6 for a 300/500 frame; Word = pending user check)
