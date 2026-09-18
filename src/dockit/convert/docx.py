@@ -254,6 +254,100 @@ def declare_fonts(document) -> None:
                                 encoding="UTF-8", standalone=True)
 
 
+_FONT_REL_TYPE = ("http://schemas.openxmlformats.org/officeDocument/2006/"
+                  "relationships/font")
+_ODTTF_CONTENT_TYPE = ("application/vnd.openxmlformats-officedocument."
+                       "obfuscatedFont")
+_EMBED_TAGS = {"regular": "w:embedRegular", "bold": "w:embedBold",
+               "italic": "w:embedItalic", "bolditalic": "w:embedBoldItalic"}
+
+
+def embed_fonts(document, plans: dict, embed_under_source_name: bool = True
+                ) -> dict[str, str]:
+    """Put each planned font file into the package and point the font
+    table at it. Returns `{source family: family the runs now name}`.
+
+    Under the source name (spec §3.2 tier 2): a Word that has the real
+    face uses it, one that does not -- and LibreOffice -- uses the
+    embedded clone, and all set the same widths. Task 1's spike found
+    LibreOffice DOES honour an embedded file declared under a foreign
+    `w:name` (Carlito embedded under "Segoe UI" rendered as Carlito), so
+    `embed_under_source_name=True` is the production default here; the
+    `False` path -- embed under the clone's own name and rewrite every
+    `w:rFonts` that named the source -- is kept for the case a future
+    reader does not extend that trust.
+    """
+    import docx.opc.pkgwriter as pkgwriter
+    from docx.opc.packuri import PackURI
+    from docx.opc.part import Part
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    from lxml import etree
+
+    from . import fonts_embed
+
+    if not plans:
+        return {}
+    # python-docx's own content-types writer (opc/pkgwriter.py
+    # `_ContentTypesItem._add_content_type`) only emits a `Default`
+    # element for an (extension, content-type) pair it already knows --
+    # anything else it writes per-part as an `Override` instead. "odttf"
+    # is not in its `default_content_types` table (checked directly:
+    # only "fntdata"/x-fontdata is there, for the unobfuscated embed
+    # form), so without this every font part would get its own Override
+    # rather than the single shared Default the OOXML samples use.
+    # Extending python-docx's own table -- not hand-writing
+    # `[Content_Types].xml` -- keeps the part's content type as the one
+    # source of truth `_ContentTypesItem` already reads it from.
+    odttf_default = ("odttf", _ODTTF_CONTENT_TYPE)
+    if odttf_default not in pkgwriter.default_content_types:
+        pkgwriter.default_content_types = (
+            pkgwriter.default_content_types + (odttf_default,))
+    package = document.part.package
+    table_part = next(p for p in package.iter_parts()
+                      if str(p.partname) == _FONT_TABLE_PARTNAME)
+    table = etree.fromstring(table_part.blob)
+    mapping: dict[str, str] = {}
+    counter = sum(1 for p in package.iter_parts()
+                  if str(p.partname).startswith("/word/fonts/"))
+    for source_family, plan in plans.items():
+        name = source_family if embed_under_source_name else plan.family
+        mapping[source_family] = name
+        entry = next((f for f in table.iter(qn("w:font"))
+                      if f.get(qn("w:name")) == name), None)
+        if entry is None:
+            entry = etree.SubElement(table, qn("w:font"))
+            entry.set(qn("w:name"), name)
+        for cut, path in plan.files.items():
+            counter += 1
+            key = fonts_embed.new_font_key()
+            blob = fonts_embed.obfuscate(path.read_bytes(), key)
+            part = Part(PackURI(f"/word/fonts/font{counter}.odttf"),
+                        _ODTTF_CONTENT_TYPE, blob, package)
+            rel_id = table_part.relate_to(part, _FONT_REL_TYPE)
+            embed = etree.SubElement(entry, qn(_EMBED_TAGS[cut]))
+            embed.set(qn("r:id"), rel_id)
+            embed.set(qn("w:fontKey"), key)
+            embed.set(qn("w:subsetted"), "0")
+    table_part._blob = etree.tostring(table, xml_declaration=True,
+                                      encoding="UTF-8", standalone=True)
+    # settings: <w:embedTrueTypeFonts/> as the first child. `settings` is
+    # a live node in python-docx's own oxml tree (unlike `table` above,
+    # parsed standalone from the blob), so the new child has to be built
+    # with OxmlElement and placed with insert(0, ...) -- etree.SubElement
+    # both creates AND appends in one call, which would leave it last.
+    settings = document.settings.element
+    if settings.find(qn("w:embedTrueTypeFonts")) is None:
+        settings.insert(0, OxmlElement("w:embedTrueTypeFonts"))
+    if not embed_under_source_name:
+        for rfonts in document.element.body.iter(qn("w:rFonts")):
+            for attr in ("w:ascii", "w:hAnsi", "w:cs", "w:eastAsia"):
+                current = rfonts.get(qn(attr))
+                if current in mapping:
+                    rfonts.set(qn(attr), mapping[current])
+    return mapping
+
+
 def _apply_font(run, font: dict | None) -> None:
     """Set a run's face from a docpack font dict.
 

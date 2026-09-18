@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import uuid
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -162,3 +163,16 @@ def width_fit(text: str, size_pt: float, ink_pt: float,
     gaps = max(1, len(text) - 1)
     spacing_twips = round((ink_pt - scaled) / gaps * 20)
     return w_percent, spacing_twips
+
+
+def new_font_key() -> str:
+    return "{" + str(uuid.uuid4()).upper() + "}"
+
+
+def obfuscate(data: bytes, font_key: str) -> bytes:
+    """ECMA-376 Part 2 (Open Packaging Conventions), obfuscated font: the
+    first 32 bytes XORed with the GUID's 16 bytes taken in reverse order,
+    applied twice over. Its own inverse."""
+    guid = bytes.fromhex(font_key.strip("{}").replace("-", ""))[::-1]
+    head = bytes(b ^ guid[i % 16] for i, b in enumerate(data[:32]))
+    return head + data[32:]
