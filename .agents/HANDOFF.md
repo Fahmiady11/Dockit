@@ -5607,6 +5607,24 @@ korpus membaik pada tiga dokumen dan held-out netral; yang mengikat
 adalah spec, dan perlu diputuskan apakah held-out yang tak memuat face
 proprietari sah menjadi juri fase font.
 
+**Ruling controller (dicatat di ledger; user bisa membatalkan): fase 1
+DITAHAN SEMENTARA.** Syarat §5.4 "extra_wraps held-out turun" ditulis
+untuk mendeteksi generalisasi. Held-out ini hanya memuat face yang
+sudah ada di mesin ini (tier 2a Liberation/DejaVu) — fontconfig sudah
+mensubstitusi file yang IDENTIK sebelum fase ini — jadi di mesin ini
+fase font tak mungkin mengubah 31 render itu ke arah mana pun.
+606 → 606 adalah hasil nol (tak ada bukti), bukan test yang gagal;
+korpus, yang memuat face proprietari/absen, menunjukkan tes2
+12.71→1.11 (wraps 6→1), tes4 1.20→0.89 (wraps 2→1), tes6 6.36→5.69,
+nol regresi. Fase ditahan sampai satu dokumen held-out dengan face
+proprietari (Calibri/Cambria/Segoe UI/Georgia) ditambahkan dan diukur;
+bila pengukuran itu tak menunjukkan perbaikan, fase di-revert saat itu.
+Biaya bila ruling ini keliru: setiap docx membesar sebesar file font
+yang di-embed (~100–400 KB) tanpa manfaat di mesin yang sudah punya
+face-nya. Tindak lanjut: baseline korpus dipin ulang
+(`./bin/docx-baselines`, commit `33310a8` — hanya `tes2`/`tes4`/`tes6`
+berubah; gate 14 passed), sehingga perolehan itu kini terkunci.
+
 ## Rulings selama plan
 
 - Tanpa worktree; kerja langsung di `dockit-implementation`.
