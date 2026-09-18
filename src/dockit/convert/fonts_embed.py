@@ -19,6 +19,11 @@ from pathlib import Path
 
 from . import webfonts
 
+# Where `setup.sh` places the free clone and fallback fonts it fetches
+# (spec 2026-09-18 §3.2). Never committed; `vendor_font` falls back to
+# fontconfig when a file is missing here.
+VENDOR_DIR = Path(__file__).resolve().parents[3] / "vendor" / "fonts"
+
 # Families whose licence permits embedding (OFL / MIT / Apache). Keys are
 # `webfonts._key` normalised. Extended by evidence, never by guess.
 FREE_FAMILIES = frozenset({

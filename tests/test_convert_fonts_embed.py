@@ -119,6 +119,10 @@ def test_an_unknown_face_takes_the_system_fallback_when_fontconfig_has_it(tmp_pa
     assert plan is not None and plan.tier == 3 and plan.family == "Noto Sans"
 
 
+def test_vendor_dir_is_the_repo_s_vendor_fonts():
+    assert fe.VENDOR_DIR.name == "fonts" and fe.VENDOR_DIR.parent.name == "vendor"
+
+
 def _dejavu():
     path = Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
     if not path.is_file():
