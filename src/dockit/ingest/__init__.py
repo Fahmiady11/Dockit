@@ -10,7 +10,7 @@ from .. import backends
 from ..docpack import DocPack
 from ..errors import DockitError
 from ..tokens import est_tokens
-from . import detect, graphics, images, preprocess, raster, tables, textlayer
+from . import detect, fontfiles, graphics, images, preprocess, raster, tables, textlayer
 from . import ocr as ocr_mod
 
 
@@ -310,6 +310,19 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess_steps=(),
     unique = set(kinds)
     kind = unique.pop() if len(unique) == 1 else "mixed"
 
+    # A scanned page's "text" is OCR output painted over a raster image --
+    # any FontFile2 in that PDF belongs to OCR's own invisible text layer
+    # (if any), never to a face the source document actually set text in.
+    # Skipped there so a scan never grows a spurious fonts/ entry; anything
+    # else (digital, or mixed with at least one digital page) is checked.
+    font_records: list[dict] = []
+    if kind != "scanned":
+        try:
+            font_records = fontfiles.extract(src, pack)
+        except Exception as exc:  # noqa: BLE001 -- fonts are an aid, never a reason to fail ingest
+            warnings.append(f"fonts: extraction skipped: {exc}")
+            font_records = []
+
     ocr_meta = None
     if ocr_used:
         ocr_meta = {"engine": "tesseract", "lang": lang,
@@ -323,6 +336,6 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess_steps=(),
     manifest = pack.build_manifest(source=src.name, sha256=_sha256(src),
                                    kind=kind, ocr=ocr_meta, toc=toc,
                                    pages=page_index, tables=table_index,
-                                   warnings=warnings)
+                                   warnings=warnings, fonts=font_records)
     pack.write_manifest(manifest)
     return manifest

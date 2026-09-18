@@ -172,6 +172,27 @@ class DocPack:
         path.write_bytes(data)
         return path
 
+    def write_font(self, name: str, data: bytes) -> Path:
+        """An embedded font program the source carried, as a TrueType
+        file under `fonts/` -- see ingest/fontfiles.py. `name` is the
+        file stem the manifest's `fonts[].file` names."""
+        path = self.root / "fonts" / f"{name}.ttf"
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(data)
+        return path
+
+    def font_path(self, name: str) -> Path:
+        return self.root / "fonts" / f"{name}.ttf"
+
+    def fonts(self) -> list[dict]:
+        """The manifest's `fonts` records; `[]` for a pack written before
+        font extraction existed, or one with no manifest.json yet at all
+        (fontfiles.extract writes font files before any manifest exists,
+        so a caller may reasonably ask this mid-ingest)."""
+        if not (self.root / "manifest.json").is_file():
+            return []
+        return list(self.manifest().get("fonts") or [])
+
     def write_slice(self, name: str, markdown: str) -> Path:
         path = self.root / "slices" / f"{name}.md"
         path.write_text(markdown, encoding="utf-8")
@@ -332,7 +353,7 @@ class DocPack:
     # -- manifest assembly ----------------------------------------------
 
     def build_manifest(self, *, source, sha256, kind, ocr, toc, pages,
-                       tables, warnings=None) -> dict:
+                       tables, warnings=None, fonts=()) -> dict:
         manifest = {
             "version": DOCPACK_VERSION,
             "source": str(source),
@@ -344,6 +365,7 @@ class DocPack:
             "pages_index": pages,
             "tables": tables,
             "warnings": list(warnings) if warnings else [],
+            "fonts": list(fonts),
         }
         full = sum(p["est_tokens"] for p in pages)
         manifest["totals"] = {
