@@ -6824,11 +6824,27 @@ def test_a_boxed_key_value_block_gets_a_table_border_not_a_paragraph_border(
     assert "<w:pBdr>" not in xml, "a paragraph border survived"
     doc = Document(str(out))
     boxed = doc.tables[1]
-    for row in boxed.rows:
-        for index in range(3):
-            tc_pr = row.cells[index]._tc.tcPr
+    last = len(boxed.rows) - 1
+    for r, row in enumerate(boxed.rows):
+        for c in range(3):
+            tc_pr = row.cells[c]._tc.tcPr
             assert tc_pr is not None
-            assert tc_pr.find(qn("w:tcBorders")) is not None
+            borders = tc_pr.find(qn("w:tcBorders"))
+            drawn = ({child.tag.split("}")[1] for child in borders}
+                     if borders is not None else set())
+            # The box is one frame: only the cells on the grid's outer
+            # edge draw that edge, and nothing is drawn between label,
+            # colon and value (a divider the source never had).
+            expected = set()
+            if r == 0:
+                expected.add("top")
+            if r == last:
+                expected.add("bottom")
+            if c == 0:
+                expected.add("start")
+            if c == 2:
+                expected.add("end")
+            assert drawn == expected, (r, c, drawn, expected)
 
 
 def test_the_two_boxed_tables_take_their_boxes_widths(key_value_pdf, tmp_path):

@@ -4338,11 +4338,24 @@ def _emit_kv_table(document, block: dict, lines: list[dict], colon_x: float,
             cell._tc.get_or_add_tcPr()._remove_tcW()
 
     if box:
+        # The box is ONE frame around the whole block: the source draws
+        # its four outer edges and nothing between label, colon and value.
+        # A side is drawn only on the cells that lie on that edge of the
+        # grid; every interior edge is left None so `_set_cell_borders`
+        # writes nothing there. Drawing all four sides on every cell put
+        # a rule between 'PREDIKAT' and its colon, and another between
+        # the colon and 'SANGAT MEMUASKAN', on `tes` -- dividers the
+        # source never drew.
         width = float(box.get("width") or 0.0)
-        sides = {side: width for side in ("top", "bottom", "start", "end")}
-        for row in table.rows:
-            for cell in row.cells:
-                _set_cell_borders(cell, sides)
+        last_row = len(table.rows) - 1
+        for r, row in enumerate(table.rows):
+            for c, cell in enumerate(row.cells):
+                _set_cell_borders(cell, {
+                    "top": width if r == 0 else None,
+                    "bottom": width if r == last_row else None,
+                    "start": width if c == 0 else None,
+                    "end": width if c == 2 else None,
+                })
 
     # Word's own document default is `<w:spacing w:after="200"
     # w:line="276" w:lineRule="auto"/>` -- 10pt after EVERY paragraph and
