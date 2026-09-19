@@ -2135,16 +2135,38 @@ def exact_line_lead(spacing, line_bboxes: list[list[float]]) -> float:
     return round(max(0.0, len(line_bboxes) * spacing.pt - ink), 2)
 
 
+# The most a key/value cell's line spacing may be, as a multiple of its
+# font size, when the block's pitches are NOT uniform. A cell's exact
+# line box puts its ink at the box's foot, so a cell set at the pitch
+# between a key line and a continuation that stands 1.5 pitches under
+# it -- `holdout23`'s dotted revision rows, 20.7pt on a 12pt face,
+# then 26.7 to the next row -- lands the key line 8.7pt under the row's
+# top and every row's first line with it. A block that sets every line
+# at one pitch (a biodata grid at 1.6) keeps it: that pitch is its line
+# spacing. Above this, in a block with a break inside it, the pitch is
+# a gap between paragraphs, and `_emit_kv_table` carries it as
+# `space_before`.
+KV_CELL_MAX_SPACING = 1.3
+
+
 def cell_line_spacing(block: dict, lines: list[dict]):
-    """The exact line spacing a grid of `lines` sets on its cells.
+    """The exact line spacing a grid of `lines` sets on its cells: the
+    block's median pitch when its lines are set evenly, else its
+    tightest pitch capped at `KV_CELL_MAX_SPACING` of the font size.
 
     One function so the value that SIZES a table's rows and the value the
     gap above it is measured against cannot drift apart: `_emit_kv_table`
     sets its cells from this, and `table_lead` reads the same number back.
     """
     size = (block.get("font") or {}).get("size")
-    return line_spacing_value(
-        infer_spacing([line["bbox"] for line in lines], size), size)
+    boxes = [line["bbox"] for line in lines]
+    ratio = infer_spacing(boxes, size)
+    if size and len(boxes) >= 3:
+        pitches = [boxes[i][1] - boxes[i - 1][1] for i in range(1, len(boxes))]
+        if max(pitches) - min(pitches) > size * PARAGRAPH_BREAK_GAP_EM:
+            ratio = min(min(pitches) / size, KV_CELL_MAX_SPACING)
+            ratio = round(max(MIN_SPACING, ratio), 3)
+    return line_spacing_value(ratio, size)
 
 
 def table_lead(spacing, lines: list[dict]) -> float:
@@ -4258,6 +4280,9 @@ def _emit_kv_table(document, block: dict, lines: list[dict], colon_x: float,
     # sets the row's height; leaving it at Word's 1.15 default would keep
     # each row 0.4pt tall in the wrong direction even with the 10pt gone.
     line_spacing = cell_line_spacing(block, lines)
+    spacing_pt = (line_spacing.pt if hasattr(line_spacing, "pt")
+                  else float(line_spacing) * float((block.get("font") or {}).get("size") or 0.0))
+    size_pt = float((block.get("font") or {}).get("size") or 0.0)
 
     def _set_spacing(paragraph) -> None:
         fmt = paragraph.paragraph_format
@@ -4268,6 +4293,8 @@ def _emit_kv_table(document, block: dict, lines: list[dict], colon_x: float,
     for index, (key_line, continuations) in enumerate(rows):
         label_runs, value_runs, colon_font = split_at_colon(key_line)
         cells = table.rows[index].cells
+        _size_kv_row(table.rows[index], key_line, continuations,
+                     rows[index + 1][0] if index + 1 < len(rows) else None)
 
         label_para = cells[0].paragraphs[0]
         _set_spacing(label_para)
@@ -4285,6 +4312,7 @@ def _emit_kv_table(document, block: dict, lines: list[dict], colon_x: float,
         _set_spacing(value_para)
         for spec in value_runs:
             _emit_piece(value_para, spec)
+        previous_top = key_line["bbox"][1]
         for cell, line in continuations:
             if cell == "label":
                 # A translation line: its words under the label go on as
@@ -4302,7 +4330,20 @@ def _emit_kv_table(document, block: dict, lines: list[dict], colon_x: float,
                     for spec in value_more:
                         _emit_piece(value_para, spec)
                 continue
-            value_para.add_run().add_break()
+            # A continuation that stands more than a line box under the
+            # line above it is a paragraph of its own, the rest of its
+            # pitch as `space_before` -- the same rule the body's
+            # `paragraph_line_groups` applies -- else the next line of
+            # the same paragraph.
+            pitch = line["bbox"][1] - previous_top
+            if pitch > spacing_pt + size_pt * PARAGRAPH_BREAK_GAP_EM:
+                value_para = cells[2].add_paragraph()
+                _set_spacing(value_para)
+                value_para.paragraph_format.space_before = Pt(
+                    round(pitch - spacing_pt, 2))
+            else:
+                value_para.add_run().add_break()
+            previous_top = line["bbox"][1]
             # Same spacing rebuild the key line gets through
             # `split_at_colon`: a wrapped value crosses font changes too
             # -- `tes2`'s runs into "di SMP Lifeskill Teknologi" -- and
@@ -4311,6 +4352,35 @@ def _emit_kv_table(document, block: dict, lines: list[dict], colon_x: float,
             for lead, spec in zip(leads, line.get("runs") or []):
                 _apply_font(value_para.add_run(lead + expand_wide_gaps(spec)),
                             spec.get("font"))
+
+
+def _size_kv_row(row, key_line: dict, continuations: list, next_key: dict | None
+                 ) -> None:
+    """Make a key/value row at least as tall as the source's: the next
+    key line's top less this one's, or, for the last row, its own
+    extent. `atLeast`, so a reader's slightly taller line still grows
+    the row and never clips it.
+
+    `holdout23`'s revision sheet sets its dotted rows 47.4pt apart --
+    the continuation 1.5 pitches under the key line, the next row 2
+    pitches under that -- and at the block's one line pitch each row
+    came out 12pt short, the sheet's foot 35pt high. The cells' own
+    line spacing is the pitch within a row; the row's height is the
+    pitch between rows, and the source has both.
+    """
+    from docx.enum.table import WD_ROW_HEIGHT_RULE
+    from docx.shared import Pt
+
+    top = key_line["bbox"][1]
+    if next_key is not None:
+        height = next_key["bbox"][1] - top
+    else:
+        height = max([key_line["bbox"][3]]
+                     + [line["bbox"][3] for _cell, line in continuations]) - top
+    if height <= 0:
+        return
+    row.height = Pt(round(height, 2))
+    row.height_rule = WD_ROW_HEIGHT_RULE.AT_LEAST
 
 
 def _columnar_line_extents(lines: list[dict],

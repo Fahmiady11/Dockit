@@ -6062,6 +6062,53 @@ def test_a_value_less_key_value_block_still_prints_its_colons():
     assert colon_width >= Pt(1).twips
 
 
+def test_key_value_rows_keep_the_source_s_row_pitch():
+    """`holdout23`'s revision sheet: 'Judul : ……' at y 283.4 with a
+    dotted continuation at 304.1, 'Bahasa dan Tata Tulis : ……' at 330.8
+    with its own at 351.5, and so on -- rows 47.4pt apart whose lines
+    sit at 1.5 pitches. Set at the block's one line pitch the rows came
+    out 12pt short each, and the sheet's foot rose 35pt. Each row is at
+    least as tall as the source's: the next key line's top less its own
+    (the last row its own extent), on `w:trHeight` `atLeast`, so a
+    reader's slightly taller line still grows the row."""
+    from docx import Document
+    from docx.enum.table import WD_ROW_HEIGHT_RULE
+
+    from dockit.convert.docx_layout import _emit_kv_table
+
+    document = Document()
+    block = {"id": "b1", "bbox": [56.8, 283.4, 537.3, 363.5],
+             "font": {"size": 12.0}}
+    dots = "……………………"
+    lines = [_line(("Judul :", [[56.8, 82.0], [86.0, 88.6]]), (dots, [[177.3, 537.3]])),
+             _line((dots, [[177.3, 537.3]])),
+             _line(("Bahasa :", [[56.8, 96.0], [100.0, 102.6]]), (dots, [[177.3, 536.5]])),
+             _line((dots, [[177.3, 537.3]]))]
+    for line, (top, bottom) in zip(lines, [(283.4, 295.4), (304.1, 316.1),
+                                           (330.8, 342.8), (351.5, 363.5)]):
+        line["bbox"][1], line["bbox"][3] = top, bottom
+    _emit_kv_table(document, block, lines, 100.0, None, 56.8,
+                   column_right_pt=538.0)
+
+    rows = document.tables[0].rows
+    assert len(rows) == 2
+    assert rows[0].height_rule == WD_ROW_HEIGHT_RULE.AT_LEAST
+    assert rows[0].height.pt == pytest.approx(330.8 - 283.4, abs=0.1)
+    assert rows[1].height_rule == WD_ROW_HEIGHT_RULE.AT_LEAST
+    assert rows[1].height.pt == pytest.approx(363.5 - 330.8, abs=0.1)
+    # The cells are set at a line's natural pitch, not the 20.7pt the
+    # dotted continuation stands under its key line: an exact 20.7pt
+    # line puts the key line's ink 8.7pt under the row's top. The
+    # continuation is its own paragraph and carries the rest of its
+    # pitch as `space_before`.
+    value = rows[0].cells[2]
+    spacing = value.paragraphs[0].paragraph_format.line_spacing.pt
+    assert spacing <= 12.0 * 1.3 + 0.01
+    assert len(value.paragraphs) == 2
+    assert value.paragraphs[1].paragraph_format.space_before.pt == pytest.approx(
+        (304.1 - 283.4) - spacing, abs=0.1)
+
+
 def test_cluster_membership_is_tested_against_the_clusters_first_member():
     """Four colons stepping 2.5pt apart span 7.5pt in total. Tested against
     the PREVIOUS member each, they would chain into one 7.5pt-wide cluster,
