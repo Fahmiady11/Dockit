@@ -185,17 +185,25 @@ already opens one Word section per page; that page's section(s) get
 their own header/footer (`is_linked_to_previous = False` on every
 section of the page, so whichever section a reader consults for the
 page's furniture, it is the same), holding the item's text at the
-item's own x (left indent from the page's left margin) and alignment,
-with `header_distance` / `footer_distance` set from the item's own
-edge: `footer_distance` = page height - item bottom, `header_distance`
-= item top. The BODY's top and bottom margins are then derived from
+item's own x (left indent from the page's left margin), always
+left-aligned -- the indent pins it, so a right-aligned page number
+whose substitute face grows takes the margin rightwards, not the
+column leftwards -- with `header_distance` / `footer_distance` set
+from the item's own edge: `footer_distance` = page height - item
+bottom, `header_distance` = item top less the exact-line lead (the
+box's top, so the ink lands at the item's top). Two items sharing a
+band in the zone are one 1xN row there too (§4.1's container), and a
+rule under a header line is that paragraph's bottom border, as it
+would be in the body. The BODY's top and bottom margins are then derived from
 the body's own content (the edge items excluded), so the furniture
 lives inside the margin the way Word expects and the flow never has to
 reach it.
 
-A footer whose text matches `^(Hal(aman)?|Page)\s*(\d+)\s*(dari|of|/)
-\s*(\d+)$` is written with `PAGE` and `NUMPAGES` fields in place of the
-two numbers, so a template that grows a page still numbers itself.
+A footer whose text is a prefix ending in a page word (`Hal`,
+`Halaman`, `Page` -- 'Halaman/ Page : 2/2' included), then `N`, a
+separator (`dari|of|/`) and `M` (`_PAGE_NUMBER`) is written with
+`PAGE` and `NUMPAGES` fields in place of the two numbers, so a
+template that grows a page still numbers itself.
 Any other text is copied verbatim.
 
 ### 4.3 What is not changed
@@ -328,7 +336,7 @@ holdout12 and holdout13 each gain one wrap. Baselines re-pinned
    fall back to DrawingML `wps:txbx` through the existing `_anchor_frame`
    mechanism.
 
-### 6.2 Order
+### 6.2 Order (historical: written for the frame design §4 replaced; `_frame_item` was never built)
 
 spikes -> phase 1 (ingest font extraction -> `fonts_embed` tiers ->
 `declare_fonts` embedding -> per-run `w:w`/`w:spacing`) -> pin docx
@@ -337,7 +345,7 @@ report. Each phase follows the repo's TDD workflow and the
 designer/developer/QA passes of
 `2026-09-18-dockit-role-agents-design.md`.
 
-### 6.3 Tests
+### 6.3 Tests (historical: `_section_needs_frames` / `framePr` / `tblpPr` tests belong to the withdrawn frame design; the phase's tests are in §4.4 and `tests/test_convert_docx_layout.py`)
 
 Unit, no soffice: font extraction from a fixture PDF (fontTools opens
 the result; every `ToUnicode` character is in the cmap); whitelist and
@@ -350,7 +358,7 @@ lead; the flow separator's height. Integration, skipped without
 soffice: `tes12` at 2/2 pages with `extra_wraps` 0; the corpus
 baselines.
 
-### 6.4 Risks, stated
+### 6.4 Risks, stated (historical: the `w:framePr` risk is moot -- no frame is written)
 
 - File size (+100-400 KB per document).
 - A tier-1 subset lacks glyphs the user later types; mitigated by the

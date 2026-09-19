@@ -5939,7 +5939,11 @@ Yang memburuk, semuanya kecil dan di bawah ambang pass:
   TCPDF (www.tcpdf.org)' yang render 1.2–1.7pt LEBIH TINGGI dari sumber
   (top 790.0→788.3; 933.4→932.2) pada sampel kata unik yang sangat kecil
   (6 dan 9 kata; kata body ≤ 0.4pt). Sebelumnya baris itu ditempatkan
-  flow, kini `footer_distance` tanpa kompensasi + lead baris footer.
+  flow, kini `footer_distance` tanpa kompensasi. Sebabnya BELUM
+  teridentifikasi: baris itu blok 1pt satu baris (`spacing = size =
+  tinta`, lead 0), jadi lead bukan penjelasannya; kandidat: tinggi
+  baris paragraf footer LibreOffice vs kotak glyph sumber, atau
+  pembulatan `footer_distance`.
 - extra_wraps holdout12 28→29, holdout13 68→69 (+1 masing-masing; pages
   holdout12 turun 5→4).
 - mean_dx holdout03 7.79→7.81.
@@ -6011,9 +6015,12 @@ Worktree dihapus (`git worktree remove`).
 ## Yang TERLIHAT tapi tak dikerjakan
 
 - **Footer render 1.2–1.7pt lebih tinggi dari sumber** (holdout07/08/
-  09/25, lihat di atas): `footer_distance` = H − dasar tinta, tetapi
-  baris footer punya lead/descender sendiri. Satu kompensasi konstan
-  (≈ lead baris) akan menariknya kembali; belum diukur di Word.
+  09/25, lihat di atas): `footer_distance` = H − dasar tinta. Sebab
+  belum teridentifikasi — baris yang naik adalah 'Powered by TCPDF'
+  1pt satu baris dengan lead 0, jadi "lead baris footer" tak bisa
+  menjelaskannya; kandidat: tinggi baris paragraf footer LibreOffice
+  vs kotak glyph sumber, atau pembulatan `footer_distance`. Ukur dulu
+  sebelum mengompensasi; belum diukur di Word.
 - LibreOffice vs Word: spike hanya LibreOffice (offset ≤ 0.6pt); Word
   belum dijawab user. Bila Word mengukur `footer_distance` ke kotak,
   bukan tinta, seluruh footer bergeser sebesar descender.
