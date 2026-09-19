@@ -1275,3 +1275,143 @@ def test_a_continuation_header_is_aligned_from_the_table_it_continues(
 
     assert markup.count('<th class="center">Code</th>') == 2
     assert markup.count('<th class="center">Description</th>') == 2
+
+
+# --- Table geometry: the Word path's reading of the cell records, imported.
+
+
+def _lattice_cell(x0, top, x1, bottom, text_h=7.0, font=None, inset=2.0):
+    """A cell record with one line of `text_h` centred in its box."""
+    mid = (top + bottom) / 2.0
+    return {"bbox": [x0, top, x1, bottom],
+            "lines": [[x0 + inset, mid - text_h / 2, x1 - inset,
+                       mid + text_h / 2]],
+            "font": font or {"name": "Garamond", "family": "Garamond",
+                             "size": 7.0, "bold": False, "italic": False,
+                             "color": "#000000"}}
+
+
+def test_a_spanning_header_is_emitted_with_rowspan_and_colspan(
+        spanned_table_pdf, tmp_path):
+    """`tes`'s header: 'No', 'Mata Kuliah', 'SKS' and 'Nilai x SKS' stand
+    two rows tall beside 'Nilai' over 'Huruf' and 'Angka'. Flattened,
+    'Nilai' sat left in one narrow column and 'Huruf'/'Angka' became a
+    BODY row of empty cells under the wrong names.
+
+    The spans are `docx_layout.cell_spans`' -- the same ones the Word
+    output merges -- and the header is as many rows deep as a span from
+    its first row reaches. Every position a span covers is emitted as
+    nothing, or the row's real cells would shift one column right."""
+    from dockit.ingest import ingest
+
+    ingest(spanned_table_pdf, tmp_path / "dp")
+    markup = convert.to_html(DocPack.open(tmp_path / "dp"),
+                             tmp_path / "o.html").read_text()
+
+    head = markup.split("<thead")[1].split("</thead>")[0]
+    assert head.count("<tr") == 2
+    assert re.search(r'<th[^>]*rowspan="2"[^>]*>Item</th>', head)
+    assert re.search(r'<th[^>]*colspan="2"[^>]*>Score</th>', head)
+    assert re.findall(r"<th[^>]*>([^<]*)</th>", head) == [
+        "Item", "Score", "A", "B"]
+    body = markup.split("<tbody>")[1].split("</tbody>")[0]
+    assert re.findall(r"<td[^>]*>([^<]*)</td>", body) == [
+        "First", "1", "2", "Second", "3", "4"]
+    assert "rowspan" not in body and "colspan" not in body
+
+
+def test_rows_are_asked_for_their_measured_height_and_centred(tmp_path):
+    """`tes2` pitches every body row at 22.68pt and centres one-line and
+    two-line cells alike; left to its content a one-line row came out
+    half the height of its neighbour and the table a third shorter than
+    the source, with the footer standing where its last rows are.
+
+    Each `<tr>` carries `row_heights`' pitch and each cell
+    `cell_vertical`'s verdict, both `docx_layout`'s."""
+    cells = [
+        [_lattice_cell(10, 40, 60, 55), _lattice_cell(60, 40, 190, 55)],
+        [_lattice_cell(10, 55, 60, 77.68),
+         _lattice_cell(60, 55, 190, 77.68)],
+        # A cell whose line hugs its top edge is not centred.
+        [{**_lattice_cell(10, 77.68, 60, 100),
+          "lines": [[12, 78, 20, 85]]},
+         _lattice_cell(60, 77.68, 190, 100)],
+    ]
+    font = cells[0][0]["font"]
+    pack = _html_pack(
+        tmp_path, [_table_stub(bbox=(10, 40, 190, 100))],
+        tables=[{"id": "t1", "page": 1, "bbox": [10, 40, 190, 100],
+                 "header": ["No", "Mata Kuliah"], "cells": cells,
+                 "font": font, "header_font": font,
+                 "rows": [["No", "Mata Kuliah"], ["1", "BIOLOGI"],
+                          ["2", "KIMIA"]]}])
+
+    markup = convert.to_html(pack, tmp_path / "out.html").read_text()
+
+    assert re.findall(r'<tr style="height:([0-9.]+)pt">', markup) == [
+        "15", "22.68", "22.32"]
+    assert re.search(r'<td[^>]*style="vertical-align:middle">1</td>',
+                     markup)
+    assert re.search(r'<td[^>]*style="vertical-align:middle">BIOLOGI</td>',
+                     markup)
+    # Top-hugging: `cell_vertical` says "top", the stylesheet default.
+    assert re.search(r'<td( class="[a-z]+")?>2</td>', markup)
+
+
+def test_a_cell_in_its_own_face_carries_it(tmp_path):
+    """`tes6` page 2's IPK legend sets its ranges bold and its predicates
+    regular in one table; the table's one font made every cell bold. A
+    cell whose record measured a different face from its row's writes
+    it -- explicitly, weight and slant both, so a regular cell under a
+    bold header font does not inherit the bold."""
+    bold = {"name": "Times-Bold", "family": "Times New Roman", "size": 9.0,
+            "bold": True, "italic": False, "color": "#000000"}
+    regular = {**bold, "name": "Times", "bold": False}
+    cells = [[_lattice_cell(10, 40, 60, 55, font=bold),
+              _lattice_cell(60, 40, 190, 55, font=bold)],
+             [_lattice_cell(10, 55, 60, 70, font=bold),
+              _lattice_cell(60, 55, 190, 70, font=regular)]]
+    pack = _html_pack(
+        tmp_path, [_table_stub(bbox=(10, 40, 190, 70))],
+        tables=[{"id": "t1", "page": 1, "bbox": [10, 40, 190, 70],
+                 "header": ["IPK", "Predikat"], "cells": cells,
+                 "font": bold, "header_font": bold,
+                 "rows": [["IPK", "Predikat"],
+                          ["3.51 - 4.00", "Dengan Pujian"]]}])
+
+    markup = convert.to_html(pack, tmp_path / "out.html").read_text()
+
+    # The bold cell is in its row's face and carries no font of its own.
+    assert re.search(r'<td( class="[a-z]+")?( style="vertical-align:middle")?>'
+                     r'3\.51 - 4\.00</td>', markup)
+    assert re.search(r'<td[^>]*style="[^"]*font-weight:400;font-style:normal'
+                     r'[^"]*">Dengan Pujian</td>', markup)
+
+
+def test_two_spans_claiming_one_position_merge_nothing(tmp_path):
+    """`docx_layout.merge_regions`' all-or-nothing rule, here: a grid
+    where a two-row span and a two-column span both claim (1, 3) is
+    emitted with no span at all and a warning, never a grid with one
+    cell swallowed."""
+    def cell(x0, top, x1, bottom):
+        return {"bbox": [x0, top, x1, bottom]}
+
+    cells = [
+        [cell(0, 0, 10, 5), cell(10, 0, 20, 5), cell(20, 0, 30, 5),
+         cell(30, 0, 40, 10)],
+        [cell(0, 5, 10, 10), cell(10, 5, 20, 10), cell(20, 5, 40, 10),
+         None],
+    ]
+    pack = _html_pack(
+        tmp_path, [_table_stub(bbox=(0, 0, 40, 10))],
+        tables=[{"id": "t1", "page": 1, "bbox": [0, 0, 40, 10],
+                 "header": ["a0", "a1", "a2", "TALL"], "cells": cells,
+                 "rows": [["a0", "a1", "a2", "TALL"],
+                          ["b0", "b1", "WIDE", ""]]}])
+
+    with pytest.warns(UserWarning, match="two derived spans"):
+        markup = convert.to_html(pack, tmp_path / "out.html").read_text()
+
+    assert "rowspan" not in markup and "colspan" not in markup
+    assert re.findall(r"<td[^>]*>([^<]*)</td>", markup) == [
+        "b0", "b1", "WIDE", ""]

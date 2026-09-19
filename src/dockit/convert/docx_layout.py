@@ -3217,6 +3217,64 @@ def anchored_row_heights(cells: list[list[dict | None]],
     return out
 
 
+def table_row_heights(cells: list[list[dict | None]],
+                      unruled: bool) -> tuple[list[float], bool]:
+    """``(heights, inferred)``: the height each row is asked for, and
+    whether the body rows came from a uniform baseline pitch.
+
+    The selection `_emit_table` makes, and the HTML converter makes the
+    same one by calling this: `row_heights` measured cell by cell, except
+    that an inferred body (`unruled`) whose baselines agree on one pitch
+    takes that pitch for every body row (`uniform_unruled_row_heights`),
+    and one whose baselines do not is at least re-anchored row by row
+    (`anchored_row_heights`). `inferred` is what tells the emitter to
+    hold those rows EXACTLY and top-align them -- see `_emit_table`.
+    """
+    measured = row_heights(cells)
+    if not unruled:
+        return measured, False
+    inferred = uniform_unruled_row_heights(cells)
+    if inferred is not None:
+        measured[1:] = inferred
+        return measured, True
+    return anchored_row_heights(cells, measured), False
+
+
+def merge_regions(spans: list[list[tuple[int, int] | None]],
+                  n_rows: int, n_cols: int
+                  ) -> tuple[list[tuple[int, int, int, int]], bool]:
+    """``(regions, collision)``: every genuine span of `spans` as
+    ``(row, col, last_row, last_col)``, clipped to the grid, and whether
+    two of them claim one grid position.
+
+    `cell_spans`' own invariant is `covered ∩ holds_cell == ∅`; it does
+    NOT forbid two DIFFERENT owners' covered sets from overlapping each
+    other, and an emitter that merged such a pair would produce a
+    non-rectangular region (see `_emit_table`, which found this on a
+    hand-built 2x4 grid). On a collision the caller merges NOTHING for
+    the table -- the same all-or-nothing rule an intruded span gets --
+    and `regions` is returned empty so no caller can forget to.
+    """
+    regions: list[tuple[int, int, int, int]] = []
+    claimed: set[tuple[int, int]] = set()
+    collision = False
+    for r in range(n_rows):
+        for c in range(n_cols):
+            span = spans[r][c] if c < len(spans[r]) else None
+            if span is None or span == (1, 1):
+                continue
+            colspan, rowspan = span
+            last_row = min(r + rowspan - 1, n_rows - 1)
+            last_col = min(c + colspan - 1, n_cols - 1)
+            regions.append((r, c, last_row, last_col))
+            for rr in range(r, last_row + 1):
+                for cc in range(c, last_col + 1):
+                    if (rr, cc) in claimed:
+                        collision = True
+                    claimed.add((rr, cc))
+    return ([], True) if collision else (regions, False)
+
+
 def cell_spans(cells: list[list[dict | None]],
                tol: float = SPAN_TOL) -> tuple[list[list[tuple[int, int] | None]],
                                                list[str]]:
@@ -3886,15 +3944,9 @@ def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
     table_entry_fn = getattr(pack, "table_entry", None)
     table_entry = (table_entry_fn(table_id)
                    if table_id and table_entry_fn is not None else None)
-    inferred_heights = None
-    if table_entry and table_entry.get("unruled_rows"):
-        inferred_heights = uniform_unruled_row_heights(cells[:n_rows])
-
-    measured_heights = row_heights(cells[:n_rows])
-    if inferred_heights is not None:
-        measured_heights[1:] = inferred_heights
-    elif table_entry and table_entry.get("unruled_rows"):
-        measured_heights = anchored_row_heights(cells[:n_rows], measured_heights)
+    measured_heights, inferred = table_row_heights(
+        cells[:n_rows], bool(table_entry and table_entry.get("unruled_rows")))
+    inferred_heights = measured_heights[1:] if inferred else None
     # The rule between two rows is drawn OUTSIDE the height they declare --
     # see `row_rule_widths`, which measures what it costs.
     strokes = row_rule_widths(cells[:n_rows], rules)
@@ -3935,23 +3987,7 @@ def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
     # Collect every genuine span (colspan/rowspan > 1) first, and detect
     # whether two of them claim the same grid position, before merging
     # anything.
-    real_spans: list[tuple[int, int, int, int]] = []  # (r, c, last_row, last_col)
-    claimed: set[tuple[int, int]] = set()
-    collision = False
-    for r in range(n_rows):
-        for c in range(n_cols):
-            span = spans[r][c] if c < len(spans[r]) else None
-            if span is None or span == (1, 1):
-                continue
-            colspan, rowspan = span
-            last_row = min(r + rowspan - 1, n_rows - 1)
-            last_col = min(c + colspan - 1, n_cols - 1)
-            real_spans.append((r, c, last_row, last_col))
-            for rr in range(r, last_row + 1):
-                for cc in range(c, last_col + 1):
-                    if (rr, cc) in claimed:
-                        collision = True
-                    claimed.add((rr, cc))
+    real_spans, collision = merge_regions(spans, n_rows, n_cols)
     if collision:
         warnings.warn(
             f"docx-layout: table {table_id!r}: two derived spans claim the "

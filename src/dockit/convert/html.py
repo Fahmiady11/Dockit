@@ -19,8 +19,9 @@ from . import webfonts
 # true.
 from .docx_layout import (CELL_LINE_AGREE_TOL, KV_COLON_TOL,
                           RUN_GAP_FRACTION, WIDE_GAP_FACTOR, cell_alignment,
-                          colon_columns, line_colon_x, run_lead_spaces,
-                          split_at_xs)
+                          cell_spans, cell_vertical, colon_columns,
+                          line_colon_x, merge_regions,
+                          run_lead_spaces, split_at_xs, table_row_heights)
 
 _CSS = """
 :root { color-scheme: light; background: #e9e5dc; }
@@ -187,7 +188,12 @@ def _copy_asset(pack, out: Path, source: Path) -> None:
         shutil.copyfile(safe_source, destination)
 
 
-def _font_style(font: dict | None) -> str:
+def _font_style(font: dict | None, explicit: bool = False) -> str:
+    """CSS for `font`. `explicit` also writes the declarations a font
+    does NOT set -- `font-weight:400`, `font-style:normal` -- for a piece
+    drawn inside a block whose own font sets them: `tes`'s 'NIP ...' is
+    regular under a bold name, and a regular piece that says nothing
+    about weight inherits the block's bold."""
     font = font or {}
     styles = []
     # A bare `font-family:"Garamond"` is not a font the browser has -- see
@@ -202,8 +208,12 @@ def _font_style(font: dict | None) -> str:
         styles.append(f"font-size:{_number(size)}pt")
     if font.get("bold") is True:
         styles.append("font-weight:700")
+    elif explicit and font.get("bold") is False:
+        styles.append("font-weight:400")
     if font.get("italic") is True:
         styles.append("font-style:italic")
+    elif explicit and font.get("italic") is False:
+        styles.append("font-style:normal")
     color = _safe_color(font.get("color"))
     if color:
         styles.append(f"color:{color}")
@@ -668,10 +678,18 @@ def _table_aligns(cells, column_count: int):
     return out, by_column
 
 
-def _cell_html(tag: str, text, align: str, style: str = "") -> str:
+def _cell_html(tag: str, text, align: str, style: str = "",
+               span: tuple[int, int] | None = None) -> str:
     classes = f' class="{align}"' if align in {"center", "right"} else ""
     styled = f' style="{html.escape(style, quote=True)}"' if style else ""
-    return f"<{tag}{classes}{styled}>{_text_html(text)}</{tag}>"
+    attrs = ""
+    if span:
+        colspan, rowspan = span
+        if colspan > 1:
+            attrs += f' colspan="{colspan}"'
+        if rowspan > 1:
+            attrs += f' rowspan="{rowspan}"'
+    return f"<{tag}{classes}{attrs}{styled}>{_text_html(text)}</{tag}>"
 
 
 # A source hairline is recorded at width 0 and still prints; the thinnest
@@ -724,6 +742,65 @@ def _aligns_for(aligns, index: int, width: int) -> list[str]:
             for column in range(width)]
 
 
+def _table_geometry(cells, entry: dict) -> dict | None:
+    """The grid a lattice table is drawn on, or None without cell records.
+
+    Everything here is `docx_layout`'s own reading of the same records,
+    imported rather than restated, so a span, a row height or a vertical
+    alignment exists in the Word output and here or in neither:
+
+    * `spans` -- `cell_spans`, kept only when `merge_regions` finds no
+      two of them claiming one grid position (its all-or-nothing rule);
+      `covered` is every position a kept span swallows, which is emitted
+      as nothing at all -- a `<td>` there would push the row's real cells
+      one column right;
+    * `heights` -- `table_row_heights`: the measured pitch of each row,
+      or for an inferred body the uniform baseline pitch `_emit_table`
+      holds those rows to. Asked for on the `<tr>`, because a row left to
+      its content collapses to one line's height wherever its neighbour
+      wrapped to two (`tes2` rows 4/7/9/11) and the whole table comes
+      out a third shorter than the source, with the footer below it
+      standing where the source's last rows are;
+    * `inferred` -- the flag that top-aligns an inferred body's rows.
+    """
+    if not cells:
+        return None
+    n_rows = len(cells)
+    n_cols = max((len(row) for row in cells), default=0)
+    if not n_rows or not n_cols:
+        return None
+    spans, _warnings = cell_spans(cells)
+    regions, collision = merge_regions(spans, n_rows, n_cols)
+    if collision:
+        warnings.warn(
+            f"html: table {entry.get('id')!r}: two derived spans claim the "
+            "same grid position; no cells merged")
+    span_of: dict[tuple[int, int], tuple[int, int]] = {}
+    covered: set[tuple[int, int]] = set()
+    for r, c, last_row, last_col in regions:
+        span_of[(r, c)] = (last_col - c + 1, last_row - r + 1)
+        for rr in range(r, last_row + 1):
+            for cc in range(c, last_col + 1):
+                if (rr, cc) != (r, c):
+                    covered.add((rr, cc))
+    heights, inferred = table_row_heights(
+        cells, bool(entry.get("unruled_rows")))
+    return {"spans": span_of, "covered": covered, "heights": heights,
+            "inferred": inferred, "columns": n_cols}
+
+
+def _header_depth(geometry: dict | None) -> int:
+    """How many rows of the grid the header occupies: every row a span
+    starting in row 0 reaches down into. `tes`'s 'No', 'Mata Kuliah',
+    'SKS' and 'Nilai x SKS' each stand two rows tall beside 'Nilai' over
+    'Huruf' and 'Angka', so the header is two rows -- and drawn as one,
+    the second row is a body row of empty cells under the wrong names."""
+    if not geometry:
+        return 1
+    return max([1, *(rowspan for (r, _c), (_cs, rowspan)
+                     in geometry["spans"].items() if r == 0)])
+
+
 def _table_html(entry, rows, cells=None, layout_style: str = "",
                 header_cells=None, border_rules=None) -> str:
     # The header comes from the manifest entry, never blindly from rows[0]:
@@ -732,22 +809,23 @@ def _table_html(entry, rows, cells=None, layout_style: str = "",
     if not header and not body:
         return ""
     column_count = max([len(header), *(len(row) for row in body)])
+    # `cells` is parallel to the CSV's own rows, header row included --
+    # so a continuation table, whose CSV is entirely data rows and whose
+    # header comes off the manifest entry (`table_with_header`), has no
+    # cell row for that header and reads its alignment off the body
+    # instead. `synthetic` is that header: one row rendered ahead of the
+    # CSV's, with no geometry of its own.
+    synthetic = 0 if len(rows) - len(body) else 1
+    grid = cells if cells and len(cells) == len(rows) else None
+    geometry = _table_geometry(grid, entry) if grid else None
     widths = _column_widths(cells, column_count)
     colgroup = ""
     if widths:
         columns = "".join(
             f'<col style="width:{_number(width)}%">' for width in widths)
         colgroup = f"<colgroup>{columns}</colgroup>"
-    # `cells` is parallel to the CSV's own rows, header row included --
-    # so a continuation table, whose CSV is entirely data rows and whose
-    # header comes off the manifest entry (`table_with_header`), has no
-    # cell row for that header and reads its alignment off the body
-    # instead.
     aligns, by_column = _table_aligns(cells or [], column_count)
-    offset = 0 if entry.get("continues") else 1
-    if offset:
-        head_aligns = _aligns_for(aligns, 0, len(header))
-    else:
+    if synthetic:
         # The header of a continuation table was printed on the page its
         # parent starts on, and that is where its alignment was measured:
         # `header_cells` is the parent's own cell grid, whose first row
@@ -762,32 +840,84 @@ def _table_html(entry, rows, cells=None, layout_style: str = "",
     # `cells` is parallel to the CSV rows (header included unless this is
     # a continuation), and a position with no bbox keeps the stylesheet's
     # default edge.
-    def border(row_index: int, column: int) -> str:
-        if not border_rules or not cells or row_index >= len(cells):
-            return ""
+    def record_at(row_index: int, column: int) -> dict | None:
+        if not cells or row_index >= len(cells):
+            return None
         row = cells[row_index]
         cell = row[column] if column < len(row) else None
-        bbox = (cell or {}).get("bbox") if isinstance(cell, dict) else None
-        return _cell_border_style(bbox, border_rules) if bbox else ""
+        return cell if isinstance(cell, dict) and cell.get("bbox") else None
 
-    head = "".join(_cell_html("th", c, align, border(0, column) if offset
-                              else "")
-                   for column, (c, align) in enumerate(zip(header,
-                                                           head_aligns)))
-    head_style = html.escape(_font_style(entry.get("header_font")), quote=True)
-    body_html = "".join(
-        "<tr>" + "".join(
-            _cell_html("td", c, align, border(index + offset, column))
-            for column, (c, align) in enumerate(
-                zip(row, _aligns_for(aligns, index + offset, len(row)))))
-        + "</tr>"
-        for index, row in enumerate(body))
-    styles = [style for style in (
-        _font_style(entry.get("font")), layout_style) if style]
+    table_font = _font_style(entry.get("font"))
+    head_font = _font_style(entry.get("header_font"))
+
+    def cell_style(record: dict | None, row_index: int, column: int,
+                   row_font: str) -> str:
+        parts = []
+        if record is None:
+            return ""
+        # The cell's own face, where the record measured one: `tes6`
+        # page 2's IPK legend sets its ranges bold and its predicates
+        # regular in one table, and one font for the table made both
+        # bold. Only the declarations that differ from the row's, so a
+        # cell in the table's face carries nothing.
+        if record.get("font") and \
+                _font_style(record.get("font")) != row_font:
+            parts.append(_font_style(record.get("font"), explicit=True))
+        if border_rules:
+            parts.append(_cell_border_style(record["bbox"], border_rules))
+        if geometry:
+            lines = record.get("lines") or []
+            size = (record.get("font") or {}).get("size")
+            vertical = cell_vertical(lines, record["bbox"], size)
+            if geometry["inferred"] and row_index > 0:
+                vertical = "top"
+            if vertical != "top":
+                parts.append("vertical-align:"
+                             + ("middle" if vertical == "center" else vertical))
+        return ";".join(part for part in parts if part)
+
+    def row_html(tag: str, row_index: int, values, row_aligns,
+                 row_font: str) -> str:
+        cells_html = []
+        width = max(len(values), geometry["columns"] if geometry else 0)
+        for column in range(width):
+            if geometry and (row_index, column) in geometry["covered"]:
+                continue
+            value = values[column] if column < len(values) else ""
+            align = row_aligns[column] if column < len(row_aligns) else "left"
+            record = record_at(row_index, column)
+            span = geometry["spans"].get((row_index, column)) \
+                if geometry else None
+            cells_html.append(_cell_html(
+                tag, value, align,
+                cell_style(record, row_index, column, row_font), span))
+        height = ""
+        if geometry and row_index < len(geometry["heights"]) \
+                and geometry["heights"][row_index] > 0:
+            height = (f' style="height:'
+                      f'{_number(geometry["heights"][row_index])}pt"')
+        return f"<tr{height}>{''.join(cells_html)}</tr>"
+
+    depth = 1 if synthetic else min(_header_depth(geometry), len(rows))
+    head_rows = []
+    body_rows = []
+    if synthetic:
+        head_rows.append(
+            "<tr>" + "".join(_cell_html("th", c, align)
+                             for c, align in zip(header, head_aligns))
+            + "</tr>")
+    for index, row in enumerate(rows):
+        is_head = not synthetic and index < depth
+        markup = row_html("th" if is_head else "td", index, row,
+                          _aligns_for(aligns, index, len(row)),
+                          head_font if is_head else table_font)
+        (head_rows if is_head else body_rows).append(markup)
+    styles = [style for style in (table_font, layout_style) if style]
     table_style = html.escape(";".join(styles), quote=True)
+    head_style = html.escape(head_font, quote=True)
     return (f'<div class="table-wrap" style="{table_style}"><table>{colgroup}'
-            f'<thead style="{head_style}"><tr>{head}</tr></thead>'
-            f"<tbody>{body_html}</tbody></table></div>")
+            f'<thead style="{head_style}">{"".join(head_rows)}</thead>'
+            f"<tbody>{''.join(body_rows)}</tbody></table></div>")
 
 
 def _parent_cells(pack, tables_by_id: dict, entry: dict):

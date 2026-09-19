@@ -82,7 +82,8 @@ def test_html_uses_the_manifest_header_for_a_continuation_table(
     # The continuation's would-be-header row stays a data row, and stays.
     first = truth["page2_rows"][0]
     assert not re.search(cells("th", first), markup)
-    assert re.search("<tr>" + cells("td", first) + "</tr>", markup)
+    # `<tr>` now carries the row's measured height as inline style.
+    assert re.search("<tr[^>]*>" + cells("td", first) + "</tr>", markup)
 
 
 def test_html_omits_table_stub_placeholder_text(table_pack, tmp_path):
