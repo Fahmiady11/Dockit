@@ -1735,6 +1735,119 @@ def side_by_side_rows(lines: list[dict],
 WIDE_GAP_SPLIT_EM = 5.0
 WIDE_GAP_SPLIT_WORDS = 3
 
+# How much of the shorter line's height two lines must share to stand
+# BESIDE each other rather than one under the other; consecutive lines
+# of a flow overlap by a point or two at most.
+BESIDE_LINE_OVERLAP = 0.5
+
+
+def split_beside_lines(blocks: list[dict], lines: list[dict]
+                       ) -> tuple[list[dict], list[dict]]:
+    """`(blocks, lines)` with every line that stands BESIDE its block's
+    other lines -- sharing a band with a neighbour and clear of every
+    line it shares one with in x -- cut out into a `__besideN` block of
+    its own; other blocks and lines are the same objects.
+
+    Ingest stacks a column's lines into a block by their gaps, and a
+    short line printed at the far side of the page between two of them
+    joins it: `tes6` page 1's 'Halaman/ Page : 1/2' (x 496-568, y
+    800.7-809.7) sits between '*) NH : Nilai Huruf' (797-806) and 'NA :
+    Nilai Angka' (808-817), both at x 25-101. As the block's middle
+    line it made the paragraph three lines tall where the source has
+    two rows, and the last line spilled the page. Cut here, before the
+    IR, the page number reaches `_band_rows` as an item printed abreast
+    of the note, and `edge_zone_blocks` as the footer it may be.
+
+    Only a minority of a block's lines may be beside: a block whose
+    lines pair off left and right is `columnar_groups`' shape and is
+    left whole. Beside lines that stack on each other form one block.
+    """
+    by_block: dict[str, list[dict]] = {}
+    for line in lines:
+        by_block.setdefault(line["block"], []).append(line)
+    replaced: dict[str, tuple[list[dict], list[dict]]] = {}
+    for block in blocks:
+        owned = by_block.get(block["id"], [])
+        if len(owned) < 3 or block.get("role") == "table":
+            continue
+        beside = [_stands_beside(line, [o for o in owned if o is not line])
+                  for line in owned]
+        count = sum(beside)
+        if not count or count * 2 >= len(owned):
+            continue
+        rest = [line for line, aside in zip(owned, beside) if not aside]
+        groups: list[list[dict]] = []
+        for line in (line for line, aside in zip(owned, beside) if aside):
+            if groups and not _stands_beside(line, groups[-1]):
+                groups[-1].append(line)
+            else:
+                groups.append([line])
+        new_blocks: list[dict] = []
+        new_lines: list[dict] = []
+        kept = dict(block)
+        kept["bbox"] = _lines_bbox(rest)
+        kept["text"] = "\n".join(_line_text(line) for line in rest)
+        new_blocks.append(kept)
+        new_lines.extend(rest)
+        for part, group in enumerate(groups, start=1):
+            part_id = f"{block['id']}__beside{part}"
+            part_block = dict(block)
+            part_block["id"] = part_id
+            part_block["bbox"] = _lines_bbox(group)
+            part_block["text"] = "\n".join(_line_text(line) for line in group)
+            new_blocks.append(part_block)
+            for line in group:
+                part_line = dict(line)
+                part_line["block"] = part_id
+                new_lines.append(part_line)
+        replaced[block["id"]] = (new_blocks, new_lines)
+    if not replaced:
+        return blocks, lines
+    out_blocks: list[dict] = []
+    for block in blocks:
+        out_blocks.extend(replaced[block["id"]][0]
+                          if block["id"] in replaced else [block])
+    # Each new block's lines stay together, the kept block's first: the
+    # IR cuts a block whose lines are not consecutive in the page's list
+    # (`build_page_layout`'s `__partN`), and the beside line was between
+    # the kept ones.
+    out_lines: list[dict] = []
+    emitted: set[str] = set()
+    for line in lines:
+        if line["block"] not in replaced:
+            out_lines.append(line)
+        elif line["block"] not in emitted:
+            emitted.add(line["block"])
+            out_lines.extend(replaced[line["block"]][1])
+    return out_blocks, out_lines
+
+
+def _stands_beside(line: dict, others: list[dict]) -> bool:
+    """Does `line` share a band with at least one of `others`, and clear
+    EVERY one of them in x? The second half is what tells the line at
+    the side from the column it stands beside: the column's own lines
+    overlap each other in x."""
+    x0, top, x1, bottom = line["bbox"]
+    shared = False
+    for other in others:
+        ox0, otop, ox1, obottom = other["bbox"]
+        if x0 < ox1 and ox0 < x1:
+            return False
+        overlap = min(bottom, obottom) - max(top, otop)
+        shorter = min(bottom - top, obottom - otop)
+        if shorter > 0 and overlap >= shorter * BESIDE_LINE_OVERLAP:
+            shared = True
+    return shared
+
+
+def _lines_bbox(lines: list[dict]) -> list[float]:
+    return [min(l["bbox"][0] for l in lines), min(l["bbox"][1] for l in lines),
+            max(l["bbox"][2] for l in lines), max(l["bbox"][3] for l in lines)]
+
+
+def _line_text(line: dict) -> str:
+    return " ".join(run["text"] for run in line.get("runs") or []).strip()
+
 
 def split_wide_gap_blocks(blocks: list[dict], lines: list[dict]
                           ) -> tuple[list[dict], list[dict]]:
@@ -7169,6 +7282,9 @@ def _write_docx_layout(pack, out, manifest: dict, document, plans) -> Path:
         # Two texts ingest joined on one baseline become two blocks
         # before anything reads them -- see `split_wide_gap_blocks`.
         blocks, page_lines = split_wide_gap_blocks(blocks, page_lines)
+        # ... and a line printed beside a block's other lines, not under
+        # them, becomes a block of its own -- see `split_beside_lines`.
+        blocks, page_lines = split_beside_lines(blocks, page_lines)
         # The page's furniture -- what sits wholly in its top or bottom
         # edge zone -- leaves the flow here and becomes the section's
         # header and footer at the end of the page. `lines_by_block` is

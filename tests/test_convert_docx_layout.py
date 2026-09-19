@@ -3393,6 +3393,58 @@ def test_two_names_on_one_line_are_split_into_two_blocks():
     assert block["id"] == "b11"
 
 
+def test_a_line_beside_a_blocks_lines_is_cut_out_as_its_own_block():
+    """`tes6` page 1's footer note as ingested: one block of three lines,
+    '*) NH : Nilai Huruf' (x 25.5-98.6, y 797.3-806.3), 'Halaman/ Page :
+    1/2' (x 496.1-568.0, y 800.7-809.7) and 'NA : Nilai Angka' (x
+    36.9-101.1, y 808.6-817.6). The page number is BESIDE the two note
+    lines -- it shares a band with each and clears both in x -- yet as
+    the block's middle line it made the paragraph three lines tall
+    where the source has two rows, and the third line spilled the page.
+    A line that stands beside its neighbours rather than under them is
+    a block of its own (`__beside1`); the note keeps its two lines and
+    its box shrinks to them. Lines that stack stay: a block whose lines
+    are half beside each other is `columnar_groups`' shape, not this."""
+    def line(block, bbox, text):
+        return {"block": block, "bbox": list(bbox),
+                "runs": [{"text": text, "words": [[bbox[0], bbox[2]]],
+                          "font": {"name": "Times-Roman", "size": 9.0}}]}
+
+    nh = line("b04", (25.5, 797.3, 98.6, 806.3), "*) NH : Nilai Huruf")
+    hal = line("b04", (496.1, 800.7, 568.0, 809.7), "Halaman/ Page : 1/2")
+    na = line("b04", (36.9, 808.6, 101.1, 817.6), "NA : Nilai Angka")
+    block = {"id": "b04", "role": "body", "bbox": [25.5, 797.3, 568.0, 817.6],
+             "text": "*) NH : Nilai Huruf\nHalaman/ Page : 1/2\nNA : Nilai Angka",
+             "font": {"size": 9.0}}
+    other = {"id": "b01", "role": "body", "bbox": [25.0, 100.0, 300.0, 109.0],
+             "text": "Nama", "font": {"size": 9.0}}
+    other_line = line("b01", (25.0, 100.0, 300.0, 109.0), "Nama")
+
+    blocks, lines = dl.split_beside_lines([other, block], [other_line, nh, hal, na])
+
+    assert [b["id"] for b in blocks] == ["b01", "b04", "b04__beside1"]
+    note, page_no = blocks[1], blocks[2]
+    assert note["bbox"] == [25.5, 797.3, 101.1, 817.6]
+    assert note["text"] == "*) NH : Nilai Huruf\nNA : Nilai Angka"
+    assert page_no["bbox"] == [496.1, 800.7, 568.0, 809.7]
+    assert page_no["text"] == "Halaman/ Page : 1/2"
+    # The kept block's lines stay consecutive (the IR cuts a block whose
+    # lines are not), the beside line after them.
+    assert [l["block"] for l in lines] == ["b01", "b04", "b04", "b04__beside1"]
+    # The originals are untouched.
+    assert block["id"] == "b04" and hal["block"] == "b04"
+
+    # A block of stacked lines is left alone, and so is one whose lines
+    # are half beside each other (a two-column key/value block).
+    stacked = [line("s", (10, 0, 100, 9), "a"), line("s", (10, 10, 100, 19), "b")]
+    sb = {"id": "s", "role": "body", "bbox": [10, 0, 100, 19], "text": "a\nb"}
+    assert dl.split_beside_lines([sb], stacked) == ([sb], stacked)
+    grid = [line("g", (10, 0, 100, 9), "Nama : A"), line("g", (200, 0, 300, 9), "NIM : 1"),
+            line("g", (10, 10, 100, 19), "Kelas : B"), line("g", (200, 10, 300, 19), "Prodi : C")]
+    gb = {"id": "g", "role": "body", "bbox": [10, 0, 300, 19], "text": "x"}
+    assert dl.split_beside_lines([gb], grid) == ([gb], grid)
+
+
 def test_split_names_are_paired_abreast_and_each_underlined(tmp_path):
     """The same line end to end, with the source's two rules: two
     paragraphs in one 1x2 row, each carrying its rule as an underline."""
