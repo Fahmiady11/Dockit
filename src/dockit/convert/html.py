@@ -1298,7 +1298,13 @@ def _graphics_html(graphics: dict,
         measured = (abs(bottom - top) if direction == "h"
                     else abs(right - left))
         recorded = float(rule.get("width") or 0.0)
-        thickness = max(0.1, recorded or measured or 0.5)
+        # The wider of the stroke the PDF set and the extent the rule's
+        # bbox measures: ingest merges parallel strokes within
+        # `AXIS_TOL` into one rule whose bbox is their union, so a band
+        # drawn as three 0.57pt strokes -- `tes`'s masthead rule, 1.42pt
+        # of ink -- carries the stroke of one and the extent of all.
+        thickness = max(0.1, recorded, measured) if (recorded or measured) \
+            else 0.5
         if direction == "h":
             left_pos = min(left, right)
             top_pos = (top + bottom) / 2.0 - thickness / 2.0

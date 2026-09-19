@@ -594,6 +594,26 @@ def test_zero_width_rule_uses_cross_axis_bbox_thickness(tmp_path):
             in markup)
 
 
+def test_a_rule_is_as_thick_as_the_wider_of_its_stroke_and_its_extent(
+        tmp_path):
+    """`tes`'s masthead is a 1.42pt band over a 0.57pt hairline; ingest
+    merged the band's parallel strokes into one rule with the stroke of
+    one (0.57) and the extent of all (1.42), and the recorded stroke
+    alone drew both lines the same. A bare line (zero extent) still
+    takes its stroke."""
+    pack = _html_pack(tmp_path, [], graphics={
+        "rules": [{"bbox": [10, 40, 190, 41.42], "width": 0.57, "dir": "h"},
+                  {"bbox": [10, 45, 190, 45], "width": 0.57, "dir": "h"}],
+        "boxes": [],
+    })
+
+    markup = convert.to_html(pack, tmp_path / "out.html").read_text()
+
+    assert 'style="left:10pt;top:40pt;width:180pt;height:1.42pt"' in markup
+    assert ('style="left:10pt;top:44.715pt;width:180pt;height:0.57pt"'
+            in markup)
+
+
 def test_boxes_preserve_fill_and_stroke_semantics(tmp_path):
     pack = _html_pack(tmp_path, [], graphics={
         "rules": [],
