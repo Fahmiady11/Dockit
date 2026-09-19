@@ -34,10 +34,25 @@ def table_with_header(entry: dict | None,
     entry = entry or {}
     header = list(entry.get("header") or [])
     if entry.get("continues"):
+        # A continuation whose page PRINTS the column names again keeps
+        # them as its CSV's first row (`tes2` page 2 repeats 'NO KODE
+        # MATA KULIAH ...' above its four remaining rows); the copy on
+        # the manifest entry is the same names spelled by the parent. One
+        # header, not two: that row is the header row, spelled the way
+        # the CSV and its cell records have it.
+        if rows and _same_header(rows[0], header):
+            return list(rows[0]), [list(row) for row in rows[1:]]
         return header, [list(row) for row in rows]
     if not rows:
         return header, []
     return list(rows[0]), [list(row) for row in rows[1:]]
+
+
+def _same_header(row, header) -> bool:
+    """Whether `row` spells `header`, ignoring case and spacing."""
+    def key(values):
+        return [" ".join(str(value).split()).casefold() for value in values]
+    return bool(header) and key(row) == key(header)
 
 
 class DocPack:

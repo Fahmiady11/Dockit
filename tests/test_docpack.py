@@ -304,3 +304,22 @@ def test_require_version_accepts_a_current_docpack(text_pdf, tmp_path):
     ingest(text_pdf, tmp_path / "dp")
     # must not raise
     DocPack.open(tmp_path / "dp").require_version(DOCPACK_VERSION)
+
+
+def test_a_continuation_that_reprints_its_header_has_one_header():
+    """`tes2` page 2 prints 'NO KODE MATA KULIAH ...' again above its
+    remaining rows, so its CSV's first row IS that header while the
+    manifest entry carries the parent's copy of the same names. Two
+    spellings of one row are one header row, not a header and a data row
+    that happens to read like it."""
+    from dockit.docpack import table_with_header
+
+    entry = {"continues": "p0001_t01",
+             "header": ["NO", "KODE", "MATA  KULIAH"]}
+    rows = [["No", "Kode", "Mata Kuliah"], ["22", "AGR2303", "STATISTIK"]]
+
+    assert table_with_header(entry, rows) == (
+        ["No", "Kode", "Mata Kuliah"], [["22", "AGR2303", "STATISTIK"]])
+    # A continuation whose page prints no header keeps every row as data.
+    assert table_with_header(entry, rows[1:]) == (
+        ["NO", "KODE", "MATA  KULIAH"], [["22", "AGR2303", "STATISTIK"]])

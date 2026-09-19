@@ -1415,3 +1415,46 @@ def test_two_spans_claiming_one_position_merge_nothing(tmp_path):
     assert "rowspan" not in markup and "colspan" not in markup
     assert re.findall(r"<td[^>]*>([^<]*)</td>", markup) == [
         "b0", "b1", "WIDE", ""]
+
+
+def test_a_continuation_header_the_page_did_not_print_is_not_drawn(
+        tmp_path):
+    """`tes5` page 2 continues its transcript with no column names on
+    the page; the names on the entry are the parent's. Drawn, that row
+    took the first data row's place and pushed every row one down. It
+    is kept for a reader of the markup and hidden from the page."""
+    cells = [[_lattice_cell(10, 40, 60, 55), _lattice_cell(60, 40, 190, 55)]]
+    pack = _html_pack(
+        tmp_path, [_table_stub(bbox=(10, 40, 190, 55))],
+        tables=[{"id": "t1", "page": 1, "bbox": [10, 40, 190, 55],
+                 "header": ["No", "Nama"], "continues": "t0",
+                 "cells": cells, "rows": [["45", "PERDAGANGAN"]]}])
+
+    markup = convert.to_html(pack, tmp_path / "out.html").read_text()
+
+    assert "thead.continued { display: none; }" in markup
+    assert re.search(r'<thead class="continued"[^>]*><tr><th[^>]*>No</th>'
+                     r'<th[^>]*>Nama</th></tr></thead>', markup)
+    assert markup.count("<tr") == 2
+
+
+def test_a_continuation_that_reprints_its_header_draws_it_once(tmp_path):
+    """`tes2` page 2: the CSV's first row is the reprinted header and the
+    entry carries the parent's copy. One `<thead>`, from the CSV row --
+    the one with cell geometry -- and no second one from the entry."""
+    cells = [[_lattice_cell(10, 40, 60, 55), _lattice_cell(60, 40, 190, 55)],
+             [_lattice_cell(10, 55, 60, 70), _lattice_cell(60, 55, 190, 70)]]
+    pack = _html_pack(
+        tmp_path, [_table_stub(bbox=(10, 40, 190, 70))],
+        tables=[{"id": "t1", "page": 1, "bbox": [10, 40, 190, 70],
+                 "header": ["NO", "KODE"], "continues": "t0",
+                 "cells": cells,
+                 "rows": [["NO", "KODE"], ["22", "AGR2303"]]}])
+
+    markup = convert.to_html(pack, tmp_path / "out.html").read_text()
+
+    assert 'class="continued"' not in markup
+    assert re.findall(r"<th[^>]*>([^<]*)</th>", markup) == ["NO", "KODE"]
+    assert re.findall(r"<td[^>]*>([^<]*)</td>", markup) == ["22", "AGR2303"]
+    assert re.findall(r'<tr style="height:([0-9.]+)pt">', markup) == [
+        "15", "15"]

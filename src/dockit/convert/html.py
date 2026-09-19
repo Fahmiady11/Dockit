@@ -65,6 +65,8 @@ th, td { border: 1px solid #222; padding: 0 2pt; line-height: 1;
          text-align: left;
          vertical-align: top; }
 th.center, td.center { text-align: center; }
+/* A continuation table's column names, which its page did not print. */
+thead.continued { display: none; }
 th.right, td.right { text-align: right; }
 figure { margin: 0; text-align: center; }
 img { display: block; max-width: 100%; height: auto; }
@@ -902,6 +904,11 @@ def _table_html(entry, rows, cells=None, layout_style: str = "",
     head_rows = []
     body_rows = []
     if synthetic:
+        # The page never printed this row -- the names are the parent's,
+        # copied onto the entry (`table_with_header`) -- so it is kept
+        # for a reader of the markup and shown to nobody: drawn, it takes
+        # the first data row's place and every row below it stands one
+        # row lower than the source (`tes5` page 2).
         head_rows.append(
             "<tr>" + "".join(_cell_html("th", c, align)
                              for c, align in zip(header, head_aligns))
@@ -915,8 +922,10 @@ def _table_html(entry, rows, cells=None, layout_style: str = "",
     styles = [style for style in (table_font, layout_style) if style]
     table_style = html.escape(";".join(styles), quote=True)
     head_style = html.escape(head_font, quote=True)
+    head_class = ' class="continued"' if synthetic else ""
     return (f'<div class="table-wrap" style="{table_style}"><table>{colgroup}'
-            f'<thead style="{head_style}">{"".join(head_rows)}</thead>'
+            f'<thead{head_class} style="{head_style}">'
+            f'{"".join(head_rows)}</thead>'
             f"<tbody>{''.join(body_rows)}</tbody></table></div>")
 
 
