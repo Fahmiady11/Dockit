@@ -39,13 +39,15 @@ from ..errors import DockitError
 from . import fonts_embed
 from .layout_ir import LayoutColumn, build_page_layout, split_side_by_side
 
-# family -> the fallback face's files by cut (`fonts_embed.CUTS`), for
-# the document being written; only tier-3 families (spec §3.2) -- an
-# embedded own face or metric clone already sets the source's widths
-# and needs no fitting. Filled by `to_docx_layout` per document and
+# family -> (tier, the embedded face's files by cut -- `fonts_embed.CUTS`)
+# for the document being written. A tier-3 fallback is fitted to the
+# source's ink per run; an embedded own face or metric clone (tier 1/2)
+# already sets the source's widths and is fitted only past
+# `OWN_FACE_FIT_TOLERANCE`, where the generator itself condensed the
+# text (`_fit_run`). Filled by `to_docx_layout` per document and
 # emptied when it returns, so a family planned for one pack fits
 # neither the runs of the next nor a paragraph emitted on its own.
-_WIDTH_FIT: dict[str, dict[str, Path]] = {}
+_WIDTH_FIT: dict[str, tuple[int, dict[str, Path]]] = {}
 
 # Points of slack when deciding whether two edges "agree". Sized for the
 # sub-point wobble in extracted line bboxes, not for design tolerance: a
@@ -85,6 +87,14 @@ SHORT_SECTION_MAX_HEIGHT_PT = 24.0
 # Forcing 20pt there would shrink the text area below what the content
 # needs and spill the very block this constant exists to keep.
 BOTTOM_MARGIN_FLOOR = 20.0
+
+# Room the flow keeps to drift when the content ends within this much
+# past the floor. `holdout24`'s foot row of logos ends 22pt above the
+# sheet edge; the 20pt floor left 2pt for a flow 1.7pt down by then
+# plus the section break's own 1pt paragraph, and the whole 53pt row
+# went to a second page. A gap of floor + room or more still gets the
+# floor; a gap under the floor still gets nothing.
+BOTTOM_DRIFT_ROOM = 6.0
 
 # A cell's box is tight around its content, so its margins are small and
 # a fixed tolerance is right. Measured on the reference document: centred
@@ -286,9 +296,10 @@ def bottom_margin(page_height: float, content_bottom: float) -> float:
     it that the derived margin walled off.
 
     `BOTTOM_MARGIN_FLOOR` is never exceeded, and a page whose content
-    runs closer than that to the sheet edge asks for NOTHING. Both
-    halves say the same thing: the bottom margin must not be what spills
-    the flow. Asking for 20pt where the content leaves 1pt would wall
+    runs closer than that to the sheet edge asks for NOTHING; a gap
+    within `BOTTOM_DRIFT_ROOM` past the floor asks for that much less
+    than the gap. All three say the same thing: the bottom margin must
+    not be what spills the flow. Asking for 20pt where the content leaves 1pt would wall
     out the very block this exists to keep -- and so, for the same
     reason, would asking for the 1pt.
 
@@ -305,7 +316,12 @@ def bottom_margin(page_height: float, content_bottom: float) -> float:
     nothing -- it only stops being a wall.
     """
     gap = max(0.0, page_height - content_bottom)
-    return BOTTOM_MARGIN_FLOOR if gap >= BOTTOM_MARGIN_FLOOR else 0.0
+    if gap < BOTTOM_MARGIN_FLOOR:
+        return 0.0
+    # Within `BOTTOM_DRIFT_ROOM` past the floor the margin gives that
+    # room back to the flow, whose boxes are never exactly the source's
+    # ink: 22pt of gap asks for 16, so a row that drifted 2pt still fits.
+    return round(min(BOTTOM_MARGIN_FLOOR, gap - BOTTOM_DRIFT_ROOM), 2)
 
 
 # The top and bottom slice of a page whose blocks are its furniture --
@@ -1046,11 +1062,15 @@ def _plan_fonts(pack) -> dict[str, fonts_embed.Plan]:
 
 def _fit_run(run, text: str, font: dict | None, ink: float | None,
              gaps: list[float] | tuple[float, ...] = ()) -> None:
-    """Scale and track `run` so the fallback face sets `text` at the
-    source's `ink` width (`fonts_embed.width_fit`), for a tier-3 family
-    only. `tes12`'s 'Hal 1 dari 2' is 45.44pt of Segoe UI ink at 9pt;
-    the class fallback sets it ~10% wider, and without the fit every
-    such run pushes the words after it off their measured x.
+    """Scale and track `run` so the embedded face sets `text` at the
+    source's `ink` width (`fonts_embed.width_fit`). `tes12`'s 'Hal 1
+    dari 2' is 45.44pt of Segoe UI ink at 9pt; the class fallback (tier
+    3) sets it ~10% wider, and without the fit every such run pushes
+    the words after it off their measured x. A run in the source's OWN
+    face (tier 1/2) is fitted only past `OWN_FACE_FIT_TOLERANCE`: its
+    advances already match the ink, and what is farther off is the
+    generator's own condensing -- `holdout24`'s masthead line at ~75%
+    horizontal scale, which unfitted ran a quarter wide and wrapped.
 
     Nothing when the family has no fallback file, the size is unknown
     or the ink is (a run whose text and positions disagree): a wrong
@@ -1074,7 +1094,7 @@ def _fit_run(run, text: str, font: dict | None, ink: float | None,
     """
     family = (font or {}).get("family")
     size = (font or {}).get("size")
-    files = _WIDTH_FIT.get(family)
+    tier, files = _WIDTH_FIT.get(family) or (None, None)
     if not files or not size or ink is None:
         return
     cut = fonts_embed.cut_for(font.get("bold"), font.get("italic"))
@@ -1086,7 +1106,10 @@ def _fit_run(run, text: str, font: dict | None, ink: float | None,
         return
     from .docx import apply_width_fit
 
-    apply_width_fit(run, fonts_embed.width_fit(text, float(size), ink, path))
+    tolerance = (fonts_embed.FIT_TOLERANCE if tier == 3
+                 else fonts_embed.OWN_FACE_FIT_TOLERANCE)
+    apply_width_fit(run, fonts_embed.width_fit(text, float(size), ink, path,
+                                               tolerance))
 
 
 def _run_ink(run: dict) -> tuple[float | None, list[float]]:
@@ -2906,8 +2929,12 @@ def classify_decorations(blocks: list[dict], rules: list[dict],
             if DOUBLE_RULE_MIN_GAP <= separation <= DOUBLE_RULE_MAX_GAP:
                 # Two strokes this close are one double rule. Drawn,
                 # so neither discarded nor left over -- the receipt
-                # must stay silent about a rule that IS rendered.
+                # must stay silent about a rule that IS rendered. The
+                # pair's outer span, stroke edge to stroke edge, is
+                # what `_apply_decorations` sizes the border by.
                 decorations[block_id]["underline_double"] = True
+                decorations[block_id]["double_span"] = round(
+                    separation + (existing + width) / 2.0, 3)
                 if width > existing:
                     decorations[block_id]["underline"] = width
             else:
@@ -4595,6 +4622,13 @@ def _apply_decorations(paragraph, deco: dict, *,
         # instead of collapsing to one line -- see DOUBLE_RULE_MIN_GAP.
         if deco.get("underline_double"):
             style = "double"
+            # A reader draws a double border as three equal bands --
+            # line, gap, line -- each `w:sz` wide, so the size that
+            # reproduces the pair is a third of its outer span. At the
+            # thicker stroke's own width `holdout24`'s 3.7pt pair came
+            # out 6.75pt and grew the masthead cell past its logo.
+            if deco.get("double_span"):
+                sides = [("bottom", deco["double_span"] / 3.0)]
     if deco.get("box") is not None:
         sides = [(s, deco["box"]) for s in ("top", "left", "bottom", "right")]
         # A box replaces the underline outright, so it also drops the
@@ -5337,63 +5371,47 @@ def _beside_image(image, item) -> bool:
 ROW_ANCHOR_KINDS = frozenset({"image", "table"})
 
 
-def _image_rows(items) -> dict[int, dict]:
-    """`{first item index: row}` for every image or table a text block
-    stands beside.
+def _image_rows(items, extent=None) -> dict[int, dict]:
+    """`{first item index: row}` for every image or table that text
+    stands beside on ONE side: the `_band_rows` rows of exactly one
+    anchor column (`ROW_ANCHOR_KINDS`, a single item) with every other
+    column to its left or every other to its right.
 
     A row is `{"image", "partners", "image_first", "indices", "bbox"}`,
     keyed by the SMALLEST index it covers so the caller's loop meets it
     where the row starts, whichever of the anchor and the text sorts
     first. `"image"` is the anchor item whatever its kind -- a table
-    anchors a row in exactly the picture's place (`ROW_ANCHOR_KINDS`).
+    anchors a row in exactly the picture's place. The shape has its own
+    emitter (`_emit_image_row`) because its boundary belongs at the
+    anchor's own edge, not at a gutter's midpoint: a seal's cell is the
+    seal's own column.
 
-    Partners are taken as the contiguous runs of items either side of
-    the image in reading order -- contiguity is what keeps this a row
-    and not a gather: an item between the image and a candidate that is
-    NOT beside the image means the page put something else in between,
-    and a frame built over it would reorder the page.
-
-    All the partners must sit on the SAME side of the image. Text to
-    both left and right is a three-cell row; it is real (a crest between
-    two headings) but unattested here, so it is deliberately left on the
-    existing stacked path rather than emitted by a rule nothing has
-    measured.
+    Any other band -- a picture between two texts, four logos with a
+    motto between them (`holdout24`) -- is `_band_rows`' own row, and
+    the anchor-and-partners reading once carved two rows out of the
+    latter (the right-hand logo with the motto, the other three logos
+    alone) and set the band twice over.
     """
     rows: dict[int, dict] = {}
-    taken: set[int] = set()
-    for index, item in enumerate(items):
-        if item.kind not in ROW_ANCHOR_KINDS or index in taken:
+    for first, row in _band_rows(items, extent=extent).items():
+        anchors = [i for i, col in enumerate(row["columns"])
+                   if len(col) == 1 and col[0].kind in ROW_ANCHOR_KINDS]
+        if len(anchors) != 1 or len(row["columns"]) < 2:
             continue
-        before: list[int] = []
-        position = index - 1
-        while (position >= 0 and position not in taken
-               and _beside_image(item, items[position])):
-            before.append(position)
-            position -= 1
-        before.reverse()
-        after: list[int] = []
-        position = index + 1
-        while (position < len(items) and position not in taken
-               and _beside_image(item, items[position])):
-            after.append(position)
-            position += 1
-        partners = before + after
-        if not partners:
+        at = anchors[0]
+        if at not in (0, len(row["columns"]) - 1):
             continue
-        sides = {items[i].bbox[0] >= item.bbox[2] for i in partners}
-        if len(sides) != 1:
-            continue
-        indices = tuple(sorted(partners + [index]))
-        boxes = [items[i].bbox for i in indices]
-        rows[indices[0]] = {
-            "image": item,
-            "partners": tuple(items[i] for i in sorted(partners)),
-            "image_first": sides.pop(),
-            "indices": indices,
-            "bbox": (min(box[0] for box in boxes), min(box[1] for box in boxes),
-                     max(box[2] for box in boxes), max(box[3] for box in boxes)),
+        image = row["columns"][at][0]
+        partners = [item for i, col in enumerate(row["columns"]) if i != at
+                    for item in col]
+        order = {id(item): index for index, item in enumerate(items)}
+        rows[first] = {
+            "image": image,
+            "partners": tuple(sorted(partners, key=lambda item: order[id(item)])),
+            "image_first": at == 0,
+            "indices": row["indices"],
+            "bbox": row["bbox"],
         }
-        taken.update(indices)
     return rows
 
 
@@ -5769,16 +5787,20 @@ def _render_ir_column(
     # as whole rows -- see `_image_rows`. Keyed by the first index each
     # row covers, so this loop meets a row where it starts; the rest of
     # its indexes are skipped, having been emitted with it.
-    image_rows = _image_rows(column.items)
-    image_indices = {index for row in image_rows.values()
-                     for index in row["indices"]}
     # Items the source printed abreast -- a pair, a run of three, a
     # signature grid whose partners are not even neighbours in reading
-    # order -- are `_band_rows`' rows. A pair keeps the pair emitter
+    # order, a seal with a masthead beside it -- are `_band_rows`' rows.
+    # One anchor with text on one side is the image row's shape and
+    # takes its emitter; a pair of columns the pair emitter
     # (`_emit_paragraph_row`, the short two-column band's container);
-    # three or more take `_emit_abreast_row`.
-    band_rows = _band_rows(column.items, skip=image_indices,
-                           extent=lambda item: _item_extent(item, decorations))
+    # three or more `_emit_abreast_row`.
+    def extent(item):
+        return _item_extent(item, decorations)
+
+    image_rows = _image_rows(column.items, extent=extent)
+    band_rows = {index: row for index, row
+                 in _band_rows(column.items, extent=extent).items()
+                 if index not in image_rows}
     paragraph_rows = {index: row for index, row in band_rows.items()
                       if len(row["columns"]) == 2}
     abreast_rows = {index: row for index, row in band_rows.items()
@@ -6716,6 +6738,85 @@ def _anchor_frame(paragraph, box: dict, shape_id: int,
         f'</wp:anchor></w:drawing></w:r>'))
 
 
+def background_images(records: list[dict], blocks: list[dict],
+                      page_width: float, page_height: float) -> list[dict]:
+    """The image records the page printed TEXT OVER, or that run past
+    the page's edge: backgrounds, not figures in the flow.
+
+    `holdout24` page 1 carries a 960x540 watermark at x -175..785, y
+    127-667 on a 595pt-wide page, with the biodata and the marks table
+    printed over it. Set inline, as every other image is, it stood
+    540pt tall in the flow and pushed everything under it onto a page
+    the source does not have. A block lying wholly inside an image is
+    the evidence text was printed over it; a bbox past the page's edge
+    is the evidence it was never meant to be seen whole. A logo beside
+    a masthead and a photo beside a signature contain no block and lie
+    on the page, and stay in the flow.
+    """
+    out: list[dict] = []
+    for record in records:
+        bbox = record.get("bbox")
+        if bbox is None:
+            continue
+        x0, top, x1, bottom = bbox
+        past_edge = (x0 < -1.0 or top < -1.0
+                     or x1 > page_width + 1.0 or bottom > page_height + 1.0)
+        covered = any(_encloses(bbox, block["bbox"]) for block in blocks)
+        if past_edge or covered:
+            out.append(record)
+    return out
+
+
+def _anchor_background_image(paragraph, pack, record: dict, shape_id: int
+                             ) -> bool:
+    """Draw `record` as a picture anchored to `paragraph` at its own
+    page position, `behindDoc` and `wrapNone`: it takes no part in the
+    flow and moves nothing, exactly as `_anchor_frame` draws a box no
+    single thing in the flow can carry. A watermark behind a template's
+    text is what Word itself offers for the shape, and typing into the
+    body never moves it.
+
+    `python-docx` writes only inline pictures, so the picture is added
+    inline for its image part and relationship, then re-hung: the
+    inline's graphic moves into an anchor built the way `_anchor_frame`
+    builds its own, and the inline goes. Returns False when the image
+    file is missing.
+    """
+    from docx.oxml import parse_xml
+    from docx.oxml.ns import qn
+    from docx.shared import Pt
+
+    path = pack.root / "images" / Path(record["name"]).name
+    if not path.is_file():
+        return False
+    x0, top, x1, bottom = record["bbox"]
+    width, height = max(1.0, x1 - x0), max(1.0, bottom - top)
+    run = paragraph.add_run()
+    run.add_picture(str(path), width=Pt(width), height=Pt(height))
+    inline = run._r.find(qn("w:drawing") + "/" + qn("wp:inline"))
+    graphic = inline.find(qn("a:graphic"))
+    cx, cy = int(width * EMU_PER_PT), int(height * EMU_PER_PT)
+    anchor = parse_xml(
+        f'<wp:anchor {_FRAME_NS} distT="0" distB="0" distL="0" distR="0"'
+        f' simplePos="0" relativeHeight="1" behindDoc="1" locked="0"'
+        f' layoutInCell="0" allowOverlap="1">'
+        f'<wp:simplePos x="0" y="0"/>'
+        f'<wp:positionH relativeFrom="page"><wp:posOffset>'
+        f'{int(x0 * EMU_PER_PT)}</wp:posOffset></wp:positionH>'
+        f'<wp:positionV relativeFrom="page"><wp:posOffset>'
+        f'{int(top * EMU_PER_PT)}</wp:posOffset></wp:positionV>'
+        f'<wp:extent cx="{cx}" cy="{cy}"/>'
+        f'<wp:effectExtent l="0" t="0" r="0" b="0"/>'
+        f'<wp:wrapNone/>'
+        f'<wp:docPr id="{shape_id}" name="background{shape_id}"/>'
+        f'<wp:cNvGraphicFramePr/>'
+        f'</wp:anchor>')
+    anchor.append(graphic)
+    drawing = inline.getparent()
+    drawing.replace(inline, anchor)
+    return True
+
+
 def _first_body_paragraph(document, start: int):
     """The first top-level `w:p` of the body at or after child `start`,
     or None.
@@ -7230,8 +7331,8 @@ def to_docx_layout(pack, out) -> Path:
     document = Document()
     plans = _plan_fonts(pack)
     _WIDTH_FIT.clear()
-    _WIDTH_FIT.update({family: plan.files
-                       for family, plan in plans.items() if plan.tier == 3})
+    _WIDTH_FIT.update({family: (plan.tier, plan.files)
+                       for family, plan in plans.items()})
     try:
         return _write_docx_layout(pack, out, manifest, document, plans)
     finally:
@@ -7292,6 +7393,12 @@ def _write_docx_layout(pack, out, manifest: dict, document, plans) -> Path:
         # it too -- while the IR, which checks that every line it is
         # given is owned by a block it is given, sees the body's only.
         page_images = pack.page_images(page_no)
+        # An image the page printed text over, or that runs past its
+        # edge, is a background: out of the flow, the margins and the
+        # furniture test, drawn behind the text at the end of the page
+        # -- see `background_images`.
+        backgrounds = background_images(page_images, blocks, width, height)
+        page_images = [r for r in page_images if r not in backgrounds]
         blocks, header_blocks, footer_blocks = edge_zone_blocks(
             blocks, height,
             [r["bbox"] for r in page_images if r.get("bbox") is not None])
@@ -7883,6 +7990,17 @@ def _write_docx_layout(pack, out, manifest: dict, document, plans) -> Path:
         for record in page_images:
             if record.get("bbox") is None:
                 _emit_image(document, pack, record)
+        if backgrounds:
+            host = _first_body_paragraph(document, body_start)
+            if host is None:
+                warnings.warn(
+                    f"docx-layout: page {page_no}: {len(backgrounds)} "
+                    "background image(s) could not be drawn -- the page "
+                    "emitted no paragraph to anchor them to", stacklevel=2)
+            else:
+                for record in backgrounds:
+                    shape_id += 1
+                    _anchor_background_image(host, pack, record, shape_id)
 
         # Every page, furniture or not: a page without any must still
         # break the link to the page before it -- see the emitter.

@@ -1407,7 +1407,30 @@ def test_a_close_pair_of_rules_becomes_one_double_underline():
     deco, warnings = dl.classify_decorations(blocks, rules, [], [31.0, 587.0])
     assert deco["b1"]["underline"] == 0.57
     assert deco["b1"]["underline_double"] is True
+    # The pair's outer span, stroke edge to stroke edge: 178.59 + 0.285
+    # less 175.75 - 0.285.
+    assert deco["b1"]["double_span"] == pytest.approx(3.41, abs=0.01)
     assert warnings == []
+
+
+def test_a_double_border_is_sized_by_a_third_of_the_pair_s_span():
+    """`holdout24`'s masthead rule: a 0.75pt stroke over a 2.25pt one,
+    2.25pt apart -- 3.7pt from outer edge to outer edge. Written as
+    `double` at the thicker stroke's width (sz 18), LibreOffice drew
+    two 2.25pt lines a line's width apart, 6.75pt in all, and the
+    masthead cell grew 1.8pt past the logo beside it; the page spilled
+    by that much at its foot. A reader draws a double border as three
+    equal bands -- line, gap, line -- each `w:sz` wide, so the size
+    that reproduces the pair is a third of its span."""
+    from docx import Document
+
+    paragraph = Document().add_paragraph("x")
+    dl._apply_decorations(paragraph, {"underline": 2.25,
+                                      "underline_double": True,
+                                      "double_span": 3.7})
+    xml = paragraph._p.xml
+    assert 'w:val="double"' in xml
+    assert 'w:sz="10"' in xml
 
 
 def test_two_rules_far_apart_under_one_block_are_not_a_double_rule():
@@ -2203,8 +2226,27 @@ def test_content_running_near_the_sheet_edge_asks_for_no_bottom_margin():
     assert bottom_margin(842.0, 842.0) == 0.0
     # And content overrunning the sheet cannot ask for a negative margin.
     assert bottom_margin(842.0, 900.0) == 0.0
-    # The boundary itself resolves to the floor, not past it.
-    assert bottom_margin(842.0, 842.0 - BOTTOM_MARGIN_FLOOR) == BOTTOM_MARGIN_FLOOR
+    # The boundary itself is past the "nothing" half; what it gets is
+    # the floor less the drift room (`BOTTOM_DRIFT_ROOM`, next test).
+    from dockit.convert.docx_layout import BOTTOM_DRIFT_ROOM
+    assert bottom_margin(842.0, 842.0 - BOTTOM_MARGIN_FLOOR) == BOTTOM_MARGIN_FLOOR - BOTTOM_DRIFT_ROOM
+
+
+def test_a_gap_barely_past_the_floor_keeps_drift_room():
+    """`holdout24`: the foot row of logos ends 22pt above the sheet edge.
+    Asking for the 20pt floor left 2pt for a flow that had drifted 1.7pt
+    by then, plus the section break's own 1pt paragraph, and the whole
+    53pt row went to a second page. A gap within `BOTTOM_DRIFT_ROOM` of
+    the floor asks for that much less than the gap, so the flow keeps
+    room to drift; `tes9`'s 1pt gap still asks for nothing, and a
+    generous gap still gets the floor."""
+    from dockit.convert.docx_layout import (BOTTOM_DRIFT_ROOM,
+                                            BOTTOM_MARGIN_FLOOR, bottom_margin)
+
+    assert bottom_margin(936.0, 914.0) == 22.0 - BOTTOM_DRIFT_ROOM
+    assert bottom_margin(842.0, 822.0) == BOTTOM_MARGIN_FLOOR - BOTTOM_DRIFT_ROOM
+    assert bottom_margin(842.0, 842.0 - BOTTOM_MARGIN_FLOOR - BOTTOM_DRIFT_ROOM) == BOTTOM_MARGIN_FLOOR
+    assert bottom_margin(842.0, 835.0) == 0.0
     # And anything with room to spare gets the floor, unchanged.
     assert bottom_margin(842.0, 600.0) == BOTTOM_MARGIN_FLOOR
 
@@ -2777,6 +2819,31 @@ def test_text_on_both_sides_of_an_image_is_left_alone():
                              [360.0, 61.39, 540.0, 76.5])
 
     assert dl._image_rows(items) == {}
+
+
+def test_a_band_of_logos_and_text_is_one_row_of_five():
+    """`holdout24` page 1's foot: four logos (x 52-105, 111-164, 443-495,
+    500-553; y 861-914) with a three-line motto between them (x
+    167-441, y 862-897). The anchor-and-partners rule took the
+    right-hand logo and the motto as one row and left the other three
+    logos to a row of their own, so the band was set twice over and
+    spilled the page. Every item stands on one band; the five are one
+    row of five columns, and no image row is carved out of it."""
+    from dockit.convert.layout_ir import LayoutItem
+
+    def image(x0, x1):
+        return LayoutItem(kind="image", bbox=(x0, 861.0, x1, 914.0),
+                          payload={"image": {"bbox": [x0, 861.0, x1, 914.0]}})
+    logos = [image(443.0, 495.0), image(111.0, 164.0), image(52.0, 105.0),
+             image(500.0, 553.0)]
+    motto = _ir_item("m", [167.0, 862.0, 441.0, 897.0])
+    items = logos + [motto]
+
+    assert dl._image_rows(items) == {}
+    rows = dl._band_rows(items)
+    assert list(rows) == [0]
+    assert rows[0]["columns"] == ((logos[2],), (logos[1],), (motto,),
+                                  (logos[0],), (logos[3],))
 
 
 def test_a_legend_table_with_a_signature_stack_beside_it_is_one_row():
@@ -3692,6 +3759,75 @@ def test_a_left_paragraph_at_the_right_native_columns_edge_takes_the_margin(
         -(841.89 - 771.5), abs=0.05)
     charles = next(p for p in document.paragraphs if p.text.startswith("Charles"))
     assert charles.paragraph_format.right_indent is None
+
+
+def test_background_images_are_the_ones_the_text_is_printed_over():
+    """`holdout24` page 1: a 960x540 watermark at x -175..785, y 127-667
+    on a 595x936 page, with the biodata table and the marks table
+    printed OVER it. Set inline it stood 540pt tall in the flow and
+    pushed everything under it onto a second page. An image the page
+    printed text over -- a block lies wholly inside it -- or that runs
+    past the page's edge is a background, not a figure in the flow. A
+    logo beside a masthead, and a photo beside a signature, are not."""
+    watermark = {"name": "w.png", "bbox": [-175.4, 126.95, 784.6, 666.95]}
+    logo = {"name": "l.png", "bbox": [53.3, 32.4, 137.4, 113.1]}
+    photo = {"name": "p.png", "bbox": [407.0, 439.0, 492.0, 524.0]}
+    blocks = [{"id": "a", "bbox": [150.0, 40.0, 500.0, 60.0]},
+              {"id": "b", "bbox": [60.0, 161.0, 400.0, 190.0]},
+              {"id": "c", "bbox": [60.0, 225.0, 540.0, 300.0]}]
+
+    background = dl.background_images([watermark, logo, photo], blocks, 595.0, 936.0)
+
+    assert background == [watermark]
+    # Inside the page but printed under a block: still a background.
+    letterhead = {"name": "bg.png", "bbox": [0.0, 0.0, 595.0, 936.0]}
+    assert dl.background_images([letterhead], blocks, 595.0, 936.0) == [letterhead]
+    # A picture nothing is printed over and that the page contains is not.
+    assert dl.background_images([logo, photo], blocks, 595.0, 936.0) == []
+
+
+def test_a_background_image_is_anchored_behind_the_text_and_moves_nothing(
+        tmp_path):
+    """End to end: the watermark is drawn as an anchored picture behind
+    the text at its own page position (`wp:anchor`, `behindDoc`,
+    `wrapNone`), never as an inline picture in the flow, and the
+    paragraphs printed over it keep the gaps the source gave them."""
+    from docx.oxml.ns import qn
+    from dockit.docpack import DocPack
+
+    top = _fidelity_block("a", (60.0, 100.0, 300.0, 112.0), "DAFTAR NILAI")
+    over = _fidelity_block("b", (60.0, 225.0, 500.0, 237.0), "Berdasarkan indikator")
+    lines = [_fidelity_line(b["id"], b["bbox"], b["text"]) for b in (top, over)]
+    pack = _manual_fidelity_pack(
+        tmp_path, [{"n": 1, "width": 595.0, "height": 936.0,
+                    "blocks": [top, over], "lines": lines}])
+    pack.write_page_images(1, [{"name": "w.png", "src": "image",
+                                "bbox": [-175.4, 126.95, 784.6, 666.95]}])
+    pack.write_image("w.png", _one_pixel_png())
+
+    document = Document(str(dl.to_docx_layout(
+        DocPack.open(tmp_path / "manual-dp"), tmp_path / "wm.docx")))
+
+    body = document.element.body
+    assert body.findall(".//" + qn("wp:inline")) == []
+    anchors = body.findall(".//" + qn("wp:anchor"))
+    assert len(anchors) == 1
+    anchor = anchors[0]
+    assert anchor.get("behindDoc") == "1"
+    assert anchor.find(qn("wp:wrapNone")) is not None
+    assert anchor.find(qn("wp:positionV")).get("relativeFrom") == "page"
+    assert int(anchor.find(qn("wp:positionV") + "/" + qn("wp:posOffset")).text) == int(126.95 * 12700)
+    assert anchor.findall(".//" + qn("pic:pic"))
+    berdasarkan = next(p for p in document.paragraphs if p.text == "Berdasarkan indikator")
+    # 225 - 112 less the paragraph's own lead: the watermark added nothing.
+    assert 100.0 <= berdasarkan.paragraph_format.space_before.pt <= 113.0
+
+
+def _one_pixel_png() -> bytes:
+    import base64
+    return base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk"
+        "YPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==")
 
 
 def test_a_seal_beside_a_title_renders_in_one_two_cell_row(
@@ -8920,12 +9056,17 @@ def test_a_tier_three_run_is_fitted_to_its_source_ink(tmp_path, monkeypatch):
     assert r_pr.find(qn("w:spacing")) is not None
 
 
-def test_tier_one_and_two_runs_are_not_fitted(tmp_path, monkeypatch):
+def test_an_own_face_run_within_tolerance_is_not_fitted(tmp_path, monkeypatch):
+    """A tier-1/2 run is set in the source's own face (or its metric
+    clone), so its advances already match the ink to within the noise
+    of bbox against advance width: no `w:w`. Here the ink is what DejaVu
+    Sans sets 'Hal 1 dari 2' at, within `OWN_FACE_FIT_TOLERANCE`."""
     dejavu = Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
     if not dejavu.is_file():
         pytest.skip("DejaVuSans.ttf not installed")
     monkeypatch.setattr(dl, "_plan_fonts", lambda pack: {"Segoe UI": dl.fonts_embed.Plan(2, "Selawik", {"regular": dejavu})})
-    block = _fidelity_block("b1", (10, 10, 100, 19), "Hal 1 dari 2",
+    natural = dl.fonts_embed.text_width("Hal 1 dari 2", 9.0, dejavu)
+    block = _fidelity_block("b1", (10, 10, 10 + natural * 1.02, 19), "Hal 1 dari 2",
                             font={"family": "Segoe UI", "size": 9.0})
     line = _fidelity_line("b1", block["bbox"], "Hal 1 dari 2")
     line["runs"][0]["font"] = {"family": "Segoe UI", "size": 9.0}
@@ -8935,6 +9076,42 @@ def test_tier_one_and_two_runs_are_not_fitted(tmp_path, monkeypatch):
 
     run = next(p for p in document.paragraphs if p.text == "Hal 1 dari 2").runs[0]
     assert run._r.rPr is None or run._r.rPr.find(qn("w:w")) is None
+
+
+def test_an_own_face_run_the_source_condensed_is_fitted(tmp_path, monkeypatch):
+    """`holdout24`'s masthead: 'KEMENTERIAN PENDIDIKAN TINGGI, SAINS, DAN
+    TEKNOLOGI' is 346pt of Liberation Serif Bold 14pt ink -- the
+    generator set the line at ~75% horizontal scale -- while the face
+    itself sets it at ~460pt. Embedded as its own face (tier 2) the run
+    was not fitted at all, so it ran a quarter wider than the source
+    and wrapped 'TEKNOLOGI' onto a second line in the masthead cell.
+    A run whose ink is farther than `OWN_FACE_FIT_TOLERANCE` from its
+    own face's setting is fitted like a tier-3 one."""
+    dejavu = Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
+    if not dejavu.is_file():
+        pytest.skip("DejaVuSans.ttf not installed")
+    monkeypatch.setattr(dl, "_plan_fonts", lambda pack: {"DejaVu Sans": dl.fonts_embed.Plan(2, "DejaVu Sans", {"regular": dejavu})})
+    text = "KEMENTERIAN PENDIDIKAN TINGGI"
+    natural = dl.fonts_embed.text_width(text, 14.0, dejavu)
+    ink = natural * 0.75
+    words = text.split()
+    step = ink / len(words)
+    line = {"block": "b1", "bbox": [50.0, 30.0, 50.0 + ink, 44.0],
+            "runs": [{"text": text,
+                      "words": [[50.0 + i * step, 50.0 + (i + 0.9) * step]
+                                for i in range(len(words))],
+                      "font": {"name": "DejaVuSans", "family": "DejaVu Sans", "size": 14.0}}]}
+    block = _fidelity_block("b1", line["bbox"], text,
+                            font={"family": "DejaVu Sans", "size": 14.0})
+    pack = _manual_fidelity_pack(
+        tmp_path, [{"n": 1, "width": 595.0, "height": 842.0,
+                    "blocks": [block], "lines": [line]}])
+
+    document = Document(str(dl.to_docx_layout(pack, tmp_path / "condensed.docx")))
+
+    run = next(p for p in document.paragraphs if p.text == text).runs[0]
+    w = run._r.rPr.find(qn("w:w"))
+    assert w is not None and 70 <= int(w.get(qn("w:val"))) <= 80
 
 
 def test_a_tier_three_document_names_the_fallback_it_was_fitted_against(tmp_path, monkeypatch):

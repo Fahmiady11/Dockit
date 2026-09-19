@@ -226,14 +226,21 @@ def text_width(text: str, size_pt: float, font_path: Path) -> float | None:
 
 
 FIT_TOLERANCE = 0.005
+# The tolerance for a run set in the source's OWN face (tier 1/2) or its
+# metric clone: their advances already match the ink to within the noise
+# of a glyph box against an advance width, and only a run the generator
+# itself condensed or expanded -- `holdout24`'s masthead line at ~75%
+# horizontal scale -- is farther off than this.
+OWN_FACE_FIT_TOLERANCE = 0.05
 
 
 def width_fit(text: str, size_pt: float, ink_pt: float,
-              font_path: Path) -> tuple[int, int] | None:
+              font_path: Path, tolerance: float = FIT_TOLERANCE
+              ) -> tuple[int, int] | None:
     """`(w_percent, spacing_twips)` that set `text` in the fallback face
     to the source's `ink_pt`: whole-percent character scaling (`w:w`)
     first, the remainder spread over the gaps as `w:spacing` (twips per
-    character, negative allowed). None within `FIT_TOLERANCE` of 1, or
+    character, negative allowed). None within `tolerance` of 1, or
     when the face cannot measure the text."""
     if not text.strip() or ink_pt <= 0:
         return None
@@ -241,7 +248,7 @@ def width_fit(text: str, size_pt: float, ink_pt: float,
     if not measured:
         return None
     ratio = ink_pt / measured
-    if abs(ratio - 1.0) <= FIT_TOLERANCE:
+    if abs(ratio - 1.0) <= tolerance:
         return None
     w_percent = max(1, min(600, round(ratio * 100)))
     scaled = measured * w_percent / 100.0
