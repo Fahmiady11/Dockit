@@ -2190,9 +2190,10 @@ def page_edge_right_indent(alignment: str, block_bbox: list[float],
     Only when the ink reaches the edge within `ALIGN_TOL`, and only for
     a left-aligned paragraph: a right-aligned or centred one is PLACED
     by that edge and keeps its box. `margin_room` is zero everywhere
-    but the page's own flow -- a native left column's room is the half
-    gutter its Word column already holds, and a cell's text stays in
-    its cell -- so nothing else moves.
+    but the page's own flow and the last native column, whose edge is
+    the page's -- a native left column's room is the half gutter its
+    Word column already holds, and a cell's text stays in its cell --
+    so nothing else moves.
     """
     if alignment != "left" or margin_room <= 0:
         return 0.0
@@ -5872,11 +5873,14 @@ def _render_ir_column(
             document, block, lines, column_bounds, prev_block,
             page_center=page_center, slack=slack,
             paragraph_index=paragraph_index,
-            # The page's right margin, past a page-wide or right-hand
-            # native column's edge; a left native column's `overhang` is
+            # The page's right margin, past a page-wide or LAST native
+            # column's edge (`holdout12`'s right-hand signature name,
+            # ink to the page's edge, broke its last word in the
+            # source's own face); a left native column's `overhang` is
             # its slack, already inside its Word column, and a cell's
-            # text stays in its cell.
-            margin_room=(overhang if not confined and not slack else 0.0),
+            # text stays in its cell -- a cell is rendered with no
+            # overhang at all.
+            margin_room=(overhang if not slack else 0.0),
         )
         _apply_decorations(paragraph, deco, bounds=column_bounds,
                            block_bbox=block["bbox"])

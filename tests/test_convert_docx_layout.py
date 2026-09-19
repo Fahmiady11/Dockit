@@ -3593,6 +3593,55 @@ def test_a_left_paragraph_ending_at_the_page_edge_may_run_into_the_margin(
     assert body_p.paragraph_format.right_indent is None
 
 
+def test_a_left_paragraph_at_the_right_native_columns_edge_takes_the_margin(
+        tmp_path):
+    """`holdout12` page 1's signature section, native two columns:
+    'Dekan, / Dean, / Charles Gonzalez NIDN.' at the left and 'Rektor, /
+    Rector, / Dr Karla Bennett, S.T, M.Si, M.M NIDN. 0410087407' at the
+    right, the name's ink ending at x 771.5 -- the page's ink edge, and
+    so the right column's edge. Set in the source's own face the name is
+    the column's exact width, and LibreOffice broke 'M.M' onto a line
+    of its own; the NIDN went a line low and the page spilled.
+
+    Past the LAST native column's edge lies the page's right margin,
+    exactly as past the page's own flow, so the paragraph takes it as a
+    negative right indent (`page_edge_right_indent`). The left column
+    keeps its box: past its edge is the gutter, and its slack is already
+    in its Word column."""
+    left = [("l1", (148.0, 448.0, 185.0, 459.0), "Dekan,"),
+            ("l2", (148.0, 460.0, 175.0, 471.0), "Dean,"),
+            ("l3", (148.0, 528.0, 249.0, 550.0), "Charles Gonzalez\nNIDN.")]
+    right = [("r1", (580.0, 448.0, 618.0, 459.0), "Rektor,"),
+             ("r2", (580.0, 460.0, 612.0, 469.0), "Rector,"),
+             ("r3", (580.0, 526.0, 771.5, 549.0),
+              "Dr Karla Bennett, S.T, M.Si, M.M\nNIDN. 0410087407")]
+    blocks = [_fidelity_block(i, box, text) for i, box, text in left + right]
+    lines = [_fidelity_line(b["id"], b["bbox"], b["text"])
+             for b in blocks if "\n" not in b["text"]]
+    # The two-line names: the name line to the block's edge, the NIDN
+    # line shorter, so the block reads as left-aligned, not centred.
+    lines += [_fidelity_line("l3", (148.0, 528.0, 249.0, 539.0), "Charles Gonzalez"),
+              _fidelity_line("l3", (148.0, 539.0, 180.0, 550.0), "NIDN."),
+              _fidelity_line("r3", (580.0, 526.0, 771.5, 537.5),
+                             "Dr Karla Bennett, S.T, M.Si, M.M"),
+              _fidelity_line("r3", (580.0, 537.5, 680.0, 549.0), "NIDN. 0410087407")]
+    pack = _manual_fidelity_pack(
+        tmp_path, [{"n": 1, "width": 841.89, "height": 595.28,
+                    "blocks": blocks, "lines": lines}])
+
+    document = Document(str(dl.to_docx_layout(pack, tmp_path / "cols.docx")))
+
+    cols = [s for s in document.sections
+            if s._sectPr.xpath("./w:cols/@w:num") == ["2"]]
+    assert cols, "the signature block must be a native two-column section"
+    karla = next(p for p in document.paragraphs if p.text.startswith("Dr Karla"))
+    assert karla.paragraph_format.right_indent is not None
+    assert karla.paragraph_format.right_indent.pt == pytest.approx(
+        -(841.89 - 771.5), abs=0.05)
+    charles = next(p for p in document.paragraphs if p.text.startswith("Charles"))
+    assert charles.paragraph_format.right_indent is None
+
+
 def test_a_seal_beside_a_title_renders_in_one_two_cell_row(
         letterhead_image_pdf, tmp_path):
     """The `tes8` letterhead end to end: the seal must reach the document
