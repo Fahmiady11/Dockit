@@ -6053,3 +6053,9 @@ Worktree dihapus (`git worktree remove`).
   multi-halaman: teks yang berulang di zona yang sama pada ≥2 halaman
   (modulo angka) atau cocok pola nomor halaman baru dianggap furnitur;
   halaman tunggal tetap pakai aturan geometri. Belum dikerjakan.
+- Klasifikasi garis untuk furnitur berjalan SEBELUM body dan mengambil
+  garisnya dari `unconsumed_rules`; karena `FURNITURE_GAP` =
+  `UNDERLINE_MAX_GAP` = 12pt, blok body dan furnitur hampir tak pernah
+  bersaing memperebutkan satu garis, tetapi `UNDERLINE_MAX_OVERLAP` (2pt)
+  menyisakan jendela ~2pt di mana body yang lebih cocok kalah dari
+  furnitur. Tak terjadi di korpus/held-out; belum diuji (re-review akhir).
