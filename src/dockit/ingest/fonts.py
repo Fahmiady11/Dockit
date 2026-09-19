@@ -307,6 +307,46 @@ def color_in(chars, bbox) -> str | None:
     return color_to_hex(dominant(values))
 
 
+def baseline_in(chars, bbox) -> float | None:
+    """The baseline (top-down y) of the characters centred inside `bbox`.
+
+    A line's bbox says nothing about where its glyphs sit on it:
+    pdfminer's char box runs from `baseline + Descent` up exactly one
+    font size, and `Descent` is whatever the PDF's font descriptor says
+    -- 0.20em on `tes3`'s Metropolis, 0.26 on `tes`'s Garamond, 0.44 on
+    the Liberation Serif LibreOffice embeds in `tes10`/`tes11`. A
+    renderer that puts the text `bbox_top + ascent` down, as a browser
+    does, lands it up to a third of an em below the source. The text
+    matrix carries the truth: its `f` IS the baseline, and a char's
+    `top` is `page_height - y1`, so the baseline in the page's own
+    top-down space is `top + (y1 - f)` without knowing the page height.
+
+    Median, not mean, so a superscript or a straddling glyph cannot
+    drag it. None for rotated text (a matrix with shear), for chars
+    that carry no matrix, and for a box nothing measurable lies in --
+    the consumer then falls back to the bbox, as it always did.
+
+    Takes plain dicts (pdfplumber's `page.chars` shape), like `color_in`.
+    """
+    x0, top, x1, bottom = bbox
+    values = []
+    for char in chars:
+        matrix = char.get("matrix")
+        if (not matrix or len(matrix) < 6 or char.get("y1") is None
+                or abs(matrix[1]) > 1e-6 or abs(matrix[2]) > 1e-6
+                or matrix[3] <= 0):
+            continue
+        if not (x0 <= (char["x0"] + char["x1"]) / 2 <= x1
+                and top <= (char["top"] + char["bottom"]) / 2 <= bottom):
+            continue
+        values.append(float(char["top"]) + float(char["y1"])
+                      - float(matrix[5]))
+    if not values:
+        return None
+    values.sort()
+    return round(values[len(values) // 2], 2)
+
+
 def dominant(values: list):
     """The most common non-None value, ties broken by first appearance.
 

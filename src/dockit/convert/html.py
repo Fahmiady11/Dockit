@@ -59,6 +59,9 @@ body { margin: 0; padding: 2rem 1rem; overflow-x: auto; color: #111;
    the lines are what a text-only reading of the page still gets; they
    move nothing, because every visible piece is out of flow. */
 .block.placed .at { position: absolute; }
+/* A piece anchored by its baseline: see _placed_spans. */
+.at.bl { display: flex; align-items: baseline; line-height: 1; }
+.at.bl > i { display: block; height: 100%; width: 0; }
 /* A cell drawn the same way: its box is the containing block, its
    padding gone so a piece's x is measured from the cell's own edge, and
    its line-height zero so the <br>s between the pieces -- which keep a
@@ -480,7 +483,8 @@ def _lines_agree(bboxes) -> bool:
 
 
 def _placed_lines(block: dict, lines: list[dict], columns):
-    """``[(x, y, pieces), ...]`` for a block drawn line by line, or None.
+    """``[(x, y, pieces, baseline), ...]`` for a block drawn line by line,
+    or None.
 
     Every line the source measured is drawn where it was measured. This
     used to be reserved for the blocks the browser would otherwise get
@@ -515,24 +519,50 @@ def _placed_lines(block: dict, lines: list[dict], columns):
     """
     if not lines:
         return None
-    placed = [(x, float(line["bbox"][1]), pieces)
+    placed = [(x, float(line["bbox"][1]), pieces, _baseline_of(line))
               for line in lines
               for x, pieces in _line_pieces(line, block, columns)]
     if not placed:
         return None
-    rebuilt = "".join(piece["text"] for _x, _y, pieces in placed
+    rebuilt = "".join(piece["text"] for _x, _y, pieces, _b in placed
                       for piece in pieces)
     if "".join(rebuilt.split()) != "".join(str(block["text"]).split()):
         return None
     return placed
 
 
+def _baseline_of(line: dict) -> float | None:
+    """The line's recorded baseline (`ingest/fonts.baseline_in`), or None
+    on a docpack written before it was recorded."""
+    baseline = line.get("baseline")
+    if isinstance(baseline, (int, float)) and line.get("bbox") \
+            and float(line["bbox"][1]) <= baseline <= float(line["bbox"][3]):
+        return float(baseline)
+    return None
+
+
 def _placed_spans(origin, placed, base_font: str) -> str:
     """Every piece of `placed` as an `.at` span at its own source
-    position, relative to `origin` -- the block's or the cell's box."""
+    position, relative to `origin` -- the block's or the cell's box.
+
+    A line whose record carries a `baseline` is anchored BY it: the
+    span is a baseline-aligned flex row, `top` and `height` chosen so
+    its bottom edge is the source baseline, holding an empty block that
+    is as tall as the row -- whose baseline, having no text, is its
+    bottom edge -- beside the text. The browser then puts the text's
+    baseline on the block's, which is to say on the source's, in
+    whatever face it has and whatever that face's ascent is. Without
+    this the text hung from the bbox top by the SUBSTITUTE's ascent
+    plus half its leading, 0.91em down, where the source's baseline is
+    `bbox_bottom - Descent` -- 0.56em down on `tes11`, 0.74 on `tes`:
+    every line 2-5pt low, and `tes10`'s underlines struck through their
+    words. The row is two ems tall, so a face whose ascent exceeds one
+    em (Noto Serif's is 1.069) still fits above its baseline and the
+    text, not the block, is what sets the row's cross-start.
+    """
     left, top = float(origin[0]), float(origin[1])
     spans = []
-    for index, (x, y, pieces) in enumerate(placed):
+    for index, (x, y, pieces, baseline) in enumerate(placed):
         if index:
             spans.append("<br>")
         inner = []
@@ -548,9 +578,19 @@ def _placed_spans(origin, placed, base_font: str) -> str:
                     f"{text}</span>")
             else:
                 inner.append(text)
-        spans.append(
-            f'<span class="at" style="left:{_number(x - left)}pt;'
-            f'top:{_number(y - top)}pt">{"".join(inner)}</span>')
+        if baseline is not None:
+            size = max((float((piece.get("font") or {}).get("size") or 0)
+                        for piece in pieces), default=0.0) or (baseline - y)
+            height = 2.0 * max(size, 1.0)
+            spans.append(
+                f'<span class="at bl" style="left:{_number(x - left)}pt;'
+                f'top:{_number(baseline - height - top)}pt;'
+                f'height:{_number(height)}pt"><i></i>'
+                f'<span>{"".join(inner)}</span></span>')
+        else:
+            spans.append(
+                f'<span class="at" style="left:{_number(x - left)}pt;'
+                f'top:{_number(y - top)}pt">{"".join(inner)}</span>')
     return "".join(spans)
 
 

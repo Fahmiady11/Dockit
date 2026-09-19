@@ -929,3 +929,48 @@ def test_table_only_page_still_gets_its_stub_colours_assigned(
         # The one key this test exists for: colour must be resolved from
         # page.chars even on this early-return path, not left unknown.
         assert font["color"] == "#000000"
+
+
+def test_a_line_record_carries_the_baseline_its_text_matrix_names(
+        text_pdf, tmp_path):
+    """A line's bbox runs from `baseline + Descent` up one font size,
+    and `Descent` is whatever the PDF's font descriptor says (0.20em on
+    `tes3`, 0.44 on `tes11`), so the bbox alone cannot say where the
+    glyphs sit on it. `fonts.baseline_in` reads the text matrix's `f`,
+    which IS the baseline, and the record carries it -- for the prose
+    lines here and for a cell's `line_records` (the same builder).
+
+    Checked against pdfplumber directly: every recorded baseline is the
+    page height minus the `f` of a char centred in that line."""
+    ingest(text_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    lines = pack.page_lines(1)
+    assert lines
+    with pdfplumber.open(str(text_pdf)) as pdf:
+        page = pdf.pages[0]
+        for line in lines:
+            x0, top, x1, bottom = line["bbox"]
+            assert top < line["baseline"] <= bottom
+            inside = [char for char in page.chars
+                      if x0 <= (char["x0"] + char["x1"]) / 2 <= x1
+                      and top <= (char["top"] + char["bottom"]) / 2 <= bottom]
+            assert inside
+            expected = sorted(page.height - char["matrix"][5]
+                              for char in inside)[len(inside) // 2]
+            assert abs(line["baseline"] - expected) < 0.02
+
+
+def test_a_rotated_or_matrixless_char_yields_no_baseline():
+    """Only an upright text matrix names a baseline this way; sheared
+    text and a char without a matrix (a hand-built pack) leave the
+    record without one, and the consumer falls back to the bbox."""
+    from dockit.ingest import fonts
+
+    upright = {"x0": 10, "x1": 20, "top": 100, "bottom": 112, "y1": 700,
+               "matrix": (12, 0, 0, 12, 10, 690.5)}
+    assert fonts.baseline_in([upright], [0, 95, 30, 115]) == 109.5
+    sheared = {**upright, "matrix": (12, 3, -3, 12, 10, 690.5)}
+    assert fonts.baseline_in([sheared], [0, 95, 30, 115]) is None
+    assert fonts.baseline_in([{k: v for k, v in upright.items()
+                               if k != "matrix"}], [0, 95, 30, 115]) is None
+    assert fonts.baseline_in([upright], [0, 0, 30, 50]) is None

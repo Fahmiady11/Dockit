@@ -499,12 +499,18 @@ def _runs_of_line(line: list[dict], chars: list[dict]) -> list[dict]:
 
 
 def _line_record(line: list[dict], block_id: str, chars: list[dict]) -> dict:
-    return {"block": block_id,
-            "bbox": [round(min(w["x0"] for w in line), 2),
-                     round(min(w["top"] for w in line), 2),
-                     round(max(w["x1"] for w in line), 2),
-                     round(max(w["bottom"] for w in line), 2)],
-            "runs": _runs_of_line(line, chars)}
+    bbox = [round(min(w["x0"] for w in line), 2),
+            round(min(w["top"] for w in line), 2),
+            round(max(w["x1"] for w in line), 2),
+            round(max(w["bottom"] for w in line), 2)]
+    record = {"block": block_id, "bbox": bbox,
+              "runs": _runs_of_line(line, chars)}
+    # Where the glyphs sit on the bbox -- see `fonts.baseline_in`. Only
+    # when measurable; a consumer treats its absence as "use the bbox".
+    baseline = fonts.baseline_in(chars, bbox)
+    if baseline is not None:
+        record["baseline"] = baseline
+    return record
 
 
 def _gap_threshold(gaps: list[float], line_heights: list[float] | None = None) -> float:

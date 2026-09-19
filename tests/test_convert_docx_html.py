@@ -39,9 +39,9 @@ def test_html_is_semantic_and_self_contained(text_pdf, tmp_path):
     assert markup.startswith("<!doctype html>")
     # The heading's line is placed at its measured position inside the
     # <h2> (see html._placed_lines); the element is still an <h2>.
-    assert re.search(r"<h2>(<span[^>]*>)?"
+    assert re.search(r"<h2>(<[^>]+>)*"
                      + re.escape(fixtures.GROUND_TRUTH["text"]["heading"])
-                     + r"(</span>)?</h2>", markup)
+                     + r"(</span>)*</h2>", markup)
     assert "<style>" in markup and 'src="http' not in markup
 
 
@@ -80,7 +80,7 @@ def test_html_uses_the_manifest_header_for_a_continuation_table(
     # borders the page draws as inline style, so match on tag and text.
     def cells(tag, values):
         # A cell drawn from its line records wraps its text in spans.
-        return "".join(f"<{tag}[^>]*>(<span[^>]*>)*{re.escape(c)}"
+        return "".join(f"<{tag}[^>]*>(<[^>]+>)*{re.escape(c)}"
                        f"(</span>)*</{tag}>" for c in values)
 
     assert markup.count("<table>") == 2

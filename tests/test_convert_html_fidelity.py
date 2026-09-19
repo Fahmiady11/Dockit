@@ -1299,7 +1299,7 @@ def _lattice_cell(x0, top, x1, bottom, text_h=7.0, font=None, inset=2.0):
 
 
 def _cell_texts(tag, markup):
-    """Each `tag` cell's text, inner spans stripped."""
+    """Each `tag` cell's text, inner markup stripped."""
     return [re.sub(r"<[^>]+>", "", inner)
             for inner in re.findall(rf"<{tag}[^>]*>(.*?)</{tag}>", markup)]
 
@@ -1323,8 +1323,8 @@ def test_a_spanning_header_is_emitted_with_rowspan_and_colspan(
 
     head = markup.split("<thead")[1].split("</thead>")[0]
     assert head.count("<tr") == 2
-    assert re.search(r'<th[^>]*rowspan="2"[^>]*>(<span[^>]*>)*Item<', head)
-    assert re.search(r'<th[^>]*colspan="2"[^>]*>(<span[^>]*>)*Score<', head)
+    assert re.search(r'<th[^>]*rowspan="2"[^>]*>(<[^>]+>)*Item<', head)
+    assert re.search(r'<th[^>]*colspan="2"[^>]*>(<[^>]+>)*Score<', head)
     assert _cell_texts("th", head) == ["Item", "Score", "A", "B"]
     body = markup.split("<tbody>")[1].split("</tbody>")[0]
     assert _cell_texts("td", body) == [
@@ -1583,3 +1583,30 @@ def test_a_cell_is_drawn_from_its_own_line_records(tmp_path):
     # 'Judul :' has a record for 'Judul' alone: not its text, so flowed.
     assert re.search(r'<td[^>]*style="vertical-align:middle">Judul :</td>',
                      markup)
+
+
+def test_a_line_with_a_recorded_baseline_is_anchored_by_it(tmp_path):
+    """The source baseline is `bbox_bottom - Descent`, and Descent is the
+    PDF font's: 0.44em on `tes11`'s Liberation Serif, 0.26 on `tes`'s
+    Garamond. Hung from the bbox top by the substitute's ascent, every
+    line stood 2-5pt low and `tes10`'s underlines struck through their
+    words. A line whose record carries `baseline` (ingest records it
+    from the text matrix) is a baseline-aligned flex row whose bottom
+    edge is that baseline; the browser puts the text's baseline there in
+    whatever face it has. A line without one keeps the bbox-top form."""
+    block = _block("b1", "body", "Nomor: 1\nFakultas", (10, 20, 100, 44))
+    with_baseline = _line("b1", [10, 20, 60, 31], [("Nomor:", 10.0, 40.0),
+                                                   ("1", 42.0, 60.0)])
+    with_baseline["baseline"] = 27.42
+    without = _line("b1", [10, 32, 60, 43], [("Fakultas", 10.0, 60.0)])
+
+    markup = convert.to_html(
+        _html_pack(tmp_path, [block], lines=[with_baseline, without]),
+        tmp_path / "out.html").read_text()
+
+    assert ".at.bl { display: flex; align-items: baseline;" in markup
+    # top = baseline - height, height = two ems of the 11pt face.
+    assert ('<span class="at bl" style="left:0pt;top:-14.58pt;height:22pt">'
+            '<i></i><span>Nomor: 1</span></span>') in markup
+    assert '<span class="at" style="left:0pt;top:12pt">Fakultas</span>' \
+        in markup
