@@ -2828,57 +2828,151 @@ def test_two_paragraphs_printed_abreast_in_one_flow_are_one_row():
     The test is `_beside_image`'s: they share a band and clear each other
     in x. Reading order puts the LEFT one second here (the right one
     starts higher), so the row is keyed by the first index and orders
-    its cells by x. A pair that merely stacks, or overlaps in x, or
-    stands taller than `SHORT_SECTION_MAX_HEIGHT_PT`, is left in the
-    flow: the last because a 1x2 frame is the SHORT band's container
-    (`_short_two_column_columns`), and nothing has measured a tall one."""
+    its cells by x. A pair that merely stacks, or overlaps in x, is left
+    in the flow. Height is no bar: a tall pair set one under the other
+    costs the page the whole partner's height (`holdout13` page 2's
+    two-line names, 25.6pt, spilled the page), and a table row holds a
+    tall cell as well as a short one."""
     direktur = _ir_item("b10", [324.1, 314.5, 356.2, 323.5])
     bandung = _ir_item("b09", [455.7, 303.2, 564.8, 323.5])
     names = _ir_item("b11", [272.6, 405.2, 562.5, 414.2])
     nip_left = _ir_item("b12", [287.2, 416.6, 393.1, 425.6])
     nip_right = _ir_item("b13", [457.3, 416.6, 563.2, 425.6])
 
-    rows = dl._paragraph_rows([bandung, direktur, names, nip_left, nip_right])
+    rows = dl._band_rows([bandung, direktur, names, nip_left, nip_right])
 
     assert list(rows) == [0, 3]
-    assert rows[0]["partners"] == (direktur, bandung)
+    assert rows[0]["columns"] == ((direktur,), (bandung,))
     assert rows[0]["indices"] == (0, 1)
     assert rows[0]["bbox"] == (324.1, 303.2, 564.8, 323.5)
-    assert rows[3]["partners"] == (nip_left, nip_right)
+    assert rows[3]["columns"] == ((nip_left,), (nip_right,))
 
     # Stacked: 'Bandung,' over the names, no shared band.
-    assert dl._paragraph_rows([bandung, names]) == {}
+    assert dl._band_rows([bandung, names]) == {}
     # Overlapping in x: the names line runs under both NIPs.
-    assert dl._paragraph_rows([names, nip_right]) == {}
-    # Taller than a short band: two 30pt paragraphs abreast.
+    assert dl._band_rows([names, nip_right]) == {}
+    # Tall is still a row: two 30pt paragraphs abreast.
     tall = [_ir_item("a", [10, 0, 80, 30]), _ir_item("b", [120, 0, 190, 30])]
-    assert dl._paragraph_rows(tall) == {}
+    assert dl._band_rows(tall)[0]["columns"] == ((tall[0],), (tall[1],))
 
 
 def test_three_labels_on_one_baseline_are_one_row_of_three():
     """Three signature labels abreast -- 'Mengetahui' | 'Menyetujui' |
-    'Mahasiswa' -- in one column. `_paragraph_rows` pairs only two;
-    `_abreast_rows` takes the whole run as one row, partners by x."""
+    'Mahasiswa' -- in one column: one row of three, partners by x."""
     a = _ir_item("a", [40.0, 700.0, 120.0, 710.0])
     b = _ir_item("b", [240.0, 700.0, 320.0, 710.0])
     c = _ir_item("c", [440.0, 700.0, 520.0, 710.0])
     d = _ir_item("d", [40.0, 760.0, 300.0, 770.0])
 
-    rows = dl._abreast_rows([b, a, c, d])
+    rows = dl._band_rows([b, a, c, d])
 
     assert list(rows) == [0]
-    assert rows[0]["partners"] == (a, b, c)
+    assert rows[0]["columns"] == ((a,), (b,), (c,))
     assert rows[0]["indices"] == (0, 1, 2)
     assert rows[0]["bbox"] == (40.0, 700.0, 520.0, 710.0)
-    # Two items only, or a stack, is not this function's shape: the pair
-    # path (`_paragraph_rows`) or the flow keeps them.
-    assert dl._abreast_rows([a, b]) == {}
-    assert dl._abreast_rows([a, d]) == {}
-    # A run taller than a short band stays in the flow.
-    tall = [_ir_item(i, [x, 0.0, x + 60.0, 30.0]) for i, x in (("t1", 10.0), ("t2", 100.0), ("t3", 200.0))]
-    assert dl._abreast_rows(tall) == {}
-    # Indices in `skip` (taken by an image row) never join a run.
-    assert dl._abreast_rows([a, b, c], skip={1}) == {}
+    # A stack is not a row.
+    assert dl._band_rows([a, d]) == {}
+    # Indices in `skip` (taken by an image row) never join a row, and the
+    # two that remain are a row of their own.
+    rows = dl._band_rows([a, b, c], skip={1})
+    assert list(rows) == [0] and rows[0]["columns"] == ((a,), (c,))
+
+
+def test_band_rows_pair_items_out_of_reading_order():
+    """`holdout10` page 1's signature grid reaches the column as
+    [right title, right name, left title, left name]: the reading order
+    finished the right-hand column before starting the left, so no two
+    partners are consecutive, and a consecutive-only pairing set all
+    four one under the other -- two 50pt signature gaps instead of one,
+    and the page spilled. Band-sharing is the whole test: the titles are
+    one row (keyed by the first of them), the names another."""
+    right_title = _ir_item("r1", [363.7, 437.9, 540.0, 465.5])   # 'Pekanbaru, ... / Ketua ...'
+    right_name = _ir_item("r2", [363.7, 516.1, 540.0, 543.7])    # two lines, 27.6pt
+    left_title = _ir_item("l1", [60.0, 451.7, 200.0, 465.5])
+    left_name = _ir_item("l2", [60.0, 516.1, 250.0, 543.7])
+
+    rows = dl._band_rows([right_title, right_name, left_title, left_name])
+
+    assert list(rows) == [0, 1]
+    assert rows[0]["columns"] == ((left_title,), (right_title,))
+    assert rows[0]["indices"] == (0, 2)
+    assert rows[0]["bbox"] == (60.0, 437.9, 540.0, 465.5)
+    assert rows[1]["columns"] == ((left_name,), (right_name,))
+    assert rows[1]["indices"] == (1, 3)
+
+
+def test_band_rows_stack_a_columns_items_in_one_cell():
+    """`holdout10` page 1 as ingested: the right-hand signature ('Pekanbaru,
+    ... / Ketua Program Studi / ... / Drs. Sim Cummings / NIP') is ONE
+    block 104pt tall, and the left-hand one is two blocks, 'Plt.
+    Direktur,' and the name 64pt under it, each sharing a band with the
+    right block but not with each other. They are one row of two
+    columns: the right block alone, the left pair stacked in one cell in
+    y order -- the cell flows them, so the name keeps its gap. Items
+    that overlap in x stack; columns that overlap in x are no row."""
+    right = _ir_item("r", [563.0, 438.0, 760.0, 542.0])
+    plt = _ir_item("l1", [206.0, 452.0, 269.0, 464.0])
+    name = _ir_item("l2", [146.0, 516.0, 329.0, 542.0])
+
+    rows = dl._band_rows([right, plt, name])
+
+    assert list(rows) == [0]
+    assert rows[0]["columns"] == ((plt, name), (right,))
+    assert rows[0]["indices"] == (0, 1, 2)
+    assert rows[0]["bbox"] == (146.0, 438.0, 760.0, 542.0)
+
+
+def test_band_rows_take_two_tables_abreast():
+    """`holdout15`'s two key/value tables ('NAMA MAHASISWA / NIM / JENIS
+    KELAMIN' left, 'PROGRAM STUDI / SEMESTER' right) share a band and
+    were set one under the other. A table is as much a row's partner as
+    a paragraph, and so is an image `_image_rows` left behind."""
+    from dockit.convert.layout_ir import LayoutItem
+
+    def table(block_id, bbox):
+        return LayoutItem(kind="table", bbox=tuple(bbox),
+                          payload={"block": {"id": block_id, "bbox": list(bbox)},
+                                   "source_block_id": block_id, "lines": ()})
+    left = table("t1", [31.0, 100.0, 280.0, 140.0])
+    right = table("t2", [300.0, 100.0, 560.0, 128.0])
+    image = LayoutItem(kind="image", bbox=(300.0, 100.0, 560.0, 128.0),
+                       payload={"image": {}})
+
+    rows = dl._band_rows([left, right])
+    assert list(rows) == [0] and rows[0]["columns"] == ((left,), (right,))
+    assert dl._band_rows([left, image])[0]["columns"] == ((left,), (image,))
+
+
+def test_band_rows_seat_a_photo_between_two_signatures():
+    """`holdout10` page 1: the graduate's photo (x 407-492, y 439-524)
+    stands BETWEEN the two signatures. `_image_rows` leaves text on both
+    sides of a picture alone, so the photo reached the flow as a
+    trailing item and was set under the signature row -- 85pt the page
+    did not have, and a blank page after every page. It is the middle
+    column of the row."""
+    from dockit.convert.layout_ir import LayoutItem
+
+    right = _ir_item("r", [563.0, 438.0, 760.0, 542.0])
+    plt = _ir_item("l1", [206.0, 452.0, 269.0, 464.0])
+    name = _ir_item("l2", [146.0, 516.0, 329.0, 542.0])
+    photo = LayoutItem(kind="image", bbox=(407.0, 439.0, 492.0, 524.0),
+                       payload={"image": {}})
+
+    rows = dl._band_rows([right, plt, name, photo])
+
+    assert list(rows) == [0]
+    assert rows[0]["columns"] == ((plt, name), (photo,), (right,))
+
+
+def test_band_rows_leave_a_band_whose_members_overlap_in_x():
+    """Three items on one band where the third runs under the first two
+    in x (a page-wide line crossing a pair) is not a row of three, and
+    not a row of two either: the flow keeps all three, because a cell
+    boundary cannot be drawn through an item."""
+    a = _ir_item("a", [40.0, 700.0, 120.0, 710.0])
+    b = _ir_item("b", [240.0, 700.0, 320.0, 710.0])
+    wide = _ir_item("w", [40.0, 700.0, 400.0, 710.0])
+    assert dl._band_rows([a, b, wide]) == {}
 
 
 def test_three_labels_abreast_render_as_one_row_table_and_reflow(tmp_path):
@@ -7471,7 +7565,11 @@ def test_ocr_page_uses_single_column_retains_text_and_warns(tmp_path):
 
     cols = document.sections[0]._sectPr.xpath("./w:cols")[0]
     assert cols.get(qn("w:num")) == "1"
+    # The two blocks stand abreast, so they are one 1x2 row (`_band_rows`)
+    # inside the single native column; the text is retained either way.
     text = "\n".join(paragraph.text for paragraph in document.paragraphs)
+    text += "\n".join(cell.text for table in document.tables
+                      for row in table.rows for cell in row.cells)
     assert "left OCR text" in text and "right OCR text" in text
 
 

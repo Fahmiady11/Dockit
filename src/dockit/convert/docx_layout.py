@@ -1750,7 +1750,7 @@ def split_wide_gap_blocks(blocks: list[dict], lines: list[dict]
     it, and neither name could carry the rule the source draws under
     each (`classify_decorations` spans a rule against its BLOCK, and
     each rule was 46% of the joined one). Cut here, before the IR, the
-    two reach it as items printed abreast (`_paragraph_rows`) and reach
+    two reach it as items printed abreast (`_band_rows`) and reach
     `classify_decorations` as the blocks their rules span.
 
     The gate is `WIDE_GAP_SPLIT_EM` and `WIDE_GAP_SPLIT_WORDS`, and no
@@ -4789,8 +4789,7 @@ def _furniture_runs(paragraph, block: dict, lines: list[dict]) -> None:
 def _furniture_rows(blocks: list[dict]) -> list[list[dict]]:
     """A page's header (or footer) blocks, in top order, grouped into
     the rows the source printed: blocks that share a band -- the
-    body's own tests, `_abreast_rows` for three or more and
-    `_paragraph_rows` for a pair, so the answer is the one the flow
+    body's own test, `_band_rows`, so the answer is the one the flow
     would give the same blocks -- are one group, ordered by x; every
     other block is a group of its own.
 
@@ -4805,19 +4804,15 @@ def _furniture_rows(blocks: list[dict]) -> list[list[dict]]:
 
     items = [LayoutItem(kind="paragraph", bbox=tuple(block["bbox"]), payload=block)
              for block in blocks]
-    rows = _abreast_rows(items)
-    rows.update(_paragraph_rows(
-        items, skip=frozenset(i for row in rows.values() for i in row["indices"])))
+    rows = _band_rows(items)
+    taken = {i for row in rows.values() for i in row["indices"]}
     groups: list[list[dict]] = []
-    index = 0
-    while index < len(items):
+    for index in range(len(items)):
         if index in rows:
-            indices = rows[index]["indices"]
-            groups.append([item.payload for item in rows[index]["partners"]])
-            index = indices[-1] + 1
-        else:
+            groups.append([item.payload for col in rows[index]["columns"]
+                           for item in col])
+        elif index not in taken:
             groups.append([blocks[index]])
-            index += 1
     return groups
 
 
@@ -5224,7 +5219,7 @@ def _beside_image(image, item) -> bool:
 
 # What may anchor a row of text standing beside it: a picture, or a table
 # -- see `_beside_image`. A paragraph anchors nothing here; two paragraphs
-# abreast are `_paragraph_rows`' shape.
+# abreast are `_band_rows`' shape.
 ROW_ANCHOR_KINDS = frozenset({"image", "table"})
 
 
@@ -5288,95 +5283,109 @@ def _image_rows(items) -> dict[int, dict]:
     return rows
 
 
-def _paragraph_rows(items, skip=frozenset()) -> dict[int, dict]:
-    """`{first item index: row}` for every two CONSECUTIVE paragraphs of
+# What may partner in a row of items the source printed abreast: text,
+# tables, and the images `_image_rows` (which runs first) left behind --
+# a photo BETWEEN two signatures, which that function declines.
+ROW_PARTNER_KINDS = frozenset({"paragraph", "table", "image"})
+
+
+def _share_band(first, second) -> bool:
+    """Do two row partners stand on one band -- `_beside_image`'s vertical
+    test, the overlap at least `IMAGE_ROW_BAND_OVERLAP` of the shorter?"""
+    if (first.kind not in ROW_PARTNER_KINDS
+            or second.kind not in ROW_PARTNER_KINDS):
+        return False
+    overlap = (min(first.bbox[3], second.bbox[3])
+               - max(first.bbox[1], second.bbox[1]))
+    shorter = min(first.bbox[3] - first.bbox[1],
+                  second.bbox[3] - second.bbox[1])
+    return shorter > 0 and overlap >= shorter * IMAGE_ROW_BAND_OVERLAP
+
+
+def _band_rows(items, skip=frozenset()) -> dict[int, dict]:
+    """`{first item index: row}` for every set of two or more items of
     one column the source printed abreast.
 
-    A row is `{"partners", "indices", "bbox"}`, partners ordered by x.
-    The test is `_beside_image`'s -- a shared band, clear of each other
-    in x -- on the same pair a flow would otherwise set one under the
-    other. The IR normally reads such a pair as a two-column section and
-    never hands it to one column; it does when a third item's band
-    swallows the row, which is how `tes12` page 2's 'Direktur' (x
-    324.1-356.2, y 314.5-323.5) and 'Bandung, / Ketua Jurusan
-    Keperawatan' (x 455.7-564.8, y 303.2-323.5) arrived here beside a
-    130pt legend table, with the two NIP lines under them the same
-    shape, and each pair was emitted as two lines: 'Direktur' a line
-    under the band it shares, and the names and NIPs a line low with
-    it. Across the corpus the shape occurs nowhere else that a section
-    gate has not already taken (`tes7`'s 'Rektor / Wakil Rektor' is
-    `_unboxed_signature_sections`').
+    A row is `{"columns", "indices", "bbox"}` (see the end of this note).
+    Band-sharing is the whole test (`_share_band`, transitive): which
+    items stand on one band, wherever reading order put them and however
+    tall they are. The two things the earlier pair-and-run detectors
+    demanded, and were wrong to, both cost the page a partner's full
+    height when they failed: consecutiveness -- `holdout10` page 1's
+    signature grid arrives as [right title, right name, left title, left
+    name], so no two partners are neighbours -- and a band no taller
+    than `SHORT_SECTION_MAX_HEIGHT_PT` -- `holdout13` page 2's two-line
+    names (25.6pt) were set one under the other and spilled the page.
+    That constant guards a different choice, native columns against a
+    1x2 table for a SHORT section; a table row holds a tall cell as
+    well as a short one.
 
-    Pairs only, consecutive only, and no taller than
-    `SHORT_SECTION_MAX_HEIGHT_PT`: a 1x2 frame is the SHORT band's
-    container (`_short_two_column_columns`), and a tall pair abreast in
-    one column is unattested. Indices in `skip` belong to another row
-    already and are not paired.
+    Members that overlap in x are one COLUMN of the row, stacked in y
+    order in one cell: `holdout10`'s right-hand signature is one block
+    104pt tall and its left-hand one two blocks ('Plt. Direktur,' and
+    the name 64pt under it), each on a band with the right block but
+    not with each other; the cell flows the pair, so the name keeps its
+    gap. Columns that overlap in x -- a page-wide line crossing a pair
+    -- are no row at all, and the band stays in the flow: a cell
+    boundary cannot be drawn through an item. Indices in `skip` belong
+    to an image row already and never join.
+
+    A row is `{"columns", "indices", "bbox"}`: `columns` a tuple of
+    item tuples, columns by x and each column's items by y.
     """
+    candidates = [index for index, item in enumerate(items)
+                  if index not in skip and item.kind in ROW_PARTNER_KINDS]
+    parent = {index: index for index in candidates}
+
+    def root(index):
+        while parent[index] != index:
+            parent[index] = parent[parent[index]]
+            index = parent[index]
+        return index
+
+    for position, first in enumerate(candidates):
+        for second in candidates[position + 1:]:
+            if _share_band(items[first], items[second]):
+                parent[root(second)] = root(first)
+    groups: dict[int, list[int]] = {}
+    for index in candidates:
+        groups.setdefault(root(index), []).append(index)
     rows: dict[int, dict] = {}
-    index = 0
-    while index + 1 < len(items):
-        first, second = items[index], items[index + 1]
-        if (index not in skip and index + 1 not in skip
-                and first.kind == "paragraph"
-                and _beside_image(first, second)):
-            left, right = sorted((first, second),
-                                 key=lambda item: item.bbox[0])
-            bbox = (left.bbox[0], min(first.bbox[1], second.bbox[1]),
-                    right.bbox[2], max(first.bbox[3], second.bbox[3]))
-            if bbox[3] - bbox[1] < SHORT_SECTION_MAX_HEIGHT_PT:
-                rows[index] = {"partners": (left, right),
-                               "indices": (index, index + 1),
-                               "bbox": bbox}
-                index += 2
-                continue
-        index += 1
-    return rows
-
-
-def _abreast_rows(items, skip=frozenset()) -> dict[int, dict]:
-    """`{first item index: row}` for every maximal run of THREE or more
-    consecutive paragraphs printed abreast.
-
-    A row is `{"partners", "indices", "bbox"}`, partners ordered by x.
-    Each item after the first shares a band with the one before it and
-    clears it in x (`_beside_image`'s test), and the run stands no
-    taller than a short band. `_render_ir_column` calls this BEFORE
-    `_paragraph_rows`, handing the caller's `skip` back to it: `_paragraph_rows`
-    scans two at a time and has no notion of a longer run, so left to go
-    first it takes a run's first two items as an ordinary pair and
-    leaves the rest a line under them -- which is exactly the bug this
-    function exists to fix, so it must claim the whole run before the
-    pair path can split it. Three signature labels on one baseline --
-    'Mengetahui' / 'Menyetujui' / 'Mahasiswa' -- become one 1xN row, a
-    real table whose cells grow with their content and push what is
-    below (spec §4.1). Page frames were tried for this shape and
-    withdrawn: a frame does not move when the paragraph above it gains
-    a line.
-    """
-    rows: dict[int, dict] = {}
-    index = 0
-    while index < len(items):
-        if index in skip or items[index].kind != "paragraph":
-            index += 1
+    for members in groups.values():
+        if len(members) < 2:
             continue
-        end = index
-        while (end + 1 < len(items) and end + 1 not in skip
-               and _beside_image(items[end], items[end + 1])):
-            end += 1
-        run = items[index:end + 1]
-        if len(run) >= 3:
-            partners = tuple(sorted(run, key=lambda item: item.bbox[0]))
-            bbox = (partners[0].bbox[0], min(i.bbox[1] for i in run),
-                    partners[-1].bbox[2], max(i.bbox[3] for i in run))
-            if bbox[3] - bbox[1] < SHORT_SECTION_MAX_HEIGHT_PT:
-                rows[index] = {"partners": partners,
-                               "indices": tuple(range(index, end + 1)),
-                               "bbox": bbox}
-                index = end + 1
-                continue
-        index += 1
-    return rows
+        columns = _x_columns([items[i] for i in members])
+        if len(columns) < 2:
+            continue
+        edges = [(min(i.bbox[0] for i in col), max(i.bbox[2] for i in col))
+                 for col in columns]
+        if any(a[1] >= b[0] for a, b in zip(edges, edges[1:])):
+            continue
+        rows[min(members)] = {
+            "columns": columns,
+            "indices": tuple(sorted(members)),
+            "bbox": (edges[0][0], min(i.bbox[1] for col in columns for i in col),
+                     edges[-1][1], max(i.bbox[3] for col in columns for i in col)),
+        }
+    return dict(sorted(rows.items()))
+
+
+def _x_columns(members) -> tuple[tuple, ...]:
+    """`members` grouped into columns: items whose x-ranges overlap
+    (transitively) share one, columns ordered by x and each column's
+    items by top."""
+    ordered = sorted(members, key=lambda item: item.bbox[0])
+    columns: list[list] = []
+    reach = None
+    for item in ordered:
+        if columns and item.bbox[0] < reach:
+            columns[-1].append(item)
+            reach = max(reach, item.bbox[2])
+        else:
+            columns.append([item])
+            reach = item.bbox[2]
+    return tuple(tuple(sorted(col, key=lambda item: item.bbox[1]))
+                 for col in columns)
 
 
 def _emit_abreast_row(document, pack, row, border_rules, kv_by_block,
@@ -5393,13 +5402,10 @@ def _emit_abreast_row(document, pack, row, border_rules, kv_by_block,
     lead (`_short_band_lead`), so the lower-starting partners keep their
     offset as `space_before`.
     """
-    from .layout_ir import LayoutColumn
-
-    partners = row["partners"]
-    boundaries = [(a.bbox[2] + b.bbox[0]) / 2.0 for a, b in zip(partners, partners[1:])]
-    if partners[-1].bbox[2] >= right - ALIGN_TOL:
+    columns = _row_columns(row)
+    boundaries = [(a.bbox[2] + b.bbox[0]) / 2.0 for a, b in zip(columns, columns[1:])]
+    if columns[-1].bbox[2] >= right - ALIGN_TOL:
         right += max(0.0, overhang)
-    columns = [LayoutColumn(bbox=item.bbox, items=(item,)) for item in partners]
     table_row, edges = _open_column_frame(document, boundaries, left, right)
     band_top = row["bbox"][1] - _short_band_lead(columns, kv_by_block, decorations)
     for cell, column, cell_edges in zip(table_row.cells, columns, edges):
@@ -5433,17 +5439,25 @@ def _emit_paragraph_row(document, pack, row, border_rules, kv_by_block,
     `tes12` page 2's 'Ketua Jurusan Keperawatan' wrapped in every face
     but the source's.
     """
-    from .layout_ir import LayoutColumn
-
-    first, second = row["partners"]
-    columns = tuple(LayoutColumn(bbox=item.bbox, items=(item,))
-                    for item in row["partners"])
+    first, second = columns = _row_columns(row)
     if second.bbox[2] >= right - ALIGN_TOL:
         right += max(0.0, overhang)
     _emit_short_two_columns(
         document, pack, columns, border_rules, kv_by_block, kv_box_by_block,
         decorations, left=left, right=right,
         boundary=(first.bbox[2] + second.bbox[0]) / 2.0)
+
+
+def _row_columns(row) -> tuple:
+    """A `_band_rows` row's columns as `LayoutColumn`s, each the union
+    box of its stacked items."""
+    from .layout_ir import LayoutColumn
+
+    return tuple(
+        LayoutColumn(bbox=(min(i.bbox[0] for i in col), min(i.bbox[1] for i in col),
+                           max(i.bbox[2] for i in col), max(i.bbox[3] for i in col)),
+                     items=tuple(col))
+        for col in row["columns"])
 
 
 def _emit_image_row(document, pack, row, border_rules, kv_by_block,
@@ -5609,18 +5623,19 @@ def _render_ir_column(
     image_rows = _image_rows(column.items)
     image_indices = {index for row in image_rows.values()
                      for index in row["indices"]}
-    # A run of three or more is `_abreast_rows`' shape and is decided
-    # before the pair path gets a look -- otherwise a greedy pair takes
-    # the run's first two items (as it did for 'Mengetahui' /
-    # 'Menyetujui' / 'Mahasiswa') and leaves the pair path's own
-    # docstring claim -- that it takes runs "first" -- true only in the
-    # sense that a run of exactly two is never this function's to take.
-    abreast_rows = _abreast_rows(column.items, skip=image_indices)
-    paragraph_rows = _paragraph_rows(
-        column.items, skip=image_indices | {
-            index for row in abreast_rows.values() for index in row["indices"]})
-    consumed = {index for rows in (image_rows, paragraph_rows, abreast_rows)
-                for row in rows.values() for index in row["indices"][1:]}
+    # Items the source printed abreast -- a pair, a run of three, a
+    # signature grid whose partners are not even neighbours in reading
+    # order -- are `_band_rows`' rows. A pair keeps the pair emitter
+    # (`_emit_paragraph_row`, the short two-column band's container);
+    # three or more take `_emit_abreast_row`.
+    band_rows = _band_rows(column.items, skip=image_indices)
+    paragraph_rows = {index: row for index, row in band_rows.items()
+                      if len(row["columns"]) == 2}
+    abreast_rows = {index: row for index, row in band_rows.items()
+                    if len(row["columns"]) > 2}
+    consumed = {index for rows in (image_rows, band_rows)
+                for row in rows.values() for index in row["indices"]
+                if index != min(row["indices"])}
     for index, item in enumerate(column.items):
         if index in consumed:
             continue
@@ -5658,10 +5673,8 @@ def _render_ir_column(
             continue
         if paragraph_row is not None:
             gap = round(max(0.0, infer_gaps(prev_block, {"bbox": item_bbox})
-                            - _short_band_lead(
-                                [LayoutColumn(bbox=part.bbox, items=(part,))
-                                 for part in paragraph_row["partners"]],
-                                kv_by_block, decorations)), 2)
+                            - _short_band_lead(_row_columns(paragraph_row),
+                                               kv_by_block, decorations)), 2)
             if prev_emitted_table or gap > 0:
                 _emit_table_separator(document, gap)
             _emit_paragraph_row(
@@ -5674,10 +5687,8 @@ def _render_ir_column(
             continue
         if abreast_row is not None:
             gap = round(max(0.0, infer_gaps(prev_block, {"bbox": list(abreast_row["bbox"])})
-                            - _short_band_lead(
-                                [LayoutColumn(bbox=p.bbox, items=(p,))
-                                 for p in abreast_row["partners"]],
-                                kv_by_block, decorations)), 2)
+                            - _short_band_lead(_row_columns(abreast_row),
+                                               kv_by_block, decorations)), 2)
             if prev_emitted_table or gap > 0:
                 _emit_table_separator(document, gap)
             _emit_abreast_row(
