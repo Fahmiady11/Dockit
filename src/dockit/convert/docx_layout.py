@@ -3501,6 +3501,21 @@ def _emit_table_separator(document, gap_pt: float) -> None:
     return paragraph
 
 
+def _size_as_break(paragraph) -> None:
+    """Make an empty paragraph as small as Word allows: exact 1pt line,
+    no space before or after. `exactly`, as for a separator: there is
+    no text to scale from, and the paragraph must still be one Word can
+    see. The sizing of a section break's paragraph (`_add_section`) and
+    of an empty header/footer definition (`_emit_page_furniture`), which
+    both hold nothing and must cost nothing."""
+    from docx.shared import Pt
+
+    fmt = paragraph.paragraph_format
+    fmt.space_before = Pt(0)
+    fmt.space_after = Pt(0)
+    fmt.line_spacing = Pt(1)
+
+
 def _add_section(document, start_type):
     """`document.add_section`, with the break's own paragraph sized.
 
@@ -3537,12 +3552,7 @@ def _add_section(document, start_type):
         last = paragraphs[-1]
         pPr = last.find(qn("w:pPr"))
         if pPr is not None and pPr.find(qn("w:sectPr")) is not None:
-            fmt = Paragraph(last, document).paragraph_format
-            fmt.space_before = Pt(0)
-            fmt.space_after = Pt(0)
-            # `exactly`, as for a separator: there is no text to scale
-            # from, and the paragraph must still be one Word can see.
-            fmt.line_spacing = Pt(1)
+            _size_as_break(Paragraph(last, document))
     return section
 
 
@@ -4769,6 +4779,19 @@ def _emit_page_furniture(document, sections, header: list[dict],
     second page repeated the first's 'Nomor Ijazah Nasional' line and
     `tes7`'s its '${BLOCKCODE}'. Only the page's first section needs
     the empty definition; the sections after it inherit that.
+
+    The empty definition must cost the page nothing. Its one paragraph
+    arrives in the `Header`/`Footer` style -- 11pt at single spacing,
+    ~13.4pt of paper -- and the section's distance is whatever the
+    previous page's sentinel carried (`add_section` strips the
+    references, not `w:pgMar`'s distances), so an empty footer stood
+    `fd_prev + 13.4pt` up from the foot of a page whose bottom margin
+    was measured from its own body only, and both readers grow the
+    margin to clear it: a page of 61 nine-point lines to y 909 after a
+    'Hal 1 dari 2' page rendered on two pages in LibreOffice. So the
+    paragraph is sized as a section break's (`_size_as_break`) and the
+    empty side's distance is 0 -- on EVERY section of the page, so a
+    later furniture-less page cannot inherit a stale distance either.
     """
     from docx.shared import Pt
 
@@ -4780,10 +4803,13 @@ def _emit_page_furniture(document, sections, header: list[dict],
         for name, blocks in (("header", header), ("footer", footer)):
             part = getattr(section, name)
             if not blocks:
+                setattr(section, f"{name}_distance", Pt(0))
                 if section is sections[0] and any(
                         not getattr(s, name).is_linked_to_previous
                         for s in earlier):
                     part.is_linked_to_previous = False
+                    for paragraph in part.paragraphs:
+                        _size_as_break(paragraph)
                 continue
             part.is_linked_to_previous = False
             for paragraph in list(part.paragraphs)[1:]:
