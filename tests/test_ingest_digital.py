@@ -599,6 +599,30 @@ def test_gap_threshold_tolerates_real_document_gap_texture():
     assert 13.1 > threshold, "the real section break must still split"
 
 
+def test_a_gap_of_many_line_heights_always_breaks_a_block():
+    """`holdout15` page 2's left column: three key/value lines at 156-195,
+    then 'Catatan:' at 539 and 'Powered by TCPDF' at 840 -- gaps of 5, 4,
+    344 and 291pt. With exactly `MIN_GAPS_FOR_SPREAD` gaps the
+    self-calibrated rule runs, and with half of them huge its median is
+    148 and its spread 143, so the threshold (722pt) clears every gap on
+    the page: 'Catatan:' 344pt below 'JENIS KELAMIN' joined its block, a
+    393pt block the flow then set as one paragraph, and the page after
+    it started 415pt low. The statistic is a texture test between
+    neighbouring lines; a gap of `MAX_GAP_LINE_HEIGHTS` line heights is
+    a break whatever the page's texture says."""
+    def line(top, bottom):
+        return [{"top": top, "bottom": bottom, "size": 10.0, "text": "x",
+                 "x0": 12.0, "x1": 200.0}]
+
+    jenis, catatan = line(185.0, 195.0), line(539.0, 549.0)
+    gaps = [5.0, 4.0, 344.0, 291.0]
+    limit = textlayer._gap_threshold(gaps, [10.0] * 5)
+    assert limit > 344.0, "the premise: the statistic alone would not split"
+    assert textlayer._starts_new_block(catatan, jenis, limit)
+    # An ordinary paragraph gap under the same limit still does not.
+    assert not textlayer._starts_new_block(line(200.0, 210.0), jenis, limit)
+
+
 def test_tight_leading_table_no_longer_collapses_into_one_block(
         tight_ledger_pdf, tmp_path):
     """Fix 3 regression, textlayer path: a page with two tightly-leaded

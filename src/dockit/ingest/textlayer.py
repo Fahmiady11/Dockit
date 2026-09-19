@@ -100,6 +100,16 @@ MIN_GAP_SPREAD = 2.0     # points; floor under a page's gap-MAD
 MIN_GAPS_FOR_SPREAD = 4
 GAP_FALLBACK_HEIGHT_FACTOR = 1.3
 
+# A gap this many line heights tall breaks a block whatever the page's
+# gap statistic says. The statistic is a texture test between
+# neighbouring lines, and a column whose gaps are half tiny and half
+# huge (`holdout15` page 2: 5, 4, 344, 291pt) has a median and spread so
+# large that nothing on the page clears them -- 'Catatan:' 344pt below
+# a key/value block joined it, and the flow set the 393pt block as one
+# paragraph. No paragraph, heading or list gap in the corpus is four
+# line heights; a photo, a table or a signature's blank is.
+MAX_GAP_LINE_HEIGHTS = 4.0
+
 # How much wider than a candidate page-wide gutter a line's own local gap
 # there may be before that line stops counting as evidence about the
 # gutter (see _gutter_is_key_value_artifact). 2x comfortably separates a
@@ -553,7 +563,10 @@ def _starts_new_block(line, previous, gap_limit: float) -> bool:
     exactly how a heading silently becomes body text. Splitting on size
     keeps every block homogeneous, so its size means something.
     """
-    if line[0]["top"] - previous[0]["bottom"] > gap_limit:
+    gap = line[0]["top"] - previous[0]["bottom"]
+    if gap > gap_limit:
+        return True
+    if gap > MAX_GAP_LINE_HEIGHTS * max(_line_height(previous), _line_height(line)):
         return True
     size_now = _line_size(line)
     size_prev = _line_size(previous)
