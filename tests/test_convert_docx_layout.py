@@ -2404,7 +2404,8 @@ def test_a_ruled_rows_floor_is_its_pitch_less_the_rule_it_is_drawn_with(
     a row given the whole pitch renders one stroke taller than the
     source's, every row, with nothing to telescope it away.
 
-    This fixture rules 24.0pt apart at 0.6pt, so every row asks for 23.4.
+    This fixture rules 24.0pt apart at 0.6pt, written at 5 eighths
+    (0.625, `border_eighths`), so every row asks for 23.375.
     On `tes6`'s 49 body rows -- 10.49pt apart at 0.57 -- the same 0.6pt a
     row measured 30pt by the table's foot, and put a third page under a
     two-page source.
@@ -2417,7 +2418,7 @@ def test_a_ruled_rows_floor_is_its_pitch_less_the_rule_it_is_drawn_with(
     out = run(DocPack.open(tmp_path / "dp"), "docx-layout",
               tmp_path / "o.docx")
     table = Document(str(out)).tables[0]
-    assert [round(row.height.pt, 2) for row in table.rows] == [23.4] * 3
+    assert [row.height.pt for row in table.rows] == pytest.approx([23.375] * 3, abs=0.03)
 
 
 def test_uniform_inferred_rows_follow_baseline_pitch_exactly():
@@ -4693,6 +4694,24 @@ def test_a_rows_rule_width_is_the_widest_stroke_it_is_drawn_with():
              {"bbox": [0, 20, 20, 20], "width": 0.57, "dir": "h"}]
     assert dl.row_rule_widths(cells, rules) == [2.5, 2.5]
     assert dl.row_rule_widths(cells, []) == [0.0, 0.0]
+
+
+def test_a_rows_rule_width_is_what_the_border_is_written_at():
+    """`holdout01`'s attendance sheet rules its 24.8pt rows at 0.1pt;
+    the cell border is written at `w:sz` 2 -- 0.25pt, the least Word
+    draws -- and a row asked for 24.8 less 0.1 rendered 25.05, +0.27 a
+    row, 26 rows, and the last row went to a third page. What a row
+    gives back is the stroke as WRITTEN (`border_eighths`), not as
+    measured."""
+    cells = [[_cell(0, 0, 10, 10), _cell(10, 0, 20, 10)],
+             [_cell(0, 10, 10, 20), _cell(10, 10, 20, 20)]]
+    rules = [{"bbox": [0, 0, 20, 0], "width": 0.1, "dir": "h"},
+             {"bbox": [0, 10, 20, 10], "width": 0.0, "dir": "h"},
+             {"bbox": [0, 20, 20, 20], "width": 0.1, "dir": "h"}]
+    # A 0.0-wide hairline is a rule too, and costs what it is written at.
+    assert dl.row_rule_widths(cells, rules) == [0.25, 0.25]
+    assert dl.border_eighths(0.1) == 2
+    assert dl.border_eighths(0.57) == 5
 
 
 def test_a_plain_grid_has_no_spans():

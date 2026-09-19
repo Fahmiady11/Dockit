@@ -3093,7 +3093,9 @@ def row_rule_widths(cells: list[list[dict | None]],
     The widest of the row's own top and bottom, because adjacent cells'
     rules collapse into the one line that is actually drawn. Zero where
     the source rules nothing: an inferred body has no horizontal rules at
-    all, and its rows keep the pitch they were given.
+    all, and its rows keep the pitch they were given. The width is the
+    one the border is WRITTEN at (`border_eighths`), not the measured
+    stroke: a hairline the source draws at 0.1pt goes out at 0.25.
     """
     out = []
     for row in cells:
@@ -3102,10 +3104,23 @@ def row_rule_widths(cells: list[list[dict | None]],
             if cell is None:
                 continue
             sides = match_borders(cell["bbox"], rules)
-            widths.extend(side for side in (sides["top"], sides["bottom"])
-                          if side)
+            # `is not None`, not truth: a hairline the source draws at
+            # width 0.0 is matched, written (at the 2-eighths floor) and
+            # costs its row 0.25pt like any other -- `holdout01`.
+            widths.extend(border_eighths(side) / 8.0
+                          for side in (sides["top"], sides["bottom"])
+                          if side is not None)
         out.append(max(widths) if widths else 0.0)
     return out
+
+
+def border_eighths(width: float) -> int:
+    """`w:sz` for a stroke `width` points wide: eighths of a point, and
+    never under 2, the least Word draws. The one place the number is
+    made, so what `row_rule_widths` gives a row back is what its border
+    is written at -- `holdout01`'s 0.1pt rules are written at 0.25, and
+    a row that gave back 0.1 rendered 0.15 tall, 26 rows to a page."""
+    return max(2, round(width * 8))
 
 
 def uniform_unruled_row_heights(
@@ -3474,7 +3489,7 @@ def _set_cell_borders(cell, sides: dict) -> None:
         width = drawn[side]
         element = OxmlElement(f"w:{side}")
         element.set(qn("w:val"), "single")
-        element.set(qn("w:sz"), str(max(2, round(width * 8))))
+        element.set(qn("w:sz"), str(border_eighths(width)))
         element.set(qn("w:space"), "0")
         element.set(qn("w:color"), "auto")
         borders.append(element)
@@ -4806,7 +4821,7 @@ def _apply_decorations(paragraph, deco: dict, *,
     for side, width in sides:
         element = OxmlElement(f"w:{side}")
         element.set(qn("w:val"), style)
-        element.set(qn("w:sz"), str(max(2, round(width * 8))))
+        element.set(qn("w:sz"), str(border_eighths(width)))
         element.set(qn("w:space"), "1")
         element.set(qn("w:color"), "auto")
         borders.append(element)
@@ -6341,7 +6356,7 @@ def _emit_band_rule(document, rule: dict, flow_top: float, left: float,
     borders = OxmlElement("w:pBdr")
     bottom = OxmlElement("w:bottom")
     bottom.set(qn("w:val"), "single")
-    bottom.set(qn("w:sz"), str(max(2, round(width * 8))))
+    bottom.set(qn("w:sz"), str(border_eighths(width)))
     bottom.set(qn("w:space"), "0")
     bottom.set(qn("w:color"), "auto")
     borders.append(bottom)
