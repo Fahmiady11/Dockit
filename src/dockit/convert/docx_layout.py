@@ -4755,6 +4755,50 @@ def _furniture_paragraph(container, block: dict, lines: list[dict], *,
     return paragraph
 
 
+def _furniture_rows(blocks: list[dict]) -> list[list[dict]]:
+    """A page's header (or footer) blocks, in top order, grouped into
+    the rows the source printed: blocks that share a band -- the
+    body's own tests, `_abreast_rows` for three or more and
+    `_paragraph_rows` for a pair, so the answer is the one the flow
+    would give the same blocks -- are one group, ordered by x; every
+    other block is a group of its own.
+
+    A report footer is the shape: 'Dicetak ...' at the left and 'Hal 1
+    dari 2' at the right of ONE baseline, two blocks since
+    `split_wide_gap_blocks`. As two paragraphs they stacked -- the
+    footer two lines tall, the first block a line high, the margin
+    floor short by the same -- where the body had set them abreast in
+    one row since before this phase.
+    """
+    from .layout_ir import LayoutItem
+
+    items = [LayoutItem(kind="paragraph", bbox=tuple(block["bbox"]), payload=block)
+             for block in blocks]
+    rows = _abreast_rows(items)
+    rows.update(_paragraph_rows(
+        items, skip=frozenset(i for row in rows.values() for i in row["indices"])))
+    groups: list[list[dict]] = []
+    index = 0
+    while index < len(items):
+        if index in rows:
+            indices = rows[index]["indices"]
+            groups.append([item.payload for item in rows[index]["partners"]])
+            index = indices[-1] + 1
+        else:
+            groups.append([blocks[index]])
+            index += 1
+    return groups
+
+
+def _furniture_lead(block: dict, lines_by_block: dict) -> float:
+    """The exact-line lead of a furniture block's paragraph -- how far
+    its box stands above its first line's ink, `exact_line_lead`."""
+    bboxes = ([l["bbox"] for l in lines_by_block.get(block["id"], [])]
+              or [block["bbox"]])
+    size = (block.get("font") or {}).get("size")
+    return exact_line_lead(line_spacing_value(infer_spacing(bboxes, size), size), bboxes)
+
+
 def _emit_page_furniture(document, sections, header: list[dict],
                          footer: list[dict], lines_by_block: dict, *,
                          page_width: float, page_height: float,
@@ -4814,25 +4858,63 @@ def _emit_page_furniture(document, sections, header: list[dict],
             part.is_linked_to_previous = False
             for paragraph in list(part.paragraphs)[1:]:
                 paragraph._p.getparent().remove(paragraph._p)
+            groups = _furniture_rows(blocks)
+            if len(groups[0]) > 1:
+                # The part opens with a row: its own empty paragraph
+                # would stand a full line above the table.
+                for paragraph in part.paragraphs:
+                    paragraph._p.getparent().remove(paragraph._p)
             previous_bottom = None
-            for block in blocks:
-                lines = lines_by_block.get(block["id"], [])
+            for group in groups:
+                group_top = min(b["bbox"][1] for b in group)
                 gap = (0.0 if previous_bottom is None
-                       else max(0.0, block["bbox"][1] - previous_bottom))
-                _furniture_paragraph(part, block, lines, column=column,
-                                     margin_room=right_margin, gap_above=gap)
-                previous_bottom = block["bbox"][3]
+                       else max(0.0, group_top - previous_bottom))
+                if len(group) == 1:
+                    block = group[0]
+                    _furniture_paragraph(part, block, lines_by_block.get(block["id"], []),
+                                         column=column, margin_room=right_margin,
+                                         gap_above=gap)
+                else:
+                    # Abreast: one borderless 1xN row, the body's own
+                    # container (`_emit_abreast_row`), boundaries at the
+                    # gutter midpoints, run on into the page's right
+                    # margin when the last partner's ink reaches the
+                    # column's edge -- the room `page_edge_right_indent`
+                    # gives a lone line. Each partner flows from the
+                    # band's top in its cell and keeps its own offset
+                    # below it as `space_before`.
+                    boundaries = [(a["bbox"][2] + b["bbox"][0]) / 2.0
+                                  for a, b in zip(group, group[1:])]
+                    right = column[1]
+                    if group[-1]["bbox"][2] >= right - ALIGN_TOL:
+                        right += max(0.0, right_margin)
+                    table_row, edges = _open_column_frame(part, boundaries, column[0], right)
+                    for cell, block, cell_edges in zip(table_row.cells, group, edges):
+                        _furniture_paragraph(
+                            cell, block, lines_by_block.get(block["id"], []),
+                            column=list(cell_edges), margin_room=0.0,
+                            gap_above=gap + (block["bbox"][1] - group_top))
+                previous_bottom = max(b["bbox"][3] for b in group)
+            # A part that ends in a table takes a paragraph after it, as
+            # Word writes one and `_Cell.add_table` adds one; sized as a
+            # break, it is 1pt of the part's box.
+            trailing = 1.0 if len(groups[-1]) > 1 else 0.0
+            if trailing:
+                _size_as_break(part.add_paragraph())
             if name == "header":
-                first = blocks[0]
-                bboxes = ([l["bbox"] for l in lines_by_block.get(first["id"], [])]
-                          or [first["bbox"]])
-                size = (first.get("font") or {}).get("size")
-                lead = exact_line_lead(
-                    line_spacing_value(infer_spacing(bboxes, size), size), bboxes)
-                section.header_distance = Pt(round(max(0.0, first["bbox"][1] - lead), 2))
+                # The box starts the tallest first lead above the first
+                # group's band, as a short band's frame does
+                # (`_short_band_lead`); the 1pt after a closing table
+                # lies under the header, inside the `FURNITURE_GAP` the
+                # body keeps from it.
+                lead = max(_furniture_lead(b, lines_by_block) for b in groups[0])
+                section.header_distance = Pt(round(max(
+                    0.0, min(b["bbox"][1] for b in groups[0]) - lead), 2))
             else:
-                section.footer_distance = Pt(
-                    round(max(0.0, page_height - blocks[-1]["bbox"][3]), 2))
+                # The foot of the part's LAST box is the last group's
+                # ink bottom; a trailing paragraph is the 1pt under it.
+                section.footer_distance = Pt(round(max(
+                    0.0, page_height - previous_bottom - trailing), 2))
 
 
 def _set_word_columns(section, widths, gutter: float) -> None:
@@ -6591,6 +6673,8 @@ def _open_column_frame(document, boundaries: list[float], left: float,
     converter's.
     """
     from docx.oxml import OxmlElement
+    from docx.section import _BaseHeaderFooter
+    from docx.shared import Pt
 
     widths: list[float] = []
     cursor = left
@@ -6600,7 +6684,13 @@ def _open_column_frame(document, boundaries: list[float], left: float,
         cursor += width
     widths.append(max(1.0, right - cursor))
 
-    table = document.add_table(rows=1, cols=len(widths))
+    if isinstance(document, _BaseHeaderFooter):
+        # A header or footer part -- the furniture emitter's row
+        # (`_emit_page_furniture`) -- asks for a width up front, which
+        # the grid below then overwrites as it does everywhere else.
+        table = document.add_table(rows=1, cols=len(widths), width=Pt(sum(widths)))
+    else:
+        table = document.add_table(rows=1, cols=len(widths))
     table.autofit = False
     _zero_cell_margins(table)
     grid_twips = _set_grid_widths(table, widths)

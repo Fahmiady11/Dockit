@@ -9198,8 +9198,14 @@ def test_two_furniture_blocks_on_one_baseline_sit_abreast(tmp_path):
     boundary = (160.0 + 504.5) / 2.0
     assert hal_fmt.left_indent.pt == pytest.approx(504.5 - boundary, abs=0.1)
     assert left_cell.paragraphs[0].paragraph_format.left_indent is None
-    # One line high: the floor is the band's top, the distance its foot.
-    assert section.footer_distance.pt == pytest.approx(935.43 - 904.6, abs=0.05)
+    # The part ends in a paragraph after the table, as Word writes one,
+    # sized as a break: the row's foot is that 1pt above the footer's,
+    # and the distance accounts for it. One line high: the floor is the
+    # band's top, not a stacked sum.
+    trailing = footer._element[-1]
+    assert trailing.tag == qn("w:p")
+    assert footer.paragraphs[-1].paragraph_format.line_spacing.pt == pytest.approx(1.0)
+    assert section.footer_distance.pt == pytest.approx(935.43 - 904.6 - 1.0, abs=0.05)
     assert section.bottom_margin.pt >= 935.43 - 895.6 - 0.05
     assert section.bottom_margin.pt < 935.43 - 895.6 + 1.0
 
