@@ -2461,6 +2461,56 @@ def test_uniform_inferred_rows_follow_baseline_pitch_exactly():
         assert row.cells[0].vertical_alignment == WD_ALIGN_VERTICAL.TOP
 
 
+def test_unevenly_inferred_rows_take_their_own_anchor_pitch():
+    """`holdout30`'s transcript: 60 body rows on an 8pt pitch, unruled
+    between courses and ruled between semesters. The splitter's bands
+    put a semester rule's row at 11pt and the row under it at 5 -- the
+    rule lands 0.6pt above a baseline -- and the table's pitches are
+    not uniform (sub-total rows), so the uniform path declined and the
+    11pt band was asked for as the row's height: +3pt at every semester,
+    27pt by the foot, and a second page. Each inferred body row is at
+    least the pitch from its own anchor to the next row's; the last
+    row, a row holding a two-line cell and rows without an anchor keep
+    their measured height; the header keeps its own."""
+    from docx import Document
+    from docx.enum.table import WD_ROW_HEIGHT_RULE
+
+    def cell(top, bottom, *anchors):
+        record = {"bbox": [0.0, top, 40.0, bottom], "font": None}
+        if anchors:
+            record["lines"] = [[2.0, a - 3.7, 20.0, a + 3.7] for a in anchors]
+        return record
+
+    cells = [
+        [cell(0.0, 16.0, 8.0)],                # header
+        [cell(16.0, 24.0, 19.6)],
+        [cell(24.0, 35.0, 27.6)],              # 11pt band, 8pt pitch
+        [cell(35.0, 40.0, 35.6)],              # 5pt band, 8pt pitch
+        [cell(40.0, 60.0, 43.6, 51.6)],        # two lines: measured
+        [cell(60.0, 68.0, 63.6)],              # last: measured
+    ]
+
+    class Pack:
+        def table_cells(self, table_id):
+            return cells
+
+        def table_rows(self, table_id):
+            return [["H"], ["a"], ["b"], ["c"], ["d e"], ["f"]]
+
+        def table_entry(self, table_id):
+            return {"id": table_id, "unruled_rows": True}
+
+    document = Document()
+    dl._emit_table(document, Pack(), {"table_id": "t01"}, [])
+    rows = document.tables[0].rows
+    heights = [round(row.height.pt, 2) for row in rows]
+    # Row 3's next row holds a two-line cell and has no anchor, so it
+    # keeps its 5pt band (the content grows it); row 4 keeps its 20.
+    assert heights == [16.0, 8.0, 8.0, 5.0, 20.0, 8.0]
+    assert dl.anchored_row_heights(cells, dl.row_heights(cells)) == heights
+    assert all(row.height_rule == WD_ROW_HEIGHT_RULE.AT_LEAST for row in rows)
+
+
 def test_ordinary_table_cells_get_exact_line_spacing_not_words_auto_default(
         table_pdf, tmp_path):
     """The `tes2` defect: `_emit_table` zeroed `space_before`/

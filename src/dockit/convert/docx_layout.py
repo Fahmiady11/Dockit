@@ -3153,6 +3153,55 @@ def uniform_unruled_row_heights(
     return [pitch] * len(anchors)
 
 
+def anchored_row_heights(cells: list[list[dict | None]],
+                         measured: list[float]) -> list[float]:
+    """`measured`, with each inferred body row of ONE-LINE cells that has
+    an anchor and a next row with one set to the pitch between the two
+    anchors instead of its classification band.
+
+    `uniform_unruled_row_heights` answers only when EVERY pitch agrees;
+    a transcript with sub-total rows never does, and on `holdout30` the
+    band the splitter drew around a semester rule -- 11pt over an 8pt
+    pitch, 5pt under it -- was asked for as the row's height, +3pt at
+    every semester and a second page by the foot. A row's anchor is the
+    median centre of its cells' lines that lie inside the row's own
+    band (a merged semester label, one line over eight rows, is in some
+    other row's), and the pitch between anchors is the row's height.
+    Only a row whose cells are all one line: a row holding a two-line
+    cell (`tes3` page 2, a course name beside one-line marks) is as
+    tall as its band says, which is taller than the anchors' pitch. The
+    header, the last row and a row with no anchor keep what was
+    measured, and a pitch that is not positive is ignored.
+    """
+    from statistics import median
+
+    def anchor(row):
+        centres = []
+        for cell in row or []:
+            if cell is None:
+                continue
+            lines = cell.get("lines") or []
+            if not lines:
+                continue
+            if len(lines) > 1:
+                return None
+            centre = (float(lines[0][1]) + float(lines[0][3])) / 2.0
+            if cell["bbox"][1] <= centre <= cell["bbox"][3]:
+                centres.append(centre)
+        return float(median(centres)) if centres else None
+
+    anchors = [anchor(row) for row in cells]
+    out = list(measured)
+    for index in range(1, min(len(cells), len(measured)) - 1):
+        here, below = anchors[index], anchors[index + 1]
+        if here is None or below is None:
+            continue
+        pitch = below - here
+        if pitch > 0:
+            out[index] = round(pitch, 2)
+    return out
+
+
 def cell_spans(cells: list[list[dict | None]],
                tol: float = SPAN_TOL) -> tuple[list[list[tuple[int, int] | None]],
                                                list[str]]:
@@ -3800,6 +3849,8 @@ def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
     measured_heights = row_heights(cells[:n_rows])
     if inferred_heights is not None:
         measured_heights[1:] = inferred_heights
+    elif table_entry and table_entry.get("unruled_rows"):
+        measured_heights = anchored_row_heights(cells[:n_rows], measured_heights)
     # The rule between two rows is drawn OUTSIDE the height they declare --
     # see `row_rule_widths`, which measures what it costs.
     strokes = row_rule_widths(cells[:n_rows], rules)
