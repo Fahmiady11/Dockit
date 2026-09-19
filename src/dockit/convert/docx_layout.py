@@ -600,6 +600,30 @@ def cell_alignment(lines: list[list[float]], bbox: list[float],
     return "left" if left < right else "right"
 
 
+def _cell_insets(lines: list[list[float]], bbox: list[float],
+                 align: str) -> tuple[float, float]:
+    """``(left, right)`` indent in points for one cell's paragraph: the
+    ink's distance from the edge the text is aligned to, or 0.
+
+    Only the aligned edge: a left-aligned cell's right margin is where its
+    longest line happened to stop, not a position anyone set. The inset
+    is the SMALLEST over the lines, since a wrapped continuation may
+    start further in and the paragraph's indent is one number. Capped so
+    the widest line keeps `FIT_MARGIN_PT` of the cell -- see
+    `fitting_right_indent` for why a box sized to the ink exactly wraps.
+    """
+    if not lines or align == "center":
+        return 0.0, 0.0
+    width = float(bbox[2]) - float(bbox[0])
+    widest = max(line[2] - line[0] for line in lines)
+    room = max(0.0, width - widest - FIT_MARGIN_PT)
+    if align == "left":
+        inset = min(line[0] - float(bbox[0]) for line in lines)
+        return round(max(0.0, min(inset, room)), 2), 0.0
+    inset = min(float(bbox[2]) - line[2] for line in lines)
+    return 0.0, round(max(0.0, min(inset, room)), 2)
+
+
 def cell_vertical(lines: list[list[float]], bbox: list[float],
                   font_size: float | None) -> str:
     """"top" | "center" | "bottom" for one cell's text.
@@ -4123,9 +4147,25 @@ def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
                 (font_source.get("font") or {}).get("size")
             fmt.line_spacing = line_spacing_value(
                 infer_spacing(spacing_lines, spacing_size), spacing_size)
+            h_align = cell_alignment(lines, record["bbox"])
             paragraph.alignment = getattr(
-                WD_ALIGN_PARAGRAPH,
-                _CELL_H_ALIGN[cell_alignment(lines, record["bbox"])])
+                WD_ALIGN_PARAGRAPH, _CELL_H_ALIGN[h_align])
+            # `_zero_cell_margins` took Word's own 5.4pt cell margin off
+            # every table, so a left-aligned cell's text sat flush on its
+            # rule -- on holdout19 the course names touched the column
+            # line where the source insets them 5.5pt. The inset is the
+            # source's own: the ink's distance from the cell edge it is
+            # aligned to, on the paragraph's indent, the same instrument
+            # `_emit_kv_table` already uses for its labels. Centred text
+            # needs none. Clamped so the widest line keeps `FIT_MARGIN_PT`
+            # of the cell, because an indent is paid for in width and a
+            # substitute face is rarely narrower than the source's.
+            left_inset, right_inset = _cell_insets(lines, record["bbox"],
+                                                   h_align)
+            if left_inset:
+                fmt.left_indent = Pt(left_inset)
+            if right_inset:
+                fmt.right_indent = Pt(right_inset)
             cell.vertical_alignment = getattr(
                 WD_ALIGN_VERTICAL,
                 _CELL_V_ALIGN[cell_vertical(lines, record["bbox"], size)])
@@ -6138,7 +6178,20 @@ def _render_ir_column(
                 _emit_table_separator(document, gap)
 
         if item.kind == "table":
+            before = len(document.tables)
             _emit_table(document, pack, block, border_rules)
+            # `_emit_table` writes no `tblInd`, so the grid stood at the
+            # section margin -- right only while the table was the
+            # leftmost thing on the page. On holdout19 the masthead image
+            # sets the margin at 2.85pt and the transcript's grid, measured
+            # from 42.8, rendered 40pt left of the source, its first
+            # column on the paper's edge. Same instrument, same origin,
+            # as `_emit_kv_table` two branches down. Guarded on a table
+            # actually having been added: without cell geometry
+            # `_emit_table` falls back to a paragraph.
+            if len(document.tables) > before:
+                _set_table_indent(document.tables[-1],
+                                  block["bbox"][0] - render_bounds[0])
             prev_block = block
             prev_emitted_table = True
             continue

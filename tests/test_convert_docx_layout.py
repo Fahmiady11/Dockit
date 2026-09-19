@@ -6847,6 +6847,56 @@ def test_a_boxed_key_value_block_gets_a_table_border_not_a_paragraph_border(
             assert drawn == expected, (r, c, drawn, expected)
 
 
+def test_a_grid_table_stands_at_its_own_x_not_the_section_margin(
+        table_pdf, tmp_path):
+    """`_emit_table` wrote no `tblInd`, so a grid rendered at the section's
+    left margin. That coincides with the table's own x0 only while the
+    table is the leftmost thing on the page; on holdout19 a masthead image
+    sets the margin at 2.85pt and the transcript, measured from 42.8,
+    rendered 40pt left of the source with its first column on the paper's
+    edge. The indent is the table's x0 from the column origin, the same
+    number `_emit_kv_table` already writes."""
+    from docx.oxml.ns import qn
+
+    from dockit.convert import run
+    from dockit.docpack import DocPack
+
+    ingest(table_pdf, tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    entry = pack.manifest()["tables"][0]
+    out = run(pack, "docx-layout", tmp_path / "o.docx")
+    doc = Document(str(out))
+    section = doc.sections[0]
+    grid = next(t for t in doc.tables
+                if len(t.columns) == entry["cols"])
+    tbl_ind = grid._tbl.tblPr.find(qn("w:tblInd"))
+    assert tbl_ind is not None, "grid table carries no tblInd"
+    want = entry["bbox"][0] - section.left_margin.pt
+    assert abs(int(tbl_ind.get(qn("w:w"))) / 20.0 - want) <= 0.1
+
+
+def test_a_left_aligned_cell_keeps_the_source_s_inset_from_its_rule():
+    """With `tblCellMar` zeroed, a left-aligned cell's text sat flush on
+    its rule. The inset is the ink's distance from the edge the text is
+    aligned to, smallest over the lines; the unaligned edge gets none;
+    centred text gets none; and it never takes more than leaves the
+    widest line `FIT_MARGIN_PT` of the cell."""
+    bbox = [70.9, 0.0, 212.6, 20.0]
+    lines = [[76.4, 1.0, 190.0, 9.0], [76.4, 10.0, 150.0, 18.0]]
+    assert dl._cell_insets(lines, bbox, "left") == (5.5, 0.0)
+    assert dl._cell_insets(lines, bbox, "center") == (0.0, 0.0)
+    right = [[100.0, 1.0, 208.1, 9.0]]
+    assert dl._cell_insets(right, bbox, "right") == (0.0, 4.5)
+    # The cap: a 2pt inset on a 139.4pt line in a 141.7pt cell keeps
+    # only what leaves the line FIT_MARGIN_PT (0.5) of room -- 1.8; a line
+    # that fills the cell gets none.
+    close = [[72.9, 1.0, 212.3, 9.0]]
+    assert dl._cell_insets(close, bbox, "left") == (1.8, 0.0)
+    tight = [[71.0, 1.0, 212.5, 9.0]]
+    assert dl._cell_insets(tight, bbox, "left") == (0.0, 0.0)
+    assert dl._cell_insets([], bbox, "left") == (0.0, 0.0)
+
+
 def test_the_two_boxed_tables_take_their_boxes_widths(key_value_pdf, tmp_path):
     """Item 5's actual content: one full-width, one content-width.
 
