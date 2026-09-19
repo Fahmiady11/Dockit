@@ -264,6 +264,13 @@ class DocPack:
             return {"rules": [], "boxes": []}
         return json.loads(path.read_text(encoding="utf-8"))
 
+    def has_page_graphics(self, n: int) -> bool:
+        """Whether this page's graphics were captured at all -- which
+        is what makes an EMPTY `page_graphics` a measurement (the page
+        draws no line) rather than an absence (a pack written before
+        graphics were recorded, or by hand)."""
+        return (self.root / "pages" / f"{page_stem(n)}.graphics.json").is_file()
+
     def page_images(self, n: int) -> list[dict]:
         """One page's image placements; empty when absent."""
         path = self.root / "pages" / f"{page_stem(n)}.images.json"

@@ -75,7 +75,13 @@ table { border-collapse: collapse; table-layout: fixed; width: 100%; height: 100
 th, td { border: 1px solid #222; padding: 0 2pt; line-height: 1;
          text-align: left;
          vertical-align: top; }
+/* The header's weight is the measured header font's, never the
+   browser's own bold for <th>: `tes9`'s labels are Montserrat Medium
+   in the source and came out bold. */
+th { font-weight: inherit; }
 th.center, td.center { text-align: center; }
+/* A table on a page that was measured and draws no line. */
+table.unruled th, table.unruled td { border: none; }
 /* A continuation table's column names, which its page did not print. */
 thead.continued { display: none; }
 th.right, td.right { text-align: right; }
@@ -906,7 +912,15 @@ def _header_depth(geometry: dict | None) -> int:
 
 
 def _table_html(entry, rows, cells=None, layout_style: str = "",
-                header_cells=None, border_rules=None) -> str:
+                header_cells=None, border_rules=None,
+                ruled: bool = True) -> str:
+    """One table. `border_rules` are the page's rules and box edges,
+    read per cell edge; `ruled` False says the page was measured and
+    draws no line at all, so the table has no border anywhere --
+    `tes9`'s biodata is a lattice pdfplumber read off white FILLED
+    rectangles, and nothing on the page is stroked, yet it came out
+    under the stylesheet's full grid. That grid remains only where
+    there is nothing to measure: a scan, or a pack without graphics."""
     # The header comes from the manifest entry, never blindly from rows[0]:
     # a continuation table's CSV is entirely data rows.
     header, body = table_with_header(entry, rows)
@@ -977,7 +991,7 @@ def _table_html(entry, rows, cells=None, layout_style: str = "",
         if record.get("font") and \
                 _font_style(record.get("font")) != row_font:
             parts.append(_font_style(record.get("font"), explicit=True))
-        if border_rules:
+        if border_rules and ruled:
             parts.append(_cell_border_style(record["bbox"], border_rules))
         if geometry:
             lines = record.get("lines") or []
@@ -1039,7 +1053,9 @@ def _table_html(entry, rows, cells=None, layout_style: str = "",
     table_style = html.escape(";".join(styles), quote=True)
     head_style = html.escape(head_font, quote=True)
     head_class = ' class="continued"' if synthetic else ""
-    return (f'<div class="table-wrap" style="{table_style}"><table>{colgroup}'
+    table_class = "" if ruled else ' class="unruled"'
+    return (f'<div class="table-wrap" style="{table_style}">'
+            f"<table{table_class}>{colgroup}"
             f'<thead{head_class} style="{head_style}">'
             f'{"".join(head_rows)}</thead>'
             f"<tbody>{''.join(body_rows)}</tbody></table></div>")
@@ -1379,6 +1395,11 @@ def to_html(pack, out, *, embed_images: bool = False) -> Path:
             f'style="{page_style}">')
         parts.append('<div class="page-content native-layout">')
         border_rules = page_border_rules(pack.page_graphics(page["n"]))
+        # See `_table_html`'s `ruled`: an empty rule list is a
+        # measurement only where graphics were captured off a digital
+        # page.
+        ruled = bool(border_rules) or scanned \
+            or not pack.has_page_graphics(page["n"])
         parts.extend(_graphics_html(pack.page_graphics(page["n"]),
                                     _drawn_tables(pack,
                                                   tables_by_page.get(page["n"],
@@ -1453,6 +1474,7 @@ def to_html(pack, out, *, embed_images: bool = False) -> Path:
                             layout_style,
                             _parent_cells(pack, tables_by_id, entry),
                             border_rules,
+                            ruled,
                         ))
                 continue
             text = _text_html(block["text"])
@@ -1493,6 +1515,7 @@ def to_html(pack, out, *, embed_images: bool = False) -> Path:
                 _layout_style(entry.get("bbox")),
                 _parent_cells(pack, tables_by_id, entry),
                 border_rules,
+                ruled,
             ))
         parts.append("</div>")
         parts.append("</section>")

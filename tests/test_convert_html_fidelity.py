@@ -143,7 +143,7 @@ def test_table_is_emitted_at_its_source_stub_not_after_following_text(tmp_path):
     markup = convert.to_html(pack, tmp_path / "out.html").read_text()
 
     assert (markup.index("<p>before</p>")
-            < markup.index("<table>")
+            < markup.index("<table")
             < markup.index("<p>after</p>"))
 
 
@@ -279,9 +279,13 @@ def test_a_table_strokes_only_the_edges_the_source_drew(tmp_path):
     assert 'class="graphic' not in markup
 
 
-def test_a_table_without_cell_geometry_keeps_the_default_grid(tmp_path):
-    """No per-cell bboxes means nothing to match rules against; the
-    stylesheet's full grid stands, as it always has."""
+def test_a_table_on_a_measured_page_that_draws_no_line_has_no_border(
+        tmp_path):
+    """`tes9`'s biodata: a lattice pdfplumber read off white FILLED
+    rectangles, on a page that strokes nothing. The stylesheet's grid
+    drew thirteen lines the page never printed. Where the page's
+    graphics were captured and hold no rule, the table is `unruled`
+    and no cell carries a border, geometry or not."""
     pack = _html_pack(
         tmp_path,
         [_table_stub()],
@@ -291,8 +295,31 @@ def test_a_table_without_cell_geometry_keeps_the_default_grid(tmp_path):
 
     markup = convert.to_html(pack, tmp_path / "out.html").read_text()
 
+    assert "table.unruled th, table.unruled td { border: none; }" in markup
+    # Nor does the browser's own bold for <th> stand in for a weight the
+    # header font did not measure.
+    assert "th { font-weight: inherit; }" in markup
+    assert '<table class="unruled">' in markup
     assert "<th>A</th>" in markup and "<td>1</td>" in markup
-    assert "border-top" not in markup.split("<table>")[1]
+    assert "border-top" not in markup.split("<table")[1]
+
+
+def test_a_table_on_a_page_without_captured_graphics_keeps_the_grid(
+        tmp_path):
+    """A pack written without graphics (by hand, or before they were
+    recorded) has nothing to measure: the stylesheet's grid stands, as
+    it always has, and so it does on a scan."""
+    pack = _html_pack(
+        tmp_path,
+        [_table_stub()],
+        tables=[{"id": "t1", "page": 1, "bbox": [10, 40, 190, 80],
+                 "header": ["A", "B"], "rows": [["A", "B"], ["1", "2"]]}],
+    )
+    (pack.root / "pages" / "0001.graphics.json").unlink()
+
+    markup = convert.to_html(pack, tmp_path / "out.html").read_text()
+
+    assert "<table>" in markup and "unruled" not in markup.split("<table>")[1]
 
 
 def test_a_seal_beside_a_title_stays_beside_it(tmp_path):
