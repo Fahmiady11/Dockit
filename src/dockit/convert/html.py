@@ -20,8 +20,8 @@ from . import webfonts
 from .docx_layout import (CELL_LINE_AGREE_TOL, KV_COLON_TOL,
                           RUN_GAP_FRACTION, WIDE_GAP_FACTOR, cell_alignment,
                           cell_spans, cell_vertical, colon_columns,
-                          line_colon_x, merge_regions,
-                          run_lead_spaces, split_at_xs, table_row_heights)
+                          line_colon_x, merge_regions, row_heights,
+                          run_lead_spaces, split_at_xs)
 
 _CSS = """
 :root { color-scheme: light; background: #e9e5dc; }
@@ -864,14 +864,20 @@ def _table_geometry(cells, entry: dict) -> dict | None:
       `covered` is every position a kept span swallows, which is emitted
       as nothing at all -- a `<td>` there would push the row's real cells
       one column right;
-    * `heights` -- `table_row_heights`: the measured pitch of each row,
-      or for an inferred body the uniform baseline pitch `_emit_table`
-      holds those rows to. Asked for on the `<tr>`, because a row left to
-      its content collapses to one line's height wherever its neighbour
-      wrapped to two (`tes2` rows 4/7/9/11) and the whole table comes
-      out a third shorter than the source, with the footer below it
-      standing where the source's last rows are;
-    * `inferred` -- the flag that top-aligns an inferred body's rows.
+    * `heights` -- `row_heights`, the measured height of every row's
+      cells. Asked for on the `<tr>`, because a row left to its content
+      collapses to one line's height wherever its neighbour wrapped to
+      two (`tes2` rows 4/7/9/11) and the whole table comes out a third
+      shorter than the source, with the footer below it standing where
+      the source's last rows are. The MEASURED heights and not
+      `table_row_heights`' re-pitched ones for an inferred body: Word
+      re-pitches because its cell text flows and the classification
+      bands are not where its baselines fall, but a cell here is placed
+      at its source y (`_cell_content`), so what the row stack has to
+      do is tile the source -- which the bands do to the hundredth
+      (`holdout30`: 62 bands sum to 532.38pt under a 532.38pt table,
+      the re-pitched rows to 536.64, and the drift put every semester's
+      last course on the rule below it).
     """
     if not cells:
         return None
@@ -893,10 +899,8 @@ def _table_geometry(cells, entry: dict) -> dict | None:
             for cc in range(c, last_col + 1):
                 if (rr, cc) != (r, c):
                     covered.add((rr, cc))
-    heights, inferred = table_row_heights(
-        cells, bool(entry.get("unruled_rows")))
-    return {"spans": span_of, "covered": covered, "heights": heights,
-            "inferred": inferred, "columns": n_cols}
+    return {"spans": span_of, "covered": covered,
+            "heights": row_heights(cells), "columns": n_cols}
 
 
 def _header_depth(geometry: dict | None) -> int:
@@ -997,8 +1001,6 @@ def _table_html(entry, rows, cells=None, layout_style: str = "",
             lines = record.get("lines") or []
             size = (record.get("font") or {}).get("size")
             vertical = cell_vertical(lines, record["bbox"], size)
-            if geometry["inferred"] and row_index > 0:
-                vertical = "top"
             if vertical != "top":
                 parts.append("vertical-align:"
                              + ("middle" if vertical == "center" else vertical))

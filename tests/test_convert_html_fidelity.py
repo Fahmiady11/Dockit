@@ -1657,3 +1657,33 @@ def test_a_line_with_a_recorded_baseline_is_anchored_by_it(tmp_path):
             '<i></i><span>Nomor: 1</span></span>') in markup
     assert '<span class="at" style="left:0pt;top:12pt">Fakultas</span>' \
         in markup
+
+
+def test_an_inferred_bodys_rows_keep_their_measured_bands(tmp_path):
+    """`holdout30`: 62 classification bands that sum to the table's
+    532.38pt exactly, where `table_row_heights`' re-pitched rows (the
+    Word choice, for text that flows) sum to 536.64 and drift every
+    semester's last course onto the rule below it. A cell here is placed
+    at its source y, so the row stack has to tile the source: the
+    measured bands, uniform pitch or not."""
+    def band(top, bottom, text=None):
+        record = _lattice_cell(10, top, 190, bottom)
+        record["lines"] = [[12, top + 1, 60, top + 8]] if text else []
+        if not text:
+            record["font"] = None
+        return record
+
+    # Bands of 5, 8 and 11pt around a steady 8pt baseline pitch.
+    cells = [[band(40, 55, "h")], [band(55, 60, "a")], [band(60, 68, "b")],
+             [band(68, 79, "c")]]
+    pack = _html_pack(
+        tmp_path, [_table_stub(bbox=(10, 40, 190, 79))],
+        tables=[{"id": "t1", "page": 1, "bbox": [10, 40, 190, 79],
+                 "header": ["Mata Kuliah"], "cells": cells,
+                 "unruled_rows": True, "font": _FONT, "header_font": _FONT,
+                 "rows": [["Mata Kuliah"], ["A"], ["B"], ["C"]]}])
+
+    markup = convert.to_html(pack, tmp_path / "out.html").read_text()
+
+    assert re.findall(r'<tr style="height:([0-9.]+)pt">', markup) == [
+        "15", "5", "8", "11"]
