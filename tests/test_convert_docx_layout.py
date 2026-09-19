@@ -9248,12 +9248,10 @@ def test_a_rule_under_a_header_line_becomes_its_border(tmp_path):
                 and p._p.find(qn("w:pPr")).find(qn("w:pBdr")) is not None]
 
 
-def test_a_rule_above_an_abreast_footer_borders_its_cells(tmp_path):
-    """The decorated case of the abreast row: a rule drawn over both
-    footer blocks is matched to the nearer one below it by the
-    classifier's own rule (a rule is an UNDERLINE of the block above),
-    so a rule ABOVE a footer is not its underline; but a rule 2pt
-    UNDER the left block of the row lands on that cell's paragraph."""
+def test_a_rule_under_an_abreast_footer_block_borders_its_cell(tmp_path):
+    """The decorated case of the abreast row: a rule 2pt under the
+    left block of the row lands on that cell's paragraph as its bottom
+    border, and on nothing else."""
     from docx.oxml.ns import qn
 
     font = {"family": "Segoe UI", "size": 9.0}
@@ -9264,7 +9262,9 @@ def test_a_rule_above_an_abreast_footer_borders_its_cells(tmp_path):
     pack = _manual_fidelity_pack(
         tmp_path, [{"n": 1, "width": 595.28, "height": 935.43, "blocks": blocks,
                     "lines": [_fidelity_line(b["id"], b["bbox"], b["text"]) for b in blocks]}])
-    pack.write_page_graphics(1, {"rules": [{"bbox": [59.5, 906.6, 160.0, 906.6],
+    # Wider than the left block's ink by more than `ALIGN_TOL` at each
+    # end, so it is a border and not the text's own `w:u` underline.
+    pack.write_page_graphics(1, {"rules": [{"bbox": [50.0, 906.6, 170.0, 906.6],
                                             "width": 0.5, "dir": "h"}], "boxes": []})
 
     with warnings.catch_warnings(record=True) as caught:

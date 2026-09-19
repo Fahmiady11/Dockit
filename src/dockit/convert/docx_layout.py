@@ -2700,10 +2700,16 @@ def kv_box_for(block: dict, blocks: list[dict],
 
 def classify_decorations(blocks: list[dict], rules: list[dict],
                          boxes: list[dict],
-                         column: list[float] | None) -> tuple[dict, list[str]]:
+                         column: list[float] | None, *,
+                         taken_rules: set[int] | None = None) -> tuple[dict, list[str]]:
     """Rules and boxes that no table consumed -> per-block decorations.
 
-    Returns ``(decorations, warnings)``. `decorations` maps a block id to
+    Returns ``(decorations, warnings)``. `taken_rules`, when given, is
+    filled with the indices into `rules` of every rule that was matched
+    to a block -- drawn or discarded as a duplicate -- for a caller that
+    classifies in two passes (the page's furniture first, then its
+    body) and must hand the second pass only what the first left.
+    `decorations` maps a block id to
     some of ``{"underline": width, "underline_bbox": [x0, top, x1,
     bottom], "box": width, "box_bbox": [x0, top, x1, bottom],
     "box_group": [ids]}``. `underline_bbox` is the rule's OWN geometry,
@@ -2833,6 +2839,8 @@ def classify_decorations(blocks: list[dict], rules: list[dict],
         for block in inside:
             decorations.setdefault(block["id"], {})["box_group"] = group
 
+    if taken_rules is not None:
+        taken_rules.update(used_rules)
     messages = []
     leftover_boxes = len([i for i in range(len(boxes)) if i not in used_boxes])
     leftover_rules = len([i for i in range(len(rules))
@@ -4680,12 +4688,21 @@ def _apply_page_geometry(
 
 def _furniture_paragraph(container, block: dict, lines: list[dict], *,
                          column: list[float], margin_room: float,
-                         gap_above: float):
+                         gap_above: float, deco: dict | None = None):
     """One header/footer paragraph for a furniture block: its lines
     joined by hard breaks, its runs' fonts, its x as a left indent from
     the page margin, exact line spacing, and the gap down from the
     furniture above it as `space_before` less the exact-line lead --
     the same accounting `_emit_paragraph` keeps for the flow.
+
+    `deco` is the block's record from `classify_decorations`, and it is
+    drawn exactly as `_render_ir_column` draws a body paragraph's
+    (`_apply_decorations`, with `column` as the box the border spans):
+    a rule 2pt under a letterhead line is that line's bottom border
+    whether the line flows in the body or stands in the section
+    header. Word's own default running header is text over a bottom
+    border, and a footer under a top rule is as common; both lost
+    their rule the moment the text qualified as furniture.
 
     Its right edge is treated exactly as a body paragraph's too: the
     negative right indent a left-aligned line whose ink reaches the
@@ -4728,7 +4745,22 @@ def _furniture_paragraph(container, block: dict, lines: list[dict], *,
         # are all there is -- the same fallback `_emit_paragraph` keeps,
         # so a footer is never emitted empty.
         _apply_font(paragraph.add_run(block.get("text", "")), block.get("font"))
+        _apply_decorations(paragraph, deco or {}, bounds=column, block_bbox=block["bbox"])
         return paragraph
+    _furniture_runs(paragraph, block, lines)
+    _apply_decorations(paragraph, deco or {}, bounds=column, block_bbox=block["bbox"])
+    return paragraph
+
+
+def _furniture_runs(paragraph, block: dict, lines: list[dict]) -> None:
+    """The furniture paragraph's runs: one line's runs per source line,
+    hard breaks between them, and a page-number line as its four pieces
+    with the two numbers wrapped in `PAGE`/`NUMPAGES` fields."""
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    from .docx import _apply_font
+
     fields = _page_number_runs(block.get("text", "")) if len(lines) == 1 else None
     for index, line in enumerate(lines):
         if index:
@@ -4752,7 +4784,6 @@ def _furniture_paragraph(container, block: dict, lines: list[dict], *,
                 paragraph._p.append(field)
             continue
         _emit_line_runs(paragraph, line)
-    return paragraph
 
 
 def _furniture_rows(blocks: list[dict]) -> list[list[dict]]:
@@ -4802,9 +4833,12 @@ def _furniture_lead(block: dict, lines_by_block: dict) -> float:
 def _emit_page_furniture(document, sections, header: list[dict],
                          footer: list[dict], lines_by_block: dict, *,
                          page_width: float, page_height: float,
-                         left_margin: float, right_margin: float) -> None:
+                         left_margin: float, right_margin: float,
+                         decorations: dict[str, dict] | None = None) -> None:
     """Write a page's header and footer blocks into EVERY Word section
     the page produced, unlinked, with the distances the blocks measure.
+    `decorations` are the furniture blocks' own, from a
+    `classify_decorations` pass over them (`_furniture_paragraph`).
 
     One page is several sections whenever it holds a two-column band or a
     band rule (continuous breaks), and Word and LibreOffice do not agree
@@ -4842,6 +4876,7 @@ def _emit_page_furniture(document, sections, header: list[dict],
     # The page's text column and the room past its right edge, as the
     # page's own single-column flow computes them for `_emit_paragraph`.
     column = [left_margin, page_width - right_margin]
+    decorations = decorations or {}
     earlier = list(document.sections)[:len(document.sections) - len(sections)]
     for section in sections:
         for name, blocks in (("header", header), ("footer", footer)):
@@ -4873,7 +4908,7 @@ def _emit_page_furniture(document, sections, header: list[dict],
                     block = group[0]
                     _furniture_paragraph(part, block, lines_by_block.get(block["id"], []),
                                          column=column, margin_room=right_margin,
-                                         gap_above=gap)
+                                         gap_above=gap, deco=decorations.get(block["id"]))
                 else:
                     # Abreast: one borderless 1xN row, the body's own
                     # container (`_emit_abreast_row`), boundaries at the
@@ -4893,7 +4928,8 @@ def _emit_page_furniture(document, sections, header: list[dict],
                         _furniture_paragraph(
                             cell, block, lines_by_block.get(block["id"], []),
                             column=list(cell_edges), margin_room=0.0,
-                            gap_above=gap + (block["bbox"][1] - group_top))
+                            gap_above=gap + (block["bbox"][1] - group_top),
+                            deco=decorations.get(block["id"]))
                 previous_bottom = max(b["bbox"][3] for b in group)
             # A part that ends in a table takes a paragraph after it, as
             # Word writes one and `_Cell.add_table` adds one; sized as a
@@ -7256,6 +7292,34 @@ def _write_docx_layout(pack, out, manifest: dict, document, plans) -> Path:
         for message in layout_warnings:
             warnings.warn(message, stacklevel=2)
 
+        # The furniture's own rules FIRST: a rule 2pt under a header
+        # line is that line's border, and it is asked before the band
+        # pass because the header is no IR section any more -- with
+        # nothing above the page's first band, `band_rules` would claim
+        # a rule within `UNDERLINE_MAX_GAP` of the band's top that the
+        # header 2pt above it owns, and draw it in the body at the top
+        # margin. The rules it takes are out of every later pass, so a
+        # rule on furniture is never also a band rule or a body
+        # paragraph's. Its warnings are dropped: every rule the
+        # furniture does not own is "unmatched" to it, and the body's
+        # pass below is the one that reports what nothing drew. The
+        # column a rule is measured against is the page's ink column,
+        # the box `_emit_page_furniture` lays the furniture out in --
+        # the body's `text_column` is None on a page of one body block,
+        # and a letterhead rule is wider than the line it underlines,
+        # so neither span test would fire. Boxes stay on the body's
+        # paths (a boxed zone candidate is a table row continued from
+        # the previous page more often than a boxed header, and
+        # `_box_beside_section` already reads them).
+        furniture_decorations: dict[str, dict] = {}
+        if header_blocks or footer_blocks:
+            taken: set[int] = set()
+            furniture_decorations, _furniture_messages = classify_decorations(
+                header_blocks + footer_blocks, unconsumed_rules, [],
+                [left_margin, width - right_margin], taken_rules=taken)
+            unconsumed_rules = [r for i, r in enumerate(unconsumed_rules)
+                                if i not in taken]
+
         # Rules that belong to a two-column band rather than to a block
         # in one of its columns: drawn full-width between the sections
         # (`_emit_band_rule`), and held back from `classify_decorations`
@@ -7659,7 +7723,8 @@ def _write_docx_layout(pack, out, manifest: dict, document, plans) -> Path:
             document, list(document.sections)[page_first_section:],
             header_blocks, footer_blocks, lines_by_block,
             page_width=width, page_height=height,
-            left_margin=left_margin, right_margin=right_margin)
+            left_margin=left_margin, right_margin=right_margin,
+            decorations=furniture_decorations)
 
     out = Path(out)
     # `declare_fonts` first: it writes the `w:altName`/`w:family` a
