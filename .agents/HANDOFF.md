@@ -6059,3 +6059,130 @@ Worktree dihapus (`git worktree remove`).
   bersaing memperebutkan satu garis, tetapi `UNDERLINE_MAX_OVERLAP` (2pt)
   menyisakan jendela ~2pt di mana body yang lebih cocok kalah dari
   furnitur. Tak terjadi di korpus/held-out; belum diuji (re-review akhir).
+
+
+# Pembaruan Claude — 2026-09-19 (sapu held-out: 9 commit, 9/29 → 11/29)
+
+Permintaan user setelah fase baris & furnitur: "perbaiki dari yang belum
+sesuai dan rusak" untuk semua `example_input/` dan `example_holdout/`.
+Investigasi dulu (systematic-debugging): 20 dokumen gagal dikelompokkan
+jadi tiga keluarga, bukan 20 bug. Semua perbaikan TDD, gate korpus tak
+regresi, `example_holdout/` hanya diukur.
+
+## Hasil
+
+| set | sebelum | sesudah |
+|---|---|---|
+| held-out lulus | 9/29 | **11/29** (23, 24 baru lulus) |
+| held-out jumlah halaman salah | 10 dok (01, 10, 11, 12, 13, 15, 16, 23, 24, 30) | **1** (30: 2/1) |
+| korpus halaman salah | tes6 (3/2), tes (2/1) | tes (2/1) — sudah rusak sejak lama |
+| korpus mean_dy | — | membaik di semua dok berpenggaris: tes6 5.69→1.34, tes8 2.87→1.56, tes2 1.12→0.73, tes5 5.06→4.49 |
+
+holdout06 (tak ada teks) dan holdout29 (semua kata 'tes', tak ada kata
+unik) gagal karena metrik, bukan konverter — abaikan.
+
+## Keluarga A — blok berdampingan ditumpuk (penyebab halaman meledak)
+
+Bukti holdout13 hal. 2: 'Dr. Riki' (kanan) dan 'Dr. Teguh' (kiri)
+satu baseline y=536 di sumber; hasil 533 vs 559. Tiap kejadian menambah
+tinggi satu blok penuh.
+
+- `_band_rows` (a605b48) menggantikan `_paragraph_rows` + `_abreast_rows`.
+  Dua syarat lama salah: partner harus berurutan (holdout10 datang
+  [judul kanan, nama kanan, judul kiri, nama kiri]) dan band < 24pt
+  (nama+NIDN 25.6pt). Kini: berbagi band (transitif) = satu baris tabel
+  1×N; anggota yang tumpang tindih di x = satu SEL, ditumpuk urut y
+  (grid tanda tangan); tabel dan gambar sisa `_image_rows` ikut jadi
+  partner (foto di antara dua tanda tangan). holdout13 10→6 hal,
+  holdout10 5→3.
+- `_image_rows` kini pandangan atas `_band_rows` (50a42ea): satu jangkar
+  (gambar/tabel) dengan teks di satu sisi memakai emitter lamanya
+  (batas di tepi jangkar); band lain — empat logo dengan moto di
+  tengah (holdout24) — baris 1×N biasa. Pembacaan jangkar-dan-partner
+  lama memotong band kaki itu jadi dua baris.
+- Ekstent blok berbingkai = kotaknya (ea0f730): 'Pas Photo 3x4' holdout30
+  diukur teksnya tak berbagi band dengan tabel NAMA yang 27pt-nya
+  berdiri di samping bingkai; `_item_extent` + `BAND_OVERLAP_MIN_PT`
+  (12pt) selain 80% yang-lebih-pendek. holdout30 mean_dy 70.7→15.7.
+- `split_beside_lines` (40a2c75): baris yang berdiri DI SAMPING baris-
+  baris bloknya (berbagi band, lepas di x dari SEMUA baris lain, minoritas
+  blok) dipotong jadi blok `__besideN`; baris blok yang ditinggal tetap
+  berurutan agar IR tak memotongnya lagi. tes6 'Halaman/ Page : 1/2' di
+  tengah catatan kaki tiga baris → tes6 3→2 hal, wraps 21→2.
+- Kolom native terakhir dapat margin kanan (13dbaae): nama 'Dr Karla
+  Bennett, S.T, M.Si, M.M' selebar kolomnya persis, 'M.M' patah.
+  `margin_room` = overhang bila `slack` nol (sel tetap 0 karena
+  dirender tanpa overhang). holdout12 4→3 hal.
+
+## Keluarga B — tabel dan pengukuran baris
+
+- `textlayer.MAX_GAP_LINE_HEIGHTS = 4` (06052a8): celah > 4 tinggi baris
+  selalu memutus blok apa pun statistik halaman. holdout15: celah
+  [5, 4, 344, 291] → median 148 + 4×MAD 143 = 722 → 'Catatan:' 344pt di
+  bawah ikut blok NAMA. Satu-satunya perubahan ingest; laporan korpus
+  byte-identik. holdout15 3→2 hal.
+- Baris key/value setinggi pitch sumber (f412538): `_size_kv_row`
+  (`trHeight atLeast` = puncak kunci berikut − puncak kunci ini); blok
+  yang pitch-nya tak seragam memakai pitch terketat dibatasi
+  `KV_CELL_MAX_SPACING` 1.3, lanjutan > satu kotak baris jadi paragraf
+  sendiri dengan `space_before` (aturan `paragraph_line_groups`).
+  holdout23 lulus (dy 13.9→2.1). Blok seragam (biodata tes4) tak berubah.
+- `anchored_row_heights` (7b1ba92): tabel `unruled_rows` yang pitch-nya
+  tak seragam (ada sub-total) — baris satu-baris disetel ke pitch antar
+  jangkar (median pusat baris dalam band selnya; sel gabungan label
+  semester dikecualikan karena barisnya di band lain; baris dengan sel
+  dua baris tetap band terukur — tes3 hal. 2). holdout30 +3pt per
+  semester hilang, mean_dy 15.9→9.2.
+- `border_eighths` (2c7f9fd): `w:sz` dibuat di satu tempat; `row_rule_widths`
+  mengembalikan lebar SEBAGAIMANA DITULIS (hairline 0.0 → 2/8 = 0.25pt)
+  dan menghitung sisi yang cocok dengan `is not None`, bukan truthiness.
+  holdout01 baris 24.8 dirender 25.05 (26 baris → halaman ketiga).
+  holdout01 4→3 hal; semua dok korpus berpenggaris membaik.
+
+## Keluarga C — lain-lain, dari holdout24 (2→1 hal, lulus)
+
+- `background_images` + `_anchor_background_image`: gambar yang teksnya
+  dicetak DI ATASNYA (ada blok di dalam bbox-nya) atau melewati tepi
+  halaman (watermark 960×540 di halaman 595) keluar dari flow, margin dan
+  uji furnitur; dijangkarkan di belakang teks pada posisi halamannya
+  (`wp:anchor behindDoc wrapNone`, seperti `_anchor_frame`). Inline ia
+  540pt tinggi. Template-aman: mengetik di body tak menggesernya.
+- Fit lebar untuk face sendiri (tier 1/2): `OWN_FACE_FIT_TOLERANCE` 5%.
+  Baris kop yang dikondensasi generator ~75% (`Tz`) berjalan seperempat
+  lebih lebar tanpa fit dan 'TEKNOLOGI' patah. Toleransi tier 3 tetap
+  0.5%. `_WIDTH_FIT` kini `family -> (tier, files)`.
+- Garis ganda: `w:sz` = sepertiga rentang luar pasangan (`double_span`
+  dicatat `classify_decorations`). LibreOffice menggambar double sebagai
+  tiga pita selebar sz; di lebar goresan tebal (18) pasangan 3.7pt jadi
+  6.75pt dan sel kop tumbuh melewati logonya. Efek samping: `tes`
+  (sudah 2/1) mean_dy 124→126, dipin ulang.
+- `BOTTOM_DRIFT_ROOM` 6pt: celah konten-ke-tepi 20–26pt meminta
+  (celah − 6) sebagai margin bawah, bukan lantai 20; baris kaki yang
+  melayang 1.7pt + paragraf sectPr 1pt tak lagi jatuh ke halaman baru.
+
+## Cara mengukur
+
+`outputs/docx-layout/<nama>.docx` + `<nama>.rendered.pdf` untuk 41
+dokumen (untracked). Skrip diagnosis di scratchpad sesi (tak disimpan):
+`diag.py` (extra line-starts per halaman), `drift.py` (profil dy per
+kata, sumber→render), `body.py` (dump body docx per halaman),
+`measure.py` (metrik per dokumen). Pola: cari lompatan dy, lihat elemen
+docx di situ, uji hipotesis dengan mengedit docx dan render ulang.
+
+## Yang TERLIHAT tapi tak dikerjakan
+
+- holdout30 masih 2/1 (mean_dy 6.8, +15pt di kaki): +3 di baris judul
+  (paragraf spacer 1.5pt + lead tabel bersarang di sel baris band), +2 di
+  kv NAMA, +2 di header tabel, +5 di baris sub-total/JUDUL dua baris,
+  +2 tanda tangan. Sisa ekor panjang, tiap sebab kecil.
+- holdout01/02/03 wraps 28–41: sel tabel wrap/urutan baris beda (NIM
+  `vAlign bottom` vs sumber di atas — hitungan extra_wraps naik walau
+  tinggi baris benar); holdout03 mean_dy 11.
+- holdout15/16 mean_dx 45: tabel jadwal (kolom lebar?) — belum diselidiki.
+- holdout10/11 mean_dy 6.0 (naik dari 3.95 setelah `split_beside_lines`
+  — hal. 2?), holdout12 dy 2.93 dan 3 wraps, holdout13 5 wraps.
+- tes (korpus) 2/1: rusak sejak sebelum fase-fase ini; tiap perubahan
+  jujur menggesernya (dipin ulang 2×); butuh investigasi sendiri.
+- `uniform_unruled_row_heights` (EXACT) dan `anchored_row_heights`
+  (atLeast) berdampingan; yang kedua superset logisnya — kandidat
+  penyatuan setelah diukur.
