@@ -8914,6 +8914,11 @@ def test_a_numbered_footer_becomes_page_fields():
         ("Halaman ", None), ("3", "PAGE"), (" / ", None), ("10", "NUMPAGES")]
     assert dl._page_number_runs("Page 2 of 2") == [
         ("Page ", None), ("2", "PAGE"), (" of ", None), ("2", "NUMPAGES")]
+    # `tes6`'s bilingual footer: the prefix runs up to the first digit.
+    assert dl._page_number_runs("Halaman/ Page : 2/2") == [
+        ("Halaman/ Page : ", None), ("2", "PAGE"), ("/", None), ("2", "NUMPAGES")]
+    assert dl._page_number_runs("Dicetak 01/01/2026") is None
+    assert dl._page_number_runs("Halal 1/2") is None
     assert dl._page_number_runs("Powered by TCPDF") is None
     assert dl._page_number_runs("Hal 1") is None
 
@@ -8996,9 +9001,14 @@ def test_every_section_of_a_page_carries_the_same_footer(tmp_path):
     document = Document(str(dl.to_docx_layout(pack, tmp_path / "multi.docx")))
 
     assert len(document.sections) >= 2
+    first = document.sections[0]
     for section in document.sections:
         assert section.footer.is_linked_to_previous is False
         assert [_furniture_text(p) for p in section.footer.paragraphs] == ["Hal 1 dari 2"]
+        # And the same geometry: a per-section drift of the distance or
+        # the margin would move the footer between the page's sections.
+        assert section.footer_distance.pt == pytest.approx(first.footer_distance.pt)
+        assert section.bottom_margin.pt == pytest.approx(first.bottom_margin.pt)
 
 
 def test_a_page_without_furniture_does_not_inherit_the_previous_page_s(tmp_path):
@@ -9104,3 +9114,159 @@ def test_a_header_line_with_a_font_change_keeps_its_space(tmp_path):
     paragraph = document.sections[0].header.paragraphs[0]
     assert _furniture_text(paragraph) == "UNIVERSITAS NEGERI SURABAYA JAWA TIMUR"
     assert [r.font.bold for r in paragraph.runs] == [True, False]
+
+
+def test_an_empty_furniture_definition_costs_the_page_nothing(tmp_path):
+    """Page 1 carries 'Hal 1 dari 2'; page 2 has no footer and its 61
+    nine-point lines reach y 909 of 935.43. Page 2's empty footer
+    definition -- there so it does not inherit page 1's -- must not
+    cost the page anything: the paragraph is sized as a section break's
+    (exact 1pt, no space) and the footer distance is 0 on EVERY section
+    of the page, so the next furniture-less page inherits nothing
+    either. With page 1's 30.85pt distance and a `Footer`-styled
+    paragraph, LibreOffice pushed two lines onto a third page."""
+    from docx.oxml.ns import qn
+
+    font = {"family": "Segoe UI", "size": 9.0}
+    body1 = _fidelity_block("p1body", (59.5, 100.0, 531.2, 109.0), "isi satu", font=font)
+    hal = _fidelity_block("p1hal", (504.5, 895.6, 549.94, 904.6), "Hal 1 dari 2", font=font)
+    blocks2 = [_fidelity_block(f"p2b{i:02d}", (59.5, 60.0 + 14.0 * i, 300.0, 69.0 + 14.0 * i),
+                               f"baris {i}", font=font) for i in range(61)]
+    assert blocks2[-1]["bbox"][3] == pytest.approx(909.0)
+    pages = [{"n": n, "width": 595.28, "height": 935.43, "blocks": blocks,
+              "lines": [_fidelity_line(b["id"], b["bbox"], b["text"]) for b in blocks]}
+             for n, blocks in ((1, [body1, hal]), (2, blocks2), (3, [body1]))]
+    pack = _manual_fidelity_pack(tmp_path, pages)
+
+    document = Document(str(dl.to_docx_layout(pack, tmp_path / "inherit.docx")))
+
+    first, *rest = document.sections
+    assert first.footer_distance.pt == pytest.approx(935.43 - 904.6, abs=0.05)
+    assert rest
+    for section in rest:
+        assert section.footer.is_linked_to_previous is False
+        assert section.footer_distance.pt == 0
+        paragraphs = section.footer.paragraphs
+        assert [p.text for p in paragraphs] == [""]
+        fmt = paragraphs[0].paragraph_format
+        assert fmt.line_spacing.pt == pytest.approx(1.0)
+        assert fmt.space_before.pt == 0 and fmt.space_after.pt == 0
+        spacing = paragraphs[0]._p.find(qn("w:pPr")).find(qn("w:spacing"))
+        assert spacing.get(qn("w:lineRule")) == "exact"
+    # The empty definition sits under the page's own margin: nothing
+    # was added to it for a footer the page does not have.
+    assert rest[0].bottom_margin.pt == pytest.approx(dl.bottom_margin(935.43, 909.0), abs=0.05)
+
+
+def test_two_furniture_blocks_on_one_baseline_sit_abreast(tmp_path):
+    """A report footer: 'Dicetak ...' at the left and 'Hal 1 dari 2' at
+    the right, one baseline. Two paragraphs would stack them on two
+    lines; they go into ONE borderless 1x2 row -- the body's own row
+    container -- with the page fields in the right cell, and the
+    bottom margin floor is the band's top, not a stacked sum."""
+    from docx.oxml.ns import qn
+
+    font = {"family": "Segoe UI", "size": 9.0}
+    body = _fidelity_block("body", (59.5, 100.0, 531.2, 109.0), "isi satu", font=font)
+    body2 = _fidelity_block("body2", (59.5, 860.0, 531.2, 869.0), "isi akhir", font=font)
+    left = _fidelity_block("dicetak", (59.5, 895.6, 160.0, 904.6), "Dicetak 01/01/2026", font=font)
+    hal = _fidelity_block("hal", (504.5, 895.6, 549.94, 904.6), "Hal 1 dari 2", font=font)
+    blocks = [body, body2, left, hal]
+    pack = _manual_fidelity_pack(
+        tmp_path, [{"n": 1, "width": 595.28, "height": 935.43, "blocks": blocks,
+                    "lines": [_fidelity_line(b["id"], b["bbox"], b["text"]) for b in blocks]}])
+
+    document = Document(str(dl.to_docx_layout(pack, tmp_path / "abreast.docx")))
+
+    section = document.sections[0]
+    footer = section.footer
+    assert footer.is_linked_to_previous is False
+    assert [p.text for p in footer.paragraphs if p.text] == []
+    assert len(footer.tables) == 1
+    row = footer.tables[0].rows[0]
+    assert len(row.cells) == 2
+    texts = [[_furniture_text(p) for p in cell.paragraphs] for cell in row.cells]
+    assert texts == [["Dicetak 01/01/2026"], ["Hal 1 dari 2"]]
+    fields = row.cells[1]._tc.findall(".//" + qn("w:fldSimple"))
+    assert [f.get(qn("w:instr")).strip() for f in fields] == ["PAGE", "NUMPAGES"]
+    assert row.cells[0]._tc.findall(".//" + qn("w:fldSimple")) == []
+    # The frame is the body's: borderless, fixed, cells at the gutter's
+    # midpoint; each partner keeps its own x as an indent from its cell.
+    assert footer.tables[0].style is None or footer.tables[0].style.name == "Normal Table"
+    left_cell, right_cell = row.cells
+    hal_fmt = right_cell.paragraphs[0].paragraph_format
+    boundary = (160.0 + 504.5) / 2.0
+    assert hal_fmt.left_indent.pt == pytest.approx(504.5 - boundary, abs=0.1)
+    assert left_cell.paragraphs[0].paragraph_format.left_indent is None
+    # One line high: the floor is the band's top, the distance its foot.
+    assert section.footer_distance.pt == pytest.approx(935.43 - 904.6, abs=0.05)
+    assert section.bottom_margin.pt >= 935.43 - 895.6 - 0.05
+    assert section.bottom_margin.pt < 935.43 - 895.6 + 1.0
+
+
+def test_a_rule_under_a_header_line_becomes_its_border(tmp_path):
+    """A letterhead line with a 1pt rule 2pt under it and no logo: the
+    line is the section header, and the rule goes with it as the same
+    bottom `w:pBdr` a body paragraph would carry -- not dropped with a
+    'matched no block' warning, and not drawn a second time in the
+    body."""
+    from docx.oxml.ns import qn
+
+    font = {"family": "Times New Roman", "size": 12.0}
+    header = _fidelity_block("hdr", (100.0, 20.0, 495.0, 32.0), "UNIVERSITAS NEGERI", font=font)
+    body = _fidelity_block("body", (59.5, 100.0, 531.2, 112.0), "isi", font=font)
+    blocks = [header, body]
+    pack = _manual_fidelity_pack(
+        tmp_path, [{"n": 1, "width": 595.28, "height": 841.89, "blocks": blocks,
+                    "lines": [_fidelity_line(b["id"], b["bbox"], b["text"]) for b in blocks]}])
+    pack.write_page_graphics(1, {"rules": [{"bbox": [59.5, 34.0, 531.2, 34.0],
+                                            "width": 1.0, "dir": "h"}], "boxes": []})
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        document = Document(str(dl.to_docx_layout(pack, tmp_path / "rule.docx")))
+
+    assert not [w for w in caught if "matched no block" in str(w.message)]
+    section = document.sections[0]
+    assert [p.text for p in section.header.paragraphs] == ["UNIVERSITAS NEGERI"]
+    p_pr = section.header.paragraphs[0]._p.find(qn("w:pPr"))
+    borders = p_pr.find(qn("w:pBdr"))
+    assert borders is not None
+    bottom = borders.find(qn("w:bottom"))
+    assert bottom is not None and bottom.get(qn("w:sz")) == "8"
+    assert [c.tag for c in borders] == [qn("w:bottom")]
+    # The body holds the one paragraph it had, and no rule of its own.
+    assert [p.text for p in document.paragraphs if p.text] == ["isi"]
+    assert not [p for p in document.paragraphs
+                if p._p.find(qn("w:pPr")) is not None
+                and p._p.find(qn("w:pPr")).find(qn("w:pBdr")) is not None]
+
+
+def test_a_rule_above_an_abreast_footer_borders_its_cells(tmp_path):
+    """The decorated case of the abreast row: a rule drawn over both
+    footer blocks is matched to the nearer one below it by the
+    classifier's own rule (a rule is an UNDERLINE of the block above),
+    so a rule ABOVE a footer is not its underline; but a rule 2pt
+    UNDER the left block of the row lands on that cell's paragraph."""
+    from docx.oxml.ns import qn
+
+    font = {"family": "Segoe UI", "size": 9.0}
+    body = _fidelity_block("body", (59.5, 100.0, 531.2, 109.0), "isi satu", font=font)
+    left = _fidelity_block("dicetak", (59.5, 895.6, 160.0, 904.6), "Dicetak 01/01/2026", font=font)
+    hal = _fidelity_block("hal", (504.5, 895.6, 549.94, 904.6), "Hal 1 dari 2", font=font)
+    blocks = [body, left, hal]
+    pack = _manual_fidelity_pack(
+        tmp_path, [{"n": 1, "width": 595.28, "height": 935.43, "blocks": blocks,
+                    "lines": [_fidelity_line(b["id"], b["bbox"], b["text"]) for b in blocks]}])
+    pack.write_page_graphics(1, {"rules": [{"bbox": [59.5, 906.6, 160.0, 906.6],
+                                            "width": 0.5, "dir": "h"}], "boxes": []})
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        document = Document(str(dl.to_docx_layout(pack, tmp_path / "rowrule.docx")))
+
+    assert not [w for w in caught if "matched no block" in str(w.message)]
+    row = document.sections[0].footer.tables[0].rows[0]
+    left_p, right_p = row.cells[0].paragraphs[0], row.cells[1].paragraphs[0]
+    assert left_p._p.find(qn("w:pPr")).find(qn("w:pBdr")) is not None
+    assert right_p._p.find(qn("w:pPr")).find(qn("w:pBdr")) is None

@@ -328,8 +328,13 @@ EDGE_ZONE_FRACTION = 0.06
 # 2'), 29.2, 32.7 and more.
 FURNITURE_GAP = 12.0
 
+# A page-number line: any prefix text ending in a page WORD (`Hal`,
+# `Halaman`, `Page` -- `tes6`'s bilingual 'Halaman/ Page : 2/2' ends in
+# two) and whatever non-digits follow it, then `N`, a separator, `M`.
+# The prefix runs up to the first digit, so 'Halaman/ Page : ' is kept
+# whole and the two numbers are the only pieces that become fields.
 _PAGE_NUMBER = re.compile(
-    r"^(?P<prefix>(?:Hal(?:aman)?|Page)\s*)(?P<page>\d+)"
+    r"^(?P<prefix>.*?\b(?:Hal(?:aman)?|Page)\b\D*)(?P<page>\d+)"
     r"(?P<sep>\s*(?:dari|of|/)\s*)(?P<total>\d+)$", re.IGNORECASE)
 
 
