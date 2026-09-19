@@ -6045,3 +6045,11 @@ Worktree dihapus (`git worktree remove`).
   dari 606 wraps acuan).
 - Spike varian 2 (body mencapai footer: dorong atau limpah?) belum
   dijawab; lantai margin bawah adalah jaga-jaga, bukan pengukuran.
+- **Nama penandatangan yang SELURUHNYA berada di 6% bawah halaman** (judul
+  jabatan 40–70pt di atasnya, jarak ke body ≥12pt, tak ada tumpang tindih)
+  lolos semua aturan demosi dan akan jadi footer (temuan I3 review akhir).
+  tes9 hanya selamat karena namanya melewati batas zona 9.5pt, tes7 6.6pt
+  (plus peran heading). Sinyal tambahan yang disarankan untuk dokumen
+  multi-halaman: teks yang berulang di zona yang sama pada ≥2 halaman
+  (modulo angka) atau cocok pola nomor halaman baru dianggap furnitur;
+  halaman tunggal tetap pakai aturan geometri. Belum dikerjakan.
