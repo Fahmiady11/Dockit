@@ -2084,6 +2084,43 @@ def test_no_two_tables_are_ever_adjacent(key_value_pdf, tmp_path):
             f"adjacent -- Word will merge them into one. Order: {order}")
 
 
+def test_a_table_opened_right_after_a_table_is_kept_apart_by_a_paragraph():
+    """`holdout03` page 1: the six-row key/value table '1. Mata Ujian …'
+    is followed by a 1x2 row '7. Peserta / Jumlah : 40 | orang' that a
+    section-level emitter opened with no paragraph between -- its gap
+    to the previous section was 0, and only a positive gap wrote a
+    separator. LibreOffice fused the two into one five-column table:
+    the value cells lost their runs' formatting (set in the document
+    default, Caladea 11pt) and every row came out twice as tall. Every
+    table this module opens goes through `_add_table`, which puts a
+    break-sized paragraph between it and a table standing last in the
+    same container -- the body, a cell, a header."""
+    from docx import Document
+    from docx.oxml.ns import qn
+
+    document = Document()
+    first = dl._add_table(document, rows=1, cols=1)
+    second = dl._add_table(document, rows=1, cols=1)
+    tags = [el.tag.split("}")[1] for el in document.element.body]
+    assert tags[:3] == ["tbl", "p", "tbl"]
+    between = document.element.body[1]
+    spacing = between.find(qn("w:pPr") + "/" + qn("w:spacing"))
+    assert spacing.get(qn("w:line")) == "20" and spacing.get(qn("w:lineRule")) == "exact"
+    # Inside a cell the same rule holds.
+    cell = second.rows[0].cells[0]
+    dl._add_table(cell, rows=1, cols=1)
+    dl._add_table(cell, rows=1, cols=1)
+    inner = [el.tag.split("}")[1] for el in cell._tc if not el.tag.endswith("tcPr")]
+    # (python-docx itself closes a cell's table with a paragraph, so the
+    # guard finds one already there and adds nothing.)
+    assert inner == ["p", "tbl", "p", "tbl", "p"]
+    # And nothing is added when a paragraph already stands between.
+    document.add_paragraph("x")
+    dl._add_table(document, rows=1, cols=1)
+    tags = [el.tag.split("}")[1] for el in document.element.body]
+    assert tags == ["tbl", "p", "tbl", "p", "tbl", "sectPr"]
+
+
 def test_the_table_separator_carries_the_sources_own_gap():
     """The separator's height is the measured gap between the two blocks,
     not a constant. On the reference document those gaps are real --

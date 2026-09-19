@@ -3736,6 +3736,35 @@ def _emit_table_separator(document, gap_pt: float) -> None:
     return paragraph
 
 
+def _add_table(container, rows: int, cols: int, **kwargs):
+    """`container.add_table(...)`, with a break-sized paragraph first when
+    a table stands last in the container.
+
+    In OOXML two `w:tbl` elements with nothing between them are ONE
+    table (`_emit_table_separator`), and every emitter that writes a
+    gap ahead of its table writes it only when the gap is positive --
+    `holdout03`'s '7. Peserta | orang' row followed its key/value table
+    at a gap of 0, LibreOffice fused the two into one five-column
+    table, the value cells fell back to the document default face and
+    size and every row doubled. The one place a table is opened, so the
+    rule cannot be missed again; the paragraph costs 1pt (`_size_as_break`).
+    """
+    from docx.oxml.ns import qn
+    from docx.text.paragraph import Paragraph
+
+    element = getattr(container, "_tc", None)
+    if element is None:
+        element = getattr(container, "_element", None)
+        if element is not None and element.tag == qn("w:document"):
+            element = element.body
+    if element is not None:
+        children = [child for child in element
+                    if child.tag in (qn("w:p"), qn("w:tbl"))]
+        if children and children[-1].tag == qn("w:tbl"):
+            _size_as_break(container.add_paragraph())
+    return container.add_table(rows=rows, cols=cols, **kwargs)
+
+
 def _size_as_break(paragraph) -> None:
     """Make an empty paragraph as small as Word allows: exact 1pt line,
     no space before or after. `exactly`, as for a separator: there is
@@ -3812,7 +3841,7 @@ def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
 
     n_rows = min(len(cells), len(rows))
     n_cols = max(len(r) for r in cells[:n_rows])
-    table = document.add_table(rows=n_rows, cols=n_cols)
+    table = _add_table(document, rows=n_rows, cols=n_cols)
     table.autofit = False
     _zero_cell_margins(table)
 
@@ -4287,7 +4316,7 @@ def _emit_kv_table(document, block: dict, lines: list[dict], colon_x: float,
                    if x is not None),
                   default=right if right > colon_x else colon_x)
 
-    table = document.add_table(rows=len(rows), cols=3)
+    table = _add_table(document, rows=len(rows), cols=3)
     table.autofit = False
     _zero_cell_margins(table)
     _set_grid_widths(table, [max(0.0, colon_x - left),
@@ -4527,7 +4556,7 @@ def _emit_columnar_table(document, block: dict, lines: list[dict],
     boundaries.append(max(column_right_pt, groups[-1][1]))
     widths = [max(0.0, hi - lo) for lo, hi in zip(boundaries, boundaries[1:])]
 
-    table = document.add_table(rows=len(lines), cols=len(groups))
+    table = _add_table(document, rows=len(lines), cols=len(groups))
     table.autofit = False
     _zero_cell_margins(table)
     _set_grid_widths(table, widths)
@@ -4638,7 +4667,7 @@ def _emit_boxed_paragraph(document, block: dict, lines: list[dict],
     if right - left < 1.0:
         left, right = bx0, bx1
 
-    table = document.add_table(rows=1, cols=1)
+    table = _add_table(document, rows=1, cols=1)
     table.autofit = False
     _zero_cell_margins(table)
     _set_grid_widths(table, [max(1.0, right - left)])
@@ -7005,7 +7034,7 @@ def _emit_column_beside_box(document, pack, layout_column, border_rules,
     from docx.shared import Pt
 
     bx0, btop, bx1, bbottom = box["bbox"]
-    table = document.add_table(rows=1, cols=2)
+    table = _add_table(document, rows=1, cols=2)
     table.autofit = False
     _zero_cell_margins(table)
     first = max(1.0, bx0 - left)
@@ -7035,7 +7064,7 @@ def _emit_column_beside_box(document, pack, layout_column, border_rules,
     gap = max(0.0, btop - flow_top)
     if gap > 0:
         _emit_table_separator(frame_cell, gap)
-    frame = frame_cell.add_table(rows=1, cols=1)
+    frame = _add_table(frame_cell, rows=1, cols=1)
     frame.autofit = False
     _zero_cell_margins(frame)
     align_cell_widths_to_grid(frame, _set_grid_widths(frame, [max(1.0, bx1 - bx0)]))
@@ -7146,9 +7175,9 @@ def _open_column_frame(document, boundaries: list[float], left: float,
         # A header or footer part -- the furniture emitter's row
         # (`_emit_page_furniture`) -- asks for a width up front, which
         # the grid below then overwrites as it does everywhere else.
-        table = document.add_table(rows=1, cols=len(widths), width=Pt(sum(widths)))
+        table = _add_table(document, rows=1, cols=len(widths), width=Pt(sum(widths)))
     else:
-        table = document.add_table(rows=1, cols=len(widths))
+        table = _add_table(document, rows=1, cols=len(widths))
     table.autofit = False
     _zero_cell_margins(table)
     grid_twips = _set_grid_widths(table, widths)
@@ -7280,7 +7309,7 @@ def _emit_paired_grid(document, columns, *, left: float, right: float,
     from docx.oxml import OxmlElement
     from docx.shared import Pt
 
-    table = document.add_table(rows=1, cols=2)
+    table = _add_table(document, rows=1, cols=2)
     table.autofit = False
     half = max(1.0, (right - left) / 2.0)
     _set_grid_widths(table, [half, half])
