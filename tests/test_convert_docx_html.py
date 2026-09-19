@@ -37,7 +37,11 @@ def test_html_is_semantic_and_self_contained(text_pdf, tmp_path):
     out = convert.to_html(DocPack.open(tmp_path / "dp"), tmp_path / "o.html")
     markup = out.read_text(encoding="utf-8")
     assert markup.startswith("<!doctype html>")
-    assert f"<h2>{fixtures.GROUND_TRUTH['text']['heading']}</h2>" in markup
+    # The heading's line is placed at its measured position inside the
+    # <h2> (see html._placed_lines); the element is still an <h2>.
+    assert re.search(r"<h2>(<span[^>]*>)?"
+                     + re.escape(fixtures.GROUND_TRUTH["text"]["heading"])
+                     + r"(</span>)?</h2>", markup)
     assert "<style>" in markup and 'src="http' not in markup
 
 

@@ -474,26 +474,36 @@ def _lines_agree(bboxes) -> bool:
 def _placed_lines(block: dict, lines: list[dict], columns):
     """``[(x, y, pieces), ...]`` for a block drawn line by line, or None.
 
-    None -- leaving the block to render as one text node with `<br>`s,
-    which is what every block did before this -- unless the source
-    measured something the browser would otherwise overwrite:
+    Every line the source measured is drawn where it was measured. This
+    used to be reserved for the blocks the browser would otherwise get
+    wrong -- a colon column, a gutter, lines sharing no edge -- and the
+    rest were one text node with `<br>`s, flowed at one line-height.
+    The audit of the twelve core documents found the flowed blocks wrong
+    too, in three ways the placed ones never are:
 
-    * a colon that shares a column with another line's (`_colon_cut`).
-      Seven biodata lines whose colons sit at one x in the source reach
-      the reader at seven different x, because each label is a different
-      length in a face whose widths are not the source's;
-    * a gap wide enough to be a gutter (`_gap_cuts`). Extraction wrote it
-      as one space, and HTML renders any run of spaces as one;
-    * lines that share no edge at all (`_lines_agree`). One box cannot
-      hold a line at the left margin and a line at the right, and a
-      hanging indent is lost the same way.
+    * a block's lines are not evenly pitched. `tes10`'s signature column
+      is one block of five lines at gaps of 13.8, 21.0, 48.4 and 13.8pt
+      ('Anggota Penguji II,' stands 48pt above the name it labels), and
+      the flow packed all five at 13.8;
+    * a block's lines are centred on an axis that is not the page's.
+      `tes11`'s two NIP blocks and `tes8`'s address centre on a column,
+      and `_block_presentation`'s page-centre rule left every short line
+      flush left inside its box;
+    * a line's runs are not the block's font. `tes`'s 'NIP ...' is
+      regular under a bold name, and the flow set the block's bold.
 
-    None too when the line records cannot stand in for the block's text --
+    Each piece carries the x and y the source measured for it, so none
+    of those is a question any more. The colon is still the one piece
+    moved -- onto its column (`_colon_cut`) -- and a wide gap is still a
+    cut (`_gap_cuts`), both as before.
+
+    None when the line records cannot stand in for the block's text --
     the same guard, and the same reasoning, as
     `docx_layout.cell_pieces_from_lines`: two independent readings of one
     page can disagree, and where they do this must change nothing rather
     than drop a word. Whitespace is ignored on both sides, because
-    rebuilding a line's spacing is half of what this does.
+    rebuilding a line's spacing is half of what this does. The block
+    then renders as it always did, one flowed text node.
     """
     if not lines:
         return None
@@ -501,10 +511,6 @@ def _placed_lines(block: dict, lines: list[dict], columns):
               for line in lines
               for x, pieces in _line_pieces(line, block, columns)]
     if not placed:
-        return None
-    cut = (len(placed) > len(lines)
-           or not _lines_agree([line["bbox"] for line in lines]))
-    if not cut:
         return None
     rebuilt = "".join(piece["text"] for _x, _y, pieces in placed
                       for piece in pieces)
@@ -525,9 +531,15 @@ def _placed_html(block: dict, placed, base_style: str) -> str:
         for piece in pieces:
             text = _text_html(piece["text"])
             style = _font_style(piece.get("font"))
-            inner.append(f'<span style="{html.escape(style, quote=True)}">'
-                         f"{text}</span>"
-                         if style and style != block_font else text)
+            if style and style != block_font:
+                # Explicit, so a regular piece under a bold block name
+                # writes `font-weight:400` rather than inheriting bold.
+                style = _font_style(piece.get("font"), explicit=True)
+                inner.append(
+                    f'<span style="{html.escape(style, quote=True)}">'
+                    f"{text}</span>")
+            else:
+                inner.append(text)
         spans.append(
             f'<span class="at" style="left:{_number(x - left)}pt;'
             f'top:{_number(y - top)}pt">{"".join(inner)}</span>')

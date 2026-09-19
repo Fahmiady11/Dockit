@@ -1002,7 +1002,9 @@ def test_a_lone_colon_is_not_a_column_and_moves_nothing(tmp_path):
     containing a colon is never dealt at it.
 
     Catches: treating any colon as a column, which turns prose into a
-    two-piece key/value row."""
+    two-piece key/value row. Every line is placed where it was measured
+    (see `_placed_lines`), so what this pins is that each line stays ONE
+    piece at its own x, colon and all."""
     block = _block("b1", "body", "Note: see overleaf\nfor the rest",
                    (10, 20, 160, 40))
     lines = [
@@ -1018,8 +1020,9 @@ def test_a_lone_colon_is_not_a_column_and_moves_nothing(tmp_path):
         _html_pack(tmp_path, [block], lines=lines),
         tmp_path / "out.html").read_text()
 
-    assert 'class="block placed"' not in markup
-    assert "<p>Note: see overleaf<br>for the rest</p>" in markup
+    assert ('<span class="at" style="left:0pt;top:0pt">Note: see overleaf'
+            '</span><br><span class="at" style="left:0pt;top:10pt">for the '
+            'rest</span>') in markup
 
 
 def test_a_deliberately_wide_gap_becomes_a_real_column_gap(tmp_path):
@@ -1051,7 +1054,7 @@ def test_an_ordinary_word_gap_is_not_a_column_gap(tmp_path):
     apart is one piece, and the block is left exactly as it was.
 
     Catches: a threshold low enough to deal ordinary prose at every
-    space."""
+    space. The line is placed (every line is), and stays one piece."""
     block = _block("b1", "body", "one two three", (10, 20, 160, 30))
     lines = [_line("b1", [10, 20, 60, 30], [("one", 10.0, 24.0),
                                             ("two", 26.0, 40.0),
@@ -1061,8 +1064,8 @@ def test_an_ordinary_word_gap_is_not_a_column_gap(tmp_path):
         _html_pack(tmp_path, [block], lines=lines),
         tmp_path / "out.html").read_text()
 
-    assert 'class="block placed"' not in markup
-    assert "<p>one two three</p>" in markup
+    assert ('<p><span class="at" style="left:0pt;top:0pt">one two three'
+            '</span></p>') in markup
 
 
 def test_lines_that_share_no_edge_are_placed_one_by_one(tmp_path):
@@ -1090,12 +1093,14 @@ def test_lines_that_share_no_edge_are_placed_one_by_one(tmp_path):
 
 def test_lines_that_share_a_centre_keep_the_centred_block(tmp_path):
     """A centred masthead's two lines start and end at different x and
-    share only their centre, which is a uniformly aligned block and not a
-    block to take apart.
+    share only their centre. Placed line by line, each at the x the
+    source measured, the short line stands centred under the long one
+    whatever axis the block is centred on -- `tes11`'s NIP blocks and
+    `tes8`'s address centre on a column, not the page, and the
+    block-level `align-center` (kept, for the flowed fallback) never
+    fired for them.
 
-    Catches: reading "the left edges differ" as evidence on its own,
-    which would place every centred heading in the corpus line by
-    line."""
+    Catches: drawing the short line flush left inside the block's box."""
     block = _block("b1", "heading", "A LONG TITLE\nSHORT", (40, 20, 160, 40))
     lines = [
         _line("b1", [40, 20, 160, 30], [("A", 40.0, 50.0),
@@ -1108,8 +1113,10 @@ def test_lines_that_share_a_centre_keep_the_centred_block(tmp_path):
         _html_pack(tmp_path, [block], lines=lines),
         tmp_path / "out.html").read_text()
 
-    assert 'class="block placed"' not in markup
-    assert '<div class="block align-center"' in markup
+    assert '<div class="block placed"' in markup
+    assert ('<span class="at" style="left:0pt;top:0pt">A LONG TITLE</span>'
+            '<br><span class="at" style="left:40pt;top:10pt">SHORT</span>'
+            in markup)
 
 
 def test_line_records_that_lose_a_word_change_nothing(tmp_path):
@@ -1458,3 +1465,54 @@ def test_a_continuation_that_reprints_its_header_draws_it_once(tmp_path):
     assert re.findall(r"<td[^>]*>([^<]*)</td>", markup) == ["22", "AGR2303"]
     assert re.findall(r'<tr style="height:([0-9.]+)pt">', markup) == [
         "15", "15"]
+
+
+def test_unevenly_pitched_lines_each_stand_at_their_own_y(tmp_path):
+    """`tes10`'s signature column is one block of five lines at gaps of
+    13.8, 21.0, 48.4 and 13.8pt: a name and NIM, then a label 21pt down,
+    then 48pt of space for a signature. Flowed at one line-height, all
+    five packed at 13.8 and the label sat on the name it was meant to be
+    48pt above. Each line is placed at the y the source measured."""
+    block = _block("b1", "body", "Markus\nNIM. 2\nAnggota,\nDr. X",
+                   (10, 20, 100, 110))
+    lines = [
+        _line("b1", [10, 20, 40, 30], [("Markus", 10.0, 40.0)]),
+        _line("b1", [10, 33.8, 40, 43.8], [("NIM.", 10.0, 30.0),
+                                           ("2", 32.0, 40.0)]),
+        _line("b1", [10, 54.8, 50, 64.8], [("Anggota,", 10.0, 50.0)]),
+        _line("b1", [10, 100, 40, 110], [("Dr.", 10.0, 24.0),
+                                         ("X", 26.0, 40.0)]),
+    ]
+
+    markup = convert.to_html(
+        _html_pack(tmp_path, [block], lines=lines),
+        tmp_path / "out.html").read_text()
+
+    assert re.findall(r'<span class="at" style="left:0pt;top:([0-9.]+)pt">',
+                      markup) == ["0", "13.8", "34.8", "80"]
+
+
+def test_a_regular_line_under_a_bold_block_name_is_regular(tmp_path):
+    """`tes`'s signature: 'Ir. SAHRUL ...' bold over 'NIP 1986...'
+    regular, one block whose font is the bold. A regular piece that only
+    said what it IS (nothing) inherited the block's bold; it now writes
+    `font-weight:400` and `font-style:normal` explicitly."""
+    bold = {**_FONT, "name": "Garamond-Bold", "bold": True}
+    block = _block("b1", "body", "Ir. SAHRUL\nNIP 1986", (10, 20, 100, 40),
+                   font=bold)
+    lines = [
+        _line("b1", [10, 20, 60, 30], [("Ir.", 10.0, 20.0),
+                                       ("SAHRUL", 22.0, 60.0)], font=bold),
+        _line("b1", [10, 30, 50, 40], [("NIP", 10.0, 24.0),
+                                       ("1986", 26.0, 50.0)]),
+    ]
+
+    markup = convert.to_html(
+        _html_pack(tmp_path, [block], lines=lines),
+        tmp_path / "out.html").read_text()
+
+    assert '<span class="at" style="left:0pt;top:0pt">Ir. SAHRUL</span>' \
+        in markup
+    assert re.search(r'<span class="at" style="left:0pt;top:10pt">'
+                     r'<span style="[^"]*font-weight:400;font-style:normal'
+                     r'[^"]*">NIP 1986</span></span>', markup)
