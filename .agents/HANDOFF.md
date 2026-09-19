@@ -6186,3 +6186,167 @@ docx di situ, uji hipotesis dengan mengedit docx dan render ulang.
 - `uniform_unruled_row_heights` (EXACT) dan `anchored_row_heights`
   (atLeast) berdampingan; yang kedua superset logisnya — kandidat
   penyatuan setelah diukur.
+
+---
+
+# Pembaruan Claude — 2026-09-19 (fidelitas HTML: 8 commit, 12 dok korpus, 3 held-out diperiksa)
+
+Audit `convert/html.py` per bagian (kop, biodata, kepala tabel, badan
+tabel, di bawah tabel) untuk tes..tes12, semua halaman, dibandingkan
+dengan render sumber (pdftoppm 96 dpi) dan render Chrome headless dari
+HTML segar. Dikerjakan PER KELAS CACAT lintas dokumen, satu commit per
+kelas. Aturan dijaga: geometri diimpor dari `docx_layout.py`
+(`cell_spans`, `merge_regions`, `row_heights`, `cell_vertical`,
+`match_borders`, `split_at_xs`, `colon_columns`), tak ditulis ulang.
+Suite penuh 1426 lulus (+ `test_every_corpus_document_has_a_baseline`
+yang memang sudah gagal). `test_convert_docx_layout.py` 398 tetap.
+
+## Kelas cacat yang ditemukan (dok yang memperlihatkannya)
+
+| # | kelas | dok | commit |
+|---|---|---|---|
+| A | tabel tanpa geometri: tak ada rowspan/colspan, tinggi baris, valign, font sel | tes, tes2, tes3, tes5, tes6, tes8, tes12 h.2 | f7d7f0a |
+| B | kepala tabel lanjutan dua kali (CSV mengulang kepala) / digambar padahal halaman tak mencetaknya | tes2 h.2, tes3 h.2 / tes5 h.2 | 2156373 |
+| D | baris blok: pitch tak rata diratakan; blok terpusat pada sumbu kolom rata kiri; font run hilang | tes10 tanda tangan; tes11 NIP, tes8 alamat, tes7; tes NIP, tes6 'Page', tes9 | 19f8008 |
+| C | isi sel: kolom titik dua dan celah lebar runtuh; font run hilang; leading dua baris | tes3 h.2 panel, tes12 h.2 legenda, tes5 kop bilingual | 6eff0af |
+| E | semua teks 2–5pt terlalu rendah; garis bawah menembus kata | semua; terparah tes10/tes11 | 20b79d6 |
+| F | tabel tanpa garis (rect isi putih) digambar dengan grid penuh | tes9 | c135c26 |
+| G | pita rule 1.42pt digambar 0.57 | tes kop | 53fed37 |
+| A' | regresi held-out: baris badan inferensi di-pitch ulang → teks menabrak rule semester | holdout30 | 8416cf7 |
+
+## 1. Tabel di grid jalur Word (f7d7f0a)
+
+`_table_geometry`: `cell_spans` → `merge_regions` (diekstrak dari
+`_emit_table`, aturan tabrakan semua-atau-tidak sama; docx_layout hanya
+bertambah nama, keluaran Word tak berubah) → `rowspan`/`colspan`, posisi
+yang tertutup span tak dikeluarkan sama sekali. `<tr style="height">`
+dari `row_heights`. `cell_vertical` → `vertical-align` (`center` harus
+ditulis `middle` — CSS sel tak kenal `center`). Kedalaman `<thead>` =
+rowspan terjauh dari baris 0 (tes: 2). Sel yang font rekamannya beda
+dari barisnya menulis fontnya EKSPLISIT (`font-weight:400;font-style:
+normal`) — `_font_style(explicit=True)` — agar predikat reguler tes6
+h.2 tak mewarisi bold tabelnya. Ukur: tes2 pitch 22.68pt kini sama
+persis (tabel sebelumnya sepertiga lebih pendek); tes 'Jumlah SKS'
+colspan 2, 148 di SKS, 516.5 di Nilai x SKS, 3,49 colspan Huruf+Angka.
+Diverifikasi: `height` pada `<tr>` di border-collapse SUDAH mencakup
+setengah garis — 22 baris tes2 berakhir di y yang sama dengan sumber.
+
+## 2. Kepala tabel lanjutan (2156373)
+
+`docpack.table_with_header`: lanjutan yang baris CSV pertamanya mengeja
+kepala entri (case/spasi diabaikan) memakai baris itu sebagai kepala —
+berlaku untuk semua pemakai (`dockit table`, retrieve, strategi field,
+docx flow). HTML: kepala sintetis (halaman tak mencetak) →
+`<thead class="continued">` + `display:none`; digambar ia mengambil
+tempat baris data pertama (tes5 h.2 seluruh baris turun satu).
+
+## 3. Setiap baris blok ditempatkan (19f8008)
+
+`_placed_lines` dulu hanya untuk blok yang browser pasti salah (kolom
+titik dua, gutter, tepi tak sama); sisanya satu node teks `<br>` di
+line-height 1.15. Audit: yang mengalir salah dalam tiga hal — pitch tak
+rata (tes10: celah 13.8/21.0/48.4/13.8pt jadi 13.8 semua; 'Anggota
+Penguji II,' jatuh ke nama 48pt di bawahnya), terpusat pada sumbu
+kolom (aturan `_block_presentation` hanya ±1% pusat HALAMAN; tes11 NIP,
+tes8 '4208363', tes7 '${namarektor}' rata kiri), font run ('NIP …' tes
+reguler di bawah nama bold). Kini setiap baris berekaman ditempatkan
+pada x,y terukurnya; potongan berbeda font menulisnya eksplisit. Fallback
+mengalir tetap untuk blok yang rekamannya tak mengeja teksnya (penjaga
+`cell_pieces_from_lines`). Tiga tes lama yang memaku "tak ditempatkan"
+diarahkan ulang ke maksud aslinya (satu potongan, tak ada yang
+dipindah).
+
+## 4. Sel dari `line_records`-nya (6eff0af)
+
+`_cell_content`: sel = blok, `_placed_lines` yang sama, penjaga yang
+sama; `td.placed { position:relative; padding:0; line-height:0 }` agar
+`<br>` antar potongan (urutan bacaan teks) tak menambah tinggi baris.
+Kolom titik dua tabel dari `colon_columns` atas line_records selnya
+sendiri (titik dua dalam sel tak pernah ikut memilih kolom halaman).
+tes3 h.2: tiga titik dua di x=201.26 sejajar, 'Yudisium :' 158pt setelah
+'525.3'; tes12 h.2 legenda 28 baris tiga kolom kini identik; tes5 'Code'
+/'Credits' italic pulih.
+
+## 5. Baseline (20b79d6) — satu-satunya perubahan ingest
+
+Kotak baris pdfminer = `baseline + Descent` ke atas tepat satu ukuran
+font; Descent = descriptor PDF: 0.20em (Metropolis tes3), 0.26 (Garamond
+tes), 0.27 (Source Sans tes2), 0.25 (Segoe tes12), **0.44** (Liberation
+Serif keluaran LibreOffice tes10/tes11). Browser menggantung teks
+`bbox_top + ascent pengganti + setengah leading` = 0.91em; sumber
+0.56–0.80em → tinta HTML 2.2pt (tes 11.5pt), 4.5 (tes2 24pt), 4.5–5.2
+(tes11 14pt) lebih rendah; garis bawah tes10 menembus kata.
+
+- `ingest/fonts.baseline_in`: `f` matriks teks = baseline; `top + (y1 −
+  f)` = baseline top-down tanpa tinggi halaman; median; None untuk
+  matriks geser / tanpa matriks. `_line_record` menulis `baseline` bila
+  terukur (baris prosa DAN `line_records` sel — builder sama). Pack lama
+  tanpa field → perilaku lama.
+- HTML: `.at.bl { display:flex; align-items:baseline }` dengan `<i>`
+  kosong setinggi baris (baseline elemen kosong = tepi bawahnya);
+  `top = baseline − 2em`, `height = 2em` (Noto Serif ascent 1.069em
+  masih muat). Independen font: diuji Liberation Serif/Carlito/Noto
+  Serif/Liberation Sans 9–24pt semua di garis merah yang sama.
+- Ukur setelah (ink.py, tinta atas/bawah sumber vs HTML, 96 dpi): tes,
+  tes2, tes3, tes10, tes11, tes12 semua |Δ| ≤ 0.8pt (satu piksel).
+- **`outputs/all/*/docpack` belum punya `baseline`** — sapu berikutnya
+  harus ingest ulang atau HTML jatuh ke penempatan lama (bbox_top).
+  Render sesi ini memakai docpack segar di scratchpad `dp/`.
+
+## 6. Tabel tanpa garis (c135c26)
+
+tes9: lattice dari rect ISI putih tanpa stroke; `box_edges` benar tak
+menyumbang, rule kosong → grid stylesheet. Kini `DocPack.has_page_
+graphics` membedakan "diukur, tak ada garis" (→ `<table class="unruled">`,
+tanpa border) dari "tak direkam" (pack tangan/lama → grid tetap) dan
+scan (grid tetap). Juga `th { font-weight: inherit }`: bold bawaan
+browser untuk `<th>` mem-bold-kan Montserrat Medium tes9.
+
+## 7. Tebal rule (53fed37)
+
+`max(stroke, ekstent bbox)`: ingest menggabung stroke sejajar dalam
+`AXIS_TOL` jadi satu rule dengan bbox gabungan — pita tes 1.42pt datang
+dengan width 0.57.
+
+## 8. Regresi held-out (8416cf7)
+
+holdout30: 62 band `unruled_rows` jumlahnya 532.38 = tinggi tabel;
+`table_row_heights` (pilihan Word, di-pitch ulang karena teks Word
+mengalir) 536.64 → geser, kursus terakhir tiap semester menimpa rule.
+HTML kini `row_heights` murni: sel ditempatkan pada y sumber, tumpukan
+baris harus MENJUBIN sumber, dan band melakukannya. `table_row_heights`
+tetap untuk `_emit_table`.
+
+## Cara mengukur (scratchpad sesi, tak disimpan)
+
+`html_train/render.sh <dok>` (convert → HTML per halaman → Chrome
+`--window-size=W*4/3,H*4/3` → `<dok>_html-<n>.png`; sumber pdftoppm
+96 dpi), `cmp.py dok hal x0 y0 x1 y1 out zoom` (crop sumber atas / HTML
+bawah), `side.py` (halaman penuh berdampingan), `ink.py` (Δ tinta per
+baris). Dua belas dok + holdout01/12/30 dilihat ulang per halaman
+setelah semua commit: tak ada regresi tersisa.
+
+## Yang TERLIHAT tapi tak dikerjakan — dan alasannya
+
+- Font pengganti: tes2 (Source Sans Pro), tes4 (Garamond), tes12
+  (Playfair/Segoe) menyertakan TTF-nya di `docpack/fonts/` tapi HTML
+  tak memakainya (`@font-face` data-URI). Bobot/lebar sedikit beda
+  (Liberation Serif +1.7% dari Garamond). Bukan geometri; butuh
+  `unicode-range` per subset (`Garamond.ttf` + `Garamond-2.ttf`) dan
+  gerbang `fs_type` seperti `fonts_embed.plan_for` — pekerjaan sendiri.
+- tes9 bold/italic sintetis: PDF menamai semua run `Montserrat-Medium`
+  (bold=False) padahal sumber merender bold/italic ('Prof. Alma…',
+  'Diploma Number'); tak ada di docpack. 'Jezy M 1' tiga run tumpang
+  tindih (Montserrat, Cinzel-Bold, LiberationSerif) — sumber juga.
+- Justifikasi: paragraf tes10 rata kanan-kiri di sumber; potongan
+  ditempatkan di x kiri dengan spasi alami → tepi kanan ~2–4% lebih
+  pendek. Bisa `width` + `text-align-last: justify` bila median celah
+  kata > ~0.35em; belum diukur, dilewati.
+- Garis ganda bawah kepala tabel tes (pita 1.42 + 0.57): `match_borders`
+  mengembalikan width (0.57), bukan ekstent; selisih 0.85pt.
+- Kotak sel pada `border-collapse`: potongan diukur dari tepi padding sel
+  (Chrome), selisih ≤ setengah garis (≤0.4pt); tak dikoreksi.
+- Blok yang rekaman barisnya tak mengeja teks masih mengalir (line-height
+  1.15, bbox_top) — jarang; tak ada di 12 dok.
+- Fallback sel tanpa `line_records` (pack lama) masih mengandalkan
+  `cell_vertical` + `line-height:1`.
