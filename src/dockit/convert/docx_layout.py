@@ -5289,20 +5289,31 @@ def _image_rows(items) -> dict[int, dict]:
 ROW_PARTNER_KINDS = frozenset({"paragraph", "table", "image"})
 
 
+# Two row partners share a band when their overlap is at least this
+# much -- a line's worth -- as well as when it is `IMAGE_ROW_BAND_OVERLAP`
+# of the shorter. The ratio alone is the right test between two lines
+# of text; between a photo frame 68pt tall and a table whose top 27pt
+# stands beside it (`holdout30`) it says "no band", and the table goes
+# under the frame's foot. A stacked pair never reaches it: text set one
+# under the other overlaps by a point or two at most.
+BAND_OVERLAP_MIN_PT = 12.0
+
+
 def _share_band(first, second) -> bool:
-    """Do two row partners stand on one band -- `_beside_image`'s vertical
-    test, the overlap at least `IMAGE_ROW_BAND_OVERLAP` of the shorter?"""
-    if (first.kind not in ROW_PARTNER_KINDS
-            or second.kind not in ROW_PARTNER_KINDS):
+    """Do two row partners' extents stand on one band -- overlapping by
+    `IMAGE_ROW_BAND_OVERLAP` of the shorter, or by `BAND_OVERLAP_MIN_PT`?
+    `first` and `second` are `(kind, bbox)` pairs."""
+    (first_kind, first_box), (second_kind, second_box) = first, second
+    if (first_kind not in ROW_PARTNER_KINDS
+            or second_kind not in ROW_PARTNER_KINDS):
         return False
-    overlap = (min(first.bbox[3], second.bbox[3])
-               - max(first.bbox[1], second.bbox[1]))
-    shorter = min(first.bbox[3] - first.bbox[1],
-                  second.bbox[3] - second.bbox[1])
-    return shorter > 0 and overlap >= shorter * IMAGE_ROW_BAND_OVERLAP
+    overlap = min(first_box[3], second_box[3]) - max(first_box[1], second_box[1])
+    shorter = min(first_box[3] - first_box[1], second_box[3] - second_box[1])
+    return shorter > 0 and (overlap >= shorter * IMAGE_ROW_BAND_OVERLAP
+                            or overlap >= BAND_OVERLAP_MIN_PT)
 
 
-def _band_rows(items, skip=frozenset()) -> dict[int, dict]:
+def _band_rows(items, skip=frozenset(), extent=None) -> dict[int, dict]:
     """`{first item index: row}` for every set of two or more items of
     one column the source printed abreast.
 
@@ -5330,9 +5341,18 @@ def _band_rows(items, skip=frozenset()) -> dict[int, dict]:
     boundary cannot be drawn through an item. Indices in `skip` belong
     to an image row already and never join.
 
+    `extent(item)` is the box an item is measured by, its own bbox when
+    None: a boxed paragraph is as tall as its box (`holdout30`'s photo
+    frame, 68pt around a 16pt caption), and that is the band it shares.
+
     A row is `{"columns", "indices", "bbox"}`: `columns` a tuple of
-    item tuples, columns by x and each column's items by y.
+    item tuples, columns by x and each column's items by y; `bbox` the
+    union of the members' extents.
     """
+    if extent is None:
+        def extent(item):
+            return item.bbox
+    boxes = {index: tuple(extent(item)) for index, item in enumerate(items)}
     candidates = [index for index, item in enumerate(items)
                   if index not in skip and item.kind in ROW_PARTNER_KINDS]
     parent = {index: index for index in candidates}
@@ -5345,7 +5365,8 @@ def _band_rows(items, skip=frozenset()) -> dict[int, dict]:
 
     for position, first in enumerate(candidates):
         for second in candidates[position + 1:]:
-            if _share_band(items[first], items[second]):
+            if _share_band((items[first].kind, boxes[first]),
+                           (items[second].kind, boxes[second])):
                 parent[root(second)] = root(first)
     groups: dict[int, list[int]] = {}
     for index in candidates:
@@ -5354,37 +5375,51 @@ def _band_rows(items, skip=frozenset()) -> dict[int, dict]:
     for members in groups.values():
         if len(members) < 2:
             continue
-        columns = _x_columns([items[i] for i in members])
+        columns = _x_columns(members, boxes)
         if len(columns) < 2:
             continue
-        edges = [(min(i.bbox[0] for i in col), max(i.bbox[2] for i in col))
+        edges = [(min(boxes[i][0] for i in col), max(boxes[i][2] for i in col))
                  for col in columns]
         if any(a[1] >= b[0] for a, b in zip(edges, edges[1:])):
             continue
         rows[min(members)] = {
-            "columns": columns,
+            "columns": tuple(tuple(items[i] for i in col) for col in columns),
             "indices": tuple(sorted(members)),
-            "bbox": (edges[0][0], min(i.bbox[1] for col in columns for i in col),
-                     edges[-1][1], max(i.bbox[3] for col in columns for i in col)),
+            "bbox": (edges[0][0], min(boxes[i][1] for i in members),
+                     edges[-1][1], max(boxes[i][3] for i in members)),
         }
     return dict(sorted(rows.items()))
 
 
-def _x_columns(members) -> tuple[tuple, ...]:
-    """`members` grouped into columns: items whose x-ranges overlap
-    (transitively) share one, columns ordered by x and each column's
-    items by top."""
-    ordered = sorted(members, key=lambda item: item.bbox[0])
-    columns: list[list] = []
+def _item_extent(item, decorations: dict[str, dict]) -> tuple:
+    """The box a row detector measures `item` by: its bbox, widened to
+    the box `classify_decorations` drew around it when there is one --
+    a boxed paragraph stands as tall as its frame."""
+    if item.kind != "paragraph":
+        return item.bbox
+    deco = decorations.get(item.payload["block"].get("id"))
+    box = deco.get("box_bbox") if deco else None
+    if not box:
+        return item.bbox
+    return (min(item.bbox[0], box[0]), min(item.bbox[1], box[1]),
+            max(item.bbox[2], box[2]), max(item.bbox[3], box[3]))
+
+
+def _x_columns(members, boxes) -> tuple[tuple[int, ...], ...]:
+    """`members` (indices) grouped into columns: items whose x-ranges
+    overlap (transitively) share one, columns ordered by x and each
+    column's items by top."""
+    ordered = sorted(members, key=lambda i: boxes[i][0])
+    columns: list[list[int]] = []
     reach = None
-    for item in ordered:
-        if columns and item.bbox[0] < reach:
-            columns[-1].append(item)
-            reach = max(reach, item.bbox[2])
+    for index in ordered:
+        if columns and boxes[index][0] < reach:
+            columns[-1].append(index)
+            reach = max(reach, boxes[index][2])
         else:
-            columns.append([item])
-            reach = item.bbox[2]
-    return tuple(tuple(sorted(col, key=lambda item: item.bbox[1]))
+            columns.append([index])
+            reach = boxes[index][2]
+    return tuple(tuple(sorted(col, key=lambda i: boxes[i][1]))
                  for col in columns)
 
 
@@ -5628,7 +5663,8 @@ def _render_ir_column(
     # order -- are `_band_rows`' rows. A pair keeps the pair emitter
     # (`_emit_paragraph_row`, the short two-column band's container);
     # three or more take `_emit_abreast_row`.
-    band_rows = _band_rows(column.items, skip=image_indices)
+    band_rows = _band_rows(column.items, skip=image_indices,
+                           extent=lambda item: _item_extent(item, decorations))
     paragraph_rows = {index: row for index, row in band_rows.items()
                       if len(row["columns"]) == 2}
     abreast_rows = {index: row for index, row in band_rows.items()

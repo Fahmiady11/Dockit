@@ -2922,6 +2922,82 @@ def test_band_rows_stack_a_columns_items_in_one_cell():
     assert rows[0]["bbox"] == (146.0, 438.0, 760.0, 542.0)
 
 
+def test_band_rows_measure_a_boxed_block_by_its_box():
+    """`holdout30` page 1: 'Pas Photo / 3x4' (text y 62-78) sits in a
+    photo frame drawn 34-102 at the page's right, beside 'Nomor:'
+    (58-66), '49' (65-76) and the top of the NAMA key/value table
+    (75-146). Measured by its text the frame shares a band with nothing
+    but 'Nomor:' and '49'; emitted as its own row it pushed the table
+    under the frame's foot, 64pt down the page. `extent` hands the
+    detector the box, and a band is shared by a whole line's worth of
+    overlap (`BAND_OVERLAP_MIN_PT`) as well as by 80% of the shorter:
+    the table's top 27pt stands beside the frame. One row: the left
+    stack in y order, the frame at the right."""
+    from dockit.convert.layout_ir import LayoutItem
+
+    nomor = _ir_item("n", [287.0, 58.0, 313.0, 66.0])
+    photo = _ir_item("p", [484.0, 62.0, 518.0, 78.0])
+    nr = _ir_item("x", [77.0, 65.0, 89.0, 76.0])
+    nama = LayoutItem(kind="table", bbox=(63.0, 75.0, 435.0, 146.0),
+                      payload={"block": {"id": "t", "bbox": [63.0, 75.0, 435.0, 146.0]},
+                               "source_block_id": "t", "lines": ()})
+    box = (470.6, 34.3, 531.0, 102.5)
+
+    def extent(item):
+        return box if item is photo else item.bbox
+
+    rows = dl._band_rows([nomor, photo, nr, nama], extent=extent)
+
+    assert list(rows) == [0]
+    assert rows[0]["columns"] == ((nomor, nr, nama), (photo,))
+    assert rows[0]["bbox"] == (63.0, 34.3, 531.0, 146.0)
+    # Without the frame only the caption and '49' share a band.
+    bare = dl._band_rows([nomor, photo, nr, nama])
+    assert list(bare) == [1] and bare[1]["columns"] == ((nr,), (photo,))
+
+
+def test_a_photo_frame_beside_a_paragraph_is_one_row_with_it(tmp_path):
+    """End to end, `holdout30` page 1's numbers: 'Nomor:' (287-313, y
+    58-66), the boxed caption 'Pas Photo 3x4' (text 484-518, y 62-78, in
+    a frame 470-531 x 34-102), '49' (77-89, y 65-76) and the NAMA block
+    (63-435, y 75-146) whose top 27pt stands beside the FRAME and shares
+    no band with the caption's text. The IR keeps all four in one
+    column; the frame is the caption's extent, so they are one 1x2 row
+    -- the three left items stacked in the left cell, the boxed caption
+    in the right -- and NAMA is not pushed under the frame's foot.
+    Catches the pre-fix flow, which measured the caption by its text and
+    set NAMA a row below, 64pt down the page."""
+    from docx.oxml.ns import qn
+    from dockit.docpack import DocPack
+
+    nomor = _fidelity_block("n", (287.0, 58.0, 313.0, 66.0), "Nomor:")
+    photo = _fidelity_block("p", (484.0, 62.0, 518.0, 78.0), "Pas Photo 3x4")
+    nr = _fidelity_block("x", (77.0, 65.0, 89.0, 76.0), "49")
+    nama = _fidelity_block("a", (63.0, 75.0, 435.0, 146.0),
+                           "NAMA : SRI BADRUL AINI N P M : 20130007 TEMPAT : Medan")
+    blocks = [nomor, photo, nr, nama]
+    lines = [_fidelity_line(b["id"], b["bbox"], b["text"]) for b in blocks]
+    pack = _manual_fidelity_pack(
+        tmp_path, [{"n": 1, "width": 612.0, "height": 792.0,
+                    "blocks": blocks, "lines": lines}])
+    pack.write_page_graphics(1, {
+        "rules": [],
+        "boxes": [{"bbox": [470.6, 34.3, 531.0, 102.5], "width": 0.6,
+                   "stroke": True, "fill": None}]})
+
+    document = Document(str(dl.to_docx_layout(
+        DocPack.open(tmp_path / "manual-dp"), tmp_path / "frame-row.docx")))
+
+    def ink(cell):  # the boxed caption is a nested table inside its cell
+        return "".join(t.text or "" for t in cell._tc.iter(qn("w:t")))
+
+    assert len(document.tables) == 1
+    cells = document.tables[0].rows[0].cells
+    assert len(cells) == 2
+    assert "Nomor:" in ink(cells[0]) and "NAMA" in ink(cells[0])
+    assert "Pas Photo" in ink(cells[1])
+
+
 def test_band_rows_take_two_tables_abreast():
     """`holdout15`'s two key/value tables ('NAMA MAHASISWA / NIM / JENIS
     KELAMIN' left, 'PROGRAM STUDI / SEMESTER' right) share a band and
