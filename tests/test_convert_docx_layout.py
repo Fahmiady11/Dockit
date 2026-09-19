@@ -1984,6 +1984,15 @@ def test_the_table_declares_the_width_its_grid_adds_up_to():
         f'{grid_total}')
 
 
+def _all_tables(document):
+    """Every table in body order, nested ones after the cell that holds
+    them, as `document.tables` lists only the top level."""
+    from docx.oxml.ns import qn
+    from docx.table import Table
+
+    return [Table(tbl, document) for tbl in document.element.body.iter(qn("w:tbl"))]
+
+
 def test_the_reference_tables_fit_inside_the_text_column(tmp_path):
     """A grid wider than the text column cannot be honoured: Word
     compresses it, unevenly. On the reference transcript the accumulated
@@ -2003,7 +2012,7 @@ def test_the_reference_tables_fit_inside_the_text_column(tmp_path):
     column_twips = round((section.page_width.pt - section.left_margin.pt
                           - section.right_margin.pt) * 20)
 
-    for index, table in enumerate(doc.tables):
+    for index, table in enumerate(_all_tables(doc)):
         grid = [int(c.w.twips) for c in table._tbl.tblGrid.gridCol_lst]
         tbl_ind = table._tbl.tblPr.find(qn("w:tblInd"))
         indent = int(tbl_ind.get(qn("w:w"))) if tbl_ind is not None else 0
@@ -2023,14 +2032,17 @@ def test_the_two_halves_of_the_transcript_table_are_equal(tmp_path):
     single grid. Ingest now splits that grid back into the two panels it
     was printed as (ingest/tables.py._split_repeated_panels), so the same
     claim is made where it now lives: two 6-column tables, each 277.80pt
-    wide, with identical column grids."""
+    wide, with identical column grids. The two stand abreast -- they
+    share their ruling at x 309 -- so they are the two cells of one
+    borderless 1x2 row (`_band_rows`), which is what kept the right
+    half beside the left instead of 316pt under it."""
     from dockit.convert import run
     from dockit.docpack import DocPack
 
     ingest(_reference_pdf(), tmp_path / "dp")
     out = run(DocPack.open(tmp_path / "dp"), "docx-layout", tmp_path / "o.docx")
     doc = Document(str(out))
-    halves = [t for t in doc.tables if len(t.columns) == 6]
+    halves = [t for t in _all_tables(doc) if len(t.columns) == 6]
     assert len(halves) == 2, (
         f"expected the transcript's two 6-column halves, got "
         f"{[(len(t.rows), len(t.columns)) for t in doc.tables]}")
@@ -3137,6 +3149,28 @@ def test_band_rows_take_two_tables_abreast():
     assert dl._band_rows([left, image])[0]["columns"] == ((left,), (image,))
 
 
+def test_band_rows_take_two_tables_that_touch():
+    """`tes.pdf`'s transcript: courses 1-29 in a lattice table at x
+    31-309 and 30-57 in another at 309-587 -- the two share their
+    ruling at x 309 and stand on one band (y 339-638 and 339-629).
+    Touching is not overlapping: set one under the other the right
+    table went 316pt down the page and the transcript to a second page,
+    which it has done since before every phase this file records."""
+    from dockit.convert.layout_ir import LayoutItem
+
+    def table(block_id, bbox):
+        return LayoutItem(kind="table", bbox=tuple(bbox),
+                          payload={"block": {"id": block_id, "bbox": list(bbox)},
+                                   "source_block_id": block_id, "lines": ()})
+    left = table("t1", [31.2, 339.0, 309.0, 638.0])
+    right = table("t2", [309.0, 339.0, 587.0, 629.0])
+
+    rows = dl._band_rows([left, right])
+    assert list(rows) == [0] and rows[0]["columns"] == ((left,), (right,))
+    # Overlapping by a hair is still no row.
+    assert dl._band_rows([left, table("t3", [308.0, 339.0, 587.0, 629.0])]) == {}
+
+
 def test_band_rows_seat_a_photo_between_two_signatures():
     """`holdout10` page 1: the graduate's photo (x 407-492, y 439-524)
     stands BETWEEN the two signatures. `_image_rows` leaves text on both
@@ -4135,6 +4169,65 @@ def test_a_heading_rule_becomes_a_paragraph_bottom_border(boxed_heading_pdf,
         f"expected the box as one cell's borders, got {len(cell_borders)}")
     assert re.findall(r"<w:(top|start|bottom|end)\b", cell_borders[0]) == [
         "top", "start", "bottom", "end"]
+
+
+def _cell_widths_disagreeing_with_the_grid(document):
+    """`(table index, cell index, tcW pt, grid pt)` for every cell whose
+    `w:tcW` is not the grid columns it spans, over every table, nested
+    ones included. Word lays a fixed table out by the cells' own widths
+    and reconciles them against the grid; LibreOffice takes the grid.
+    A stale `tcW` -- python-docx's even split, left standing after the
+    grid was rewritten -- renders right in one and wrong in the other."""
+    from docx.oxml.ns import qn
+
+    out = []
+    for t_index, tbl in enumerate(document.element.body.iter(qn("w:tbl"))):
+        grid = [int(g.get(qn("w:w"))) for g in tbl.find(qn("w:tblGrid"))]
+        for tr in tbl.findall(qn("w:tr")):
+            at = 0
+            for c_index, tc in enumerate(tr.findall(qn("w:tc"))):
+                tc_pr = tc.find(qn("w:tcPr"))
+                span = tc_pr.find(qn("w:gridSpan")) if tc_pr is not None else None
+                n = int(span.get(qn("w:val"))) if span is not None else 1
+                width = sum(grid[at:at + n]); at += n
+                tcw = tc_pr.find(qn("w:tcW")) if tc_pr is not None else None
+                if tcw is not None and tcw.get(qn("w:type")) == "dxa":
+                    if abs(int(tcw.get(qn("w:w"))) - width) > 2:
+                        out.append((t_index, c_index, int(tcw.get(qn("w:w"))) / 20, width / 20))
+    return out
+
+
+def test_a_frame_beside_the_flow_gives_its_cells_the_grid_s_widths(tmp_path):
+    """`tes2` page 1 in Word: the biodata and the title stand in the left
+    cell of a 1x2 row whose right cell holds the photo frame -- grid
+    456.4 / 97.8pt -- but both cells still carried python-docx's even
+    split, 277.1pt each. LibreOffice lays a fixed table out by the grid
+    and rendered it right; Word lays it out by the cells' own widths,
+    so the title wrapped to four lines and the biodata's values were
+    cut at the cell's edge. Every cell's `tcW` is the grid's, in every
+    frame this file opens (`align_cell_widths_to_grid`)."""
+    from dockit.docpack import DocPack
+
+    title = _fidelity_block("t", (172.0, 60.0, 420.0, 80.0), "TRANSKRIP AKADEMIK",
+                            role="heading")
+    kv = _fidelity_block("k", (40.0, 100.0, 330.0, 136.0),
+                         "Nama : Joel Denesik\nNIM : 1754201043\nFakultas : Pertanian")
+    lines = [_fidelity_line("t", title["bbox"], title["text"])]
+    for i, text in enumerate(kv["text"].split("\n")):
+        lines.append(_fidelity_line("k", (40.0, 100.0 + 12.0 * i, 330.0, 112.0 + 12.0 * i), text))
+    pack = _manual_fidelity_pack(
+        tmp_path, [{"n": 1, "width": 595.28, "height": 841.89,
+                    "blocks": [title, kv], "lines": lines}])
+    pack.write_page_graphics(1, {
+        "rules": [],
+        "boxes": [{"bbox": [456.0, 70.0, 541.0, 183.0], "width": 0.6,
+                   "stroke": True, "fill": None}]})
+
+    document = Document(str(dl.to_docx_layout(
+        DocPack.open(tmp_path / "manual-dp"), tmp_path / "beside.docx")))
+
+    assert len(document.tables) >= 1
+    assert _cell_widths_disagreeing_with_the_grid(document) == []
 
 
 def test_a_box_around_one_block_is_drawn_at_the_box_s_geometry(
@@ -6932,11 +7025,12 @@ def test_the_reference_document_recognises_all_three_key_value_regions(tmp_path)
     # 34-row 12-column table: lattice welds panels that share a border,
     # and the union of both panels' row bands invented rows that are in
     # neither printed list. See ingest/tables.py._split_repeated_panels.
-    shapes = [(len(t.rows), len(t.columns)) for t in doc.tables]
-    assert shapes == [(7, 3), (33, 6), (30, 6), (1, 3), (1, 3)], (
+    # The two transcript halves are the cells of one 1x2 row.
+    shapes = [(len(t.rows), len(t.columns)) for t in _all_tables(doc)]
+    assert shapes == [(7, 3), (1, 2), (33, 6), (30, 6), (1, 3), (1, 3)], (
         f"unexpected table shapes: {shapes}")
 
-    judul_skripsi, predikat = doc.tables[3], doc.tables[4]
+    judul_skripsi, predikat = _all_tables(doc)[4], _all_tables(doc)[5]
     judul_first_col = judul_skripsi._tbl.tblGrid.gridCol_lst[0].w
     predikat_first_col = predikat._tbl.tblGrid.gridCol_lst[0].w
     assert judul_first_col == predikat_first_col, (

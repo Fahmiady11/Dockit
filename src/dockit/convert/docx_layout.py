@@ -5648,7 +5648,10 @@ def _band_rows(items, skip=frozenset(), extent=None) -> dict[int, dict]:
             continue
         edges = [(min(boxes[i][0] for i in col), max(boxes[i][2] for i in col))
                  for col in columns]
-        if any(a[1] >= b[0] for a, b in zip(edges, edges[1:])):
+        # Strictly overlapping columns are no row; two lattice tables
+        # that share their ruling at one x (`tes.pdf`'s two halves of a
+        # transcript, 31-309 and 309-587) touch, and are.
+        if any(a[1] > b[0] for a, b in zip(edges, edges[1:])):
             continue
         rows[min(members)] = {
             "columns": tuple(tuple(items[i] for i in col) for col in columns),
@@ -5707,7 +5710,7 @@ def _emit_abreast_row(document, pack, row, border_rules, kv_by_block,
     """
     columns = _row_columns(row)
     boundaries = [(a.bbox[2] + b.bbox[0]) / 2.0 for a, b in zip(columns, columns[1:])]
-    if columns[-1].bbox[2] >= right - ALIGN_TOL:
+    if _takes_overhang(columns[-1], right):
         right += max(0.0, overhang)
     table_row, edges = _open_column_frame(document, boundaries, left, right)
     band_top = row["bbox"][1] - _short_band_lead(columns, kv_by_block, decorations)
@@ -5743,12 +5746,23 @@ def _emit_paragraph_row(document, pack, row, border_rules, kv_by_block,
     but the source's.
     """
     first, second = columns = _row_columns(row)
-    if second.bbox[2] >= right - ALIGN_TOL:
+    if _takes_overhang(second, right):
         right += max(0.0, overhang)
     _emit_short_two_columns(
         document, pack, columns, border_rules, kv_by_block, kv_box_by_block,
         decorations, left=left, right=right,
         boundary=(first.bbox[2] + second.bbox[0]) / 2.0)
+
+
+def _takes_overhang(column, right: float) -> bool:
+    """Does a row's last column take the room past `right`? Only text
+    whose ink reaches the edge: a paragraph's box is what wraps it, and
+    the margin is room. A table writes its own grid at the source's
+    width and needs none -- and a frame widened into the margin for it
+    is a grid wider than the text column (`tes.pdf`'s two transcript
+    halves, the right one ruled to the margin)."""
+    return (column.bbox[2] >= right - ALIGN_TOL
+            and all(item.kind == "paragraph" for item in column.items))
 
 
 def _row_columns(row) -> tuple:
@@ -6995,7 +7009,14 @@ def _emit_column_beside_box(document, pack, layout_column, border_rules,
     table.autofit = False
     _zero_cell_margins(table)
     first = max(1.0, bx0 - left)
-    _set_grid_widths(table, [first, max(1.0, right - left - first)])
+    # The cells' own widths as well as the grid: Word lays a fixed
+    # table out by `tcW` and reconciles it against the grid, and with
+    # python-docx's even split left standing `tes2`'s biodata cell was
+    # 277pt of a 456pt column in Word -- the title wrapped to four lines
+    # and the values were cut at the cell's edge -- while LibreOffice,
+    # which takes the grid, rendered it right.
+    align_cell_widths_to_grid(
+        table, _set_grid_widths(table, [first, max(1.0, right - left - first)]))
     _set_table_indent(table, 0.0)
     row = table.rows[0]
     row._tr.get_or_add_trPr().append(OxmlElement("w:cantSplit"))
@@ -7017,7 +7038,7 @@ def _emit_column_beside_box(document, pack, layout_column, border_rules,
     frame = frame_cell.add_table(rows=1, cols=1)
     frame.autofit = False
     _zero_cell_margins(frame)
-    _set_grid_widths(frame, [max(1.0, bx1 - bx0)])
+    align_cell_widths_to_grid(frame, _set_grid_widths(frame, [max(1.0, bx1 - bx0)]))
     width = float(box.get("width") or 0.0)
     _set_cell_borders(frame.rows[0].cells[0],
                       {side: width for side in ("top", "bottom",
