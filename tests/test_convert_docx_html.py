@@ -79,7 +79,9 @@ def test_html_uses_the_manifest_header_for_a_continuation_table(
     # Two tables, both headed by the real column names. Cells carry the
     # borders the page draws as inline style, so match on tag and text.
     def cells(tag, values):
-        return "".join(f"<{tag}[^>]*>{re.escape(c)}</{tag}>" for c in values)
+        # A cell drawn from its line records wraps its text in spans.
+        return "".join(f"<{tag}[^>]*>(<span[^>]*>)*{re.escape(c)}"
+                       f"(</span>)*</{tag}>" for c in values)
 
     assert markup.count("<table>") == 2
     assert len(re.findall(cells("th", truth["header"]), markup)) == 2

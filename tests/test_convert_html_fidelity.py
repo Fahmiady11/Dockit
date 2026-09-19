@@ -1298,6 +1298,12 @@ def _lattice_cell(x0, top, x1, bottom, text_h=7.0, font=None, inset=2.0):
                              "color": "#000000"}}
 
 
+def _cell_texts(tag, markup):
+    """Each `tag` cell's text, inner spans stripped."""
+    return [re.sub(r"<[^>]+>", "", inner)
+            for inner in re.findall(rf"<{tag}[^>]*>(.*?)</{tag}>", markup)]
+
+
 def test_a_spanning_header_is_emitted_with_rowspan_and_colspan(
         spanned_table_pdf, tmp_path):
     """`tes`'s header: 'No', 'Mata Kuliah', 'SKS' and 'Nilai x SKS' stand
@@ -1317,12 +1323,11 @@ def test_a_spanning_header_is_emitted_with_rowspan_and_colspan(
 
     head = markup.split("<thead")[1].split("</thead>")[0]
     assert head.count("<tr") == 2
-    assert re.search(r'<th[^>]*rowspan="2"[^>]*>Item</th>', head)
-    assert re.search(r'<th[^>]*colspan="2"[^>]*>Score</th>', head)
-    assert re.findall(r"<th[^>]*>([^<]*)</th>", head) == [
-        "Item", "Score", "A", "B"]
+    assert re.search(r'<th[^>]*rowspan="2"[^>]*>(<span[^>]*>)*Item<', head)
+    assert re.search(r'<th[^>]*colspan="2"[^>]*>(<span[^>]*>)*Score<', head)
+    assert _cell_texts("th", head) == ["Item", "Score", "A", "B"]
     body = markup.split("<tbody>")[1].split("</tbody>")[0]
-    assert re.findall(r"<td[^>]*>([^<]*)</td>", body) == [
+    assert _cell_texts("td", body) == [
         "First", "1", "2", "Second", "3", "4"]
     assert "rowspan" not in body and "colspan" not in body
 
@@ -1516,3 +1521,65 @@ def test_a_regular_line_under_a_bold_block_name_is_regular(tmp_path):
     assert re.search(r'<span class="at" style="left:0pt;top:10pt">'
                      r'<span style="[^"]*font-weight:400;font-style:normal'
                      r'[^"]*">NIP 1986</span></span>', markup)
+
+
+def test_a_cell_is_drawn_from_its_own_line_records(tmp_path):
+    """`tes3` page 2's panel row 'Jumlah (Kredit x Angka) : 525.3
+    Yudisium :' is one cell whose CSV text is one space per gap; the
+    source puts the colon at x=201.26 (a column it shares with the rows
+    above and below) and 'Yudisium' 158pt after '525.3'. The cell is
+    placed from its `line_records` exactly as a page block is from its
+    lines -- same `_placed_lines`, same guard -- inside a `placed` cell
+    whose own box is the containing block, and every piece stands at
+    the source's x. A cell whose records do not spell its text keeps
+    the flowed text."""
+    def record(bbox, text, words, font=None):
+        return {"bbox": bbox, "font": font or _FONT,
+                "lines": [[words[0][1], bbox[1] + 2, words[-1][2],
+                           bbox[3] - 2]],
+                "line_records": [_line("", [words[0][1], bbox[1] + 2,
+                                            words[-1][2], bbox[3] - 2],
+                                       words, font=font)]}
+
+    cells = [
+        [record([10, 40, 190, 55], "Label",
+                [("Label", 12.0, 40.0)])],
+        [record([10, 55, 190, 70], "Jumlah : 525 Yudisium :",
+                [("Jumlah", 12.0, 40.0), (":", 80.0, 82.0),
+                 ("525", 84.0, 100.0), ("Yudisium", 150.0, 180.0),
+                 (":", 186.0, 188.0)])],
+        [record([10, 70, 190, 85], "IPK : 3,65",
+                [("IPK", 12.0, 30.0), (":", 80.0, 82.0),
+                 ("3,65", 84.0, 100.0)])],
+        [{**record([10, 85, 190, 100], "Judul :", [("Judul", 12.0, 30.0)]),
+          "bbox": [10, 85, 190, 100]}],
+    ]
+    pack = _html_pack(
+        tmp_path, [_table_stub(bbox=(10, 40, 190, 100))],
+        tables=[{"id": "t1", "page": 1, "bbox": [10, 40, 190, 100],
+                 "header": ["Label"], "cells": cells, "font": _FONT,
+                 "header_font": _FONT,
+                 "rows": [["Label"], ["Jumlah : 525 Yudisium :"],
+                          ["IPK : 3,65"], ["Judul :"]]}])
+
+    markup = convert.to_html(pack, tmp_path / "out.html").read_text()
+
+    assert "th.placed, td.placed { position: relative; padding: 0;" in markup
+    # The colon on its column and the value at its own x, as
+    # `_colon_cut` deals a page line; `<br>` between pieces keeps a
+    # text-only reading in order and, at the cell's zero line-height,
+    # adds nothing to the row.
+    assert ('<td class="placed" style="vertical-align:middle">'
+            '<span class="at" style="left:2pt;top:2pt">Jumlah</span><br>'
+            '<span class="at" style="left:70pt;top:2pt">:</span><br>'
+            '<span class="at" style="left:74pt;top:2pt">525</span><br>'
+            '<span class="at" style="left:140pt;top:2pt">Yudisium :</span>'
+            '</td>') in markup
+    assert ('<td class="placed" style="vertical-align:middle">'
+            '<span class="at" style="left:2pt;top:2pt">IPK</span><br>'
+            '<span class="at" style="left:70pt;top:2pt">:</span><br>'
+            '<span class="at" style="left:74pt;top:2pt">3,65</span>'
+            '</td>') in markup
+    # 'Judul :' has a record for 'Judul' alone: not its text, so flowed.
+    assert re.search(r'<td[^>]*style="vertical-align:middle">Judul :</td>',
+                     markup)

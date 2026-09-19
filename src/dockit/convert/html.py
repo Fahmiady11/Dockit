@@ -59,6 +59,14 @@ body { margin: 0; padding: 2rem 1rem; overflow-x: auto; color: #111;
    the lines are what a text-only reading of the page still gets; they
    move nothing, because every visible piece is out of flow. */
 .block.placed .at { position: absolute; }
+/* A cell drawn the same way: its box is the containing block, its
+   padding gone so a piece's x is measured from the cell's own edge, and
+   its line-height zero so the <br>s between the pieces -- which keep a
+   text-only reading of the cell in order -- add no height to the row,
+   whose height is the source's. */
+th.placed, td.placed { position: relative; padding: 0; line-height: 0; }
+th.placed .at, td.placed .at { position: absolute; white-space: nowrap;
+                               line-height: 1; }
 .table-wrap { margin: 0; overflow: hidden; }
 table { border-collapse: collapse; table-layout: fixed; width: 100%; height: 100%; }
 th, td { border: 1px solid #222; padding: 0 2pt; line-height: 1;
@@ -519,10 +527,10 @@ def _placed_lines(block: dict, lines: list[dict], columns):
     return placed
 
 
-def _placed_html(block: dict, placed, base_style: str) -> str:
-    """One block's markup with every piece at its own source position."""
-    left, top = float(block["bbox"][0]), float(block["bbox"][1])
-    block_font = _font_style(block.get("font"))
+def _placed_spans(origin, placed, base_font: str) -> str:
+    """Every piece of `placed` as an `.at` span at its own source
+    position, relative to `origin` -- the block's or the cell's box."""
+    left, top = float(origin[0]), float(origin[1])
     spans = []
     for index, (x, y, pieces) in enumerate(placed):
         if index:
@@ -531,7 +539,7 @@ def _placed_html(block: dict, placed, base_style: str) -> str:
         for piece in pieces:
             text = _text_html(piece["text"])
             style = _font_style(piece.get("font"))
-            if style and style != block_font:
+            if style and style != base_font:
                 # Explicit, so a regular piece under a bold block name
                 # writes `font-weight:400` rather than inheriting bold.
                 style = _font_style(piece.get("font"), explicit=True)
@@ -543,10 +551,16 @@ def _placed_html(block: dict, placed, base_style: str) -> str:
         spans.append(
             f'<span class="at" style="left:{_number(x - left)}pt;'
             f'top:{_number(y - top)}pt">{"".join(inner)}</span>')
+    return "".join(spans)
+
+
+def _placed_html(block: dict, placed, base_style: str) -> str:
+    """One block's markup with every piece at its own source position."""
+    spans = _placed_spans(block["bbox"], placed, _font_style(block.get("font")))
     tag = "h2" if block["role"] == "heading" else "p"
     return (f'<div class="block placed"'
             f' style="{html.escape(base_style, quote=True)}">'
-            f"<{tag}>{''.join(spans)}</{tag}></div>")
+            f"<{tag}>{spans}</{tag}></div>")
 
 
 def _column_widths(cells, column_count: int) -> list[float]:
@@ -693,8 +707,15 @@ def _table_aligns(cells, column_count: int):
 
 
 def _cell_html(tag: str, text, align: str, style: str = "",
-               span: tuple[int, int] | None = None) -> str:
-    classes = f' class="{align}"' if align in {"center", "right"} else ""
+               span: tuple[int, int] | None = None,
+               content: str | None = None) -> str:
+    """One cell. `content` is its text already placed line by line
+    (`_cell_content`); the cell is then `placed` and its text is drawn
+    at the source's positions rather than flowed."""
+    classes = [align] if align in {"center", "right"} else []
+    if content is not None:
+        classes.append("placed")
+    class_attr = f' class="{" ".join(classes)}"' if classes else ""
     styled = f' style="{html.escape(style, quote=True)}"' if style else ""
     attrs = ""
     if span:
@@ -703,7 +724,36 @@ def _cell_html(tag: str, text, align: str, style: str = "",
             attrs += f' colspan="{colspan}"'
         if rowspan > 1:
             attrs += f' rowspan="{rowspan}"'
-    return f"<{tag}{classes}{attrs}{styled}>{_text_html(text)}</{tag}>"
+    inner = content if content is not None else _text_html(text)
+    return f"<{tag}{class_attr}{attrs}{styled}>{inner}</{tag}>"
+
+
+def _cell_content(record: dict | None, text, columns, base_font: str
+                  ) -> str | None:
+    """A cell's text placed from its own line records, or None.
+
+    The cell is the block: `_placed_lines` reads its `line_records` --
+    the same shape as a page line, written by the same ingest code --
+    against the cell's bbox and text, under the same guard (records
+    that do not spell the text place nothing). What that buys a table
+    is what it bought the page: `tes3` page 2's panel rows put three
+    colons at x=201.26 and 'Yudisium :' 158pt after '525.3', and the
+    CSV spells each as one space; `tes12` page 2's grade legend is
+    twenty-eight lines laid out as three columns inside two cells; a
+    two-line course name keeps the leading the source gave its lines
+    rather than the stylesheet's `line-height: 1`; and a cell whose
+    runs differ in face ('Kode Matakuliah' bold over 'Code' italic,
+    `tes5`) keeps each. The row's measured height holds the cell's box,
+    so nothing below the table moves however wide the substitute face.
+    """
+    if not record or not record.get("line_records"):
+        return None
+    cell = {"bbox": record["bbox"], "text": text,
+            "font": record.get("font")}
+    placed = _placed_lines(cell, record["line_records"], columns)
+    if placed is None:
+        return None
+    return _placed_spans(record["bbox"], placed, base_font)
 
 
 # A source hairline is recorded at width 0 and still prints; the thinnest
@@ -863,6 +913,16 @@ def _table_html(entry, rows, cells=None, layout_style: str = "",
 
     table_font = _font_style(entry.get("font"))
     head_font = _font_style(entry.get("header_font"))
+    # The table's own colon columns, from its cells' line records: a
+    # colon inside a cell never voted on the page's columns
+    # (`to_html`), and the page's never reach a cell. `tes3` page 2's
+    # three panel-row colons share one x and are a column of the table.
+    table_columns = colon_columns({
+        entry.get("id") or "table": [
+            line for row in (cells or []) for cell in row
+            if isinstance(cell, dict)
+            for line in (cell.get("line_records") or [])
+            if line.get("bbox")]})
 
     def cell_style(record: dict | None, row_index: int, column: int,
                    row_font: str) -> str:
@@ -902,9 +962,13 @@ def _table_html(entry, rows, cells=None, layout_style: str = "",
             record = record_at(row_index, column)
             span = geometry["spans"].get((row_index, column)) \
                 if geometry else None
-            cells_html.append(_cell_html(
-                tag, value, align,
-                cell_style(record, row_index, column, row_font), span))
+            style = cell_style(record, row_index, column, row_font)
+            content = _cell_content(record, value, table_columns,
+                                    _font_style((record or {}).get("font"))
+                                    if record and record.get("font")
+                                    else row_font)
+            cells_html.append(_cell_html(tag, value, align, style, span,
+                                         content))
         height = ""
         if geometry and row_index < len(geometry["heights"]) \
                 and geometry["heights"][row_index] > 0:
