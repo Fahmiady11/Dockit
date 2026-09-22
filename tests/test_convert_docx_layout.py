@@ -4517,6 +4517,22 @@ def test_a_boxed_signature_s_names_keep_the_source_gap_under_their_labels(
             pytest.approx(398.2 - 346.7, abs=0.15))
 
 
+def test_a_signature_date_may_start_one_line_above_the_other_label():
+    """The transcript's right signer starts with a date one line above
+    ``DIREKTUR``, while both left/right label stacks end on the same
+    baseline.  They still form one signature row around the photo frame.
+    """
+    from types import SimpleNamespace
+
+    from dockit.convert.docx_layout import _aligned_signature_rows
+
+    labels = [SimpleNamespace(bbox=(60.0, 610.0, 235.0, 629.0)),
+              SimpleNamespace(bbox=(410.0, 598.0, 475.0, 629.0))]
+    details = [SimpleNamespace(bbox=(90.0, 705.0, 210.0, 724.0)),
+               SimpleNamespace(bbox=(380.0, 705.0, 500.0, 724.0))]
+    assert _aligned_signature_rows(labels, details)
+
+
 def test_a_signature_block_without_a_box_takes_its_old_path(
         boxless_signature_pdf, tmp_path):
     """`tes2` page 2's 'Dekan, / Rektor,' pair has no photo frame, and

@@ -10,18 +10,74 @@ from __future__ import annotations
 
 import itertools
 import math
+import os
 import shutil
 import statistics
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pdfplumber
+from docx import Document
 
 from dockit.convert import run as convert_run
 from dockit.docpack import DocPack
 from dockit.ingest import ingest
 
-SOFFICE = shutil.which("soffice") or shutil.which("libreoffice")
+def _soffice_env(work: Path) -> dict[str, str]:
+    """An isolated, writable LibreOffice process environment.
+
+    Finding the binary is not enough: restricted runners can expose
+    ``soffice`` while preventing it from starting its conversion process.
+    A private profile also prevents an unrelated desktop/parallel test
+    instance from taking the shared user-profile lock.
+    """
+    runtime = work / "lo-runtime"
+    config = work / "lo-config"
+    home = work / "lo-home"
+    for directory in (runtime, config, home):
+        directory.mkdir(parents=True, exist_ok=True)
+    runtime.chmod(0o700)
+    return {
+        **os.environ,
+        "HOME": str(home),
+        "XDG_CONFIG_HOME": str(config),
+        "XDG_RUNTIME_DIR": str(runtime),
+        "SAL_USE_VCLPLUGIN": "svp",
+    }
+
+
+def _soffice_command(executable: str, work: Path, source: Path) -> list[str]:
+    profile = (work / "lo-profile").resolve().as_uri()
+    return [executable, f"-env:UserInstallation={profile}", "--headless",
+            "--convert-to", "pdf", "--outdir", str(work), str(source)]
+
+
+def _working_soffice() -> str | None:
+    """Return a converter only when a real DOCX-to-PDF probe succeeds."""
+    executable = shutil.which("soffice") or shutil.which("libreoffice")
+    if executable is None:
+        return None
+    try:
+        with tempfile.TemporaryDirectory() as raw_work:
+            work = Path(raw_work)
+            source = work / "probe.docx"
+            document = Document()
+            document.add_paragraph("dockit soffice capability probe")
+            document.save(source)
+            completed = subprocess.run(
+                _soffice_command(executable, work, source),
+                env=_soffice_env(work), capture_output=True, timeout=30,
+                check=False,
+            )
+            if completed.returncode != 0 or not (work / "probe.pdf").is_file():
+                return None
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return executable
+
+
+SOFFICE = _working_soffice()
 
 
 def group_lines(words: list[dict]) -> list[list[tuple[str, float]]]:
@@ -129,8 +185,9 @@ def measure(pdf: Path, workdir) -> dict | None:
     pack_root = work / f"dp_{pdf.stem}"
     ingest(pdf, pack_root)
     docx = convert_run(DocPack.open(pack_root), "docx-layout", work / f"{pdf.stem}.docx")
-    subprocess.run([SOFFICE, "--headless", "--convert-to", "pdf", "--outdir", str(work), str(docx)],
-                   capture_output=True, check=True, timeout=300)
+    subprocess.run(_soffice_command(SOFFICE, work, docx),
+                   env=_soffice_env(work), capture_output=True, check=True,
+                   timeout=300)
     rendered = work / f"{pdf.stem}.pdf"
     src, src_lines, pages_source = words_by_page(pdf)
     out, out_lines, pages_out = words_by_page(rendered)

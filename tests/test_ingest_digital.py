@@ -84,6 +84,17 @@ def _word(x0, x1, top, text, bottom=None):
             "bottom": bottom if bottom is not None else top + 10, "text": text}
 
 
+def test_a_four_point_value_shift_stays_on_its_bilingual_label_row():
+    lines = textlayer._lines([
+        _word(50, 120, 100, "Nama"),
+        _word(185, 188, 104, ":"),
+        _word(195, 240, 104, "Value"),
+        _word(50, 120, 112, "Name"),
+    ])
+    assert [[word["text"] for word in line] for line in lines] == [
+        ["Nama", ":", "Value"], ["Name"]]
+
+
 def test_a_gutter_explained_by_every_row_s_own_colon_is_dismissed():
     """The `tes7` defect, isolated: every row's label ends at x=90 and its
     colon starts at x=110 (labels are left-aligned so every colon lines
@@ -117,6 +128,28 @@ def test_a_tight_real_split_at_the_same_band_is_not_dismissed():
         [_word(10, 90, 300, "LeftReal"), _word(110, 160, 300, "RightReal")],
     ]
     assert not textlayer._gutter_is_key_value_artifact((90, 110), lines)
+
+
+def test_two_value_colons_on_one_line_do_not_hide_the_column_gutter():
+    """A transcript may vertically centre both values between bilingual
+    labels, leaving ``: left value    : right value`` on one baseline.
+    The second colon begins the other column; it is not the only
+    label/value separator on the line and must not suppress the gutter.
+    """
+    line = [
+        _word(185, 188, 100, ":"),
+        _word(195, 220, 100, "Left"),
+        _word(425, 428, 100, ":"),
+        _word(435, 470, 100, "Right"),
+    ]
+    assert not textlayer._is_single_key_value_gap(line, line[2], line[3])
+    assert not textlayer._is_single_key_value_gap(line, line[1], line[2])
+
+
+def test_one_value_colon_still_marks_a_key_value_gap():
+    line = [_word(40, 90, 100, "Label"), _word(110, 113, 100, ":"),
+            _word(120, 160, 100, "Value")]
+    assert textlayer._is_single_key_value_gap(line, line[0], line[1])
 
 
 def test_a_wide_gap_that_merely_contains_the_band_does_not_count():

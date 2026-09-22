@@ -16,7 +16,10 @@ import pytest
 from tests.fidelity import docx_metrics, pipeline
 
 BASELINES = Path(__file__).parent / "baselines"
-needs_soffice = pytest.mark.skipif(docx_metrics.SOFFICE is None, reason="soffice not installed")
+needs_soffice = pytest.mark.skipif(
+    docx_metrics.SOFFICE is None,
+    reason="soffice is not installed or cannot convert in this environment",
+)
 
 
 def _baseline(document):

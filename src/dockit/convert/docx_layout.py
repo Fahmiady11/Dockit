@@ -6548,8 +6548,18 @@ def _aligned_signature_rows(labels, details) -> bool:
     band, the names start on one line band, and a signing area at least
     `PAIRED_GRID_GAP_MIN_PT` tall separates every label from its name.
     """
-    if (max(label.bbox[1] for label in labels)
-            - min(label.bbox[1] for label in labels) > ALIGN_TOL):
+    # One side may carry a date above the signer title while both title
+    # stacks finish on the same baseline.  Their tops then differ by one
+    # line even though they are the same signature row (the academic
+    # transcript shape).  Accept either aligned tops or aligned bottoms;
+    # the detail/name row below must still align at its top.
+    label_tops_aligned = (
+        max(label.bbox[1] for label in labels)
+        - min(label.bbox[1] for label in labels) <= ALIGN_TOL)
+    label_bottoms_aligned = (
+        max(label.bbox[3] for label in labels)
+        - min(label.bbox[3] for label in labels) <= ALIGN_TOL)
+    if not (label_tops_aligned or label_bottoms_aligned):
         return False
     if (max(detail.bbox[1] for detail in details)
             - min(detail.bbox[1] for detail in details) > ALIGN_TOL):
@@ -6602,8 +6612,10 @@ def _boxed_signature_sections(sections, index: int,
     - `sections[index]` and `sections[index + 2]` are each two columns
       of exactly one paragraph, and the section between them is one
       unsplit paragraph carrying a `box_bbox` (`classify_decorations`);
-    - the box overlaps both bands vertically: its top is above the label
-      band's bottom and its bottom below the name band's top;
+    - the box overlaps both bands vertically, or starts within alignment
+      tolerance directly below the label band (a frame may deliberately
+      clear the signer title by a few points), and its bottom lies below
+      the name band's top;
     - the box stands between the columns horizontally: at or right of
       both left-hand items' right edges, at or left of both right-hand
       items' left edges;
@@ -6635,7 +6647,7 @@ def _boxed_signature_sections(sections, index: int,
     if deco is None:
         return None
     bx0, btop, bx1, bbottom = deco["box_bbox"]
-    if btop >= top.bbox[3] or bbottom <= bottom.bbox[1]:
+    if btop > top.bbox[3] + ALIGN_TOL or bbottom <= bottom.bbox[1]:
         return None
     if bx0 < max(labels[0].bbox[2], details[0].bbox[2]):
         return None

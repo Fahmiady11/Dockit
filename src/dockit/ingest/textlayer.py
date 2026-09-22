@@ -7,7 +7,11 @@ from .roles import (HEADING_MAX_LINES, HEADING_SIZE_RATIO,
                     finalize_block_order, make_table_stub_block,
                     word_in_any_table)
 
-LINE_TOLERANCE = 3.0      # points of vertical wobble still counted one line
+# ReportLab forms commonly centre a value between a bilingual label pair by
+# shifting it 4pt down from the first label.  Those words share one visual row
+# even though their font boxes do not share a top.  Keep a small margin above
+# that observed offset without reaching the normal 9-12pt line pitch.
+LINE_TOLERANCE = 4.1      # points of vertical wobble still counted one line
 GUTTER_MIN_WIDTH = 18.0   # points of empty vertical band that marks a column
 MIXED_GUTTER_MIN_LINES = 2  # one wide word gap is not a column section
 MIXED_GUTTER_CENTER_RANGE = (1.0 / 3.0, 2.0 / 3.0)
@@ -132,6 +136,21 @@ def _is_key_value_gap(left: dict, right: dict) -> bool:
         str(left.get("text", "")).rstrip().endswith(":")
         or str(right.get("text", "")).lstrip().startswith(":")
     )
+
+
+def _is_single_key_value_gap(line: list[dict], left: dict,
+                             right: dict) -> bool:
+    """Whether ``left``/``right`` is the one key/value split on a line.
+
+    A bilingual two-column form can place both values on a slightly
+    shifted baseline, producing ``: left value    : right value`` as one
+    visual line.  The gap before the second colon is a column gutter, not
+    the label/value gap of one field.  Treating every colon-led gap as a
+    key/value artifact kept that whole line in the spanning group and
+    interleaved the two columns during conversion.
+    """
+    colons = sum(str(word.get("text", "")).strip() == ":" for word in line)
+    return colons == 1 and _is_key_value_gap(left, right)
 
 
 def _gutter_is_key_value_artifact(gutter: tuple[int, int],
@@ -369,7 +388,7 @@ def _mixed_column_groups(words, page_width: float) -> list[list[dict]] | None:
             left
             and right
             and gap >= GUTTER_MIN_WIDTH
-            and not _is_key_value_gap(left[-1], right[0])
+            and not _is_single_key_value_gap(line, left[-1], right[0])
         ):
             left_column.extend(left)
             right_column.extend(right)

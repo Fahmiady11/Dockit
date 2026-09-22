@@ -1334,22 +1334,29 @@ def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
                 if strategy == "lattice" and part[1] is not None:
                     panels = _split_repeated_panels(part[0], part[1])
                 if panels is None:
-                    expanded.append((*part, False))
+                    expanded.append((*part, False, False))
                 else:
-                    expanded.extend((*panel, index > 0)
+                    expanded.extend((*panel, index > 0, True)
                                     for index, panel in enumerate(panels))
             for (part_extracted, part_bbox_rows, part_bbox,
-                 panel_of_previous) in expanded:
+                 panel_of_previous, split_panel) in expanded:
                 cleaned = _clean(part_extracted)
-                # Discard entirely-blank rows
-                keep_mask = [any(row) for row in cleaned]
+                # A lattice row has explicit cell geometry: an entirely
+                # blank one is still a real, ruled row and must survive for
+                # position-faithful/editable output.  Stream extraction has
+                # no such evidence and routinely invents phantom blank rows
+                # from generous line pitch, so keep filtering those.
+                keep_mask = ([True] * len(cleaned) if strategy == "lattice"
+                             and part_bbox_rows is not None
+                             and not split_panel
+                             else [any(row) for row in cleaned])
                 rows = [row for row, keep in zip(cleaned, keep_mask) if keep]
                 cell_bbox = None
                 if part_bbox_rows is not None:
                     # table.rows[i].cells[j] is a (x0, top, x1, bottom)
                     # 4-tuple or None, in the same row/column order as
                     # table.extract() -- this is the alignment hazard: the
-                    # blank-row filter above shifts row indices in `rows`, so
+                    # the row policy above may shift row indices in `rows`, so
                     # the identical keep_mask (by index, derived from the SAME
                     # `cleaned` rows) must be applied here too, or text and
                     # bbox silently misalign (text for row N ends up paired

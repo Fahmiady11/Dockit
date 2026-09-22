@@ -150,10 +150,9 @@ GROUND_TRUTH = {
     },
     "table_with_blank_row": {
         # A ruled (lattice) table with a genuinely blank row in the middle
-        # -- regression fixture for the row/cell_bbox alignment hazard: the
-        # blank-row filter in tables.extract_tables shifts row indices in
-        # the CSV, and the per-cell bbox list must be filtered by the exact
-        # same mask (by index) or text and bbox silently misalign.
+        # -- regression fixture for preserving a real writable row and for
+        # keeping its CSV/cell_bbox indices aligned. Stream-only phantom
+        # blank rows are still filtered separately.
         "header": ["Item", "Qty", "Price"],
         "row1": ["Widget", "3", "10.00"],
         "row2": ["Gadget", "1", "45.00"],

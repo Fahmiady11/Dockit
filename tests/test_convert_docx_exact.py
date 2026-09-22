@@ -253,11 +253,11 @@ def test_stream_table_sidecar_does_not_change_exact_conversion(
 def test_table_with_blank_middle_row_keeps_cell_bbox_aligned(
     table_with_blank_row_pdf, tmp_path
 ):
-    """The alignment hazard from the feature brief: tables.py's blank-row
-    filter shifts row indices in the CSV, and cell_bbox must be filtered by
-    the EXACT same mask or text/bbox silently misalign. Verified here
-    against an independent recomputation straight from pdfplumber, not
-    against tables.py's own internals."""
+    """A genuinely ruled blank row is document structure, not noise.
+
+    Its empty CSV cells and geometry must stay aligned so Word preserves
+    the writable row instead of collapsing the table vertically.
+    """
     import pdfplumber
 
     from dockit.ingest import tables as tables_mod
@@ -266,7 +266,7 @@ def test_table_with_blank_middle_row_keeps_cell_bbox_aligned(
         page = pdf.pages[0]
         raw_table = page.find_tables(table_settings=tables_mod._LATTICE)[0]
         raw_text_rows = [[(c or "").strip() for c in row] for row in raw_table.extract()]
-        keep_mask = [any(row) for row in raw_text_rows]
+        keep_mask = [True] * len(raw_text_rows)
         expected_rows = [row for row, keep in zip(raw_text_rows, keep_mask) if keep]
         expected_bbox = [
             [[round(float(v), 2) for v in cell] if cell is not None else None
@@ -278,9 +278,10 @@ def test_table_with_blank_middle_row_keeps_cell_bbox_aligned(
     entry = manifest["tables"][0]
     truth = fixtures.GROUND_TRUTH["table_with_blank_row"]
 
-    assert entry["row_count"] == 3  # header + 2 data rows; blank row dropped
+    assert entry["row_count"] == 4
     rows = DocPack.open(tmp_path / "dp").table_rows(entry["id"])
-    assert rows == [truth["header"], truth["row1"], truth["row2"]]
+    assert rows == [truth["header"], truth["row1"], ["", "", ""],
+                    truth["row2"]]
     assert rows == expected_rows
 
     cell_bbox = DocPack.open(tmp_path / "dp").table_cell_bbox(entry["id"])
@@ -288,8 +289,8 @@ def test_table_with_blank_middle_row_keeps_cell_bbox_aligned(
     # The load-bearing check: row2 ("Gadget"/../..) must carry the bbox of
     # the FOURTH physical row (after the blank one), not the blank row's own
     # bbox -- a misaligned filter would put the blank row's y-range here.
-    gadget_row_bbox = cell_bbox[2]
-    assert gadget_row_bbox[0][1] > cell_bbox[1][0][3]  # top > row1's bottom
+    gadget_row_bbox = cell_bbox[3]
+    assert gadget_row_bbox[0][1] >= cell_bbox[2][0][3]
 
 
 def test_table_stub_block_carries_table_id(table_pdf, tmp_path):
@@ -464,7 +465,8 @@ def test_docx_exact_reads_per_cell_geometry_from_the_sidecar(
                                  page["width"], page["height"])
     truth = fixtures.GROUND_TRUTH["table_with_blank_row"]
     rows_text = pack.table_rows("p0001_t01")
-    assert rows_text == [truth["header"], truth["row1"], truth["row2"]]
+    assert rows_text == [truth["header"], truth["row1"], ["", "", ""],
+                         truth["row2"]]
     word_rows = list(document.tables[0].rows)
     checked = 0
     for ri, bbox_row in enumerate(cell_bbox):
@@ -478,7 +480,7 @@ def test_docx_exact_reads_per_cell_geometry_from_the_sidecar(
             assert grid["x_bounds"][c] == pytest.approx(cell_bb[0], abs=0.1)
             assert word_rows[r].cells[c].text == rows_text[ri][ci]
             checked += 1
-    assert checked == 9  # 3 rows x 3 cols, blank row already dropped
+    assert checked == 12  # 4 physical rows x 3 cols, including blank row
 
     # Sanity that the check above discriminates: the blank physical row's
     # own y-band carries no text, so the geometry really is per-cell and
