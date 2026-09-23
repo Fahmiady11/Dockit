@@ -77,7 +77,8 @@ def generate(ir: dict, *, lib_path: str | None = None,
             # core fonts cannot encode a character like U+2019 straight
             # through -- see `emit.fpdf_safe`. TCPDF's own generator never
             # passes this.
-            lines += emit.page_ops(page["ops"], transliterate=True)
+            lines += emit.page_ops(page["ops"], transliterate=True,
+                                   library="fpdf")
         lines.append("")
 
     lines += ["$pdf->Output('F', __DIR__ . '/output.pdf');", ""]

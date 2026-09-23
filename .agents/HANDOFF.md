@@ -6350,3 +6350,253 @@ setelah semua commit: tak ada regresi tersisa.
   1.15, bbox_top) — jarang; tak ada di 12 dok.
 - Fallback sel tanpa `line_records` (pack lama) masih mengandalkan
   `cell_vertical` + `line-height:1`.
+
+
+---
+
+# Pembaruan — 2026-09-23: sweep gelombang2 (docx / html / fpdf / tcpdf)
+
+Korpus baru `example_input/gelombang2/example{1..7}.pdf` (dua transkrip
+FPDF, dua TCPDF, dua sertifikat LibreOffice, satu cetakan Chrome).
+Setiap dokumen di-ingest lalu dirender lewat docx-layout (soffice),
+html (Chrome `--print-to-pdf`), tcpdf/fpdf absolute + template, dan
+dibandingkan halaman per halaman dengan sumbernya. Tujuh kelas cacat
+diperbaiki; satu dibiarkan (lihat "Tersisa").
+
+## 1. Sel multi-baris digabung jadi satu baris (docx, tcpdf, fpdf)
+
+CSV menggabung baris sel dengan satu spasi, dan tiap emitter membungkus
+ulang string itu sendiri: "Kode" di atas "Code" (example2), "KODE" /
+"MT.KULIAH" (example3), "Nilai Angka" / "Score" (example7) muat satu
+baris di kolomnya dan tercetak SATU baris; blok ringkasan empat baris
+(example3) dan legenda (example6) jadi satu paragraf. Aturan baru di dua
+tempat: **baris sumber dipertahankan bila tiap barisnya muat di kolom
+dalam font pengganti** (diukur `codegen.fit.width`, metrik core-font
+yang sama untuk keduanya).
+
+- `codegen/ops.py`: `_cell_source_lines` membaca `line_records` sel
+  (celah lebar ditulis sebagai n spasi font pengganti, jadi kolom titik
+  dua di dalam sel bertahan); `_row_parts` menghitung baris sumber;
+  `_line_bands` memotong sub-baris di tengah antar-baris sumber (blok
+  di ATAS sel tinggi tetap di atas), dengan lantai satu em; `_fit_cells`
+  meletakkan tiap baris di sub-barisnya, sel satu-baris di sub-baris
+  tempat sumber mencetaknya (`13` / `FPT2211` sejajar baris pertama),
+  dan perataan per baris (`_source_line_layout`). Posisi yang ditutupi
+  colspan baris sendiri tidak lagi membekukan baris (`_row_parts`).
+- `convert/docx_layout.py`: `cell_breaks_fit` → `add_break()` antar
+  baris, `cell_line_indents` untuk indentasi lanjutan, perataan kiri bila
+  mayoritas baris berbagi tepi kiri (`cell_lines_share_left`).
+
+## 2. Grid tabel kanan example3 rusak (tcpdf/fpdf absolute)
+
+Baris kosong ber-rule antara "JUMLAH" dan blok ringkasan tak ada di
+pack, jadi jumlah tepi-y > jumlah baris → `_lattice_edges` menolak →
+jalur ragged (kolom = sel terlebar; kolom pertama jadi 268pt). Kini
+tepi-y boleh lebih banyak dari baris (`len(y_edges) - 1 < len(cells)`
+saja yang ditolak). Similarity 0.977 → 0.993.
+
+## 3. Garis bawah menembus teks (tcpdf absolute, example7)
+
+`Cell` TCPDF menaikkan `h` ke `1.25 × size` dan memusatkan pada
+ascent/descent-nya sendiri (931/225 helvetica) → tiap run 0.19 × size di
+bawah baseline sumber; FPDF (`y + .5h + .3size`) kebetulan tepat. Run
+kini membawa `baseline` dari sidecar baris; `emit.run_lines` — TCPDF
+`Cell(..., $calign='L', $valign='M', ignore_min_height)` dengan y =
+baseline, FPDF y = baseline − 0.5h − 0.3size. example7 mean |dy| 1.9pt
+→ 0.04pt. Similarity tcpdf absolute korpus lama naik semua (tes11 0.958
+→ 0.992).
+
+## 4. HTML tercetak empat halaman untuk dokumen dua halaman
+
+Chrome mencetak pada Letter bermargin. `_page_css` mengemit `@page {
+size; margin: 0 }` (halaman ukuran lain dapat named page). Harness
+`sweep.py` sesi ini merender HTML lewat `google-chrome --headless=new
+--print-to-pdf`.
+
+## 5. Baris tanda tangan example6 (docx)
+
+'NIP.' (x 133) dan 'NIP. 0001183' (x 440) satu baseline di blok dua
+baris dengan nama; `split_wide_gap_blocks` hanya memotong blok
+satu-baris dengan ≥3 kata per sisi. Kini: celah ≥ `WIDE_GAP_LONE_EM`
+(12 em) memotong berapa pun katanya, dan satu baris blok multi-baris
+boleh dipotong (blok menyimpan sisanya). Nama kembali ke bawah
+"Direktur", garis bawahnya cocok dengan bloknya.
+
+## 6. Sel lain (docx)
+
+- `expand_wide_gaps`: run < 4 kata diukur terhadap spasi font-nya
+  (`_gap_unit`, 0.27 em; median > 0.6 em berarti bukan spasi) —
+  "Jumlah Mutu   418" (example6). `_line_gap_unit` sengaja TIDAK diubah
+  (`split_at_x` tes5 mengandalkannya).
+- `uniform_unruled_row_heights`: baris yang selnya memuat lebih banyak
+  baris dari pitch setinggi baris-baris itu ("M : Mutu" example6
+  terpotong oleh `hRule=exact`).
+- `cell_shrink`: sel satu-baris yang lebih lebar dari kolom di font
+  pengganti diperkecil (lantai 0.83, sama dengan `fit.MIN_SCALE`),
+  bukan dibungkus ("147.00" example3). Ada slack 1%: shrink 0.5%
+  membulat ke `w:sz` sama dan memecah "Angka" di tes.
+
+## 7. Template TCPDF melimpah satu baris (example2)
+
+`BREAK_SLACK_MM` 0.1 → 1.0: alur TCPDF 46 baris berakhir 1.3pt di bawah
+FPDF dan lewat 0.08pt dari pemicu yang diambil dari rule bawah sumber.
+
+## Korpus dan gerbang
+
+`tests/fidelity/pipeline.corpus()` kini `rglob` — gelombang2 masuk
+korpus (19 dokumen). Baseline codegen `tests/baselines/example*.json`
+dan docx `bin/docx-baselines` ditulis ulang dari build ini (tak ada yang
+lebih buruk dari sebelumnya; tes9 wraps 2 → 1). Tes baru:
+`tests/test_multiline_cells.py`. Suite: 1485 lulus (setelah putaran kedua).
+
+## Tersisa
+
+- **example7 halaman 2 (docx)**: dua tabel stream berdampingan (tanpa
+  garis kecuali rule kepala) — ingest mendeteksi satu tabel stream 16
+  kolom (`low_token_reality`, ditolak docx) dan memecah blok prosa
+  melintasi kolom kedua tabel (b02 kiri, b04 = Nilai/Kredit kiri + tabel
+  kanan, b05 baris 13 selebar halaman). HTML dan codegen benar (per
+  baris); docx berantakan. Perbaikan yang benar ada di ingest: deteksi
+  stream per region yang dibatasi rule (crop `pdfplumber` di 34–297 dan
+  306–570 memberi 5 kolom × 57 baris, tapi "Nilai" terbelah "Ni|lai").
+- Baris 1–2 example2 (tcpdf absolute) rapat: band baris pertama tabel
+  `unruled_rows` dari ingest asimetris — pra-ada, kecil.
+- Template mode masih mengalir ±1pt/halaman terhadap sumber.
+
+
+## Putaran kedua (review user: judul TA tembus border, border kode MK, border bawah)
+
+Diperiksa dengan raster 300 dpi (sumber | tcpdf abs | fpdf abs | template).
+
+- **Judul TA tembus border kanan** (example1 h.2, example3 blok ringkasan):
+  `_fit_cells` memas ukuran font SEBELUM `_source_line_layout` menambah
+  spasi indentasi, jadi baris berindentasi diukur pada lebar yang tak lagi
+  dimilikinya. Kini dipas sesudahnya. (Di template mode example1 teks
+  berakhir 538.6 = border, sama persis dengan sumbernya 538.5.)
+- **Border kode MK example3**: kedua tabel berbagi satu tepi (296.16) tapi
+  rule masing-masing berhenti 1.48pt di dalamnya (294.8 / 297.64) →
+  `_rule_covers` (BORDER_TOL 1.0) menolak T/B/L untuk sel kolom KODE tabel
+  kanan, pemisah baris berhenti sebelum border kirinya. `COVER_TOL = 1.5`
+  hanya untuk kelonggaran ujung sepanjang sumbu rule (posisi tegak lurus
+  tetap 1.0).
+- **Border bawah MK terakhir halaman 1** (example1/example2): diukur
+  piksel — ada di keempat output. Kemungkinan yang dilihat: hasil sebelum
+  perbaikan slack template (example2 baris 47 dulu pindah ke halaman 3).
+- **Blok ringkasan example3**: baris lanjutan "TERHADAP ..." dipusatkan
+  di band terakhir setinggi 31pt. `_line_bands` kini menutup band terakhir
+  simetris di bawah barisnya dan menambah SATU band kosong bila tersisa
+  satu em; `_split_rows` memakai `len(offsets) - 1` sub-baris.
+- **Sel satu-baris berspasi lebar** (example6 "Jumlah Kredit Kumulatif
+  151"): teks berspasi tak pernah ditulis balik ke `rows[index][column]`.
+- **Template TCPDF**: `Cell` TCPDF menaikkan tinggi sel < em font ke em
+  dan alur membayarnya di tiap baris (example3: 3.5pt di kaki halaman →
+  halaman kedua berisi footer 1pt). Semua `Cell` template TCPDF kini
+  membawa `ignore_min_height` (`false, '', 0, true`); FPDF tak punya
+  minimum. `$mar_side` juga memperhitungkan x tabel (example1 kotak KV
+  2.8pt di kiri semua run → seluruh grid mengalir 2.8pt ke kanan dari
+  rule yang di-anchor).
+- **Nama korpus**: `example_input/gelombang3/example1.pdf` muncul (Word,
+  2 hal.) dan namanya bentrok dengan gelombang2. `pipeline.name()` =
+  path relatif dengan `__` (`gelombang2__example1`); baseline diganti
+  nama; gelombang3 diberi baseline (belum di-sweep: unencodable 3,
+  docx mean_dy 17.84 / wraps 34 — kandidat putaran berikut).
+
+
+## Putaran ketiga — gelombang3 (enam dokumen)
+
+`example_input/gelombang3/example{1..6}.pdf`: Word 2 hal., LibreOffice
+(2), scan PDF24 (OCR), Excel landscape, Chrome. Harness sama.
+
+- **Tabel "baris bergaris, kolom tidak"** — kelas cacat terbesar, tiga
+  dokumen (g3 example1 legenda nilai, g3 example2 dua panel, g2 example7
+  h.2). Lattice tak menemukan apa-apa (atau kotak 1 kolom yang ditolak
+  `_usable`), stream meletakkan satu grid di atas semua panel dan memotong
+  kata. Strategi baru `rows` di `ingest/tables.py`, antara lattice dan
+  stream: `_ruled_row_regions` (tumpukan rule horizontal se-ekstent =
+  region; rule vertikal setinggi region membelahnya), band rule = baris,
+  band multi-baris dibuka `_split_unruled_rows`, kolom dari
+  `_region_column_edges` (mayoritas 40% baris memulai kata di satu x
+  ±2.5pt; kata disortir ke sisi menurut PUSATnya; baris yang menjorok
+  melewati setengah selokan tipikal ≤20% diabaikan; aturan titik dua
+  tetap). Ditambahkan juga di samping hasil lattice untuk region yang
+  tak bertumpang tindih (legenda example1). Region `label | : value`
+  dilewati (`_is_key_value_region`, tes12 h.2). Dicatat sebagai
+  `strategy: lattice` (geometri sel lengkap). Hasil: g3 example2 docx
+  2 hal./mean_dy 75.8 → 1 hal./5.8; g2 example7 docx mean_dy 7.8 → 1.7.
+  Tes: `tests/test_ingest_ruled_rows.py`, fixture
+  `make_row_ruled_panels_pdf`.
+- **Halaman scan di HTML** (example3): gambar halaman penuh sengaja
+  dibuang, teks OCR digambar terlihat → dua kali. Kini gambar scan
+  digambar pertama (`figure.scan`), halaman berkelas `ocr`, semua di
+  atasnya `opacity:0` (tetap bisa dipilih/dicari). Sim 0.87 → 0.97.
+  Tes lama `test_scanned_page_does_not_use_full_page_image...` diganti.
+- **Halaman scan di codegen**: run OCR diemit tak terlihat
+  (`setTextRenderingMode(0,false,false)`; `DockitFPDF` dapat metode
+  bernama sama → `3 Tr`). Sim tcpdf/fpdf absolute 0.93 → 1.0.
+- **Sel yang membentang lebih banyak baris dari jumlah barisnya**
+  (example5 Excel: 4 panel satu baris 447pt berisi 35 baris kursus):
+  `_spanned_line_centres` membagikan pusat baris ke baris yang
+  dilintasi, `_centre_bands` memotong baris di tengah antar-baris;
+  rowspan dijumlahkan dari `parts_of`. `_line_sub_rows` mencocokkan band
+  persis dulu, toleransi kemudian (baris di jahitan). Sel absolute TCPDF
+  memakai `ignore_min_height`. Sel ≥3 baris mempertahankan baris sumber
+  walau satu tak muat; tiap baris dipas sendiri (`size` per baris).
+- **Docx gambar di dalam tabel** (example6 logo, example5 foto):
+  `background_images` menganggap gambar di dalam kotak tabel sebagai
+  latar (di-anchor pada posisi halaman); halaman yang seluruhnya tabel
+  mendapat paragraf 1pt sebagai host (`_insert_host_paragraph`, juga
+  untuk frame).
+
+Similarity hal. 1 sebelum → sesudah: ex2 docx .907→.895 (halaman 2 → 1,
+metrik kata jauh lebih baik), ex3 html .872→.967, ex3 tcpdf abs
+.930→1.0, ex5 tcpdf abs .947→.939 (baris kini terpisah, sebelumnya
+tumpang tindih), ex6 docx .859→.862 (logo kembali).
+
+Baseline `gelombang3__example*.{json,docx.json}` ditulis;
+`gelombang2__example7.docx.json` ditulis ulang (wraps 17→28 karena sel
+tabel baru, mean_dy 7.79→1.67).
+
+Tersisa: g3 example1 docx mean_dy 17.7 (tabel dua panel per baris
+bilingual: teks Inggris miring tiap baris menambah tinggi baris di
+Word); example4 docx 3 hal. (nama penandatangan melimpah ke hal. 2 yang
+di sumber kosong); example5 docx panel; example2 blok ringkasan kaki
+(urutan "Jumlah Mutu").
+
+
+## Putaran keempat — sisa gelombang3 ("tolong benerin")
+
+- **example4 docx 3 halaman**: blok kaki mencampur tanda tangan kanan
+  (Kupang / Direktur / Politeknik) dan ringkasan kiri (Jumlah SKS / IPK /
+  Predikat); satu barisnya memuat keduanya ("Jumlah SKS = 112 |
+  Politeknik ...", celah 139pt). `split_wide_gap_blocks` memotong baris
+  itu tapi menyimpan sisa blok sebagai SATU blok, sehingga kedua potongan
+  jatuh di bawah "Predikat". Kini sisa dipecah di baris potong
+  (`__above` / `__below`). Ditambah `split_abreast_stacks` (dua tumpukan
+  x-terpisah yang berbagi band → dua blok). Hasil: 2 halaman, mean_dy
+  0.5 → 0.19.
+- **example1 docx drift 17.7pt**: dua sebab. (a) Sel dua baris (nama +
+  terjemahan miring, pitch 12pt) di baris 23pt: 2×12 exact = 24 → Word
+  membesarkan tiap baris. `_emit_table` kini membatasi pitch baris
+  hard-break pada (tinggi SEL − stroke)/n_baris — tinggi sel, bukan
+  baris awalnya, karena sel rowspan (example5) setinggi bentangannya.
+  (b) Baris "JUDUL KARYA TULIS ILMIAH : <judul>" digambar Word dengan
+  hairline di bawah tiap baris teks → lattice membacanya sebagai 7 baris
+  setinggi 3–6pt. `_merge_sliced_bands` (ingest/tables.py) menggabung
+  deretan baris satu-sel selebar tabel yang lebih pendek dari tipenya
+  menjadi satu baris; kolom teks dipakai hanya bila tepinya menempel
+  grid tabel (`SPANNING_EDGE_TOL`), selain itu satu sel. Sel hard-break
+  yang barisnya tak semuanya terpusat diratakan kiri dengan indentasi
+  per baris (`cell_lines_share_centre`, `cell_line_indents(force=)`).
+  Hasil: mean_dy 17.7 → 1.75; mean_dx 1.5 → 4.5 (indentasi spasi judul
+  di sel gabungan — diterima, baseline ditulis ulang).
+- **example2 blok ringkasan**: aturan celah-lebar tunggal
+  (`WIDE_GAP_LONE_EM`) memotong "Jumlah Mutu    392.5" padahal celahnya
+  adalah selokan kolom blok (tiap baris nilai di x 503). `_gutter_is_shared`:
+  tak ada potongan bila baris lain blok itu punya kata di kedua sisi
+  potongan tanpa menyeberanginya. mean_dy 5.8 → 3.2, p95 29 → 4.5.
+- **example5 docx panel**: baris kosong sumber antar-grup kursus (dan
+  300pt ruang kosong di atas tanda tangan) hilang di gabungan hard-break
+  → tiap baris setelah celah naik satu baris. `cell_blank_lines`
+  menyisipkan break kosong sebanyak pitch penuh yang dimuat celah
+  (termasuk dari puncak sel; sel seperti itu dirata-atas). mean_dy 12.4
+  → 2.3. Efek samping baik: g2 example2 3.4 → 2.6.

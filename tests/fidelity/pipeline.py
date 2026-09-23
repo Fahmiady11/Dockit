@@ -30,7 +30,10 @@ def corpus(root=None) -> list[Path]:
     for name in ("example_input", "file_input"):
         directory = root / name
         if directory.is_dir():
-            found = sorted(directory.glob("*.pdf"))
+            # Subdirectories too: a later batch of documents lives in
+            # its own folder (`example_input/gelombang2/`) and is as
+            # much the corpus as the first.
+            found = sorted(directory.rglob("*.pdf"))
             if found:
                 break
     else:
@@ -43,6 +46,21 @@ def corpus(root=None) -> list[Path]:
         return (1, 0, stem)
 
     return sorted(found, key=key)
+
+
+def name(pdf) -> str:
+    """The document's name for baselines, ids and report folders: its
+    path under the corpus directory with `/` as `__`, so `tes4.pdf`
+    stays `tes4` and `gelombang2/example1.pdf` is `gelombang2__example1`
+    -- a later batch may reuse an earlier one's file names, and two
+    documents cannot share one baseline."""
+    pdf = Path(pdf)
+    parts = pdf.with_suffix("").parts
+    for marker in ("example_input", "file_input", "example_holdout"):
+        if marker in parts:
+            index = len(parts) - 1 - parts[::-1].index(marker)
+            return "__".join(parts[index + 1:])
+    return pdf.stem
 
 
 def holdout(root=None) -> list[Path]:
@@ -63,6 +81,6 @@ def run(pdf: Path, workdir) -> dict:
     pack_root = Path(workdir) / f"dp_{pdf.stem}"
     ingest(pdf, pack_root)
     ir = common.build_ir(DocPack.open(pack_root), mode="absolute")
-    return {"document": pdf.stem,
+    return {"document": name(pdf),
             "metrics": metrics.collect(ir),
             "warnings": list(ir.get("warnings") or [])}

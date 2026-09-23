@@ -53,12 +53,12 @@ def test_regressions_are_one_sided():
 
 
 @needs_soffice
-@pytest.mark.parametrize("pdf", pipeline.corpus(), ids=lambda p: p.stem)
+@pytest.mark.parametrize("pdf", pipeline.corpus(), ids=pipeline.name)
 def test_docx_layout_does_not_regress(pdf):
     with tempfile.TemporaryDirectory() as tmp:
         measured = docx_metrics.measure(pdf, tmp)
-    worse = regressions(measured, _baseline(pdf.stem))
-    assert not worse, f"{pdf.stem}: " + ", ".join(f"{k} {a} -> {b}" for k, (a, b) in sorted(worse.items()))
+    worse = regressions(measured, _baseline(pipeline.name(pdf)))
+    assert not worse, f"{pipeline.name(pdf)}: " + ", ".join(f"{k} {a} -> {b}" for k, (a, b) in sorted(worse.items()))
 
 
 def test_docx_baselines_hold_numbers_only():

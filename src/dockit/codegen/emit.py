@@ -193,6 +193,13 @@ def fpdf_subclass_lines(base: str) -> list[str]:
         "    {",
         "        $this->cMargin = $left;",
         "    }",
+        "    // Text render mode, as TCPDF names it: `$fill` false is mode 3,",
+        "    // invisible -- how OCR text is laid over a scanned page.",
+        "    public function setTextRenderingMode($stroke = 0, $fill = true, "
+        "$clip = false)",
+        "    {",
+        "        $this->_out($fill ? '0 Tr' : '3 Tr');",
+        "    }",
         "}",
     ]
 
@@ -236,6 +243,17 @@ class _State:
         self.text_color = None
         self.fill_color = None
         self.line_width = None
+        self.visible = True
+
+    def render_line(self, visible: bool) -> list[str]:
+        """`setTextRenderingMode` when the visibility changes: fill on
+        for ordinary text, off (mode 3, invisible) for OCR text over a
+        scan. TCPDF's own method; `DockitFPDF` gets one of the same
+        name and signature (`fpdf_subclass_lines`)."""
+        if visible == self.visible:
+            return []
+        self.visible = visible
+        return [f"$pdf->setTextRenderingMode(0, {'true' if visible else 'false'}, false);"]
 
     def font_line(self, family, style, size):
         key = (family, style, size)
@@ -267,7 +285,8 @@ class _State:
         return [f"$pdf->SetLineWidth({value});"]
 
 
-def page_ops(ops: list[dict], *, transliterate: bool = False) -> list[str]:
+def page_ops(ops: list[dict], *, transliterate: bool = False,
+             library: str = "tcpdf") -> list[str]:
     """One page's ABSOLUTE-mode ops as PHP lines.
 
     Flow mode does not come through here -- see `flow_page_ops`, which is a
@@ -276,7 +295,8 @@ def page_ops(ops: list[dict], *, transliterate: bool = False) -> list[str]:
     `transliterate` runs run/cell text through `fpdf_safe` before it is
     quoted. It must be `True` only from `fpdf.py` -- `tcpdf.py` calls this
     with the default `False` so TCPDF's already-correct UTF-8 rendering is
-    untouched.
+    untouched. `library` names the one the PHP is for, which `run_lines`
+    needs because the two place a `Cell`'s text differently.
     """
     state = _State()
     lines: list[str] = []
@@ -285,11 +305,9 @@ def page_ops(ops: list[dict], *, transliterate: bool = False) -> list[str]:
         if kind == "run":
             lines += state.font_line(op["family"], op["style"], op["size"])
             lines += state.text_color_line(op["color"])
-            lines.append(f"$pdf->SetXY({op['x']}, {op['y']});")
-            text = fpdf_safe(op["text"]) if transliterate else op["text"]
-            lines.append(f"$pdf->Cell({op['w']}, {op['h']}, "
-                         f"{php_string(text)}, 0, 0, "
-                         f"{php_string(op['align'])});")
+            lines += state.render_line(not op.get("invisible"))
+            lines += run_lines(op, transliterate=transliterate,
+                               library=library)
         elif kind == "rule":
             lines += state.line_width_line(op["width"])
             if op["dir"] == "h":
@@ -312,11 +330,53 @@ def page_ops(ops: list[dict], *, transliterate: bool = False) -> list[str]:
                          f"{php_string('/images/' + op['name'])}, "
                          f"{op['x']}, {op['y']}, {op['w']}, {op['h']});")
         elif kind == "table":
-            lines += _table_lines(op, state, transliterate=transliterate)
+            lines += _table_lines(op, state, transliterate=transliterate,
+                                  library=library)
     return lines
 
 
-def _table_lines(op, state, *, transliterate: bool = False) -> list[str]:
+# FPDF's `Cell` sets its text at `y + .5*h + .3*FontSize` (fpdf.php, the
+# `Td` in `Cell`), and the source documents this codegen replays were
+# nearly all made by FPDF or TCPDF with `h == size`, so the box-top
+# emission landed a line's baseline within a tenth of a point of the
+# source's. TCPDF's `Cell` does not: it raises `h` to its own minimum
+# (`cell_height_ratio` 1.25 x size) and centres on its OWN ascent/descent
+# (931/225 per mille for helvetica against pdfminer's 718/207), which set
+# every run 0.19 x size below the source -- 1.9pt at 10.5pt, enough for
+# example7's underlined headings to print with the rule through the
+# letters, since the rule was placed right and the type was not.
+FPDF_BASELINE_FACTOR = 0.3
+
+
+def run_lines(op: dict, *, transliterate: bool = False,
+              library: str = "tcpdf") -> list[str]:
+    """`SetXY` + `Cell` for one run op, standing on the source baseline.
+
+    With a recorded baseline the type is placed by it, not by the box:
+    for TCPDF the `Cell` is told the y IS the baseline (`$calign='L'`,
+    `$valign='M'`, minimum height ignored), which is exact for any face;
+    for FPDF, whose `Cell` has no such switch but a fixed formula, `y`
+    is solved from it. A run without a baseline -- a block-level op on a
+    pack with no line sidecar -- keeps the box-top placement it had.
+    """
+    text = fpdf_safe(op["text"]) if transliterate else op["text"]
+    baseline = op.get("baseline")
+    if baseline is None:
+        return [f"$pdf->SetXY({op['x']}, {op['y']});",
+                f"$pdf->Cell({op['w']}, {op['h']}, {php_string(text)}, 0, 0, "
+                f"{php_string(op['align'])});"]
+    if library == "fpdf":
+        y = round(baseline - 0.5 * op["h"] - FPDF_BASELINE_FACTOR * op["size"], 2)
+        return [f"$pdf->SetXY({op['x']}, {y});",
+                f"$pdf->Cell({op['w']}, {op['h']}, {php_string(text)}, 0, 0, "
+                f"{php_string(op['align'])});"]
+    return [f"$pdf->SetXY({op['x']}, {baseline});",
+            f"$pdf->Cell({op['w']}, {op['h']}, {php_string(text)}, 0, 0, "
+            f"{php_string(op['align'])}, false, '', 0, true, 'L', 'M');"]
+
+
+def _table_lines(op, state, *, transliterate: bool = False,
+                 library: str = "tcpdf") -> list[str]:
     """An absolute-mode table grid at its measured geometry.
 
     Each row is positioned with its own `SetXY(x, tops[index])` rather
@@ -384,10 +444,16 @@ def _table_lines(op, state, *, transliterate: bool = False) -> list[str]:
             lines += state.text_color_line(color)
             text = fpdf_safe(cell) if transliterate else cell
             align = cell_align(aligns, index, column)
+            # TCPDF raises a `Cell` shorter than the face's em to the em
+            # (1.25 x size by default) and centres the text in THAT, so
+            # a 5.8pt sub-row of 7.3pt type -- example5's two-line course
+            # entries -- drew its text over the row below. The measured
+            # height is held; FPDF has no minimum to switch off.
+            tail = ", false, '', 0, true" if library == "tcpdf" else ""
             lines.append(f"$pdf->Cell({width}, {cell_height}, "
                          f"{php_string(text)}, "
                          f"{php_string(border) if border else '0'}, 0, "
-                         f"{php_string(align)});")
+                         f"{php_string(align)}{tail});")
     lines.append(cell_padding(0))
     return lines
 

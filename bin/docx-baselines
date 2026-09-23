@@ -13,6 +13,6 @@ for pdf in pipeline.corpus():
     if m is None:
         raise SystemExit("soffice not installed")
     keep = {k: m[k] for k in ("pages", "mean_dx", "mean_dy", "extra_wraps", "matched")}
-    (out / f"{pdf.stem}.docx.json").write_text(json.dumps(keep, indent=2, sort_keys=True) + "\n")
-    print(pdf.stem, keep)
+    (out / f"{pipeline.name(pdf)}.docx.json").write_text(json.dumps(keep, indent=2, sort_keys=True) + "\n")
+    print(pipeline.name(pdf), keep)
 EOF

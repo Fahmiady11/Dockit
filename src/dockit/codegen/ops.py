@@ -96,6 +96,7 @@ def _line_runs(lines, blocks, n) -> tuple[list[dict], list[str]]:
             # overprint its neighbour shrinks instead of colliding with it.
             fitted = min(_run_size(piece, family, style, size, room)
                          for piece, _x0, _x1, room in pieces)
+            baseline = line.get("baseline")
             for piece, x0, x1, _room in pieces:
                 built.append({
                     "op": "run", "x": round(x0, 2), "y": top,
@@ -103,6 +104,12 @@ def _line_runs(lines, blocks, n) -> tuple[list[dict], list[str]]:
                     "family": family, "style": style,
                     "size": fitted,
                     "color": font.get("color"), "align": "L",
+                    # The source's own baseline, when the line sidecar
+                    # recorded one. `emit.page_ops` stands the type on it
+                    # instead of letting each library centre the text in
+                    # the box its own way -- see `emit.run_lines`.
+                    "baseline": (round(float(baseline), 2)
+                                 if baseline is not None else None),
                 })
     return built, warnings
 
@@ -630,8 +637,17 @@ def _lattice_edges(cells, ncols: int) -> tuple[list[float], list[float]] | None:
     ys = [value for row in cells for cell in row if cell
           for value in (cell["bbox"][1], cell["bbox"][3])]
     x_edges, y_edges = _edges(xs), _edges(ys)
-    if len(x_edges) - 1 != ncols or len(y_edges) - 1 != len(cells):
+    if len(x_edges) - 1 != ncols or len(y_edges) - 1 < len(cells):
         return None
+    # MORE y edges than recorded rows is still a lattice: a ruled row that
+    # holds no text is not in the pack's rows at all (example3's right-hand
+    # table prints an empty row between "JUMLAH" and its summary block),
+    # but its rules are, so the cells above and below it report its two
+    # edges. Demanding an exact count sent that table down the ragged
+    # path, where a column is as wide as its widest cell -- and its
+    # full-width summary cell made the first column the whole table.
+    # `_grid` reads each row's own top from the edges, so a row the pack
+    # skipped simply leaves its band unclaimed.
     return x_edges, y_edges
 
 
@@ -825,7 +841,62 @@ def _grid(cells, ncols: int):
     return x, y, widths, heights, tops, spans
 
 
-def _row_parts(row, widths, height, row_spans, row_faces) -> int:
+def _cell_source_lines(record, text, family, style, size) -> list[str] | None:
+    """The cell's lines as the source printed them, or None.
+
+    One string per line record, its words spaced by their own geometry:
+    a gap of `WIDE_GAP_FACTOR` spaces or more is written as that many
+    spaces of the substitute face, so a key/value block set inside one
+    cell (example3's summary cell: four "label : value" lines whose
+    colons share an x) keeps its colon column to within a space.
+
+    None -- and the caller re-wraps the CSV text as it always did --
+    when the cell has no line records, or when the records' words are
+    not the CSV's words. Line records and the lattice's cell
+    assignment are two independent readings of one page; where they
+    disagree, nothing here changes a cell's words.
+    """
+    records = (record or {}).get("line_records") or []
+    if not records:
+        return None
+    space = _space_width(family, style, size)
+    lines: list[str] = []
+    for line in records:
+        pieces: list[str] = []
+        previous = None
+        for run in line.get("runs") or []:
+            run_text = run.get("text") or ""
+            tokens = run_text.split()
+            words = run.get("words") or []
+            if len(tokens) != len(words):
+                if pieces:
+                    pieces.append(" ")
+                pieces.append(run_text.strip())
+                previous = None
+                continue
+            for token, (x0, x1) in zip(tokens, words):
+                if pieces:
+                    count = 1
+                    if previous is not None and space > 0:
+                        gap = float(x0) - previous
+                        if gap >= space * WIDE_GAP_FACTOR:
+                            count = max(1, round(gap / space))
+                    pieces.append(" " * count)
+                pieces.append(token)
+                previous = float(x1)
+        lines.append("".join(pieces).strip())
+    if " ".join(lines).split() != (text or "").split():
+        return None
+    return lines
+
+
+def _source_lines_fit(lines, family, style, size, room) -> bool:
+    return all(fit.width(line, family, style, size) <= room + fit.TOLERANCE
+               for line in lines if line)
+
+
+def _row_parts(row, widths, height, row_spans, row_faces,
+               row_records=None) -> int:
     """How many lines the row's neediest cell wants, and the row has room for.
 
     1 means "leave this row alone": either nothing in it wraps, or a span
@@ -841,8 +912,19 @@ def _row_parts(row, widths, height, row_spans, row_faces) -> int:
     """
     wanted, tallest = 1, 0.0
     limit = min(len(row), len(row_spans), len(row_faces))
+    # A `[0, 0]` position is covered by SOME cell. Covered by a colspan
+    # of this row's own -- example3's summary block is one cell over
+    # all five columns -- it is this row's to subdivide; covered from a
+    # row above, it is a span crossing this row, and the row is left.
+    own = set()
+    for column in range(limit):
+        colspan, _rowspan = row_spans[column]
+        for covered in range(column + 1, column + max(colspan, 1)):
+            own.add(covered)
     for column in range(limit):
         colspan, rowspan = row_spans[column]
+        if not colspan and column in own:
+            continue
         if not colspan or rowspan != 1:
             return 1
         family, style, size = row_faces[column]
@@ -851,14 +933,77 @@ def _row_parts(row, widths, height, row_spans, row_faces) -> int:
         if not text or not fit.measurable(text):
             continue
         room = sum(widths[column:column + colspan]) - 2 * fit.PAD
-        wanted = max(wanted, len(fit.wrap(text, family, style, size, room)))
+        # The source's own line count first: "Kode" over "Code" fits one
+        # line of its column and so wanted nothing from `fit.wrap`, which
+        # is how a two-line header printed as one. A source line that
+        # does not fit the substitute face falls back to the re-wrap.
+        record = row_records[column] if row_records and column < len(row_records) else None
+        source = _cell_source_lines(record, text, family, style, size)
+        if source and _source_lines_fit(source, family, style, size, room):
+            wanted = max(wanted, len(source))
+        else:
+            wanted = max(wanted, len(fit.wrap(text, family, style, size, room)))
     if wanted < 2 or tallest <= 0:
         return 1
     return max(1, min(wanted, int(height // tallest)))
 
 
+def _line_bands(row_records, parts, top, height, row_faces):
+    """Sub-row offsets for a row set over `parts` lines, read from the
+    lines themselves, or None for an even tiling. `parts + 1` offsets,
+    or one more when the lines leave a whole line's room under them.
+
+    The cell whose records hold exactly `parts` lines says where they
+    are: each band is centred on its line, the seams halfway between
+    neighbouring lines, the first band starting at the row's top and
+    the last running to its bottom. That is what puts a four-line
+    summary block at the TOP of its 69pt cell, where the source set it,
+    instead of spreading its lines evenly down it.
+
+    None when no cell has that many lines, or when a band would be
+    shallower than the row's largest type -- a line needs its em, and
+    TCPDF raises a shorter `Cell` to its own minimum, which would draw
+    the band's border past the seam.
+    """
+    if not row_records:
+        return None
+    tallest = max((float(face[2]) for face in row_faces if face), default=0.0)
+    for record in row_records:
+        lines = [line.get("bbox") for line in (record or {}).get("line_records") or []]
+        if len(lines) != parts or any(not box for box in lines):
+            continue
+        centres = sorted((float(box[1]) + float(box[3])) / 2 - top for box in lines)
+        seams = [(centres[i] + centres[i + 1]) / 2 for i in range(parts - 1)]
+        offsets = [0.0] + [round(seam, 2) for seam in seams]
+        # The last line's band is as deep below its centre as above it,
+        # and the rest of the row -- when a whole line's worth is left
+        # -- is an EMPTY band of its own, so a four-line block at the
+        # top of a 69pt cell (example3) ends where its last line does
+        # instead of that line being centred in the 31pt left over.
+        last_bottom = round(2 * centres[-1] - offsets[-1], 2)
+        if parts > 1 and height - last_bottom >= tallest:
+            offsets.append(last_bottom)
+        offsets.append(height)
+        bands = len(offsets) - 1
+        # A band shallower than the type's em is deepened by moving its
+        # seam into the band above -- the last line of example2's row 13
+        # sits 7.7pt under its seam where its 8pt type needs 8 -- and
+        # the row is tiled evenly when no seam can give that much.
+        for i in range(bands - 1, 0, -1):
+            short = tallest - (offsets[i + 1] - offsets[i])
+            if short > 0:
+                offsets[i] = round(offsets[i] - short, 2)
+        if any(offsets[i + 1] - offsets[i] < tallest - fit.TOLERANCE
+               for i in range(bands)):
+            return None
+        if offsets != sorted(offsets):
+            return None
+        return offsets
+    return None
+
+
 def _split_rows(rows, widths, heights, tops, spans, faces, borders, colors,
-                aligns):
+                aligns, records=None) -> set[int]:
     """Give a row the sub-rows its cells were really set over.
 
     `_fit_cells` re-distributes a wrapped cell down the rows it ALREADY
@@ -886,32 +1031,72 @@ def _split_rows(rows, widths, heights, tops, spans, faces, borders, colors,
     `table_rows` and `table_cells` are two independent readings and a
     malformed pack can disagree.
     """
-    lists = (rows, heights, tops, spans, faces, borders, colors, aligns)
+    if records is None:
+        records = [None] * len(rows)
+    lists = (rows, heights, tops, spans, faces, borders, colors, aligns,
+             records)
     if len({len(each) for each in lists}) != 1:
-        return
+        return set()
 
+    # First pass: how many sub-rows each row becomes, and where its seams
+    # are. A row is cut for its OWN cells' lines (`_row_parts`), or for
+    # the lines of a cell spanning down INTO it that holds more lines
+    # than rows -- example5's four boxed panels are one 447pt row each,
+    # column-ruled and never row-ruled, and the left panel's 35 course
+    # lines were handed nine rows and printed as one line. Such a cell's
+    # lines are dealt to the rows they fall in, and each row is cut at
+    # the midpoints between the lines it received (`_centre_bands`).
+    # Offsets are cut from the row's own height and the last one is the
+    # height itself, so the sub-rows tile the original extent exactly --
+    # `tops[i] + heights[i] == tops[i + 1]` still holds, which is what
+    # `metrics.row_overruns` scores.
+    spanned = _spanned_line_centres(records, spans, tops, heights)
+    offsets_of: list[list[float]] = []
+    for index, row in enumerate(rows):
+        height, top = heights[index], tops[index]
+        centres = spanned.get(index)
+        if centres:
+            offsets = _centre_bands(centres, top, height)
+        else:
+            parts = _row_parts(row, widths, height, spans[index],
+                               faces[index], records[index])
+            offsets = None
+            if parts >= 2:
+                offsets = _line_bands(records[index], parts, top, height,
+                                      faces[index])
+                if offsets is None:
+                    offsets = [round(height * part / parts, 2)
+                               for part in range(parts)]
+                    offsets.append(height)
+        offsets_of.append(offsets if offsets and len(offsets) > 2
+                          else [0.0, height])
+    parts_of = [len(offsets) - 1 for offsets in offsets_of]
+
+    synthetic: set[int] = set()
     out = tuple([] for _ in lists)
     for index, row in enumerate(rows):
-        parts = _row_parts(row, widths, heights[index], spans[index],
-                           faces[index])
+        offsets, parts = offsets_of[index], parts_of[index]
         if parts < 2:
+            # Unchanged, but a cell spanning rows that WERE cut has to
+            # span their sub-rows too.
             for bucket, source in zip(out, lists):
                 bucket.append(source[index])
+            out[3][-1] = [[colspan, sum(parts_of[index:index + rowspan])]
+                          if colspan and rowspan > 1 else [colspan, rowspan]
+                          for colspan, rowspan in spans[index]]
             continue
-        # Offsets are cut from the row's own height and the last one is
-        # the height itself, so the sub-rows tile the original extent
-        # exactly -- `tops[i] + heights[i] == tops[i + 1]` still holds,
-        # which is what `metrics.row_overruns` scores.
-        height, top = heights[index], tops[index]
-        offsets = [round(height * part / parts, 2) for part in range(parts)]
-        offsets.append(height)
+        synthetic.add(len(out[0]))
+        top = tops[index]
         for part in range(parts):
             first = part == 0
             out[0].append(list(row) if first else [""] * len(row))
             out[1].append(round(offsets[part + 1] - offsets[part], 2))
             out[2].append(round(top + offsets[part], 2))
-            out[3].append([[colspan, parts] if first else [0, 0]
-                           for colspan, _ in spans[index]])
+            # A cell's span becomes the sum of its rows' parts: the whole
+            # of this row's, and every row below that it covered.
+            out[3].append([[colspan, sum(parts_of[index:index + max(rowspan, 1)])]
+                           if first and colspan else [0, 0]
+                           for colspan, rowspan in spans[index]])
             out[4].append([list(face) for face in faces[index]])
             out[5].append(list(borders[index]) if first
                           else [""] * len(borders[index]))
@@ -921,12 +1106,120 @@ def _split_rows(rows, widths, heights, tops, spans, faces, borders, colors,
             # the colours above, and unlike the borders, whose edges are
             # split between the first sub-row and the last.
             out[7].append(list(aligns[index]))
+            # The cell records stay with the first sub-row, which is
+            # where the cells themselves now are.
+            out[8].append(records[index] if first
+                          else [None] * len(records[index] or []))
 
     for target, source in zip(lists, out):
         target[:] = source
+    return synthetic
 
 
-def _fit_cells(rows, widths, tops, spans, faces, borders, colors, aligns):
+def _spanned_line_centres(records, spans, tops, heights) -> dict[int, list[float]]:
+    """`{row index: [line centre y, ...]}` for the rows a spanning cell
+    with more line records than rows covers, each row receiving the
+    centres of the lines that fall in its band. Empty for the ordinary
+    table, whose spanning cells hold no more lines than rows."""
+    out: dict[int, list[float]] = {}
+    for index, row in enumerate(spans):
+        for column, (colspan, rowspan) in enumerate(row):
+            if not colspan or rowspan < 2:
+                continue
+            record = (records[index][column]
+                      if records[index] and column < len(records[index]) else None)
+            lines = [line.get("bbox") for line in (record or {}).get("line_records") or []]
+            if len(lines) <= rowspan or any(not box for box in lines):
+                continue
+            for box in lines:
+                centre = (float(box[1]) + float(box[3])) / 2
+                last = min(index + rowspan, len(tops)) - 1
+                for target in range(index, last + 1):
+                    if (tops[target] <= centre < tops[target] + heights[target]
+                            or target == last):
+                        out.setdefault(target, []).append(centre)
+                        break
+    return out
+
+
+# Two line centres closer than this are one band: a line of one column
+# and a line of the next printed on the same baseline.
+CENTRE_MERGE_PT = 1.0
+
+
+def _centre_bands(centres, top, height) -> list[float]:
+    """Sub-row offsets for a row cut at the midpoints between `centres`
+    (absolute y), the first band from the row's top and the last to
+    its bottom; `[0, height]` when there is only one distinct centre."""
+    distinct: list[float] = []
+    for centre in sorted(centres):
+        if not distinct or centre - distinct[-1] > CENTRE_MERGE_PT:
+            distinct.append(centre)
+    if len(distinct) < 2:
+        return [0.0, height]
+    seams = [(distinct[i] + distinct[i + 1]) / 2 - top
+             for i in range(len(distinct) - 1)]
+    offsets = [0.0] + [round(seam, 2) for seam in seams]
+    # A whole band's worth of room under the last line is an empty band
+    # of its own, as `_line_bands` gives it.
+    pitch = seams[-1] - (seams[-2] if len(seams) > 1 else 0.0)
+    last_bottom = round((distinct[-1] - top) + pitch / 2, 2)
+    if pitch > 0 and height - last_bottom >= pitch:
+        offsets.append(last_bottom)
+    offsets.append(height)
+    if any(offsets[i + 1] <= offsets[i] for i in range(len(offsets) - 1)):
+        return [0.0, height]
+    return offsets
+
+
+def _line_sub_rows(record, count, tops, heights, index, rowspan,
+                   clearance=0.0):
+    """Which sub-row of `index`'s span each of the record's `count` lines
+    sits in, by the line's vertical centre, or None.
+
+    None unless the record has exactly `count` line records, every one of
+    them lands inside the span, and they land in strictly rising
+    sub-rows -- the shape a cell printed over several lines has, and the
+    only shape a placement can be read off. With a `clearance`, a centre
+    within that many points of an INTERNAL boundary is no placement
+    either: "No." centred over a two-line header sits exactly on the
+    seam between its sub-rows, and belongs to neither.
+    """
+    lines = [line.get("bbox") for line in (record or {}).get("line_records") or []]
+    if len(lines) != count or any(not box for box in lines):
+        return None
+    placed = []
+    for box in lines:
+        centre = (float(box[1]) + float(box[3])) / 2
+        target = None
+        # The band the centre lies in exactly, before one it lies within
+        # `BORDER_TOL` of: a line whose centre is ON a seam (example5's
+        # second course line, at the ruled edge of the panel beside it)
+        # belongs to the band below the seam, and a tolerance applied
+        # top-down handed it to the band above, where the first line
+        # already was.
+        for slack in (0.0, BORDER_TOL):
+            for offset in range(rowspan):
+                row = index + offset
+                if row >= min(len(tops), len(heights)):
+                    break
+                low, high = tops[row], tops[row] + heights[row]
+                if low - slack <= centre < high + slack:
+                    if ((offset and centre < low + clearance)
+                            or (offset < rowspan - 1 and centre > high - clearance)):
+                        return None
+                    target = offset
+                    break
+            if target is not None:
+                break
+        if target is None or (placed and target <= placed[-1]):
+            return None
+        placed.append(target)
+    return placed
+
+
+def _fit_cells(rows, widths, tops, spans, faces, borders, colors, aligns,
+               heights=None, records=None, synthetic=frozenset()):
     """Make every cell's text fit the box its column and row give it.
 
     `Cell` never wraps, so a string wider than its column prints straight
@@ -977,10 +1270,50 @@ def _fit_cells(rows, widths, tops, spans, faces, borders, colors, aligns):
                 continue
             family, style, size = faces[index][column]
             room = sum(widths[column:column + colspan]) - 2 * fit.PAD
-            lines = fit.wrap(text, family, style, size, room)
             rowspan = min(rowspan, len(tops) - index, len(rows) - index)
             while rowspan > 1 and len(rows[index + rowspan - 1]) <= column:
                 rowspan -= 1
+            record = (records[index][column]
+                      if records and index < len(records)
+                      and column < len(records[index]) else None)
+            source = _cell_source_lines(record, text, family, style, size)
+            if (source and 2 <= len(source) <= rowspan
+                    and (_source_lines_fit(source, family, style, size, room)
+                         or rowspan > 2)):
+                # The source's own lines, where they fit: the break is
+                # the source's and is kept as written, whether or not
+                # the substitute face would have wrapped there. A cell
+                # of three lines or more keeps them even when one does
+                # not fit -- that one is narrowed on its own below --
+                # because re-wrapping a column of 35 course lines
+                # (example5) puts every line after the long one on the
+                # wrong row.
+                lines = source
+            elif (source and len(source) == 1
+                    and _source_lines_fit(source, family, style, size, room)):
+                # One line, spaced as the source spaced it: a label and
+                # its value 90pt apart in one unruled cell (example6's
+                # "Jumlah Kredit Kumulatif" / "151") keep their distance
+                # to within a space instead of closing up to one.
+                text = source[0]
+                rows[index][column] = text
+                lines = [text]
+            else:
+                lines = fit.wrap(text, family, style, size, room)
+            if (len(lines) == 1 and rowspan > 1 and index in synthetic
+                    and heights is not None):
+                # A one-line cell in a row that `_split_rows` subdivided:
+                # the source set it on ONE of those lines, not centred
+                # over the row. example2's "13" and its code stand on
+                # the first line of a two-line row, beside the first
+                # line of the course name that made the row two lines.
+                placed = _line_sub_rows(record, 1, tops, heights, index,
+                                        rowspan, clearance=0.25 * size)
+                if placed and placed[0] < rowspan:
+                    _place_cell_lines(rows, spans, faces, borders, colors,
+                                      aligns, index, column, colspan,
+                                      rowspan, [text], placed, size)
+                continue
             if rowspan > 1 and len(lines) > rowspan:
                 shrunk = fit.fitted_size(text, family, style, size, room)
                 retry = fit.wrap(text, family, style, shrunk, room)
@@ -1001,28 +1334,110 @@ def _fit_cells(rows, widths, tops, spans, faces, borders, colors, aligns):
             #
             # The line breaks are kept rather than re-wrapped: they are
             # the source's own, and they already fit the rowspan.
-            widest = max(lines, key=lambda line: fit.width(line, family,
-                                                           style, size))
-            size = fit.fitted_size(widest, family, style, size, room)
-            border = borders[index][column]
-            for offset, line in enumerate(lines):
-                last = offset == len(lines) - 1
-                target = index + offset
-                rows[target][column] = line
-                # The final line keeps whatever is left of the span, so a
-                # three-row cell wrapping into two still stops at its own
-                # bottom edge rather than a row early.
-                spans[target][column] = [colspan,
-                                         rowspan - offset if last else 1]
-                edges = border
-                if offset:
-                    edges = edges.replace("T", "")
-                if not last:
-                    edges = edges.replace("B", "")
-                borders[target][column] = edges
-                faces[target][column] = [family, style, size]
-                colors[target][column] = colors[index][column]
-                aligns[target][column] = aligns[index][column]
+            placed = None
+            line_aligns = None
+            if lines is source and heights is not None:
+                placed = _line_sub_rows(record, len(lines), tops, heights,
+                                        index, rowspan)
+                lines, line_aligns = _source_line_layout(
+                    record, lines, family, style, size)
+            # Fitted AFTER the layout: a left-set line carries the spaces
+            # of its indent, and a line measured before them was fitted
+            # to a width it no longer has -- example1's "Judul Skripsi :
+            # RESPON ... PUPUK" ran through its right border by them.
+            if lines is source or line_aligns is not None:
+                # Each source line fitted on its own: one long line must
+                # not shrink the thirty beside it.
+                size = [fit.fitted_size(line, family, style, size, room)
+                        for line in lines]
+            else:
+                widest = max(lines, key=lambda line: fit.width(line, family,
+                                                               style, size))
+                size = fit.fitted_size(widest, family, style, size, room)
+            if placed is None:
+                placed = list(range(len(lines)))
+            _place_cell_lines(rows, spans, faces, borders, colors, aligns,
+                              index, column, colspan, rowspan, lines, placed,
+                              size, line_aligns)
+
+
+def _source_line_layout(record, lines, family, style, size):
+    """`(lines, aligns)` for a cell's source lines, each set where the
+    source set it: centred when its margins agree, else against its
+    nearer edge, with a left-set line indented by spaces of the
+    substitute face when it stood clear of the cell's edge.
+
+    A multi-line cell's ONE measured alignment cannot hold for lines
+    that disagree -- example3's summary block sets four lines flush left
+    and a continuation under the value column -- and `cell_alignment`
+    answered "centre" for it, which is what nobody wrote. None for the
+    aligns when the record's lines cannot be matched to `lines`, and the
+    caller keeps the cell's alignment for all of them.
+    """
+    boxes = [line.get("bbox") for line in (record or {}).get("line_records") or []]
+    cell = (record or {}).get("bbox")
+    if not cell or len(boxes) != len(lines) or any(not box for box in boxes):
+        return lines, None
+    space = _space_width(family, style, size)
+    tolerance = 1.5 + 0.1 * size
+    out_lines, out_aligns = [], []
+    for text, box in zip(lines, boxes):
+        left = float(box[0]) - float(cell[0])
+        right = float(cell[2]) - float(box[2])
+        if abs(left - right) <= tolerance:
+            out_aligns.append("center")
+            out_lines.append(text)
+        elif left <= right:
+            out_aligns.append("left")
+            indent = left - fit.PAD
+            count = round(indent / space) if (space > 0 and indent >= space * WIDE_GAP_FACTOR) else 0
+            out_lines.append(" " * count + text if text else text)
+        else:
+            out_aligns.append("right")
+            out_lines.append(text)
+    return out_lines, out_aligns
+
+
+def _place_cell_lines(rows, spans, faces, borders, colors, aligns, index,
+                      column, colspan, rowspan, lines, placed, size,
+                      line_aligns=None):
+    """Deal `lines` down the `rowspan` rows from `index`, line `i` into
+    sub-row `placed[i]`, the rest of the span as empty cells.
+
+    Every sub-row of the span becomes a rowspan-1 cell of its own, so the
+    border codes are split with the text: `T` stays with the first
+    sub-row and `B` with the last, whether or not those hold a line, and
+    the same four edges are stroked over the same total extent with no
+    rule between the lines. The last sub-row keeps whatever the span
+    has left below the rows that exist, so a three-row cell dealt into
+    two still stops at its own bottom edge.
+    """
+    family, style, _size = faces[index][column]
+    border = borders[index][column]
+    by_row = {offset: line for offset, line in zip(placed, lines)}
+    align_by_row = ({offset: align for offset, align in zip(placed, line_aligns)}
+                    if line_aligns else {})
+    # `size` is one size for every line, or one per line.
+    sizes = list(size) if isinstance(size, (list, tuple)) else [size] * len(lines)
+    size_by_row = {offset: line_size for offset, line_size in zip(placed, sizes)}
+    default_size = sizes[0] if sizes else size
+    last_offset = rowspan - 1
+    for offset in range(rowspan):
+        target = index + offset
+        if target >= len(rows) or column >= len(rows[target]):
+            break
+        rows[target][column] = by_row.get(offset, "")
+        spans[target][column] = [colspan, 1]
+        edges = border
+        if offset:
+            edges = edges.replace("T", "")
+        if offset != last_offset:
+            edges = edges.replace("B", "")
+        borders[target][column] = edges
+        faces[target][column] = [family, style,
+                                 size_by_row.get(offset, default_size)]
+        colors[target][column] = colors[index][column]
+        aligns[target][column] = align_by_row.get(offset, aligns[index][column])
 
 
 def _cell_cuts(cell, text, x_edges, space) -> list[tuple[int, float]]:
@@ -1203,9 +1618,11 @@ def _measured_table(entry, rows, cells, rules) -> tuple[list[dict], list[str]]:
         borders.append(border_row)
         colors.append(color_row)
 
-    _split_rows(rows, widths, heights, tops, spans, faces, borders, colors,
-                aligns)
-    _fit_cells(rows, widths, tops, spans, faces, borders, colors, aligns)
+    records = [list(row) for row in cells]
+    synthetic = _split_rows(rows, widths, heights, tops, spans, faces,
+                            borders, colors, aligns, records)
+    _fit_cells(rows, widths, tops, spans, faces, borders, colors, aligns,
+               heights, records, synthetic)
 
     return ([{"op": "table", "x": x, "y": y, "rows": rows, "widths": widths,
               "heights": heights, "fonts": faces, "borders": borders,
@@ -1416,6 +1833,15 @@ def _segments_cover_rule(rule, segments) -> bool:
     return False
 
 
+# How far short of a cell edge's END a rule may stop and still be that
+# edge's border. Separate from `BORDER_TOL`, which places the rule ON the
+# edge: two tables that share a seam (example3) each stop their rules
+# 1.48pt inside the shared cell edge, so the right-hand table's code
+# column had no top or bottom border of its own and its row separators
+# ended short of its left border by that much.
+COVER_TOL = 1.5
+
+
 def _rule_covers(rule, segment) -> bool:
     ax, ay, bx, by = segment
     rx, ry, rw, rh = rule["x"], rule["y"], rule["w"], rule["h"]
@@ -1423,8 +1849,8 @@ def _rule_covers(rule, segment) -> bool:
         if ay != by:
             return False
         return (abs(ry - ay) <= BORDER_TOL
-                and rx <= ax + BORDER_TOL and rx + rw >= bx - BORDER_TOL)
+                and rx <= ax + COVER_TOL and rx + rw >= bx - COVER_TOL)
     if ax != bx:
         return False
     return (abs(rx - ax) <= BORDER_TOL
-            and ry <= ay + BORDER_TOL and ry + rh >= by - BORDER_TOL)
+            and ry <= ay + COVER_TOL and ry + rh >= by - COVER_TOL)

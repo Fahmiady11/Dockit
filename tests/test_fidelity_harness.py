@@ -37,7 +37,7 @@ def _report(document, changes):
         f"{name} {was} -> {now}" for name, (was, now) in sorted(changes.items()))
 
 
-@pytest.mark.parametrize("pdf", pipeline.corpus(), ids=lambda p: p.stem)
+@pytest.mark.parametrize("pdf", pipeline.corpus(), ids=pipeline.name)
 def test_no_metric_is_worse_than_its_committed_baseline(pdf):
     """The gate. Every metric counts a defect, so lower is better: a value
     below its baseline is an improvement and passes, a value above it is a
@@ -62,7 +62,7 @@ def test_no_metric_is_worse_than_its_committed_baseline(pdf):
     assert not worse, _report(result["document"], worse)
 
 
-@pytest.mark.parametrize("pdf", pipeline.corpus(), ids=lambda p: p.stem)
+@pytest.mark.parametrize("pdf", pipeline.corpus(), ids=pipeline.name)
 def test_an_improvement_is_reported_and_does_not_fail(pdf, capsys):
     """An improvement must pass AND be visible, or a baseline silently goes
     stale and stops gating anything. Refreshing the file stays a person's
@@ -96,8 +96,8 @@ def test_every_corpus_document_has_a_baseline():
 
     Catches: a corpus that grows without anyone noticing the gate did
     not."""
-    missing = [pdf.stem for pdf in pipeline.corpus()
-               if not (BASELINES / f"{pdf.stem}.json").is_file()]
+    missing = [pipeline.name(pdf) for pdf in pipeline.corpus()
+               if not (BASELINES / f"{pipeline.name(pdf)}.json").is_file()]
     assert missing == []
 
 

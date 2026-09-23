@@ -217,7 +217,7 @@ def test_group_on_the_real_reference_page_finds_the_signature_chain_rows():
     Catches: any tolerance that merges body lines or splits the pairs."""
     from dockit.docpack import DocPack
     from dockit.codegen import common
-    ir = common.build_ir(DocPack.open("ijazah1"), mode="absolute")
+    ir = common.build_ir(DocPack.open("testing-ingest"), mode="absolute")
     runs = [o for o in ir["pages"][0]["ops"] if o["op"] == "run"]
     assert len(runs) == 23
     built = rows.group(runs, tol=rows.tolerance(runs))

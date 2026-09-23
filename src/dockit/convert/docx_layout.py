@@ -729,28 +729,54 @@ def expand_wide_gaps(run: dict) -> str:
     stated in that run's spaces rather than in points, and survives the
     substituted font being wider than the embedded one it replaces.
 
-    Deliberately conservative in three ways. A run whose `text` and
+    Deliberately conservative in two ways. A run whose `text` and
     `words` disagree is returned untouched, the same rule
-    `_tokens_with_x` follows. So is a run with fewer than three gaps,
-    where a median is not a measurement of anything. And the count is
-    floored, never rounded up -- the replacement font is normally the
-    wider one, so a gap of n source spaces already renders wider than n.
+    `_tokens_with_x` follows. And the count is floored, never rounded
+    up -- the replacement font is normally the wider one, so a gap of n
+    source spaces already renders wider than n. A run with fewer than
+    three gaps, where a median is not a measurement of anything, is
+    measured against its face's own space instead -- see `_gap_unit`:
+    example6's 'Jumlah Mutu   418' has two gaps, one of them the 90pt
+    the source left between the label and its value.
     """
     text = run.get("text") or ""
     tokens = text.split(" ")
     positions = run.get("words") or []
-    if len(tokens) != len(positions) or len(tokens) < 4:
+    if len(tokens) != len(positions) or len(tokens) < 2:
         return text
     gaps = [float(positions[i + 1][0]) - float(positions[i][1])
             for i in range(len(tokens) - 1)]
-    unit = _median(gaps)
-    if unit <= 0:
+    unit = _gap_unit(gaps, (run.get("font") or {}).get("size"))
+    if unit is None:
         return text
     out = [tokens[0]]
     for token, gap in zip(tokens[1:], gaps):
         count = int(gap / unit) if gap >= unit * WIDE_GAP_FACTOR else 1
         out.append(" " * max(1, count) + token)
     return "".join(out)
+
+
+# A space of a text face is about a quarter of its size (Helvetica 0.278
+# em, Times 0.25 em), and a justified line stretches one to half an em
+# at the very most. A measured "typical gap" wider than that is not a
+# space at all but a wide gap that happened to be the median -- a line of
+# three words, two of them a value's width apart -- and the face's own
+# space stands in for it.
+SPACE_EM = 0.27
+MAX_SPACE_EM = 0.6
+
+
+def _gap_unit(gaps: list[float], size) -> float | None:
+    """The width of one space for a line or run with these word `gaps`
+    set at `size`: the median gap when there are enough gaps for a
+    median and it is a plausible space, else the face's own space."""
+    size = float(size or 0)
+    unit = _median(gaps) if len(gaps) >= 3 else 0.0
+    if unit > 0 and (size <= 0 or unit <= size * MAX_SPACE_EM):
+        return unit
+    if size > 0:
+        return size * SPACE_EM
+    return unit if unit > 0 else None
 
 
 def _line_gap_unit(line: dict) -> float | None:
@@ -912,6 +938,205 @@ def cell_pieces_from_lines(text: str, bbox: list[float],
     if spaced.split() != text.split():
         return None
     return pieces
+
+
+def cell_lines_inside(bbox: list[float], lines: list[dict]) -> list[dict]:
+    """The line records whose centre lies in `bbox` -- the selection
+    `cell_pieces_from_lines` makes, in the same order, for a caller that
+    needs the records' geometry beside the pieces."""
+    x0, top, x1, bottom = bbox
+    return [line for line in lines
+            if (line.get("bbox")
+                and x0 <= (line["bbox"][0] + line["bbox"][2]) / 2 <= x1
+                and top <= (line["bbox"][1] + line["bbox"][3]) / 2 <= bottom)]
+
+
+def _substitute_width(text: str, font: dict | None) -> float | None:
+    """`text`'s width in the core face `font` maps to, or None when it
+    cannot be measured (a non-Latin-1 string, no font at all)."""
+    from ..codegen import fit
+    from ..codegen.fonts import map_font
+    if not text or not fit.measurable(text):
+        return None
+    size = float((font or {}).get("size") or 0)
+    if size <= 0:
+        return None
+    family, style, _warning = map_font(font)
+    return fit.width(text, family, style, size)
+
+
+def cell_breaks_fit(pieces, record: dict) -> bool:
+    """Whether every one of a cell's source lines fits the cell on its
+    own -- so the source's breaks can be written as breaks.
+
+    Each line is measured in the core face its font maps to, the same
+    metrics the PHP generators fit their cells with, against the cell's
+    width less the inset the ink had from its edge and `FIT_MARGIN_PT`.
+    A line that does not fit is one Word would wrap again, which with a
+    hard break would turn two source lines into three; those cells keep
+    the one-space join and leave the wrapping to Word.
+    """
+    bbox = record.get("bbox") or []
+    if len(bbox) != 4:
+        return False
+    inside = cell_lines_inside(bbox, record.get("line_records") or [])
+    if len(inside) != len(pieces):
+        return False
+    cell_font = record.get("font")
+    for line, line_pieces in zip(inside, pieces):
+        inset = max(0.0, float(line["bbox"][0]) - float(bbox[0]))
+        room = (float(bbox[2]) - float(bbox[0])) - inset - FIT_MARGIN_PT
+        widths = []
+        for piece, font in line_pieces:
+            measured = _substitute_width(piece, font or cell_font)
+            if measured is None:
+                return False
+            widths.append(measured)
+        if sum(widths) > room:
+            return False
+    return True
+
+
+# The same floor `codegen.fit.MIN_SCALE` shrinks a line to, and the
+# overflow under which nothing is shrunk at all: a half-percent shrink
+# rounds to the same half-point `w:sz` and changes nothing but the
+# width-fitting math beside it -- on `tes` it broke "Angka" in two.
+CELL_MIN_SCALE = 0.83
+CELL_SHRINK_SLACK = 0.01
+
+
+def cell_shrink(pieces, text: str, record: dict, cell_font) -> float:
+    """The factor a ONE-line cell's type is scaled by so its line fits
+    the cell in the substitute face -- 1.0 when it already does, when
+    the cell has several lines (Word wraps those or keeps their breaks),
+    or when nothing can be measured. Floored at `CELL_MIN_SCALE`."""
+    bbox = record.get("bbox") or []
+    if len(bbox) != 4:
+        return 1.0
+    if pieces is not None:
+        if len(pieces) != 1:
+            return 1.0
+        line = [(piece, font or cell_font) for piece, font in pieces[0]]
+    else:
+        if not text or "\n" in text:
+            return 1.0
+        line = [(text, cell_font)]
+    measured = 0.0
+    for piece, font in line:
+        width = _substitute_width(piece, font)
+        if width is None:
+            return 1.0
+        measured += width
+    inside = cell_lines_inside(bbox, record.get("line_records") or [])
+    inset = max(0.0, float(inside[0]["bbox"][0]) - float(bbox[0])) \
+        if len(inside) == 1 else 0.0
+    room = (float(bbox[2]) - float(bbox[0])) - inset - FIT_MARGIN_PT
+    if measured <= room * (1 + CELL_SHRINK_SLACK) or measured <= 0:
+        return 1.0
+    return max(CELL_MIN_SCALE, room / measured)
+
+
+def _scaled_font(font, scale: float):
+    size = (font or {}).get("size")
+    if not font or not size:
+        return font
+    return {**font, "size": round(float(size) * scale, 2)}
+
+
+def _scaled_pieces(pieces, scale: float):
+    return [[(piece, _scaled_font(font, scale)) for piece, font in line]
+            for line in pieces]
+
+
+def cell_lines_share_left(record: dict, tol: float = 1.0) -> bool:
+    """Whether most of a cell's source lines start at one x -- at least
+    two of them, and more than half -- the shape of a left-set block
+    with a continuation or two indented under a value."""
+    bbox = record.get("bbox") or []
+    inside = cell_lines_inside(bbox, record.get("line_records") or []) \
+        if len(bbox) == 4 else []
+    if len(inside) < 2:
+        return False
+    lefts = [float(line["bbox"][0]) for line in inside]
+    origin = min(lefts)
+    shared = sum(1 for left in lefts if abs(left - origin) <= tol)
+    return shared >= 2 and shared * 2 > len(lefts)
+
+
+def cell_blank_lines(pieces, record: dict) -> list[int]:
+    """How many empty lines precede each of a cell's source lines: the
+    whole pitches the gap from the line above (or, for the first line,
+    from the cell's top) holds beyond one, at the cell's own median
+    pitch. All zeros for a cell set line under line, and for one whose
+    records cannot be matched to `pieces`."""
+    bbox = record.get("bbox") or []
+    inside = cell_lines_inside(bbox, record.get("line_records") or []) \
+        if len(bbox) == 4 else []
+    if len(inside) != len(pieces) or not inside:
+        return [0] * len(pieces)
+    tops = [float(line["bbox"][1]) for line in inside]
+    heights = [float(line["bbox"][3]) - float(line["bbox"][1]) for line in inside]
+    pitches = sorted(b - a for a, b in zip(tops, tops[1:]) if b > a)
+    if pitches:
+        pitch = pitches[len(pitches) // 2]
+    else:
+        pitch = heights[0] * 1.2 if heights[0] > 0 else 0.0
+    if pitch <= 0:
+        return [0] * len(pieces)
+    out = []
+    for index, top in enumerate(tops):
+        previous = float(bbox[1]) - (pitch - heights[0]) if index == 0 else tops[index - 1]
+        out.append(max(0, int(round((top - previous) / pitch)) - 1))
+    return out
+
+
+def cell_lines_share_centre(record: dict, tol: float = 2.0) -> bool:
+    """Whether every one of a cell's source lines is centred on one x --
+    a two-line bilingual header, a centred title -- so the cell may be
+    set centred as a whole."""
+    bbox = record.get("bbox") or []
+    inside = cell_lines_inside(bbox, record.get("line_records") or []) \
+        if len(bbox) == 4 else []
+    if not inside:
+        return False
+    centres = [(float(l["bbox"][0]) + float(l["bbox"][2])) / 2 for l in inside]
+    return max(centres) - min(centres) <= tol
+
+
+def cell_line_indents(pieces, record: dict, force: bool = False) -> list[str]:
+    """Leading spaces for each of a cell's source lines: the distance
+    the line stood from the cell's LEFT-MOST line, in spaces of that
+    line's own gap unit, when it is a wide gap; else nothing.
+
+    Measured against the cell's own left-most ink rather than its edge
+    so the paragraph indent (`_cell_insets`, applied to every line) is
+    not paid twice. A cell whose lines are centred has no left-most
+    line to speak of and gets no indents, because a centred line
+    prefixed with spaces would move off centre."""
+    bbox = record.get("bbox") or []
+    inside = cell_lines_inside(bbox, record.get("line_records") or []) \
+        if len(bbox) == 4 else []
+    if len(inside) != len(pieces):
+        return [""] * len(pieces)
+    lefts = [float(line["bbox"][0]) for line in inside]
+    rights = [float(line["bbox"][2]) for line in inside]
+    if not force and cell_alignment([[l, 0.0, r, 0.0] for l, r in zip(lefts, rights)],
+                                    bbox) != "left" and not cell_lines_share_left(record):
+        return [""] * len(pieces)
+    origin = min(lefts)
+    out = []
+    for line, left in zip(inside, lefts):
+        unit = _line_gap_unit(line)
+        if unit is None:
+            size = float(((line.get("runs") or [{}])[0].get("font") or {})
+                         .get("size") or 0)
+            unit = 0.25 * size if size else None
+        gap = left - origin
+        if unit and gap >= unit * WIDE_GAP_FACTOR:
+            out.append(" " * int(round(gap / unit)))
+        else:
+            out.append("")
+    return out
 
 
 def _label_colon(token: str) -> str | None:
@@ -1781,6 +2006,13 @@ def side_by_side_rows(lines: list[dict],
 # words, `tes12`'s own 'Kode MK   Nama Mata Kuliah' (10.9x) two and three.
 WIDE_GAP_SPLIT_EM = 5.0
 WIDE_GAP_SPLIT_WORDS = 3
+# A gap this many ems wide separates two texts whatever their length:
+# example6's signature row prints 'NIP.' at x 133 and 'NIP. 0001183' at
+# x 440 on one baseline, 300pt (35 em) apart, one word on the left. The
+# widest gap a phrase ever holds in the corpus is `tes9`'s 'Born on
+# June 03, 1999' at 7 em; a form's label-to-value gap is a colon's, and
+# a colon line is never split here.
+WIDE_GAP_LONE_EM = 12.0
 
 # How much of the shorter line's height two lines must share to stand
 # BESIDE each other rather than one under the other; consecutive lines
@@ -1896,6 +2128,100 @@ def _line_text(line: dict) -> str:
     return " ".join(run["text"] for run in line.get("runs") or []).strip()
 
 
+# Two stacks of lines in one block are abreast when their x-ranges are
+# at least this far apart and at least one line of each shares a band.
+STACK_GUTTER_MIN_PT = 12.0
+
+
+def split_abreast_stacks(blocks: list[dict], lines: list[dict]
+                         ) -> tuple[list[dict], list[dict]]:
+    """`(blocks, lines)` with every block whose lines form TWO stacks
+    printed abreast -- each at its own x, clear of the other, at least
+    two lines each, and sharing at least one band -- cut into a
+    `__stackN` block per stack; other blocks and lines are the same
+    objects.
+
+    `split_beside_lines` cuts out a MINORITY of lines that stand beside
+    the rest; a block of two equal stacks is not that. gelombang3's
+    example4 ends its page with "Kupang, 17 Juli 2024 / Direktur /
+    Politeknik ..." at the right and "Jumlah SKS / IPK / Predikat" at
+    the left, three lines each, in one block: stacked as one paragraph
+    the summary followed the signature and the signatory's name spilled
+    onto a page the source leaves blank.
+    """
+    by_block: dict[str, list[dict]] = {}
+    for line in lines:
+        by_block.setdefault(line["block"], []).append(line)
+    replaced: dict[str, tuple[list[dict], list[dict]]] = {}
+    for block in blocks:
+        owned = by_block.get(block["id"], [])
+        if len(owned) < 4 or block.get("role") == "table":
+            continue
+        stacks = _x_stacks_of_lines(owned)
+        if len(stacks) != 2 or any(len(stack) < 2 for stack in stacks):
+            continue
+        left, right = sorted(stacks, key=lambda stack: min(l["bbox"][0] for l in stack))
+        if (min(l["bbox"][0] for l in right) - max(l["bbox"][2] for l in left)
+                < STACK_GUTTER_MIN_PT):
+            continue
+        if not any(_lines_share_band(a, b) for a in left for b in right):
+            continue
+        new_blocks, new_lines = [], []
+        for part, stack in enumerate((left, right), start=1):
+            part_id = f"{block['id']}__stack{part}"
+            part_block = dict(block)
+            part_block["id"] = part_id
+            part_block["bbox"] = _lines_bbox(stack)
+            part_block["text"] = "\n".join(_line_text(line) for line in stack)
+            new_blocks.append(part_block)
+            for line in stack:
+                part_line = dict(line)
+                part_line["block"] = part_id
+                new_lines.append(part_line)
+        replaced[block["id"]] = (new_blocks, new_lines)
+    if not replaced:
+        return blocks, lines
+    out_blocks: list[dict] = []
+    for block in blocks:
+        out_blocks.extend(replaced[block["id"]][0]
+                          if block["id"] in replaced else [block])
+    out_lines: list[dict] = []
+    emitted: set[str] = set()
+    for line in lines:
+        if line["block"] not in replaced:
+            out_lines.append(line)
+        elif line["block"] not in emitted:
+            emitted.add(line["block"])
+            out_lines.extend(replaced[line["block"]][1])
+    return out_blocks, out_lines
+
+
+def _x_stacks_of_lines(lines: list[dict]) -> list[list[dict]]:
+    """`lines` grouped by x-overlap: two lines that overlap in x are one
+    stack, transitively. Each stack keeps its lines in the given order."""
+    stacks: list[list[dict]] = []
+    for line in lines:
+        x0, x1 = line["bbox"][0], line["bbox"][2]
+        hits = [stack for stack in stacks
+                if any(x0 < o["bbox"][2] and o["bbox"][0] < x1 for o in stack)]
+        if not hits:
+            stacks.append([line])
+            continue
+        merged = [line]
+        for stack in hits:
+            merged = stack + merged if stack is hits[0] else merged + stack
+            stacks.remove(stack)
+        merged.sort(key=lambda l: (l["bbox"][1], l["bbox"][0]))
+        stacks.append(merged)
+    return stacks
+
+
+def _lines_share_band(a: dict, b: dict) -> bool:
+    top, bottom = max(a["bbox"][1], b["bbox"][1]), min(a["bbox"][3], b["bbox"][3])
+    shorter = min(a["bbox"][3] - a["bbox"][1], b["bbox"][3] - b["bbox"][1])
+    return shorter > 0 and (bottom - top) / shorter >= BESIDE_LINE_OVERLAP
+
+
 def split_wide_gap_blocks(blocks: list[dict], lines: list[dict]
                           ) -> tuple[list[dict], list[dict]]:
     """`(blocks, lines)` with every one-line block that holds two texts
@@ -1913,10 +2239,12 @@ def split_wide_gap_blocks(blocks: list[dict], lines: list[dict]
     two reach it as items printed abreast (`_band_rows`) and reach
     `classify_decorations` as the blocks their rules span.
 
-    The gate is `WIDE_GAP_SPLIT_EM` and `WIDE_GAP_SPLIT_WORDS`, and no
-    colon on the line: a `label : value` row with a wide gap is the
-    key/value grid's, whatever its gap. Multi-line blocks are left
-    alone; two columns of lines are `columnar_groups`' shape.
+    The gate is `_wide_gap_cut`'s -- `WIDE_GAP_SPLIT_EM` with
+    `WIDE_GAP_SPLIT_WORDS` a side, or `WIDE_GAP_LONE_EM` with any -- and
+    no colon on the line: a `label : value` row with a wide gap is the
+    key/value grid's, whatever its gap. In a block of several lines
+    only ONE may be cut, and the block keeps the others; two columns of
+    lines are `columnar_groups`' shape.
     """
     by_block: dict[str, list[dict]] = {}
     for line in lines:
@@ -1924,32 +2252,43 @@ def split_wide_gap_blocks(blocks: list[dict], lines: list[dict]
     replaced: dict[str, tuple[list[dict], list[dict]]] = {}
     for block in blocks:
         owned = by_block.get(block["id"], [])
-        if len(owned) != 1 or block.get("role") == "table":
+        if not owned or block.get("role") == "table":
             continue
-        line = owned[0]
-        if line_colon_x(line) is not None:
+        cuts = [(line, _wide_gap_cut(line)) for line in owned]
+        cuts = [(line, cut) for line, cut in cuts
+                if cut is not None
+                and not _gutter_is_shared(cut, line, owned)]
+        # One line of a taller block may be split -- example6's 'NIP.'
+        # / 'NIP. 0001183' under a name -- but not more: a block whose
+        # lines pair off left and right is `columnar_groups`' shape.
+        if len(cuts) != 1 or (len(owned) > 1 and len(cuts) * 2 > len(owned)):
             continue
-        tokens = [(token, x0, x1, font)
-                  for token, x0, x1, font in _tokens_with_x(line) if token]
-        if len(tokens) < 2 * WIDE_GAP_SPLIT_WORDS:
-            continue
-        size = max((float((run.get("font") or {}).get("size") or 0.0)
-                    for run in line.get("runs") or []), default=0.0)
-        if size <= 0:
-            continue
-        gaps = [(tokens[i + 1][1] - tokens[i][2], i)
-                for i in range(len(tokens) - 1)]
-        gap, at = max(gaps)
-        if gap < WIDE_GAP_SPLIT_EM * size:
-            continue
-        if at + 1 < WIDE_GAP_SPLIT_WORDS or len(tokens) - (at + 1) < WIDE_GAP_SPLIT_WORDS:
-            continue
-        cut = (tokens[at][2] + tokens[at + 1][1]) / 2.0
+        line, cut = cuts[0]
         halves = _halve_line_at(line, cut)
         if halves is None:
             continue
         new_blocks: list[dict] = []
         new_lines: list[dict] = []
+        # The lines above the cut line and the lines below it are two
+        # blocks, not one: kept together they were placed as one unit
+        # and the halves fell under BOTH -- gelombang3's example4 ends
+        # with "Kupang, 17 Juli 2024 / Direktur / [Jumlah SKS = 112 |
+        # Politeknik ...] / IPK / Predikat", and the summary line the
+        # signature's dateline shares stood under "Predikat".
+        at = owned.index(line)
+        for label, rest in (("above", owned[:at]), ("below", owned[at + 1:])):
+            if not rest:
+                continue
+            kept = dict(block)
+            if label == "below" or owned[at + 1:]:
+                kept["id"] = f"{block['id']}__{label}"
+            kept["bbox"] = _lines_bbox(rest)
+            kept["text"] = "\n".join(_line_text(other) for other in rest)
+            new_blocks.append(kept)
+            for other in rest:
+                kept_line = dict(other)
+                kept_line["block"] = kept["id"]
+                new_lines.append(kept_line)
         for part, half in enumerate(halves, start=1):
             part_line = dict(half)
             part_line["block"] = f"{block['id']}__part{part}"
@@ -1967,11 +2306,66 @@ def split_wide_gap_blocks(blocks: list[dict], lines: list[dict]
     for block in blocks:
         out_blocks.extend(replaced[block["id"]][0]
                           if block["id"] in replaced else [block])
+    # A replaced block's lines are emitted together where its first line
+    # was -- the kept lines first, then the halves -- so a block's lines
+    # stay consecutive in the page's list (see `split_beside_lines`).
     out_lines: list[dict] = []
+    emitted: set[str] = set()
     for line in lines:
-        out_lines.extend(replaced[line["block"]][1]
-                         if line["block"] in replaced else [line])
+        if line["block"] not in replaced:
+            out_lines.append(line)
+        elif line["block"] not in emitted:
+            emitted.add(line["block"])
+            out_lines.extend(replaced[line["block"]][1])
     return out_blocks, out_lines
+
+
+def _gutter_is_shared(cut: float, line: dict, owned: list[dict]) -> bool:
+    """Whether another line of the block has words on both sides of
+    `cut` and none across it: then the gap is the block's own column
+    gutter -- gelombang3's example2 sets "Jumlah Mutu        392.5" in
+    a four-line summary whose values all stand at one x -- and the
+    line is a row of a grid (`columnar_groups`), not two texts."""
+    for other in owned:
+        if other is line:
+            continue
+        tokens = [(x0, x1) for token, x0, x1, _font in _tokens_with_x(other)
+                  if token]
+        if not tokens:
+            continue
+        if any(x0 < cut < x1 for x0, x1 in tokens):
+            continue
+        if any(x1 <= cut for _x0, x1 in tokens) and any(x0 >= cut for x0, _x1 in tokens):
+            return True
+    return False
+
+
+def _wide_gap_cut(line: dict) -> float | None:
+    """The x to cut `line` at, or None: the midpoint of its widest gap
+    when that gap is `WIDE_GAP_SPLIT_EM` of the type size with
+    `WIDE_GAP_SPLIT_WORDS` words on each side, or `WIDE_GAP_LONE_EM`
+    with any words at all on each side; never on a colon line."""
+    if line_colon_x(line) is not None:
+        return None
+    tokens = [(token, x0, x1, font)
+              for token, x0, x1, font in _tokens_with_x(line) if token]
+    if len(tokens) < 2:
+        return None
+    size = max((float((run.get("font") or {}).get("size") or 0.0)
+                for run in line.get("runs") or []), default=0.0)
+    if size <= 0:
+        return None
+    gaps = [(tokens[i + 1][1] - tokens[i][2], i)
+            for i in range(len(tokens) - 1)]
+    gap, at = max(gaps)
+    left, right = at + 1, len(tokens) - (at + 1)
+    if gap >= WIDE_GAP_LONE_EM * size:
+        pass
+    elif gap < WIDE_GAP_SPLIT_EM * size:
+        return None
+    elif left < WIDE_GAP_SPLIT_WORDS or right < WIDE_GAP_SPLIT_WORDS:
+        return None
+    return (tokens[at][2] + tokens[at + 1][1]) / 2.0
 
 
 def _halve_line_at(line: dict, x: float):
@@ -3189,7 +3583,24 @@ def uniform_unruled_row_heights(
     if any(abs(p - pitch) > tolerance for p in pitches):
         return None
 
-    return [pitch] * len(anchors)
+    # A row whose cell holds more lines than the pitch has room for is
+    # as tall as those lines: example6's legend sets "AM : Angka Mutu"
+    # over "M : Mutu" in the last row of a 9.5pt-pitched box, and the
+    # row held EXACTLY at the pitch clipped the second line away. The
+    # lines' own pitch, not the row's: a two-line course name inside a
+    # 23.8pt row (`tes3`) still fits the row.
+    heights = []
+    for row in cells[1:]:
+        needed = 0.0
+        for cell in row:
+            lines = (cell or {}).get("lines") or []
+            if len(lines) < 2:
+                continue
+            tops = sorted(float(line[1]) for line in lines)
+            within = (tops[-1] - tops[0]) / (len(tops) - 1)
+            needed = max(needed, within * len(tops))
+        heights.append(max(pitch, needed))
+    return heights
 
 
 def anchored_row_heights(cells: list[list[dict | None]],
@@ -4101,6 +4512,11 @@ def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
             if pieces is not None:
                 text = " ".join("".join(piece for piece, _font in line)
                                 for line in pieces)
+            # Whether the source's own line breaks are kept as breaks:
+            # they are when every line, measured in the face Word will
+            # substitute, fits the cell -- see `cell_breaks_fit`.
+            hard_breaks = pieces is not None and len(pieces) > 1 and \
+                cell_breaks_fit(pieces, record)
             # A blank cell (`record.get("font")` is None -- there were no
             # words to measure a face or size from) borrows the row's
             # reference instead of leaving the run/paragraph unset: see
@@ -4108,6 +4524,18 @@ def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
             font_source = record if (text.strip() or not row_reference) \
                 else row_reference
             paragraph = cell.paragraphs[0]
+            # A one-line cell whose text is wider than the cell in the
+            # substitute face is shrunk to fit rather than wrapped: Word
+            # cannot be told not to wrap a cell, and example3's bold
+            # "147.00" fills its 19.85pt column to the last hundredth in
+            # Helvetica-Bold and wraps to "147.0" / "0" in Liberation
+            # Sans Bold. The same answer the PHP generators give
+            # (`codegen.fit.fitted_size`), with the same floor.
+            shrink = cell_shrink(pieces, text, record, font_source.get("font"))
+            if shrink < 1.0:
+                pieces = _scaled_pieces(pieces, shrink) if pieces is not None else None
+                font_source = {**font_source,
+                               "font": _scaled_font(font_source.get("font"), shrink)}
             if pieces is None:
                 _apply_font(paragraph.add_run(text), font_source.get("font"))
             else:
@@ -4119,11 +4547,42 @@ def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
                 # is left to Word as it always was. The cost is a short
                 # bilingual header -- `tes5`'s 'Bobot' over 'Point' --
                 # that fits its 45pt cell on one line.
+                # ...unless every line fits the cell in the substitute
+                # face too: then the break was the source's choice, not
+                # its width's, and joining "Kode" to "Code" -- which fit
+                # one line of their 62pt column -- printed a two-line
+                # bilingual header as one line, on every table of the
+                # gelombang2 corpus. A cell of four "label : value"
+                # lines (example3's summary block) became one paragraph
+                # wrapped wherever Word chose. With the breaks kept,
+                # each line also keeps the indent the source gave it
+                # (`cell_line_indents`): the continuation of a wrapped
+                # value stands under the value, not the label.
+                # A hard-broken cell is set left with each line at its
+                # own indent unless its lines are all centred: example1's
+                # judul band mixes a right-set label ("ILMIAH :") with
+                # left-set title lines, and `cell_alignment`'s one answer
+                # for the cell -- right -- put "JUDUL" 432pt over.
+                forced_left = hard_breaks and not cell_lines_share_centre(record)
+                indents = cell_line_indents(pieces, record, force=forced_left) \
+                    if hard_breaks else [""] * len(pieces)
+                # The blank lines the source left between its lines --
+                # a course panel's groups (gelombang3's example5), the
+                # 300pt of empty cell over a signature -- are breaks
+                # too, or every line after a gap stands a line too high.
+                blanks = cell_blank_lines(pieces, record) \
+                    if hard_breaks else [0] * len(pieces)
                 for line_index, line_pieces in enumerate(pieces):
+                    if hard_breaks and line_index:
+                        paragraph.add_run().add_break()
+                    for _blank in range(blanks[line_index]):
+                        paragraph.add_run().add_break()
                     for piece_index, (piece, piece_font) in enumerate(
                             line_pieces):
-                        joiner = " " if line_index and not piece_index \
-                            else ""
+                        joiner = ""
+                        if not piece_index:
+                            joiner = indents[line_index] if hard_breaks \
+                                else (" " if line_index else "")
                         _apply_font(paragraph.add_run(joiner + piece),
                                     piece_font or font_source.get("font"))
             fmt = paragraph.paragraph_format
@@ -4147,7 +4606,31 @@ def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
                 (font_source.get("font") or {}).get("size")
             fmt.line_spacing = line_spacing_value(
                 infer_spacing(spacing_lines, spacing_size), spacing_size)
+            if hard_breaks:
+                # Kept lines must fit their cell: gelombang3's example1
+                # sets a course name over its italic translation at a
+                # 12pt pitch inside a 23pt row, and two exact 12pt lines
+                # are 24 -- Word grew every row by the difference and
+                # the table ran 16pt long by its foot. The pitch is
+                # capped at the CELL's share per line -- the cell's own
+                # extent, not the row it starts in, because a cell that
+                # spans rows (example5's 35-line course panel over a
+                # 12pt first row) is as tall as its span.
+                extent = float(record["bbox"][3]) - float(record["bbox"][1])
+                room = (extent - (strokes[r] if r < len(strokes) else 0.0)) \
+                    / max(1, len(pieces) + sum(blanks))
+                current = fmt.line_spacing
+                if hasattr(current, "pt") and current.pt > room > 0:
+                    fmt.line_spacing = Pt(round(room, 2))
             h_align = cell_alignment(lines, record["bbox"])
+            if hard_breaks and h_align != "left" and \
+                    (cell_lines_share_left(record) or forced_left):
+                # A cell whose lines are kept as lines is aligned by the
+                # edge most of them share, not by the one measurement a
+                # multi-line cell gets: example3's summary block sets
+                # four lines flush left and one continuation under the
+                # value column, and `cell_alignment` called that centred.
+                h_align = "left"
             paragraph.alignment = getattr(
                 WD_ALIGN_PARAGRAPH, _CELL_H_ALIGN[h_align])
             # `_zero_cell_margins` took Word's own 5.4pt cell margin off
@@ -4169,6 +4652,10 @@ def _emit_table(document, pack, block: dict, rules: list[dict]) -> None:
             cell.vertical_alignment = getattr(
                 WD_ALIGN_VERTICAL,
                 _CELL_V_ALIGN[cell_vertical(lines, record["bbox"], size)])
+            if hard_breaks and blanks and blanks[0]:
+                # Leading blank lines put the first line where the
+                # source set it, measured from the cell's TOP.
+                cell.vertical_alignment = WD_ALIGN_VERTICAL.TOP
             if inferred_heights is not None and r > 0:
                 # The splitter's first/last classification bands are
                 # intentionally asymmetric, so deriving alignment from
@@ -7055,7 +7542,15 @@ def background_images(records: list[dict], blocks: list[dict],
         past_edge = (x0 < -1.0 or top < -1.0
                      or x1 > page_width + 1.0 or bottom > page_height + 1.0)
         covered = any(_encloses(bbox, block["bbox"]) for block in blocks)
-        if past_edge or covered:
+        # An image INSIDE a table's box is drawn at its place on the page
+        # too: the table is emitted as one grid, and an image set inline
+        # after it lands under the grid -- gelombang3's example6 frames
+        # its whole page in one box, so its logo came out on a page of
+        # its own, and example5's photo sits in a panel of a page-wide
+        # grid. Anchored, it stays where the source put it.
+        in_table = any(block.get("role") == "table"
+                       and _encloses(block["bbox"], bbox) for block in blocks)
+        if past_edge or covered or in_table:
             out.append(record)
     return out
 
@@ -7108,6 +7603,24 @@ def _anchor_background_image(paragraph, pack, record: dict, shape_id: int
     drawing = inline.getparent()
     drawing.replace(inline, anchor)
     return True
+
+
+def _insert_host_paragraph(document, start: int):
+    """An empty, 1pt paragraph inserted as the body's child `start`, or
+    None when the body has no child there to stand before. Sized by
+    `_size_as_break`, so it costs the page one point of height."""
+    from docx.oxml import OxmlElement
+    from docx.text.paragraph import Paragraph
+
+    body = document.element.body
+    children = list(body)
+    if start >= len(children):
+        return None
+    element = OxmlElement("w:p")
+    children[start].addprevious(element)
+    paragraph = Paragraph(element, document)
+    _size_as_break(paragraph)
+    return paragraph
 
 
 def _first_body_paragraph(document, start: int):
@@ -7686,6 +8199,9 @@ def _write_docx_layout(pack, out, manifest: dict, document, plans) -> Path:
         # ... and a line printed beside a block's other lines, not under
         # them, becomes a block of its own -- see `split_beside_lines`.
         blocks, page_lines = split_beside_lines(blocks, page_lines)
+        # ... and a block of two stacks printed abreast becomes one block
+        # per stack -- see `split_abreast_stacks`.
+        blocks, page_lines = split_abreast_stacks(blocks, page_lines)
         # The page's furniture -- what sits wholly in its top or bottom
         # edge zone -- leaves the flow here and becomes the section's
         # header and footer at the end of the page. `lines_by_block` is
@@ -8275,6 +8791,10 @@ def _write_docx_layout(pack, out, manifest: dict, document, plans) -> Path:
         if anchored:
             host = _first_body_paragraph(document, body_start)
             if host is None:
+                # See the background images below: a table-only page
+                # gets an empty paragraph to hang its frames on.
+                host = _insert_host_paragraph(document, body_start)
+            if host is None:
                 warnings.warn(
                     f"docx-layout: page {page_no}: {len(anchored)} frame(s) "
                     "could not be drawn -- the page emitted no paragraph to "
@@ -8292,6 +8812,13 @@ def _write_docx_layout(pack, out, manifest: dict, document, plans) -> Path:
                 _emit_image(document, pack, record)
         if backgrounds:
             host = _first_body_paragraph(document, body_start)
+            if host is None:
+                # A page that is one table from edge to edge (gelombang3's
+                # example6 frames its whole page in a box) emits no
+                # top-level paragraph at all. One is made for the anchor:
+                # empty, 1pt, before the page's first element, costing
+                # the flow nothing a reader can see.
+                host = _insert_host_paragraph(document, body_start)
             if host is None:
                 warnings.warn(
                     f"docx-layout: page {page_no}: {len(backgrounds)} "

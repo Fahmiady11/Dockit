@@ -1,7 +1,7 @@
 {
-  "extra_wraps": 2,
+  "extra_wraps": 1,
   "matched": 1.0,
-  "mean_dx": 8.31,
-  "mean_dy": 0.81,
+  "mean_dx": 1.41,
+  "mean_dy": 0.72,
   "pages": 1
 }

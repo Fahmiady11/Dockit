@@ -1035,6 +1035,116 @@ def _band_column_edges(band_cells, page_words, x0: float,
     return edges
 
 
+# An empty full-width row this short is a sliver between two hairlines,
+# not a blank row of the table.
+SLICED_EMPTY_MAX_PT = 6.0
+
+
+def _merge_sliced_bands(extracted, bbox_rows, table_bbox, page_words,
+                        page_chars):
+    """`(extracted, bbox_rows)` with every run of SLICED rows merged into
+    one row, or None when the table has none.
+
+    A sliced row is a full-width single cell shorter than its own type:
+    Word rules a hairline under every text line of gelombang3's
+    example1's "JUDUL KARYA TULIS ILMIAH : <title>" band, and lattice
+    read the band as seven rows 3 to 6pt tall, each holding one line of
+    the label or one line of the title. Emitted as rows they can only
+    grow to their type's height, seven times over, and every row under
+    them moved 28pt. The run becomes ONE row of the band's full extent,
+    with the columns the band's text rules (`_region_column_edges`,
+    label left and title right) and each column's lines in one cell.
+    """
+    x0, _top, x1, _bottom = table_bbox
+    flags = []
+    for cells in bbox_rows:
+        present = [cell for cell in cells if cell is not None]
+        if len(present) != 1:
+            flags.append(False)
+            continue
+        cell = present[0]
+        spanning = (abs(float(cell[0]) - x0) <= SPANNING_EDGE_TOL
+                    and abs(float(cell[2]) - x1) <= SPANNING_EDGE_TOL)
+        words = _words_in(page_words, cell)
+        size = max((float(w.get("size") or 0) for w in words), default=0.0)
+        height = float(cell[3]) - float(cell[1])
+        if not spanning:
+            flags.append(False)
+        elif not words:
+            # An empty sliver between two slices is part of the band.
+            flags.append(height < SLICED_EMPTY_MAX_PT)
+        else:
+            # Shorter than the lines it holds need: one line under its
+            # type's size, or two lines in a row that fits one.
+            count = max(1, _cell_band_count(cell, page_words, page_chars))
+            flags.append(height < size * count)
+    if not any(flags):
+        return None
+    out_text, out_bbox = [], []
+    index = 0
+    changed = False
+    while index < len(bbox_rows):
+        if not flags[index]:
+            out_text.append(list(extracted[index]))
+            out_bbox.append(list(bbox_rows[index]))
+            index += 1
+            continue
+        stop = index
+        while stop < len(bbox_rows) and flags[stop]:
+            stop += 1
+        if stop - index < 2:
+            out_text.append(list(extracted[index]))
+            out_bbox.append(list(bbox_rows[index]))
+            index += 1
+            continue
+        run = [next(c for c in bbox_rows[i] if c is not None)
+               for i in range(index, stop)]
+        top, bottom = float(run[0][1]), float(run[-1][3])
+        width = len(bbox_rows[index])
+        edges = _region_column_edges([[cell] for cell in run], page_words,
+                                     x0, x1)
+        # The band's text columns are cells only where they stand on
+        # the table's own grid: a Word table cannot open a cell edge
+        # between two grid lines, and example1's label/title boundary
+        # (x 150, inside the 73-238 name column) put the label 432pt
+        # to the right. Off the grid, the band is one cell whose lines
+        # keep their own x through their line records.
+        grid = sorted({round(float(v), 2)
+                       for i, cells in enumerate(bbox_rows)
+                       if not (index <= i < stop)
+                       for cell in cells if cell is not None
+                       for v in (cell[0], cell[2])})
+        if edges is not None:
+            snapped = [x0]
+            for edge in edges[1:-1]:
+                near = [g for g in grid if abs(g - edge) <= SPANNING_EDGE_TOL]
+                if not near:
+                    snapped = None
+                    break
+                snapped.append(min(near, key=lambda g: abs(g - edge)))
+            edges = snapped + [x1] if snapped else None
+        if edges is None:
+            edges = [x0, x1]
+        columns = list(zip(edges, edges[1:]))
+        texts = [_band_text(page_words, left, right, top, bottom)
+                 for left, right in columns]
+        cells = [[left, top, right, bottom] for left, right in columns]
+        # The row keeps the table's column count: the band's cells come
+        # first and the rest of the positions are covered.
+        row_text = (texts + [""] * width)[:width]
+        row_bbox = (cells + [None] * width)[:width]
+        if len(columns) > width:
+            # More text columns than the table has: one cell, its text
+            # in reading order, is still one row of the right height.
+            row_text = [_band_text(page_words, x0, x1, top, bottom)] + [""] * (width - 1)
+            row_bbox = [[x0, top, x1, bottom]] + [None] * (width - 1)
+        out_text.append(row_text)
+        out_bbox.append(row_bbox)
+        changed = True
+        index = stop
+    return (out_text, out_bbox) if changed else None
+
+
 def _split_spanning_band(extracted, bbox_rows, table_bbox, page_words):
     """`[(rows, bbox_rows, bbox), ...]`, or None when nothing splits off.
 
@@ -1252,6 +1362,264 @@ def _split_repeated_panels(extracted, bbox_rows):
     return panels
 
 
+# A horizontal rule's two ends agree with another's to this many points
+# for the two to bound the same region.
+REGION_EDGE_TOL = 3.0
+# A region is at least this many rules tall (two bands) and wide.
+REGION_MIN_RULES = 3
+REGION_MIN_WIDTH = 100.0
+# A column start is one that at least this share of the region's rows
+# with text start a word at -- a continuation row ("DAN K3") has a word
+# in the name column only, and must not veto the columns beside it, and
+# a legend's third column (example1's "Sangat Baik" beside "A"/"A-") is
+# set once per band, not once per row.
+REGION_COLUMN_AGREEMENT = 0.4
+REGION_COLUMN_MIN_ROWS = 2
+# The share of a region's rows that may overhang a column start the
+# rest agree on: a centred two-word header, a name run one word long.
+REGION_OVERHANG_SHARE = 0.2
+
+
+def _ruled_row_regions(page, page_no: int) -> list[tuple[list[float], list[float]]]:
+    """`[(bbox, rule_ys), ...]`: the regions of the page whose rows are
+    ruled and whose columns are not.
+
+    Three of the corpus's transcripts draw a horizontal rule under every
+    row (or under the header and the foot) and no vertical rule between
+    the columns: gelombang3's example1 (a grading legend), example2 (two
+    panels of courses sharing one stack of full-width rules, split by a
+    single vertical rule) and gelombang2's example7 (two panels, each
+    with its own three rules). Lattice needs both directions and finds
+    nothing, or a one-column box `_usable` refuses; stream lays one grid
+    across every panel and cuts through words. The rules themselves say
+    where each panel is: a stack of horizontal rules of one x-extent is
+    a region, and a vertical rule running its whole height splits it.
+    """
+    from .graphics import extract_graphics
+
+    graphics, _warnings = extract_graphics(page, page_no)
+    horizontal = [r for r in graphics["rules"] if r["dir"] == "h"]
+    vertical = [r for r in graphics["rules"] if r["dir"] == "v"]
+    groups: list[dict] = []
+    for rule in sorted(horizontal, key=lambda r: r["bbox"][1]):
+        x0, y, x1 = rule["bbox"][0], rule["bbox"][1], rule["bbox"][2]
+        for group in groups:
+            if (abs(group["x0"] - x0) <= REGION_EDGE_TOL
+                    and abs(group["x1"] - x1) <= REGION_EDGE_TOL):
+                group["ys"].append(y)
+                break
+        else:
+            groups.append({"x0": x0, "x1": x1, "ys": [y]})
+    regions = []
+    for group in groups:
+        ys = sorted({round(y, 2) for y in group["ys"]})
+        ys = [y for i, y in enumerate(ys) if not i or y - ys[i - 1] > 1.0]
+        if len(ys) < REGION_MIN_RULES or group["x1"] - group["x0"] < REGION_MIN_WIDTH:
+            continue
+        x0, x1, top, bottom = group["x0"], group["x1"], ys[0], ys[-1]
+        splits = sorted({round(r["bbox"][0], 2) for r in vertical
+                         if x0 + REGION_EDGE_TOL < r["bbox"][0] < x1 - REGION_EDGE_TOL
+                         and r["bbox"][1] <= top + REGION_EDGE_TOL
+                         and r["bbox"][3] >= bottom - REGION_EDGE_TOL})
+        xs = [x0] + splits + [x1]
+        for left, right in zip(xs, xs[1:]):
+            if right - left >= REGION_MIN_WIDTH:
+                regions.append(([left, top, right, bottom], ys))
+    return regions
+
+
+# Word starts within this many points are one column start: a centred
+# value's x0 moves with its own width ("B" against "B+", "7" against
+# "10.5"), and `COLUMN_START_TOL` is too tight for that.
+REGION_START_TOL = 2.5
+# A text face's space, as a share of its size (Helvetica 0.278 em).
+REGION_SPACE_EM = 0.35
+
+
+def _region_column_edges(rows_bbox, page_words, x0: float, x1: float
+                         ) -> list[float] | None:
+    """Column boundaries for a region's rows, or None.
+
+    `_band_column_edges` with a majority instead of unanimity, and with
+    every word sorted to a side by its CENTRE rather than its ends: a
+    start is an x where at least `REGION_COLUMN_AGREEMENT` of the rows
+    that hold text start a word (clustered to `REGION_START_TOL`, since
+    a centred column's values do not share an exact x0); the words whose
+    centre lies left of it are the columns before, those right of it
+    the columns from it on -- so a header centred over the column and a
+    value wider than its neighbours are the column's own, not
+    straddlers. The boundary is the midpoint of the real gap between the
+    two sides, which must be a gap in every row (`COLUMN_GAP_FLOOR`,
+    `COLUMN_GAP_FACTOR`). The colon rule is `_band_column_edges`'s: no
+    column opens between a label's colon and its value.
+    """
+    rows_words = []
+    for cells in rows_bbox:
+        cell = next((c for c in cells if c is not None), None)
+        words = sorted(_words_in(page_words, cell), key=lambda w: w["x0"]) if cell else []
+        if words:
+            rows_words.append(words)
+    if len(rows_words) < REGION_COLUMN_MIN_ROWS:
+        return None
+    needed = max(REGION_COLUMN_MIN_ROWS, len(rows_words) * REGION_COLUMN_AGREEMENT)
+    clusters: list[list[float]] = []
+    for value in sorted(float(w["x0"]) for words in rows_words for w in words):
+        if clusters and value - clusters[-1][-1] <= REGION_START_TOL:
+            clusters[-1].append(value)
+        else:
+            clusters.append([value])
+    starts = []
+    for cluster in clusters:
+        centre = sum(cluster) / len(cluster)
+        votes = sum(1 for words in rows_words
+                    if any(abs(float(w["x0"]) - centre) <= REGION_START_TOL
+                           for w in words))
+        if votes >= needed:
+            starts.append(centre)
+    if len(starts) < MIN_COLS:
+        return None
+    spaces = [float(right["x0"]) - float(left["x1"])
+              for words in rows_words
+              for left, right in zip(words, words[1:])
+              if float(right["x0"]) > float(left["x1"])
+              and not any(abs(float(right["x0"]) - start) <= REGION_START_TOL
+                          for start in starts)]
+    # The space unit is the narrowest gap inside a field -- or, in a
+    # table whose cells are all one word and so has no such gap, the
+    # face's own space (`REGION_SPACE_EM` of the median size): the gaps
+    # that remain there are between columns, and measuring a space from
+    # them would ask every column for a column's worth of clearance.
+    sizes = sorted(float(w.get("size") or 0) for words in rows_words for w in words)
+    size = sizes[len(sizes) // 2] if sizes else 0.0
+    space = min(spaces) if spaces else float("inf")
+    if size > 0:
+        space = min(space, size * REGION_SPACE_EM)
+    if space == float("inf"):
+        space = 0.0
+    min_gap = max(COLUMN_GAP_FLOOR, space * COLUMN_GAP_FACTOR)
+    edges = [x0]
+    for start in starts[1:]:
+        # Per row, where the words left of the start end and the words
+        # from it on begin. A word whose centre is within
+        # `REGION_START_TOL` of the start is the column's own (a centred
+        # header a hair left of its values). A row whose two sides
+        # leave no gap is a conflict -- a header word centred over two
+        # columns ("Angka Mutu" over "4.0", example1), a name run under
+        # the next column ("KAMAR", example2) -- and a minority of them
+        # (`REGION_OVERHANG_SHARE`) is left out of the measurement
+        # rather than vetoing a start the other rows agree on.
+        sides = []
+        for words in rows_words:
+            left = [w for w in words
+                    if (float(w["x0"]) + float(w["x1"])) / 2 < start - REGION_START_TOL]
+            right = [w for w in words if w not in left]
+            end = max((float(w["x1"]) for w in left), default=None)
+            begin = min((float(w["x0"]) for w in right), default=None)
+            last = max(left, key=lambda w: float(w["x1"])) if left else None
+            sides.append((end, begin, last))
+        # Measured against where the column's words TYPICALLY begin,
+        # not the start cluster's centre: a centred column's median x0
+        # is the column's own left extent, and a name that runs to
+        # within a space of it ("KAMAR", example2) is an overhang even
+        # when it stops short of the cluster centre.
+        begins = sorted(s[1] for s in sides if s[1] is not None)
+        ends = sorted(s[0] for s in sides if s[0] is not None)
+        reference = begins[len(begins) // 2] if begins else start
+        typical_end = ends[len(ends) // 2] if ends else reference - min_gap
+        # The gutter is what lies between where the left column's words
+        # typically end and where this column's typically begin; a word
+        # ending in its far half has crossed it.
+        midpoint = (typical_end + reference) / 2.0
+        conflicts = [s for s in sides
+                     if (s[0] is not None and s[0] > midpoint)
+                     or (s[0] is not None and s[1] is not None
+                         and s[1] - s[0] < min_gap)]
+        if len(conflicts) > REGION_OVERHANG_SHARE * len(sides):
+            continue
+        clear = [s for s in sides if s not in conflicts]
+        left_end = max((s[0] for s in clear if s[0] is not None), default=None)
+        right_start = min((s[1] for s in clear if s[1] is not None), default=None)
+        if left_end is None or right_start is None:
+            continue
+        if any(str(s[2].get("text", "")).rstrip().endswith(":")
+               for s in clear if s[2] is not None):
+            continue
+        if right_start - left_end < min_gap:
+            continue
+        edge = (left_end + right_start) / 2.0
+        if edge - edges[-1] < min_gap:
+            continue
+        edges.append(edge)
+    edges.append(x1)
+    if len(edges) - 1 < MIN_COLS:
+        return None
+    return edges
+
+
+def _overlaps(a, b, tol: float = 1.0) -> bool:
+    return (a[0] < b[2] - tol and b[0] < a[2] - tol
+            and a[1] < b[3] - tol and b[1] < a[3] - tol)
+
+
+def _ruled_row_candidates(page, page_no: int, page_words, page_chars) -> list:
+    """The page's ruled-rows regions as `extract_tables` candidates:
+    `(bbox, rows, cell_bbox, unruled_rows, panel_of_previous)`.
+
+    Each region's rule bands are its rows; a band holding several text
+    lines -- gelombang2's example7 prints every course inside one band
+    under the header's rule -- is opened out to one row per line by
+    `_split_unruled_rows`, the instrument a column-ruled table's body
+    already uses. Columns come from `_region_column_edges`, and every
+    cell's text is read back off the page's own words.
+    """
+    candidates = []
+    for bbox, ys in _ruled_row_regions(page, page_no):
+        x0, _top, x1, _bottom = bbox
+        bands = [(a, b) for a, b in zip(ys, ys[1:])]
+        rows_bbox = [[[x0, top, x1, bottom]] for top, bottom in bands]
+        rows_text = [[_band_text(page_words, x0, x1, top, bottom)]
+                     for top, bottom in bands]
+        unruled = False
+        split = _split_unruled_rows(rows_text, rows_bbox, page_words, page_chars)
+        if split is not None:
+            rows_text, rows_bbox = split
+            unruled = True
+        edges = _region_column_edges(rows_bbox, page_words, x0, x1)
+        if edges is None:
+            continue
+        columns = list(zip(edges, edges[1:]))
+        cells, texts = [], []
+        for (cell,) in rows_bbox:
+            top, bottom = float(cell[1]), float(cell[3])
+            row_text = [_band_text(page_words, left, right, top, bottom)
+                        for left, right in columns]
+            if not any(row_text):
+                continue
+            texts.append(row_text)
+            cells.append([[left, top, right, bottom] for left, right in columns])
+        if not _usable(texts, "lattice")[0]:
+            continue
+        if _is_key_value_region(texts):
+            # A form's label/value rows ruled one under the other (tes12
+            # page 2: "Indeks Prestasi : 3.43" over "Predikat :") are a
+            # key/value block, which the converters already set at the
+            # source's own colon column; as a two-column table they lost
+            # that and moved by 4pt.
+            continue
+        candidates.append(([x0, cells[0][0][1], x1, cells[-1][0][3]],
+                           texts, cells, unruled, False))
+    return candidates
+
+
+def _is_key_value_region(texts) -> bool:
+    """Whether a region's rows are `label | : value` pairs: two columns,
+    and the second cell of most rows opens with a colon."""
+    if not texts or len(texts[0]) != 2:
+        return False
+    colons = sum(1 for row in texts if str(row[1]).lstrip().startswith(":"))
+    return colons * 2 > len(texts)
+
+
 def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
     found: list[dict] = []
     warnings: list[str] = []
@@ -1283,18 +1651,27 @@ def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
     # only now inverted, and scoring a correct table as unreal.
     page_words_plain = page.extract_words()
     for strategy, settings, confidence in (("lattice", _LATTICE, 0.9),
+                                           ("rows", None, 0.8),
                                            ("stream", _STREAM, 0.6)):
-        try:
-            raw = page.find_tables(table_settings=settings)
-        except Exception as exc:
-            detail = str(exc)
-            if len(detail) > 200:
-                detail = detail[:200] + "..."
-            warnings.append(
-                f"page {page_no}: {strategy} table detection raised "
-                f"{type(exc).__name__}: {detail}")
-            continue
-        candidates = []
+        if strategy == "rows":
+            # Rows ruled, columns not -- see `_ruled_row_candidates`.
+            # Tried where lattice found nothing, and before stream,
+            # which lays one grid over every panel on the page.
+            raw = []
+            candidates = _ruled_row_candidates(page, page_no, page_words,
+                                               page_chars)
+        else:
+            try:
+                raw = page.find_tables(table_settings=settings)
+            except Exception as exc:
+                detail = str(exc)
+                if len(detail) > 200:
+                    detail = detail[:200] + "..."
+                warnings.append(
+                    f"page {page_no}: {strategy} table detection raised "
+                    f"{type(exc).__name__}: {detail}")
+                continue
+            candidates = []
         for table in raw:
             extracted = table.extract()
             unruled_rows = False
@@ -1320,6 +1697,14 @@ def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
             # keeps its column widths -- see _split_spanning_band.
             parts = None
             if strategy == "lattice" and bbox_rows is not None:
+                # A band of hairline-sliced rows is one row -- see
+                # `_merge_sliced_bands` -- before the spanning-band
+                # split reads it.
+                merged = _merge_sliced_bands(extracted, bbox_rows,
+                                             table.bbox, page_words,
+                                             page_chars)
+                if merged is not None:
+                    extracted, bbox_rows = merged
                 parts = _split_spanning_band(extracted, bbox_rows,
                                              table.bbox, page_words)
             if parts is None:
@@ -1388,6 +1773,19 @@ def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
                     warnings.append(
                         f"page {page_no}: {strategy} candidate table rejected "
                         f"({reason})")
+        if strategy == "lattice" and candidates:
+            # A page can rule one table fully and another's rows only:
+            # gelombang3's example1 sets its grading legend under two
+            # lattice tables. The regions clear of every lattice box are
+            # added here, in page order, since the loop stops at lattice.
+            taken = [candidate[0] for candidate in candidates]
+            extra = [candidate for candidate
+                     in _ruled_row_candidates(page, page_no, page_words,
+                                              page_chars)
+                     if not any(_overlaps(candidate[0], box) for box in taken)]
+            if extra:
+                candidates = sorted(candidates + extra,
+                                    key=lambda c: (c[0][1], c[0][0]))
         if candidates:
             for index, (table_bbox, rows, cell_bbox, unruled_rows,
                         panel_of_previous) in enumerate(candidates, start=1):
@@ -1398,7 +1796,10 @@ def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
                     "page": page_no,
                     "rows": rows,
                     "header": header,
-                    "strategy": strategy,
+                    # A ruled-rows table has cell geometry every consumer
+                    # can read like a lattice's: its rows are the
+                    # source's rules and its columns the text's own edges.
+                    "strategy": "lattice" if strategy == "rows" else strategy,
                     "confidence": confidence,
                     "bbox": [round(v, 2) for v in table_bbox],
                 }

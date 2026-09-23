@@ -270,12 +270,12 @@ def _document(pdf, tmp):
             with Image.open(source[0]) as left, Image.open(pages[0]) as right:
                 similarities[f"{target}_{mode}"] = round(
                     page_similarity(left, right), 4)
-    document_dir = OUT / pdf.stem
+    document_dir = OUT / pipeline.name(pdf)
     document_dir.mkdir(parents=True, exist_ok=True)
     sheet = document_dir / "sheet.png"
     if len(panels) > 1:
         _sheet(panels, sheet)
-    lines.append(f"{pdf.stem}: {result['metrics']}")
+    lines.append(f"{pipeline.name(pdf)}: {result['metrics']}")
     lines.append(f"  panels: {[label for label, _ in panels] or 'none'}")
     lines.append(f"  pages: {counts or 'none'}")
     if docx_metrics.SOFFICE is not None:
@@ -338,12 +338,12 @@ def holdout_main() -> int:
             with tempfile.TemporaryDirectory() as tmp:
                 metrics = docx_metrics.measure(pdf, tmp)
         except Exception as exc:  # noqa: BLE001 -- one document must not blind the report
-            print(f"{pdf.stem}: FAILED {type(exc).__name__}: {exc}")
+            print(f"{pipeline.name(pdf)}: FAILED {type(exc).__name__}: {exc}")
             continue
         if metrics is None:
             print("soffice not installed")
             return 1
-        rows.append({"document": pdf.stem, **metrics})
+        rows.append({"document": pipeline.name(pdf), **metrics})
         print(rows[-1], flush=True)
     print(holdout_table(rows))
     return 0
@@ -371,8 +371,8 @@ def main() -> int:
             # rest of the corpus: this script exists to be looked at across
             # every document, and stopping at the first failure hides the
             # six behind it.
-            failed.append(pdf.stem)
-            lines = [f"{pdf.stem}: FAILED",
+            failed.append(pipeline.name(pdf))
+            lines = [f"{pipeline.name(pdf)}: FAILED",
                      *(f"  {line}" for line in
                        traceback.format_exc().strip().splitlines()[-3:])]
         print("\n".join(lines), flush=True)

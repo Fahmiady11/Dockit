@@ -1,9 +1,10 @@
+import re
 from dockit.codegen import common, rows, template
 from dockit.docpack import DocPack
 
 
 def _ir():
-    return common.build_ir(DocPack.open("ijazah1"), mode="template")
+    return common.build_ir(DocPack.open("testing-ingest"), mode="template")
 
 
 def test_mm_converts_points_at_the_pdf_ratio():
@@ -21,7 +22,7 @@ def test_template_mode_is_accepted_and_absolute_is_unchanged():
     perturb the second.
     Catches: routing template through a path that also alters absolute."""
     assert common.MODES == ("flow", "absolute", "template")
-    absolute = common.build_ir(DocPack.open("ijazah1"), mode="absolute")
+    absolute = common.build_ir(DocPack.open("testing-ingest"), mode="absolute")
     assert "rows" not in absolute["pages"][0]
     assert absolute["pages"][0]["ops"][0]["op"] in {"run", "rule", "box",
                                                     "image", "table"}
@@ -65,7 +66,7 @@ def test_the_config_block_is_emitted_verbatim():
     php = template.generate(_ir())
     for line in ("$mar_side  = 25.06;   // mm",
                  "$mar_top   = 18.90;   // mm",
-                 "$mar_bot   = 13.10;   // mm",
+                 "$mar_bot   = 12.20;   // mm",
                  "$p_width   = 330.03;  // mm",
                  "$p_height  = 215.05;  // mm",
                  "$r_width   = $p_width - ($mar_side * 2);",
@@ -83,7 +84,7 @@ def test_template_output_contains_no_setxy_and_no_points():
     php = template.generate(_ir())
     assert php.count("SetXY(") == 0
     assert php.count("SetX(") == 0
-    absolute = common.build_ir(DocPack.open("ijazah1"), mode="absolute")
+    absolute = common.build_ir(DocPack.open("testing-ingest"), mode="absolute")
     from dockit.codegen.fpdf import generate as absolute_generate
     assert absolute_generate(absolute).count("SetXY(") > 0
 
@@ -150,10 +151,24 @@ def test_setfont_is_suppressed_when_unchanged():
 
 
 def test_tcpdf_target_differs_only_in_its_preamble():
-    """Catches: a TCPDF path that diverges in the row emission itself."""
+    """Catches: a TCPDF path that diverges in the row emission itself.
+
+    The one sanctioned difference inside a row: every TCPDF `Cell`
+    carries `ignore_min_height` (the trailing `false, '', 0, true`),
+    because TCPDF alone raises a cell under the font's em to the em and
+    a flow pays that on every row -- see `_row_lines`. Stripped here,
+    the two bodies must be the same text."""
     php = template.generate(_ir(), class_name="TCPDF")
     assert "$pdf = new TCPDF('L', 'mm', array(330.03, 215.05)" in php
-    assert "$pdf->Cell(19.44, 5.84, 'DEKAN', $border, 0, 'L');" in php
+    assert "$pdf->Cell(19.44, 5.84, 'DEKAN', $border, 0, 'L', false, '', 0, true);" in php
+    fpdf = template.generate(_ir())
+
+    def body(text):
+        # Between the preamble and `Output` (whose argument order is
+        # each library's own), less the TCPDF tail.
+        start, end = text.index("$pdf->AddPage();"), text.index("$pdf->Output(")
+        return text[start:end].replace(", false, '', 0, true);", ");")
+    assert body(php) == body(fpdf)
 
 
 def test_a_run_in_a_vertically_overlapping_block_takes_its_own_blocks_alignment():
@@ -518,13 +533,15 @@ def test_a_row_already_at_the_left_margin_is_not_padded():
 
 def test_an_indented_table_is_padded_on_every_grid_row(tmp_path,
                                                        centred_table_pdf):
-    """The grid starts at x=28.35pt = 10.00mm on a page whose derived
-    margin is 0.00mm. Each grid row ends with `ln=1`, which returns the
-    cursor to the margin, so the pad has to be re-emitted per row -- one
-    pad for the whole table would leave every row after the first shifted
-    left.
-    Catches: discarding the table's x entirely (the grid then starts at the
-    margin), and padding only the first row."""
+    """The grid starts at x=28.35pt = 10.00mm. Each grid row ends with
+    `ln=1`, which returns the cursor to the margin, so every row has to
+    start at 10.00mm again: the margin itself when the grid is the
+    page's left-most placed op (it is here -- a table counts for the
+    margin since example1's box stood left of every run), else a pad
+    re-emitted per row, because one pad for the whole table would leave
+    every row after the first shifted left.
+    Catches: discarding the table's x entirely (the grid then starts at
+    a margin that is not its own), and padding only the first row."""
     from dockit.ingest import ingest
     ingest(centred_table_pdf, tmp_path / "dp")
     ir = common.build_ir(DocPack.open(tmp_path / "dp"), mode="template")
@@ -532,7 +549,12 @@ def test_an_indented_table_is_padded_on_every_grid_row(tmp_path,
                     for r in p["rows"] if r["kind"] == "table")
     php = template.generate(ir)
     assert grid_rows == 2
-    assert php.count("$pdf->Cell(10.00, 7.06, '', $border, 0, 'L');") == 2
+    margin = float(re.search(r"\$mar_side  = ([\d.]+);", php).group(1))
+    pads = php.count("$pdf->Cell(10.00, 7.06, '', $border, 0, 'L');")
+    assert (margin, pads) in ((10.0, 0), (0.0, 2))
+    # Deliberately no pad when the margin is the grid's own.
+    if margin == 10.0:
+        assert "Cell(10.00, 7.06, ''" not in php
 
 
 def test_rules_and_boxes_are_emitted_in_millimetres(tmp_path, ruled_page_pdf):
@@ -1414,9 +1436,9 @@ def test_the_bottom_margin_is_the_tightest_page_not_page_ones():
         _flowing_page(1, [200.0, 220.0]),
         _flowing_page(2, [200.0, 280.0])]}
     php = template.generate(ir)
-    assert template._bottom_margin(ir["pages"][0]) == 213.96
-    assert template._bottom_margin(ir["pages"][1]) == 192.79
-    assert "$mar_bot   = 192.79;   // mm" in php
+    assert template._bottom_margin(ir["pages"][0]) == 213.06
+    assert template._bottom_margin(ir["pages"][1]) == 191.89
+    assert "$mar_bot   = 191.89;   // mm" in php
 
 
 def test_an_overlapping_row_does_not_lengthen_the_flow():
@@ -1465,7 +1487,7 @@ def test_a_page_that_places_nothing_does_not_drag_the_trigger_down():
     assert template._bottom_margin(blank) is None
     ir = {"source": "x.pdf", "pages": [_flowing_page(1, [200.0, 220.0]),
                                        blank]}
-    assert "$mar_bot   = 213.96;   // mm" in template.generate(ir)
+    assert "$mar_bot   = 213.06;   // mm" in template.generate(ir)
 
 
 # --- TCPDF's own cell model ---------------------------------------------

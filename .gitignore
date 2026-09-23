@@ -31,12 +31,12 @@ examples/samples/
 # tes3, ...
 /tes/
 /tes[0-9]*/
-# ijazah1: docpack ingested by hand from example_input/tes4.pdf for the
-# codegen/template test suite (DocPack.open("ijazah1") in
+# testing-ingest: docpack ingested by hand from example_input/tes4.pdf for the
+# codegen/template test suite (DocPack.open("testing-ingest") in
 # tests/test_codegen_{template,rows}.py and tests/test_cli.py). Same
 # hazard as the entries above -- rebuild with
-# `dockit ingest example_input/tes4.pdf -o ijazah1` if it goes missing.
-/ijazah1/
+# `dockit ingest example_input/tes4.pdf -o testing-ingest` if it goes missing.
+/testing-ingest/
 /output*.docx
 /output*.html
 /output*.php

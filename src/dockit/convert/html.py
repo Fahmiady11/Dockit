@@ -91,6 +91,11 @@ img { display: block; max-width: 100%; height: auto; }
            pointer-events: none; }
 .graphic.rule { background: #111; }
 .graphic.box { border-style: solid; border-color: #111; }
+/* A scanned page: the scan is the page, and everything laid over it --
+   the OCR text, the grid a scanned table is given -- is invisible but
+   still there to select and search. */
+.page.ocr .page-content > :not(.scan) { opacity: 0; }
+.page.ocr figure.scan img { width: 100%; height: 100%; max-width: none; }
 @media (max-width: 640px) {
   body { padding: 0; background: #e9e5dc; }
   .page { margin: 0 0 1rem; box-shadow: none; }
@@ -1374,6 +1379,39 @@ def _drawn_tables(pack, entries: list[dict]) -> list[dict]:
     return drawn
 
 
+def _page_css(pages_index) -> str:
+    """`@page` rules that make a print of this HTML page-for-page.
+
+    The screen layout is a fixed-size `.page` box per source page. A
+    browser printing that box on its DEFAULT sheet -- Letter with 1.27cm
+    margins in Chrome -- fits an A4 page into a smaller printable area
+    and spills its tail onto a blank sheet of its own: a two-page A4
+    document printed as four. `@page { size; margin: 0 }` makes the sheet
+    the page. Pages of a second size get a named page each, so a mixed
+    document (a landscape appendix after portrait pages) still prints
+    every page on a sheet of its own size.
+    """
+    sizes: list[tuple[float, float]] = []
+    per_page: list[tuple[int, int]] = []
+    for page in pages_index:
+        size = (float(page.get("width") or 612.0),
+                float(page.get("height") or 792.0))
+        if size not in sizes:
+            sizes.append(size)
+        per_page.append((int(page["n"]), sizes.index(size)))
+    if not sizes:
+        return ""
+    rules = [f"@page {{ size: {_number(sizes[0][0])}pt "
+             f"{_number(sizes[0][1])}pt; margin: 0; }}"]
+    for index, (width, height) in enumerate(sizes[1:], start=1):
+        rules.append(f"@page size{index} {{ size: {_number(width)}pt "
+                     f"{_number(height)}pt; margin: 0; }}")
+    for n, index in per_page:
+        if index:
+            rules.append(f"#page-{n} {{ page: size{index}; }}")
+    return "\n" + "\n".join(rules) + "\n"
+
+
 def to_html(pack, out, *, embed_images: bool = False) -> Path:
     manifest = pack.manifest()
     out = Path(out)
@@ -1387,7 +1425,8 @@ def to_html(pack, out, *, embed_images: bool = False) -> Path:
     parts = ["<!doctype html>", '<html lang="en"><head><meta charset="utf-8">',
              '<meta name="viewport" content="width=device-width,initial-scale=1">',
              f"<title>{html.escape(str(manifest['source']))}</title>",
-             f"<style>{_CSS}</style></head><body>"]
+             f"<style>{_CSS}{_page_css(manifest['pages_index'])}</style>"
+             "</head><body>"]
 
     for page in manifest["pages_index"]:
         page_width = float(page.get("width") or 612.0)
@@ -1396,10 +1435,25 @@ def to_html(pack, out, *, embed_images: bool = False) -> Path:
             list(pack.page_images(page["n"])))
         scanned = (page.get("ocr_conf") is not None
                    or manifest.get("kind") == "scanned")
+        scan = None
+        if scanned:
+            # The scan itself is the page. It is drawn first, under
+            # everything, and the OCR layer over it is made invisible
+            # (`.page.ocr`): a substitute face printed over a scan
+            # doubled every line of gelombang3's example3, while a
+            # transparent layer keeps the text selectable and searchable
+            # -- the searchable-PDF convention.
+            full = [record for record in image_records
+                    if _is_full_page_image(record, page_width, page_height)]
+            image_records = [record for record in image_records
+                             if record not in full]
+            if full:
+                scan = full[0]
         page_style = (f"--page-width:{_number(page_width)}pt;"
                       f"--page-height:{_number(page_height)}pt")
+        page_class = "page ocr" if scanned else "page"
         parts.append(
-            f'<section class="page" id="page-{page["n"]}" '
+            f'<section class="{page_class}" id="page-{page["n"]}" '
             f'style="{page_style}">')
         parts.append('<div class="page-content native-layout">')
         border_rules = page_border_rules(pack.page_graphics(page["n"]))
@@ -1408,6 +1462,14 @@ def to_html(pack, out, *, embed_images: bool = False) -> Path:
         # page.
         ruled = bool(border_rules) or scanned \
             or not pack.has_page_graphics(page["n"])
+        if scan is not None:
+            markup = _image_html(pack, dict(scan, bbox=[0, 0, page_width, page_height]),
+                                 embed_images,
+                                 _layout_style([0, 0, page_width, page_height]) + ";z-index:0",
+                                 out)
+            if markup:
+                parts.append(markup.replace('<figure class="image"',
+                                            '<figure class="image scan"', 1))
         parts.extend(_graphics_html(pack.page_graphics(page["n"]),
                                     _drawn_tables(pack,
                                                   tables_by_page.get(page["n"],
@@ -1429,11 +1491,6 @@ def to_html(pack, out, *, embed_images: bool = False) -> Path:
             lines_by_block.setdefault(line.get("block"), []).append(line)
         colon_cols = colon_columns(lines_by_block)
         recorded_names = {Path(record["name"]).name for record in image_records}
-        if scanned:
-            image_records = [
-                record for record in image_records
-                if not _is_full_page_image(record, page_width, page_height)
-            ]
         image_records.extend(
             {"name": image.name, "bbox": None}
             for image in sorted(

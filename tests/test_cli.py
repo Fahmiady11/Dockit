@@ -391,7 +391,7 @@ def test_codegen_template_mode_writes_flowing_php(tmp_path, capsys):
     import json
     from dockit.cli import main
     out = tmp_path / "t.php"
-    main(["codegen", "ijazah1", "--target", "fpdf", "--mode", "template",
+    main(["codegen", "testing-ingest", "--target", "fpdf", "--mode", "template",
           "-o", str(out)])
     receipt = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert receipt["ok"] is True
@@ -408,7 +408,7 @@ def test_fields_outside_template_mode_is_rejected(tmp_path, capsys):
     from dockit.cli import main
     schema = tmp_path / "s.json"
     schema.write_text('{"fields": {}}', encoding="utf-8")
-    code = main(["codegen", "ijazah1", "--target", "fpdf", "--mode", "absolute",
+    code = main(["codegen", "testing-ingest", "--target", "fpdf", "--mode", "absolute",
                  "-o", str(tmp_path / "a.php"), "--fields", str(schema)])
     receipt = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert code != 0

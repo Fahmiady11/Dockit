@@ -2675,3 +2675,55 @@ def make_centered_key_value_pdf(path) -> Path:
     pdf.set_xy(40, 230)
     pdf.cell(515, 16, "FULL WIDTH ENDING AFTER KEY VALUE AND COLUMNS")
     return _finish(pdf, path)
+
+
+def make_row_ruled_panels_pdf(path) -> Path:
+    """Two course panels whose ROWS are ruled and whose columns are not,
+    sharing one stack of full-width rules and split by a single vertical
+    rule -- gelombang3's example2, at a size whose numbers can be checked
+    by hand. Under the panels, a two-row label/value block ruled the
+    same way (tes12 page 2), which must NOT become a table.
+
+    Lattice needs both directions and finds nothing here; stream lays one
+    grid across both panels and cuts "MATAKULIAH" in half. The ruled-rows
+    strategy reads each panel on its own: rows from the rules, columns
+    from where the rows' words start.
+    """
+    pdf = _new_pdf()
+    pdf.add_page()
+    pdf.set_font("helvetica", "", 9)
+    pdf.set_line_width(0.5)
+    left, mid, right = 40.0, 300.0, 560.0
+    ys = [100.0 + 16.0 * i for i in range(6)]
+    for y in ys:
+        pdf.line(left, y, right, y)
+    pdf.line(mid, ys[0], mid, ys[-1])
+    panels = [
+        (left, [["NO", "KODE", "MATAKULIAH", "SKS"],
+                ["1", "TB1101", "AGAMA", "2"],
+                ["2", "TB1102", "PANCASILA", "2"],
+                ["3", "TB1103", "KOMPUTER DASAR", "3"],
+                ["4", "TB1104", "BAHASA INGGRIS", "2"]]),
+        (mid, [["NO", "KODE", "MATAKULIAH", "SKS"],
+               ["5", "TB2101", "STATISTIK", "2"],
+               ["6", "TB2102", "ETIKA PROFESI", "2"],
+               ["7", "TB2103", "MANAJEMEN", "3"],
+               ["8", "TB2104", "TUGAS AKHIR", "6"]]),
+    ]
+    offsets = (6.0, 30.0, 80.0, 220.0)
+    for x0, rows in panels:
+        for r, row in enumerate(rows):
+            for value, dx in zip(row, offsets):
+                pdf.set_xy(x0 + dx, ys[r] + 3)
+                pdf.cell(0, 10, value)
+    # The label/value block: three rules, two rows.
+    kys = [240.0, 256.0, 272.0]
+    for y in kys:
+        pdf.line(left, y, 360.0, y)
+    for r, (label, value) in enumerate([("Indeks Prestasi", ": 3.43"),
+                                        ("Predikat", ": Pujian")]):
+        pdf.set_xy(left + 6, kys[r] + 3)
+        pdf.cell(0, 10, label)
+        pdf.set_xy(left + 120, kys[r] + 3)
+        pdf.cell(0, 10, value)
+    return _finish(pdf, path)

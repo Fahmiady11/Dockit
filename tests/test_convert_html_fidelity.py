@@ -395,7 +395,14 @@ def test_linked_image_is_copied_next_to_html_output(tmp_path):
     assert copied.read_bytes() == b"test-image"
 
 
-def test_scanned_page_does_not_use_full_page_image_as_a_visual_layer(tmp_path):
+def test_scanned_page_shows_the_scan_under_an_invisible_ocr_layer(tmp_path):
+    """A scanned page IS its scan. The full-page image is drawn first,
+    as `figure.scan` filling the page, and the page is classed `ocr`
+    so the OCR text laid over it -- still in the markup, selectable
+    and searchable -- is invisible: printed visibly in a substitute
+    face it doubled every line of gelombang3's example3. `render/`
+    (the page raster ingest keeps for its own use) is still never
+    used: the scan is the CONTENT image the page records."""
     body = _block("b1", "body", "Recovered OCR text", (10, 20, 190, 40))
     pack = _html_pack(
         tmp_path,
@@ -412,9 +419,33 @@ def test_scanned_page_does_not_use_full_page_image_as_a_visual_layer(tmp_path):
 
     assert "Recovered OCR text" in markup
     assert "page-render" not in markup
-    assert 'src="images/p0001_i01.png"' not in markup
-    assert not (tmp_path / "images" / "p0001_i01.png").exists()
+    assert '<section class="page ocr"' in markup
+    assert '<figure class="image scan"' in markup
+    assert 'src="images/p0001_i01.png"' in markup
+    assert markup.index('class="image scan"') < markup.index("Recovered OCR text")
+    assert ".page.ocr .page-content > :not(.scan) { opacity: 0; }" in markup
     assert '<div class="page-content native-layout">' in markup
+
+
+def test_a_digital_page_keeps_a_full_page_image_in_the_flow(tmp_path):
+    """The scan treatment is for OCR pages only: a digital page whose
+    image happens to fill it (a certificate background) is not classed
+    `ocr`, so its text stays visible."""
+    body = _block("b1", "body", "Digital text", (10, 20, 190, 40))
+    pack = _html_pack(
+        tmp_path,
+        [body],
+        images=[{
+            "name": "p0001_i01.png",
+            "bbox": [0, 0, 200, 300],
+            "src": "content",
+        }],
+    )
+
+    markup = convert.to_html(pack, tmp_path / "out.html").read_text()
+
+    assert '<section class="page ocr"' not in markup
+    assert "image scan" not in markup
 
 
 def test_rendered_page_is_never_embedded_in_native_html(tmp_path):

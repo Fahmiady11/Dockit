@@ -76,6 +76,15 @@ def build_ir(pack, *, pages=None, mode: str = "flow") -> dict:
             "source": manifest["source"], "warnings": _dedupe(warnings)}
 
 
+def _is_scanned(pack, n: int) -> bool:
+    """Whether page `n` was read by OCR: its index entry records a
+    confidence, which a digital page never has."""
+    for entry in pack.manifest().get("pages_index", []):
+        if entry.get("n") == n:
+            return entry.get("ocr_conf") is not None
+    return False
+
+
 def _absolute_ops(pack, n, entries, *,
                   flowing_tables: bool = False) -> tuple[list[dict], list[str]]:
     """One page's placed ops, with each table's own rules drawn once.
@@ -96,6 +105,15 @@ def _absolute_ops(pack, n, entries, *,
         page_ops, page_warnings = builder(pack, n)
         built.extend(page_ops)
         warnings.extend(page_warnings)
+    if _is_scanned(pack, n):
+        # A scanned page's text is OCR read off its image, and the image
+        # is on the page: printed over it in a substitute face the text
+        # doubled every line (example3, gelombang3). It is emitted
+        # invisibly -- text render mode 3, the searchable-PDF convention
+        # -- so the page stays the scan and the text stays selectable.
+        for op in built:
+            if op["op"] == "run":
+                op["invisible"] = True
 
     rules = [op for op in built if op["op"] == "rule"]
     has_stub = any(block.get("role") == "table" for block in pack.page_blocks(n))

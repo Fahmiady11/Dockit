@@ -78,7 +78,13 @@ def layout_vars(page: dict) -> dict:
     """
     runs = [op for op in page["ops"] if op["op"] == "run"]
     if runs:
-        mar_side_pt = min(op["x"] for op in runs)
+        # Tables too: a grid whose left edge stands OUTSIDE every run's
+        # x (example1's key/value box starts 2.8pt left of its labels)
+        # cannot be walked back with a leading pad, so the margin has
+        # to be the grid's own -- or every one of its rows flows 2.8pt
+        # right of the anchored rules drawn around it.
+        mar_side_pt = min(op["x"] for op in page["ops"]
+                          if op["op"] in ("run", "table") and op.get("x") is not None)
         mar_side = mm(mar_side_pt)
         mar_top = mm(min(op["y"] for op in runs))
         linesize = mm(statistics.median([op["h"] for op in runs]))
@@ -182,13 +188,16 @@ def _flow_bottom(page: dict) -> float | None:
     return y
 
 
-# A hair of clearance under the last row, so the page-break trigger cannot
-# land exactly ON it. `SetAutoPageBreak`'s trigger is `pageHeight - margin`
-# in PHP floats while the cursor is an independent sum of 2dp millimetres;
-# the two agreeing to the last bit is not something to bet a spurious page
-# on. A tenth of a millimetre is four orders of magnitude above that noise
-# and still well under half a printer dot.
-BREAK_SLACK_MM = 0.1
+# Clearance under the last row, so the page-break trigger cannot land ON
+# it. `SetAutoPageBreak`'s trigger is `pageHeight - margin` in PHP floats
+# while the cursor is an independent sum of 2dp millimetres, and TCPDF's
+# and FPDF's cells do not sum to the same height either: over example2's
+# 46 rows TCPDF's flow ran 1.3pt below FPDF's and reached the 47th row
+# 0.08pt past the trigger the source's bottom rule had set -- one row on
+# a page of its own. A tenth of a millimetre covered the float noise;
+# a whole one covers a page-long flow's rounding, and is still under
+# three points of the paper's edge.
+BREAK_SLACK_MM = 1.0
 
 
 def _bottom_margin(page: dict) -> float | None:
@@ -252,9 +261,14 @@ def _document_side_margin(pages: list[dict], fallback: float) -> float:
     and rounding the comparison to 2dp millimetres first would move an
     edge by up to 0.014pt for nothing.
     """
-    measured = [min(op["x"] for op in page["ops"] if op["op"] == "run")
-                for page in pages
-                if any(op["op"] == "run" for op in page["ops"])]
+    # Tables count as well as runs, for the reason `layout_vars` gives:
+    # example1's page-2 key/value box starts 2.8pt left of every run on
+    # the document, and a margin set by the runs alone flowed the box
+    # 2.8pt right of the rules anchored around it.
+    placed = [[op for op in page["ops"]
+               if op["op"] in ("run", "table") and op.get("x") is not None]
+              for page in pages]
+    measured = [min(op["x"] for op in ops) for ops in placed if ops]
     return min(measured) if measured else fallback
 
 
@@ -406,6 +420,7 @@ class _State:
     def __init__(self, modal: tuple):
         self.modal = modal
         self.current = None
+        self.visible = True
         # Both libraries open a document in black, so this starts at the
         # colour that is really in effect rather than at "unknown" --
         # `emit._State` starts from `None` and states black once, which is
@@ -413,6 +428,13 @@ class _State:
         # terms, and is a line of noise in one meant to be hand-edited. A
         # document whose text is all black emits no `SetTextColor` at all.
         self.color = (0, 0, 0)
+
+    def render_line(self, visible: bool) -> list[str]:
+        """See `emit._State.render_line`."""
+        if visible == self.visible:
+            return []
+        self.visible = visible
+        return [f"$pdf->setTextRenderingMode(0, {'true' if visible else 'false'}, false);"]
 
     def line(self, family: str, style: str, size: float) -> list[str]:
         key = (family, style, size)
@@ -448,8 +470,11 @@ class _State:
         return [f"$pdf->SetTextColor({key[0]}, {key[1]}, {key[2]});"]
 
     def new_page(self) -> None:
-        """Forget the face at a page break. The colour is not forgotten."""
+        """Forget the face at a page break. The colour is not forgotten.
+        The render mode is: FPDF's is a `Tr` in the page's own content
+        stream, which the next page does not inherit."""
         self.current = None
+        self.visible = True
 
 
 def _value(text: str, bindings: dict[str, str] | None, *,
@@ -533,9 +558,19 @@ def _centre_pad(chain: float, v: dict | None) -> float:
 def _row_lines(row: dict, state: _State, r_width_expr: str,
               bindings: dict[str, str] | None = None,
               v: dict | None = None, *,
-              transliterate: bool = False) -> list[str]:
-    """One visual row: a full-width Cell, or a padded chain of them."""
+              transliterate: bool = False,
+              exact_heights: bool = False) -> list[str]:
+    """One visual row: a full-width Cell, or a padded chain of them.
+
+    `exact_heights`: see `_table_lines`. A text row is as tall as its
+    ink, which for a 7pt face is 6.5pt, and TCPDF's `Cell` raised every
+    one of example3's rows to the 7pt em -- 3.5pt of drift by the foot
+    of the page, and the page's own footer line on a second sheet.
+    """
+    tail = ", false, '', 0, true" if exact_heights else ""
     out: list[str] = []
+    out += state.render_line(not any(cell.get("invisible")
+                                     for cell in row["cells"]))
     if row["gap_before"]:
         out.append(f"$pdf->Ln({_num(mm(row['gap_before']))});")
     if row.get("anchor"):
@@ -558,7 +593,7 @@ def _row_lines(row: dict, state: _State, r_width_expr: str,
         width = _num(mm(cell["w"])) if pad else r_width_expr
         out.append(f"$pdf->Cell({width}, {height}, "
                    f"{_value(cell['text'], bindings, transliterate=transliterate)}, "
-                   f"$border, 1, {php_string(align)});")
+                   f"$border, 1, {php_string(align)}{tail});")
         return out
 
     pieces = _chain_pieces(cells)
@@ -580,14 +615,15 @@ def _row_lines(row: dict, state: _State, r_width_expr: str,
         last = index == len(pieces) - 1
         out.append(f"$pdf->Cell({_num(width)}, {height}, "
                    f"{_value(cell['text'], bindings, transliterate=transliterate)}, "
-                   f"$border, {1 if last else 0}, {php_string(align)});")
+                   f"$border, {1 if last else 0}, {php_string(align)}{tail});")
     return out
 
 
 def _table_lines(row: dict, state: _State,
                  bindings: dict[str, str] | None = None,
                  v: dict | None = None, *,
-                 transliterate: bool = False) -> list[str]:
+                 transliterate: bool = False,
+                 exact_heights: bool = False) -> list[str]:
     """A table grid, flowing: a Cell chain per row, Ln between them.
 
     No SetX: in a flowing document the cursor is already at the left margin
@@ -601,9 +637,20 @@ def _table_lines(row: dict, state: _State,
     flowing text row's single `row["align"]`: the source centres a
     table's headings and its short values but ranges the course-name
     column left, and the grid has to reproduce both in one row.
+
+    `exact_heights` is TCPDF's: its `Cell` raises any height under the
+    font's em to the em, and in a FLOW that inflation is paid by every
+    row below. Two tables set abreast are merged into one band stack
+    (`common._side_by_side_bands`), and a seam of one table slices a
+    row of the other -- example3's summary block cut a 1.21mm slice
+    off a 3.92mm course row, which TCPDF drew 2.47mm tall and pushed
+    the page's foot onto a second sheet. `ignore_min_height` holds the
+    grid to the source's own heights. FPDF's `Cell` has no minimum and
+    no such argument.
     """
     op = row["op"]
     aligns = op.get("aligns")
+    tail = ", false, '', 0, true" if exact_heights else ""
     out: list[str] = []
     if row["gap_before"]:
         out.append(f"$pdf->Ln({_num(mm(row['gap_before']))});")
@@ -626,7 +673,7 @@ def _table_lines(row: dict, state: _State,
                 # `Cell` did not carry `ln=1` (it was not itself last), so
                 # this position still owes the row its line break.
                 if last:
-                    out.append(f"$pdf->Cell(0, {height}, '', 0, 1, 'L');")
+                    out.append(f"$pdf->Cell(0, {height}, '', 0, 1, 'L'{tail});")
                 continue
             colspan, rowspan = (spans[index][column] if spans else (1, 1))
             if not colspan:
@@ -640,10 +687,10 @@ def _table_lines(row: dict, state: _State,
                     # `emit.steps_cursor`). The row still owes its line
                     # break if this was the last column.
                     if last:
-                        out.append(f"$pdf->Cell(0, {height}, '', 0, 1, 'L');")
+                        out.append(f"$pdf->Cell(0, {height}, '', 0, 1, 'L'{tail});")
                     continue
                 out.append(f"$pdf->Cell({_num(width)}, "
-                           f"{height}, '', 0, {1 if last else 0}, 'L');")
+                           f"{height}, '', 0, {1 if last else 0}, 'L'{tail});")
                 continue
             covered_until = column + colspan
             # Summed in POINTS before conversion, like every other length
@@ -671,9 +718,10 @@ def _table_lines(row: dict, state: _State,
                        f"{_value(text, bindings, transliterate=transliterate)}, "
                        f"{php_string(border) if border else '0'}, "
                        f"{1 if last and not spanning else 0}, "
-                       f"{php_string(cell_align(aligns, index, column))});")
+                       f"{php_string(cell_align(aligns, index, column))}"
+                       f"{tail});")
             if last and spanning:
-                out.append(f"$pdf->Cell(0, {height}, '', 0, 1, 'L');")
+                out.append(f"$pdf->Cell(0, {height}, '', 0, 1, 'L'{tail});")
     return out
 
 
@@ -787,10 +835,12 @@ def generate(ir: dict, *, lib_path: str | None = None,
         for row in page.get("rows", []):
             if row.get("kind") == "table":
                 lines += _table_lines(row, state, bindings, v,
-                                      transliterate=transliterate)
+                                      transliterate=transliterate,
+                                      exact_heights=is_tcpdf)
             else:
                 lines += _row_lines(row, state, "$r_width", bindings, v,
-                                    transliterate=transliterate)
+                                    transliterate=transliterate,
+                                    exact_heights=is_tcpdf)
         lines.append("")
 
     lines += [("$pdf->Output(__DIR__ . '/output.pdf', 'F');" if is_tcpdf
