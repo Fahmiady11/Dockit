@@ -1007,3 +1007,20 @@ def test_a_rotated_or_matrixless_char_yields_no_baseline():
     assert fonts.baseline_in([{k: v for k, v in upright.items()
                                if k != "matrix"}], [0, 95, 30, 115]) is None
     assert fonts.baseline_in([upright], [0, 0, 30, 50]) is None
+
+
+def test_a_bold_flip_with_a_clear_gap_starts_a_block():
+    """4be8866f: 'CATATAN PERKEMBANGAN PRESTASI PER SEMESTER' (bold) 30pt
+    under 'NIP. ...' (regular) in a column whose gap statistics put the
+    threshold at 72pt. A style flip across more than
+    BOLD_FLIP_GAP_LINE_HEIGHTS line heights is a break; the same flip one
+    leading down (a bold label over its value) is not."""
+    def line(top, fontname):
+        return [{"top": top, "bottom": top + 10.0, "size": 9.0, "text": "x",
+                 "x0": 174.0, "x1": 440.0, "fontname": fontname}]
+
+    nip = line(556.0, "ABCDEF+Arial")
+    title = line(596.0, "ABCDEF+Arial-Bold")
+    assert textlayer._starts_new_block(title, nip, 72.0)
+    assert not textlayer._starts_new_block(line(568.0, "ABCDEF+Arial-Bold"), nip, 72.0)
+    assert not textlayer._starts_new_block(line(596.0, "ABCDEF+Arial"), nip, 72.0)

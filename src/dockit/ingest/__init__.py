@@ -10,7 +10,7 @@ from .. import backends
 from ..docpack import DocPack
 from ..errors import DockitError
 from ..tokens import est_tokens
-from . import detect, fontfiles, graphics, images, preprocess, raster, tables, textlayer
+from . import detect, fontfiles, fonts, graphics, images, preprocess, raster, tables, textlayer
 from . import ocr as ocr_mod
 
 
@@ -89,6 +89,7 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess_steps=(),
     with pdf:
         selected = parse_pages(pages, len(pdf.pages))
         selected_set = set(selected)
+        written_pages: list[tuple[int, str, list[dict], list[dict]]] = []
         for n in selected:
             page = pdf.pages[n - 1]
             kind = detect.page_kind(page)
@@ -160,6 +161,7 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess_steps=(),
             markdown = textlayer.blocks_to_markdown(blocks)
             pack.write_page(n, markdown, blocks)
             pack.write_page_lines(n, page_lines)
+            written_pages.append((n, markdown, blocks, page_lines))
             full_text.append(markdown)
             heading = next((b["text"] for b in blocks if b["role"] == "heading"),
                            None)
@@ -326,6 +328,7 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess_steps=(),
         except Exception as exc:  # noqa: BLE001 -- fonts are an aid, never a reason to fail ingest
             warnings.append(f"fonts: extraction skipped: {exc}")
             font_records = []
+    _rename_anonymous_faces(pack, written_pages, font_records)
 
     ocr_meta = None
     if ocr_used:
@@ -343,3 +346,45 @@ def ingest(src, out, *, ocr="auto", lang="eng", pages=None, preprocess_steps=(),
                                    warnings=warnings, fonts=font_records)
     pack.write_manifest(manifest)
     return manifest
+
+
+def _rename_anonymous_faces(pack, pages, font_records: list[dict]) -> None:
+    """Give the runs set in an anonymous face (`fonts.is_anonymous`: the
+    `CIDFont+F1` a producer writes for every embedded face) the family
+    `fontfiles.infer_face` read off the embedded file, and rewrite the
+    page records already on disk.
+
+    The text layer names a run's face by the PDF's own font name, and
+    docx-layout writes that name into the docx: a reader that meets
+    `w:ascii="CIDFont+F1"` falls back to its default face -- the kop of
+    `custom-report-ai` job a1d5fcd8 went from Times/Arial to DejaVu Sans
+    and reflowed. With the family the file itself declares (or its PANOSE
+    class), the reader's own alias for Times New Roman / Arial applies.
+    Only `family`/`bold`/`italic` change; `name` keeps the PDF's string so
+    the run still matches its font record.
+    """
+    faces = {record["base_font"]: record for record in font_records
+             if record.get("inferred") and record.get("base_font")}
+    if not faces:
+        return
+
+    def rename(font: dict | None) -> None:
+        if not isinstance(font, dict):
+            return
+        record = faces.get(fonts.strip_subset_prefix(font.get("name") or ""))
+        if record is None:
+            record = faces.get(font.get("name") or "")
+        if record is None:
+            return
+        font["family"] = record["family"]
+        font["bold"] = bool(record["bold"])
+        font["italic"] = bool(record["italic"])
+
+    for n, markdown, blocks, page_lines in pages:
+        for block in blocks:
+            rename(block.get("font"))
+        for line in page_lines:
+            for run in line.get("runs") or []:
+                rename(run.get("font"))
+        pack.write_page(n, markdown, blocks)
+        pack.write_page_lines(n, page_lines)

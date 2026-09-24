@@ -114,6 +114,13 @@ GAP_FALLBACK_HEIGHT_FACTOR = 1.3
 # line heights; a photo, a table or a signature's blank is.
 MAX_GAP_LINE_HEIGHTS = 4.0
 
+# A bold line after a regular one (or the reverse) with a clear gap --
+# more than this many line heights -- starts a block: a section title
+# under a signature ('CATATAN PERKEMBANGAN PRESTASI PER SEMESTER' 30pt
+# below 'NIP. ...' on `custom-report-ai` job 4be8866f) is not the
+# signature's third line, however the page's gap statistics read it.
+BOLD_FLIP_GAP_LINE_HEIGHTS = 1.5
+
 # How much wider than a candidate page-wide gutter a line's own local gap
 # there may be before that line stops counting as evidence about the
 # gutter (see _gutter_is_key_value_artifact). 2x comfortably separates a
@@ -457,6 +464,12 @@ def _lines(words) -> list[list[dict]]:
     return lines
 
 
+def _line_bold(line) -> bool:
+    """Whether most of a line's words are set bold, by their font names."""
+    bold = sum(1 for w in line if fonts.describe(w.get("fontname") or "").get("bold"))
+    return 2 * bold > len(line)
+
+
 def _line_size(line) -> float:
     return statistics.median([float(w.get("size") or 0.0) for w in line] or [0.0])
 
@@ -592,6 +605,9 @@ def _starts_new_block(line, previous, gap_limit: float) -> bool:
     if gap > gap_limit:
         return True
     if gap > MAX_GAP_LINE_HEIGHTS * max(_line_height(previous), _line_height(line)):
+        return True
+    if (gap > BOLD_FLIP_GAP_LINE_HEIGHTS * max(_line_height(previous), _line_height(line))
+            and _line_bold(line) != _line_bold(previous)):
         return True
     size_now = _line_size(line)
     size_prev = _line_size(previous)

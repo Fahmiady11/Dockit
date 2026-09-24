@@ -189,6 +189,57 @@ def split_style(name: str) -> tuple[str, str]:
     return _strip_monotype_suffix(bare), ""
 
 
+_ANONYMOUS_FACE = re.compile(r"^(?:CIDFont\+)?F\d+$|^CIDFont$|^Font\d*$")
+
+# Style words as localised Windows builds write them into a face's full
+# name -- `example_input`-class PDFs from a French Windows carry
+# "Times New Roman Italique" and "Arial Gras" (`custom-report-ai` job
+# a1d5fcd8). Value: which of bold/italic the word means.
+_LOCALISED_STYLE_WORDS = {
+    "gras": "bold", "italique": "italic",            # fr
+    "fett": "bold", "kursiv": "italic",              # de
+    "negrita": "bold", "cursiva": "italic",          # es
+    "grassetto": "bold", "corsivo": "italic",        # it
+    "vet": "bold", "cursief": "italic",              # nl
+    "tebal": "bold", "miring": "italic",             # id
+}
+
+
+def is_anonymous(name: str) -> bool:
+    """True for a PDF font name that names nothing: the `CIDFont+F1`,
+    `F2` placeholders some producers (Qt, older LibreOffice exports)
+    write for every embedded face. Nothing can be recovered from the
+    name; the embedded file itself may still say what it is -- see
+    `fontfiles.infer_face`."""
+    return bool(_ANONYMOUS_FACE.match(strip_subset_prefix(name or "").strip()))
+
+
+def describe_full_name(full_name: str) -> dict:
+    """`describe()` for a face's FULL name as its `name` table spells it
+    ("Times New Roman Italique"), where the style is trailing words --
+    localised ones included -- rather than a hyphenated suffix."""
+    words = (full_name or "").replace("-", " ").split()
+    bold = italic = False
+    while words:
+        token = words[-1].lower()
+        if token in _LOCALISED_STYLE_WORDS:
+            if _LOCALISED_STYLE_WORDS[token] == "bold":
+                bold = True
+            else:
+                italic = True
+        elif token in _STYLE_WORDS:
+            # "Roman" is a style word ("Book Roman") except in the one
+            # family name that ends in it.
+            if token == "roman" and [w.lower() for w in words[-3:-1]] == ["times", "new"]:
+                break
+            bold = bold or "bold" in token or token in ("black", "heavy")
+            italic = italic or "italic" in token or "oblique" in token
+        else:
+            break
+        words.pop()
+    return {"family": " ".join(words), "bold": bold, "italic": italic}
+
+
 def describe(name: str) -> dict:
     """`{"family", "bold", "italic"}` for a raw PDF font name.
 

@@ -237,3 +237,22 @@ def test_dominant_picks_the_most_common_value_ties_to_first_seen():
     assert fonts.dominant([None, None]) is None
     # None values never win over a real one, however many there are.
     assert fonts.dominant([None, None, "a"]) == "a"
+
+
+@pytest.mark.parametrize("raw, anonymous", [
+    ("CIDFont+F1", True), ("F12", True), ("ABCDEF+F3", True), ("CIDFont+F7", True),
+    ("ABCDEF+Arial-BoldMT", False), ("Cambria", False), ("F1Sans", False),
+])
+def test_is_anonymous_names_the_placeholders_some_producers_write(raw, anonymous):
+    assert fonts.is_anonymous(raw) is anonymous
+
+
+@pytest.mark.parametrize("full, family, bold, italic", [
+    ("Times New Roman Italique", "Times New Roman", False, True),
+    ("Arial Gras", "Arial", True, False),
+    ("Times New Roman", "Times New Roman", False, False),
+    ("Cambria Bold Italic", "Cambria", True, True),
+    ("Calibri", "Calibri", False, False),
+])
+def test_describe_full_name_reads_localised_style_words_and_keeps_roman(full, family, bold, italic):
+    assert fonts.describe_full_name(full) == {"family": family, "bold": bold, "italic": italic}

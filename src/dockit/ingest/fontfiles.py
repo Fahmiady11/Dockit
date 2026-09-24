@@ -251,6 +251,81 @@ def _rebuild_cmap(ttf_bytes: bytes, cid_to_text: dict[int, str],
     return font
 
 
+def infer_face(font, base_font: str) -> dict | None:
+    """What an embedded face IS when its PDF name says nothing
+    (`fonts.is_anonymous`): `{"family", "bold", "italic"}`, or None when
+    the file cannot say either.
+
+    First the file's own `name` table -- a subset keeps its records, and
+    a localised Windows build leaves the real full name in another
+    language even when an English record was rewritten
+    ("Times New Roman Italique", "Arial Gras"). Failing that, PANOSE and
+    the OS/2 weight/selection bits classify the face as serif, sans or
+    monospace and name a metric-compatible Windows core family, which is
+    what every reader on the other side has an alias for.
+    """
+    anonymous = fontnames.strip_subset_prefix(base_font or "")
+
+    def records(name_id: int) -> list[str]:
+        out = []
+        for record in font["name"].names if "name" in font else []:
+            if record.nameID != name_id:
+                continue
+            try:
+                value = record.toUnicode().strip()
+            except Exception:  # noqa: BLE001 -- an undecodable record is simply not evidence
+                continue
+            if value and value != anonymous and not fontnames.is_anonymous(value):
+                out.append(value)
+        return out
+
+    # The style bits the file carries, whatever its names say: a face
+    # whose family record reads "Cambria" and whose weight is 700 is
+    # Cambria Bold.
+    os2 = font["OS/2"] if "OS/2" in font else None
+    selection = int(getattr(os2, "fsSelection", 0) or 0) if os2 is not None else 0
+    mac_style = int(font["head"].macStyle) if "head" in font else 0
+    italic_angle = float(getattr(font["post"], "italicAngle", 0.0) or 0.0) if "post" in font else 0.0
+    weight = int(getattr(os2, "usWeightClass", 400) or 400) if os2 is not None else 400
+    bold = weight >= 600 or bool(selection & 0x20) or bool(mac_style & 0x1)
+    italic = bool(selection & 0x1) or bool(mac_style & 0x2) or italic_angle != 0.0
+
+    # Family from the family records (typographic first), style words
+    # from the full name -- "Times New Roman Italique" says italic where
+    # the family record "Times New Roman" cannot.
+    family = None
+    for name_id in (16, 1):
+        for value in records(name_id):
+            candidate = fontnames.describe_full_name(value)
+            if candidate["family"]:
+                family = candidate["family"]
+                break
+        if family:
+            break
+    for value in records(4):
+        full = fontnames.describe_full_name(value)
+        bold = bold or full["bold"]
+        italic = italic or full["italic"]
+        family = family or full["family"] or None
+    if family:
+        return {"family": family, "bold": bold, "italic": italic}
+
+    if os2 is None:
+        return None
+    panose = getattr(os2, "panose", None)
+    fixed = bool(getattr(font["post"], "isFixedPitch", 0)) if "post" in font else False
+    serif_style = getattr(panose, "bSerifStyle", 0) if panose is not None else 0
+    if fixed:
+        family = "Courier New"
+    elif 2 <= serif_style <= 10:
+        family = "Times New Roman"
+    elif 11 <= serif_style <= 15:
+        family = "Arial"
+    else:
+        return None
+    return {"family": family, "bold": bold, "italic": italic}
+
+
 def _set_family_name(font, family: str) -> None:
     """Word matches an embedded file by the fontTable's `w:name`; the
     file's own names are set to the same family so nothing disagrees."""
@@ -297,6 +372,16 @@ def extract(pdf_path: Path, pack, warnings: list[str] | None = None) -> list[dic
                 font = _rebuild_cmap(stream.get_data(), _to_unicode_map(to_unicode), cid_to_gid)
                 if font is None:
                     continue
+                inferred = False
+                if fontnames.is_anonymous(base_font.lstrip("/")):
+                    # `CIDFont+F1` names nothing; ask the file (name
+                    # records, PANOSE) so the lines set in it can be
+                    # renamed to a family a reader has -- see ingest().
+                    face = infer_face(font, base_font.lstrip("/"))
+                    if face is not None:
+                        described = face
+                        family = face["family"]
+                        inferred = True
                 _set_family_name(font, family)
                 cmap = font.getBestCmap() or {}
                 base_stem = re.sub(r"[^A-Za-z0-9]+", "", family) or "font"
@@ -324,6 +409,11 @@ def extract(pdf_path: Path, pack, warnings: list[str] | None = None) -> list[dic
                     "family": family,
                     "bold": bool(described.get("bold")),
                     "italic": bool(described.get("italic")),
+                    # The PDF's own name for the face, and whether the
+                    # family above was read off the file because that
+                    # name was anonymous (ingest() then renames the runs).
+                    "base_font": base_font.lstrip("/"),
+                    "inferred": inferred,
                     "file": f"fonts/{stem}.ttf",
                     "glyphs": len(font.getGlyphOrder()),
                     "ascii_coverage": round(

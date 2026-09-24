@@ -10110,3 +10110,75 @@ def test_a_rule_under_an_abreast_footer_block_borders_its_cell(tmp_path):
     left_p, right_p = row.cells[0].paragraphs[0], row.cells[1].paragraphs[0]
     assert left_p._p.find(qn("w:pPr")).find(qn("w:pBdr")) is not None
     assert right_p._p.find(qn("w:pPr")).find(qn("w:pBdr")) is None
+
+
+def _rule(x0, top, x1, bottom=None, width=0.0):
+    return {"bbox": [x0, top, x1, top + 0.48 if bottom is None else bottom],
+            "width": width, "dir": "h"}
+
+
+def test_a_filled_bar_over_a_point_tall_is_a_thick_rule():
+    """Job a1d5fcd8's letterhead: the ingest reports a painted bar with
+    width 0 and its thickness in the bbox. A hairline-sized one keeps the
+    hairline the tables were calibrated on."""
+    assert dl._rule_width(_rule(38.0, 96.6, 550.0, 98.88)) == 2.28
+    assert dl._rule_width(_rule(38.0, 102.48, 550.0, 103.2)) == 0.0
+    assert dl._rule_width(_rule(38.0, 102.48, 550.0, 103.2, width=0.75)) == 0.75
+
+
+def test_a_thin_second_stroke_beyond_the_underline_gap_completes_a_double_rule():
+    """a1d5fcd8: a 2.3pt bar 8.6pt under the block and a 0.7pt line 5.9pt
+    further down, whose top is 14.5pt from the block -- past
+    UNDERLINE_MAX_GAP, and top-to-top past DOUBLE_RULE_MAX_GAP -- yet
+    stroke edge to stroke edge only 3.6pt apart: one double rule. Before,
+    the thin one was 'matched no block' and the pair drew as one line."""
+    blocks = [_blk("kop", "body", [169.0, 59.0, 472.0, 88.0])]
+    rules = [_rule(38.0, 96.6, 550.0, 98.88), _rule(38.0, 102.48, 550.0, 103.2)]
+    deco, warnings = dl.classify_decorations(blocks, rules, [], [44.0, 570.0])
+    assert deco["kop"]["underline_double"] is True
+    assert deco["kop"]["underline"] == 2.28
+    assert deco["kop"]["double_span"] == 6.6
+    assert deco["kop"]["underline_bbox"] == [38.0, 96.6, 550.0, 103.2]
+    assert warnings == []
+
+
+def _lihs_summary_lines():
+    """Job 4be8866f's SKS/AM/IP summary: 'SKS' centred over the 'Beban'
+    and 'Lulus' columns, 'AM' and 'IP' 14pt apart -- under the block
+    gutter -- and a header row of two words."""
+    font = {"name": "F1", "size": 9.0}
+
+    def line(top, text, words):
+        return {"block": "b06", "bbox": [words[0][0], top, words[-1][1], top + 9.0],
+                "runs": [{"text": text, "words": words, "font": font}]}
+    return [
+        line(465.0, "SKS AM IP", [[155.06, 175.4], [207.58, 221.6], [232.4, 241.13]]),
+        line(477.0, "Beban Lulus", [[122.06, 150.1], [169.0, 192.2]]),
+        line(489.0, "Semester 20 20 80 4",
+             [[52.77, 94.7], [122.06, 132.96], [169.0, 179.77], [207.58, 217.6], [232.4, 237.1]]),
+        line(501.0, "Kumult. 20 20 80 4",
+             [[52.77, 86.0], [122.06, 132.96], [169.0, 179.77], [207.58, 217.6], [232.4, 237.1]]),
+        line(513.0, "SKS yad 24", [[52.77, 72.0], [75.0, 91.0], [122.06, 132.96]]),
+    ]
+
+
+def test_a_grid_with_a_spanning_header_and_two_narrow_columns_is_columnar():
+    """Columns come from the fullest rows, so the header 'SKS' bridging
+    'Beban'/'Lulus' no longer fuses them; 'AM'/'IP' split on the gap every
+    fullest row leaves; the header words widen their columns."""
+    groups = dl.columnar_groups(_lihs_summary_lines())
+    assert groups is not None
+    assert [(round(a, 2), round(b, 2)) for a, b in groups] == [
+        (52.77, 94.7), (122.06, 150.1), (169.0, 192.2), (207.58, 221.6), (232.4, 241.13)]
+    assert dl._columnar_place((155.06, 175.4), groups, dl.COLUMNAR_GUTTER_MIN_PT) == ("span", 1, 2)
+    assert dl._columnar_place((122.06, 150.1), groups, dl.COLUMNAR_GUTTER_MIN_PT) == ("cell", 1)
+    assert dl._columnar_place((232.4, 237.1), groups, dl.COLUMNAR_GUTTER_MIN_PT) == ("cell", 4)
+
+
+def test_the_grade_scale_grid_is_unchanged_by_the_header_rules():
+    """The `tes5` grid has no header row narrower than its body: the
+    fullest-rows rule and the member rule must answer exactly what the
+    all-lines rule did."""
+    groups = dl.columnar_groups(_tes5_grid_lines())
+    assert [(round(a, 2), round(b, 2)) for a, b in groups] == [
+        (360.97, 395.9), (431.3, 467.3), (507.6, 529.93)]

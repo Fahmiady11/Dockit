@@ -1920,28 +1920,157 @@ def columnar_groups(lines: list[dict],
     if 2 * colons > len(lines):
         return None
 
+    # The columns are where the FULLEST rows put their words. A header
+    # row is allowed to disagree: `4be8866f`'s summary sets 'SKS' centred
+    # over the 'Beban' and 'Lulus' columns, and measured over every line
+    # that one word bridged the two into one span, so 'Beban Lulus' had
+    # only one group and the whole grid fell back to prose. With two or
+    # more rows of the fullest width the columns come from those; else
+    # from every line, as before.
+    fullest = max(len(extents) for extents in per_line)
+    body = [extents for extents in per_line if len(extents) == fullest]
+    if len(body) < 2:
+        body = per_line
     merged: list[list[float]] = []
-    for x0, x1 in sorted(extent for extents in per_line for extent in extents):
+    for x0, x1 in sorted(extent for extents in body for extent in extents):
         if merged and x0 <= merged[-1][1]:
             merged[-1][1] = max(merged[-1][1], x1)
         else:
             merged.append([x0, x1])
-    groups: list[tuple[float, float]] = []
+    groups: list[list[float]] = []
     start = merged[0][0]
     for previous, span in zip(merged, merged[1:]):
         if span[0] - previous[1] >= gutter_min:
-            groups.append((start, previous[1]))
+            groups.append([start, previous[1]])
             start = span[0]
-    groups.append((start, merged[-1][1]))
+    groups.append([start, merged[-1][1]])
     if len(groups) < 2:
         return None
 
+    # A column the fullest rows set as two ("80 4": 'AM' and 'IP' 14pt
+    # apart, under the 18pt gutter) is split where EVERY fullest row
+    # leaves the same gap of at least COLUMNAR_INNER_GUTTER_PT.
+    groups = _split_repeated_gutters(groups, body)
+
+    # Every other line's words must land: in one column (which grows to
+    # hold a word aligned with it -- 'Beban' left-aligned over its '20's)
+    # or across two neighbouring ones (a spanning header). Members first,
+    # so a header sitting in a gutter ('SKS' over 'Beban'/'Lulus') is
+    # measured against the columns its neighbours have already widened.
+    # A word nowhere near a column is prose, and the block with it.
+    others = [extents for extents in per_line if extents not in body]
+    for extents in others:
+        for x0, x1 in extents:
+            member = _columnar_member((x0, x1), groups)
+            if member is not None:
+                group = groups[member]
+                group[0] = min(group[0], x0)
+                group[1] = max(group[1], x1)
+    # Widened columns must still stand apart -- by the inner gutter, since
+    # `_split_repeated_gutters` may already have set two closer than
+    # `gutter_min` on the fullest rows' own evidence.
+    for previous, group in zip(groups, groups[1:]):
+        if group[0] - previous[1] < COLUMNAR_INNER_GUTTER_PT:
+            return None
+    for extents in others:
+        for extent in extents:
+            if _columnar_place(extent, groups, gutter_min) is None:
+                return None
     for extents in per_line:
-        occupied = {index for index, (left, right) in enumerate(groups)
-                    for x0, x1 in extents if left <= x0 and x1 <= right}
+        occupied: set[int] = set()
+        for extent in extents:
+            placed = _columnar_place(extent, groups, gutter_min)
+            if placed is None:
+                return None
+            occupied |= set(range(placed[1], placed[-1] + 1))
         if len(occupied) < 2:
             return None
-    return groups
+    return [(left, right) for left, right in groups]
+
+
+# A word is a column's member when it overlaps the column and shares an
+# edge with it (within this many points) or has its centre inside it.
+COLUMNAR_EDGE_TOL = 3.0
+# The narrowest gap that splits a column when every fullest row leaves it.
+COLUMNAR_INNER_GUTTER_PT = 8.0
+
+
+def _columnar_member(extent: tuple[float, float], groups) -> int | None:
+    """The column `extent` belongs to: it overlaps the column and either
+    starts or ends on the column's edge (a left-aligned header over
+    left-aligned numbers, 'Beban' 122-150 over '20' 122-133) or has its
+    centre inside. None for a word that only brushes a column -- 'SKS'
+    155-175 reaching 6pt into 'Lulus' 169-180 is not in that column."""
+    x0, x1 = extent
+    centre = (x0 + x1) / 2.0
+    best = None
+    for index, (left, right) in enumerate(groups):
+        overlap = min(x1, right) - max(x0, left)
+        if overlap <= 0:
+            continue
+        if (abs(x0 - left) <= COLUMNAR_EDGE_TOL or abs(x1 - right) <= COLUMNAR_EDGE_TOL
+                or left <= centre <= right):
+            if best is None or overlap > best[1]:
+                best = (index, overlap)
+    return None if best is None else best[0]
+
+
+def _columnar_place(extent: tuple[float, float], groups,
+                    gutter_min: float) -> tuple | None:
+    """Where one word of a columnar block sits: ``("cell", i)`` for a
+    member of column `i` (`_columnar_member`), ``("span", i, j)`` when
+    it bridges columns `i`..`j` (a header centred over two of them, or one
+    sitting in their gutter within `gutter_min` of both), ``("cell", i)``
+    again for a word that merely overlaps one column, None when it is
+    nowhere near a column."""
+    x0, x1 = extent
+    member = _columnar_member(extent, groups)
+    if member is not None:
+        return ("cell", member)
+    near = [index for index, (left, right) in enumerate(groups)
+            if x1 > left - gutter_min and x0 < right + gutter_min]
+    if len(near) >= 2 and near == list(range(near[0], near[-1] + 1)):
+        return ("span", near[0], near[-1])
+    touching = [index for index, (left, right) in enumerate(groups)
+                if x1 > left and x0 < right]
+    if len(touching) == 1:
+        return ("cell", touching[0])
+    return None
+
+
+def _split_repeated_gutters(groups: list[list[float]],
+                            body: list[list[tuple[float, float]]]
+                            ) -> list[list[float]]:
+    """Split a column where every fullest row leaves the same gap of at
+    least COLUMNAR_INNER_GUTTER_PT -- two narrow numeric columns closer
+    than the block-level gutter ('80 4' under 'AM IP'). A row with fewer
+    than two words in the column, or rows whose gaps do not line up,
+    leave the column whole."""
+    out: list[list[float]] = []
+    for left, right in groups:
+        per_row = []
+        for extents in body:
+            inside = sorted(e for e in extents if e[1] > left and e[0] < right)
+            per_row.append(inside)
+        if any(len(inside) < 2 for inside in per_row):
+            out.append([left, right])
+            continue
+        # Free bands of the first row, kept only where every row is free too.
+        bands = [(a[1], b[0]) for a, b in zip(per_row[0], per_row[0][1:])
+                 if b[0] - a[1] >= COLUMNAR_INNER_GUTTER_PT]
+        cuts = []
+        for lo, hi in bands:
+            if all(not any(e[0] < hi and e[1] > lo for e in inside) for inside in per_row[1:]):
+                cuts.append((lo, hi))
+        if not cuts:
+            out.append([left, right])
+            continue
+        start = left
+        for lo, hi in cuts:
+            out.append([start, lo])
+            start = hi
+        out.append([start, right])
+    return out
 
 
 # Word takes line spacing as a multiple. Extracted geometry produces both
@@ -3443,7 +3572,7 @@ def classify_decorations(blocks: list[dict], rules: list[dict],
             continue
         block = min(candidates, key=lambda b: rtop - b["bbox"][3])
         block_id = block["id"]
-        width = float(rule.get("width") or 0.0)
+        width = _rule_width(rule)
         if block_id in decorations and "underline" in decorations[block_id]:
             existing = decorations[block_id]["underline"]
             separation = abs(rtop - underline_y[block_id])
@@ -3471,6 +3600,36 @@ def classify_decorations(blocks: list[dict], rules: list[dict],
             decorations[block_id]["underline_bbox"] = list(rule["bbox"])
             underline_y[block_id] = rtop
         used_rules.add(index)
+
+    # A second stroke of a double rule can sit further below the block
+    # than UNDERLINE_MAX_GAP allows, and a thick upper stroke pushes the
+    # lower one's TOP past DOUBLE_RULE_MAX_GAP even when the gap between
+    # the two strokes is small: a letterhead's thick-and-thin pair
+    # (2.3pt at y 96.6, 0.7pt at 102.5 under a block ending at 88 --
+    # `custom-report-ai` a1d5fcd8) left the thin one "matched no block".
+    # So a rule nobody took whose x-extent is a matched rule's, with a
+    # small gap stroke edge to stroke edge, is that rule's other half.
+    for index, rule in enumerate(rules):
+        if index in used_rules or rule["dir"] != "h":
+            continue
+        rx0, rtop, rx1, rbottom = rule["bbox"]
+        for block_id, deco in decorations.items():
+            partner = deco.get("underline_bbox")
+            if partner is None or deco.get("underline_double"):
+                continue
+            px0, ptop, px1, pbottom = partner
+            if abs(px0 - rx0) > ALIGN_TOL or abs(px1 - rx1) > ALIGN_TOL:
+                continue
+            gap = rtop - pbottom if rtop >= pbottom else ptop - rbottom
+            if not (0 <= gap <= DOUBLE_RULE_MAX_GAP):
+                continue
+            width = _rule_width(rule)
+            deco["underline_double"] = True
+            deco["double_span"] = round(max(rbottom, pbottom) - min(rtop, ptop), 3)
+            deco["underline"] = max(deco["underline"], width)
+            deco["underline_bbox"] = [min(px0, rx0), min(ptop, rtop), max(px1, rx1), max(pbottom, rbottom)]
+            used_rules.add(index)
+            break
 
     for index, box in enumerate(boxes):
         if not box.get("stroke"):
@@ -3611,6 +3770,20 @@ def row_rule_widths(cells: list[list[dict | None]],
                           if side is not None)
         out.append(max(widths) if widths else 0.0)
     return out
+
+
+def _rule_width(rule: dict) -> float:
+    """A rule's stroke width in points. The ingest reports a filled bar
+    -- a rectangle the source painted rather than stroked -- with
+    `width` 0 and its thickness in the bbox; a bar over 1pt tall is a
+    thick rule (a letterhead's 2.3pt line), not a hairline, so its
+    height is its width. Thinner ones keep the hairline the tables were
+    calibrated on."""
+    width = float(rule.get("width") or 0.0)
+    height = float(rule["bbox"][3]) - float(rule["bbox"][1])
+    if width == 0.0 and height > 1.0:
+        return round(height, 2)
+    return width
 
 
 def border_eighths(width: float) -> int:
@@ -4032,7 +4205,7 @@ def _emit_paragraph(document, block: dict, lines: list[dict],
     return paragraph
 
 
-def _set_cell_borders(cell, sides: dict) -> None:
+def _set_cell_borders(cell, sides: dict, styles: dict | None = None) -> None:
     """Write `<w:tcBorders>` for the sides the source actually draws.
 
     python-docx exposes no border API, so the element is built directly --
@@ -4063,7 +4236,7 @@ def _set_cell_borders(cell, sides: dict) -> None:
             continue
         width = drawn[side]
         element = OxmlElement(f"w:{side}")
-        element.set(qn("w:val"), "single")
+        element.set(qn("w:val"), (styles or {}).get(side, "single"))
         element.set(qn("w:sz"), str(border_eighths(width)))
         element.set(qn("w:space"), "0")
         element.set(qn("w:color"), "auto")
@@ -5150,13 +5323,13 @@ def _columnar_line_extents(lines: list[dict],
         for token, x0, x1, _font in _tokens_with_x(line):
             if not token:
                 continue
-            for index, (left, right) in enumerate(groups):
-                if left <= x0 and x1 <= right:
-                    cell = row[index]
-                    row[index] = ([x0, top, x1, bottom] if cell is None
-                                  else [min(cell[0], x0), top,
-                                        max(cell[2], x1), bottom])
-                    break
+            placed = _columnar_place((x0, x1), groups, COLUMNAR_GUTTER_MIN_PT)
+            if placed is None or placed[0] != "cell":
+                continue  # a spanning header says nothing about a column's alignment
+            index = placed[1]
+            cell = row[index]
+            row[index] = ([x0, top, x1, bottom] if cell is None
+                          else [min(cell[0], x0), top, max(cell[2], x1), bottom])
         extents.append(row)
     return extents
 
@@ -5164,7 +5337,8 @@ def _columnar_line_extents(lines: list[dict],
 def _emit_columnar_table(document, block: dict, lines: list[dict],
                          groups: list[tuple[float, float]],
                          column_origin_pt: float,
-                         column_right_pt: float) -> None:
+                         column_right_pt: float,
+                         rules: list[dict] | None = None) -> None:
     """One columnar block -> one borderless N-column table, a row per line.
 
     The grid's boundaries are the midpoints of the gutters
@@ -5269,6 +5443,37 @@ def _emit_columnar_table(document, block: dict, lines: list[dict],
                 fmt.right_indent = Pt(right_inset)
             for spec in pieces[index]:
                 _emit_piece(paragraph, spec)
+        # A header centred over two columns ('SKS' over 'Beban'/'Lulus')
+        # is one merged cell, centred, with no indent of either column.
+        for token, x0, x1, _font in _tokens_with_x(line):
+            placed = _columnar_place((x0, x1), groups, COLUMNAR_GUTTER_MIN_PT) if token else None
+            if placed is None or placed[0] != "span":
+                continue
+            first, last = placed[1], placed[2]
+            cells = table.rows[row_index].cells
+            merged_cell = cells[first].merge(cells[last])
+            paragraph = merged_cell.paragraphs[0]
+            for extra in merged_cell.paragraphs[1:]:
+                for run in extra.runs:
+                    paragraph._p.append(run._r)
+                extra._p.getparent().remove(extra._p)
+            paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            paragraph.paragraph_format.left_indent = None
+            paragraph.paragraph_format.right_indent = None
+    # A rule the source drew inside the grid -- under its header row --
+    # is that row's bottom border, when it runs most of the grid's width.
+    grid_width = groups[-1][1] - groups[0][0]
+    for rule in rules or []:
+        if rule.get("dir") != "h":
+            continue
+        rx0, rtop, rx1, _rbottom = rule["bbox"]
+        if rx1 - rx0 < grid_width * SPAN_FRACTION:
+            continue
+        above = [i for i, line in enumerate(lines) if line["bbox"][3] <= rtop + UNDERLINE_MAX_OVERLAP]
+        if not above:
+            continue
+        for cell in table.rows[above[-1]].cells:
+            _set_cell_borders(cell, {"bottom": _rule_width(rule)})
 
 
 def _emit_boxed_paragraph(document, block: dict, lines: list[dict],
@@ -6467,7 +6672,7 @@ def _row_columns(row) -> tuple:
 def _emit_image_row(document, pack, row, border_rules, kv_by_block,
                     kv_box_by_block, decorations, *, left: float,
                     right: float, page_center: float,
-                    overhang: float = 0.0) -> None:
+                    overhang: float = 0.0) -> float:
     """One image and the text beside it, as a single borderless 1x2 row.
 
     Same container, and for the same reason, as `_emit_column_beside_box`
@@ -6519,6 +6724,14 @@ def _emit_image_row(document, pack, row, border_rules, kv_by_block,
     image_cell = table_row.cells[image_index]
     text_cell = table_row.cells[1 - image_index]
 
+    # A rule under the text that runs on under the picture too -- the
+    # line a letterhead draws across the page below both -- is not the
+    # text paragraph's border (a cell wide, so it stopped at the picture's
+    # edge) but the row's: every cell takes it as a bottom border at the
+    # row's own bottom (the row is not grown: the gap to the next block is
+    # already measured from the row's bbox), and the paragraph keeps no
+    # underline of its own. Doubled when the source doubled it.
+    decorations, row_rule = _lift_row_rule(decorations, partners, text_bbox, left, right)
     gap = round(image.bbox[1] - row_top, 2)
     if gap > 0:
         _emit_table_separator(image_cell, gap)
@@ -6557,6 +6770,52 @@ def _emit_image_row(document, pack, row, border_rules, kv_by_block,
         fmt.space_before = Pt(0)
         fmt.space_after = Pt(0)
         fmt.line_spacing = Pt(1)
+    if row_rule is None:
+        return 0.0
+    for cell in table_row.cells:
+        _set_cell_borders(cell, {"bottom": row_rule["width"]},
+                          {"bottom": row_rule["style"]})
+    # A cell border is drawn below the row and adds its own thickness to
+    # it (three bands for a double), which the source's gap to the next
+    # block already contains: the caller takes it off that gap. `tes8`
+    # drifted 2.3pt down the page before this was returned.
+    bands = 3 if row_rule["style"] == "double" else 1
+    return bands * border_eighths(row_rule["width"]) / 8.0
+
+
+def _lift_row_rule(decorations: dict, partners, text_bbox, left: float,
+                   right: float) -> tuple[dict, dict | None]:
+    """The underline of a partner block that spans the whole image row,
+    taken off that block: `(decorations without it, rule)` or
+    `(decorations, None)`. The rule is the row's when it covers most of
+    the row's width and reaches past the text's own extent by more than
+    `ALIGN_TOL` -- a rule that ends where the text does is the text's.
+    `width`/`style` are what `_set_cell_borders` needs: the double
+    border's size is a third of the pair's outer span, as
+    `_apply_decorations` sizes it."""
+    for item in partners:
+        payload = getattr(item, "payload", None)
+        block = payload.get("block") if isinstance(payload, dict) else None
+        block_id = block.get("id") if isinstance(block, dict) else None
+        deco = decorations.get(block_id) if block_id else None
+        if not deco or deco.get("underline") is None or deco.get("underline_bbox") is None:
+            continue
+        rx0, _rtop, rx1, _rbottom = deco["underline_bbox"]
+        if rx1 - rx0 < (right - left) * SPAN_FRACTION:
+            continue
+        if rx0 > text_bbox[0] - ALIGN_TOL and rx1 < text_bbox[2] + ALIGN_TOL:
+            continue
+        rest = {k: v for k, v in deco.items()
+                if k not in ("underline", "underline_bbox", "underline_double", "double_span")}
+        lifted = {**decorations, block_id: rest}
+        width = deco["underline"]
+        style = "single"
+        if deco.get("underline_double"):
+            style = "double"
+            if deco.get("double_span"):
+                width = deco["double_span"] / 3.0
+        return lifted, {"bbox": list(deco["underline_bbox"]), "width": width, "style": style}
+    return decorations, None
 
 
 def _render_ir_column(
@@ -6671,12 +6930,14 @@ def _render_ir_column(
             gap = infer_gaps(prev_block, {"bbox": item_bbox})
             if prev_emitted_table or gap > 0:
                 _emit_table_separator(document, gap)
-            _emit_image_row(
+            border_below = _emit_image_row(
                 document, pack, image_row, border_rules, kv_by_block,
                 kv_box_by_block, decorations, left=column_bounds[0],
                 right=column_bounds[1], page_center=page_center,
                 overhang=overhang,
             )
+            # The row's bottom border took this much of the gap below.
+            item_bbox[3] += border_below
             prev_block = {"bbox": item_bbox}
             prev_emitted_table = True
             continue
@@ -6849,7 +7110,9 @@ def _render_ir_column(
             # extra width is exactly what the emitter's docstring asks
             # the room for.
             _emit_columnar_table(document, block, lines, groups,
-                                 render_bounds[0], render_bounds[1] + slack)
+                                 render_bounds[0], render_bounds[1] + slack,
+                                 rules=[r for r in border_rules
+                                        if block["bbox"][1] <= r["bbox"][1] <= block["bbox"][3]])
             prev_block = block
             prev_emitted_table = True
             continue
