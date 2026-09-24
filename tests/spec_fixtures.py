@@ -296,11 +296,10 @@ def make_multi_page_transkrip_pdf(path, *, ttd_on_own_page: bool = False) -> Pat
     """Task 7: a transcript whose course table runs over three pages.
 
     Page 1 has the title and biodata above the table; pages 2 and 3
-    repeat a running header line (the same on both) and a page number
-    (different on each) above the continued table -- the number on its
-    own line: on the header's line, ingest glued the two into one run on
-    page 2 only (a run width spanning the gap), which is not what this
-    fixture is about; the signature
+    repeat a running header line (the same on both) with a page number
+    on the same line (different on each) above the continued table --
+    on page 2 the IR gives the header run a `w` reaching the number's x
+    (room, not ink), the shape `ink_w` exists for; the signature
     block sits under the table on page 3 -- or, with `ttd_on_own_page`,
     alone on a fourth page after the table's last page."""
     pdf = _pdf("P")
@@ -312,7 +311,7 @@ def make_multi_page_transkrip_pdf(path, *, ttd_on_own_page: bool = False) -> Pat
     for page, chunk in ((2, courses[26:56]), (3, courses[56:])):
         pdf.add_page()
         _text(pdf, 12, 12, 3.6, "Transkrip Akademik - lanjutan")
-        _text(pdf, 170, 18, 3.6, f"Halaman {page}")
+        _text(pdf, 170, 12, 3.6, f"Halaman {page}")
         bottom = _ruled_course_table(pdf, 12, 25, TWO_BLOCK_HEADS, chunk, TWO_BLOCK_WIDTHS)
     if ttd_on_own_page:
         pdf.add_page()

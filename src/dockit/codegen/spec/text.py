@@ -68,11 +68,20 @@ def lines_of(runs: list[dict]) -> list[list[dict]]:
             for _, group in sorted(lines.items())]
 
 
+def ink(run: dict) -> float:
+    """Where a run's own type ends, as a width from its x. The template
+    IR's `w` is the ROOM up to the next piece on the line (`ops._run_pieces`);
+    `ink_w` is the type itself. A run without it (a table cell's line
+    record, a hand-built run) has only its ink as `w` anyway."""
+    return float(run.get("ink_w", run["w"]))
+
+
 def chunks(line: list[dict]) -> list[list[dict]]:
-    """One line cut at its column gaps."""
+    """One line cut at its column gaps -- measured ink to ink, since room
+    to the next piece leaves no gap to measure."""
     out: list[list[dict]] = []
     for run in line:
-        if out and units.mm(run["x"] - (out[-1][-1]["x"] + out[-1][-1]["w"]), 2) < JOIN_GAP_MM:
+        if out and units.mm(run["x"] - (out[-1][-1]["x"] + ink(out[-1][-1])), 2) < JOIN_GAP_MM:
             out[-1].append(run)
         else:
             out.append([run])
@@ -107,7 +116,7 @@ def teks(run: dict, *, align: str = "L", ident: str | None = None,
         y = 0.0
     element.update({
         "x": x, "y": y,
-        "w": max(units.mm(run["w"]) + 2 * units.CMARGIN_MM, 0.1),
+        "w": max(units.mm(ink(run)) + 2 * units.CMARGIN_MM, 0.1),
         "h": h, "font": face,
     })
     if align != "L":
@@ -126,7 +135,7 @@ def _joined(chunk: list[dict]) -> list[tuple[str, dict]]:
     for index, run in enumerate(chunk):
         text = run["text"].strip()
         if index + 1 < len(chunk):
-            gap = chunk[index + 1]["x"] - (run["x"] + run["w"])
+            gap = chunk[index + 1]["x"] - (run["x"] + ink(run))
             if gap > 0.15 * float(run["size"]):
                 text += " "
         face = (run["family"], run["style"], round(float(run["size"]), 1),
@@ -144,8 +153,8 @@ def chunk_element(chunk: list[dict], *, align: str, ident: str,
     pieces = _joined(chunk)
     first, last = chunk[0], chunk[-1]
     if len(pieces) == 1:
-        run = dict(first, w=last["x"] + last["w"] - first["x"],
-                   text=pieces[0][0])
+        extent = last["x"] + ink(last) - first["x"]
+        run = dict(first, w=extent, ink_w=extent, text=pieces[0][0])
         return teks(run, align=align, ident=ident, warnings=warnings)
 
     size = max(float(run["size"]) for run in chunk)
@@ -172,7 +181,7 @@ def chunk_element(chunk: list[dict], *, align: str, ident: str,
     if align == "C":
         # SKEMA: `w` is required for a centred teks_ganda -- it is the
         # box the engine centres the pieces' total width in.
-        element["w"] = max(units.mm(last["x"] + last["w"] - first["x"])
+        element["w"] = max(units.mm(last["x"] + ink(last) - first["x"])
                            + 2 * units.CMARGIN_MM, 0.1)
         element["align"] = "C"
     elif align == "R":

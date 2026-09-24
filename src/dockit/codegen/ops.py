@@ -95,12 +95,16 @@ def _line_runs(lines, blocks, n) -> tuple[list[dict], list[str]]:
             # starts (`_next_run_x`, `_capped`) -- so a piece that would
             # overprint its neighbour shrinks instead of colliding with it.
             fitted = min(_run_size(piece, family, style, size, room)
-                         for piece, _x0, _x1, room in pieces)
+                         for piece, _x0, _x1, room, _ink in pieces)
             baseline = line.get("baseline")
-            for piece, x0, x1, _room in pieces:
+            for piece, x0, x1, _room, ink in pieces:
                 built.append({
                     "op": "run", "x": round(x0, 2), "y": top,
                     "w": round(x1 - x0, 2), "h": height, "text": piece,
+                    # The piece's own type, not its room: `w` runs to the
+                    # next piece; the spec target reads the gap from this.
+                    # The PHP emitters never read it.
+                    "ink_w": round(max(ink - x0, 0.0), 2),
                     "family": family, "style": style,
                     "size": fitted,
                     "color": font.get("color"), "align": "L",
@@ -194,8 +198,9 @@ def _colon_shift(line, columns):
 
 def _whole(text, words, limit=None):
     x0 = float(words[0][0])
-    x1 = _capped(x0, float(words[-1][1]), limit)
-    return (text, x0, x1, round(x1 - x0, 2))
+    ink = float(words[-1][1])
+    x1 = _capped(x0, ink, limit)
+    return (text, x0, x1, round(x1 - x0, 2), ink)
 
 
 def _capped(x0, edge, limit):
@@ -338,7 +343,13 @@ def _cut_points(tokens, words, index, shift, space):
 
 
 def _run_pieces(text, words, index, shift, space, limit=None):
-    """``(text, x0, x1, room)`` for each piece the run at `index` is drawn as.
+    """``(text, x0, x1, room, ink_x1)`` for each piece the run at `index` is drawn as.
+
+    `ink_x1` is where the piece's own type ends (carried by its pin, like
+    the last piece's edge): `x1` is the ROOM, which runs to the next
+    piece. Nothing the PHP emitters read uses `ink_x1`; it is recorded on
+    the op as `ink_w` for readers that need the real gap between pieces
+    (the spec target's `text.chunks`).
 
     Both libraries draw a run as one `Cell` at an explicit `x`, so every
     position INSIDE it is surrendered to the substituted face's advance
@@ -385,6 +396,7 @@ def _run_pieces(text, words, index, shift, space, limit=None):
     for order, start in enumerate(starts):
         stop = starts[order + 1] if order + 1 < len(starts) else len(tokens)
         x0 = pinned.get(start, float(words[start][0]))
+        ink = float(words[stop - 1][1]) + x0 - float(words[start][0])
         if order + 1 < len(starts):
             nxt = starts[order + 1]
             edge = pinned.get(nxt, float(words[nxt][0]))
@@ -404,7 +416,7 @@ def _run_pieces(text, words, index, shift, space, limit=None):
                 x0, float(words[stop - 1][1]) + x0 - float(words[start][0]),
                 limit)
         pieces.append((" ".join(tokens[start:stop]), x0, edge,
-                       round(max(edge - x0, 0.0), 2)))
+                       round(max(edge - x0, 0.0), 2), ink))
     return pieces
 
 

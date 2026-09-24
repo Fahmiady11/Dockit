@@ -131,3 +131,28 @@ def test_teks_reports_a_clamp_off_the_left_edge():
                         ident="p1_l1_r1", warnings=warnings)
     assert element["x"] == 0.0
     assert any("-0.5" in w and "0.0" in w for w in warnings)
+
+
+def test_a_run_whose_room_reaches_the_next_piece_is_split_on_its_ink():
+    """Review T7 #3: the template IR's `w` is the room up to the next
+    piece; `ink_w` is where the type really ends. Two pieces 116mm apart
+    are two elements, not one glued 'lanjutanHalaman 2'."""
+    header = run(36.9, 34.7, "Transkrip Akademik - lanjutan", w=447.9, baseline=42.0)
+    header["ink_w"] = 119.0
+    number = run(484.7, 34.7, "Halaman 2", w=43.5, baseline=42.0)
+    number["ink_w"] = 43.5
+    elements = text.elements([header, number], page=2, align_of=lambda r: None, warnings=[])
+    assert [e["isi"] for e in elements] == ["Transkrip Akademik - lanjutan", "Halaman 2"]
+    assert elements[0]["w"] == round(units.mm(119.0) + 2 * units.CMARGIN_MM, 1)
+    assert elements[1]["x"] == round(units.mm(484.7) - units.CMARGIN_MM, 1)
+
+
+def test_the_space_between_joined_pieces_is_read_from_the_ink_gap():
+    """Room reaches the next piece (gap 0), ink stops 3pt short of it:
+    one chunk, with the space the source left."""
+    left = run(100, 50, "Nomor", w=40.0, baseline=58)
+    left["ink_w"] = 37.0
+    right = run(140, 50, "Induk", w=25.0, style="B", baseline=58)
+    right["ink_w"] = 25.0
+    (element,) = text.elements([left, right], page=1, align_of=lambda r: None, warnings=[])
+    assert [p["isi"] for p in element["potongan"]] == ["Nomor ", "Induk"]

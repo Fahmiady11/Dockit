@@ -3,7 +3,7 @@ import json
 from pypdf import PdfReader
 
 from dockit.cli import main
-from dockit.codegen import spec
+from dockit.codegen import common, spec
 from dockit.docpack import DocPack
 from dockit.ingest import ingest
 from tests import spec_fixtures
@@ -187,3 +187,19 @@ def test_php_targets_refuse_sample_data(tmp_path, capsys):
                  str(tmp_path / "o.php"), "--sample-data", str(tmp_path / "d.json")])
     receipt = json.loads(capsys.readouterr().out)
     assert code != 0 and "--sample-data" in receipt["error"]["message"]
+
+
+def test_run_ops_carry_their_ink_width_beside_the_room(tmp_path):
+    """Review T7 #3: on page 2 the header run's `w` reaches the page
+    number (room); `ink_w` is the header's own type, the same on both pages."""
+    pack = _pack(tmp_path, spec_fixtures.make_multi_page_transkrip_pdf(tmp_path / "t.pdf"))
+    ir = common.build_ir(pack, mode="template")
+    header = {page["n"]: next(op for op in page["ops"] if op["op"] == "run"
+                              and op["text"] == "Transkrip Akademik - lanjutan")
+              for page in ir["pages"][1:]}
+    assert header[2]["w"] > header[2]["ink_w"]
+    assert abs(header[2]["ink_w"] - header[3]["ink_w"]) < 0.5
+    for page in ir["pages"]:
+        for op in page["ops"]:
+            if op["op"] == "run":
+                assert 0 < op["ink_w"] <= op["w"] + 0.01
