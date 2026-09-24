@@ -41,7 +41,8 @@ TTD_LITERAL_WARNING = "ttd: nama/nip literal dari sumber; F3 harus memetakan ke 
 # Validator ranges (PdfSpecValidator::cekNilai): `h_baris` 2-20, `kecil` 0-20.
 H_BARIS_RANGE = (2.0, 20.0)
 KECIL_RANGE = (0.0, 20.0)
-IDENT = re.compile(r"[^A-Za-z0-9_-]")
+MAX_BARIS = 200         # PdfSpecValidator::MAKS_DAFTAR, for grup and its baris
+IDENT =re.compile(r"[^A-Za-z0-9_-]")
 
 
 # ---------- helpers over docpack cells ----------
@@ -398,8 +399,20 @@ def tabel_keterangan(entry: dict, cells, rules: list[dict], *,
         return None
     head = rows[0]
     ncols = len(head)
-    if any(len(row) != ncols for row in rows):
+    if ncols < 2 or any(len(row) != ncols for row in rows):
         return None
+    label = f"penutup: tabel_keterangan {entry['id']}"
+    if ncols > tabel.MAX_KOLOM:
+        warnings.append(f"{label}: {ncols} kolom melebihi {tabel.MAX_KOLOM} (recipe v1); "
+                        "digambar sebagai garis + teks")
+        return None
+    if any(units.mm(float(c["bbox"][2]) - float(c["bbox"][0])) <= 0.0 for c in head):
+        warnings.append(f"{label}: kolom dengan lebar 0mm; digambar sebagai garis + teks")
+        return None
+    if len(rows) - 1 > MAX_BARIS:
+        warnings.append(f"{label}: {len(rows) - 1} baris, dipotong ke {MAX_BARIS} "
+                        "(recipe v1 list limit); sisanya dibuang")
+        rows = rows[:MAX_BARIS + 1]
     header = []
     for cell in head:
         records = tabel._lines(cell)

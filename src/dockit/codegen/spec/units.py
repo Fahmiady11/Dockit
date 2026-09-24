@@ -82,8 +82,18 @@ def colour(value) -> str | None:
     return text
 
 
+def align(name, warnings: list[str]) -> str:
+    """codegen's row alignment ("left"/"center"/"right"/"justify", or
+    None) -> the recipe's L/C/R. v1 cannot justify: that one draws left,
+    and says so."""
+    if name == "justify":
+        warnings.append("align justify -> L (recipe v1 has no justify)")
+    return ALIGN.get(name or "left", "L")
+
+
 def is_white(value) -> bool:
-    return (value or "").strip().lower() in ("#ffffff", "#fefefe")
+    """Only a colour string can be white; anything else is not."""
+    return isinstance(value, str) and value.strip().lower() in ("#ffffff", "#fefefe")
 
 
 def text_height(size_pt: float) -> float:
@@ -116,9 +126,14 @@ def literal(text: str) -> tuple[str, str | None]:
     placeholders (`{...}` must match the grammar or the recipe is
     invalid), so they become parentheses. The validator also refuses
     anything over 1000 bytes. UTF-8 stays UTF-8: the engine converts to
-    cp1252 itself.
+    cp1252 itself. A lone surrogate (a UTF-16 half no PDF text should
+    yield) cannot be written as UTF-8 at all and becomes '?'.
     """
     warnings: list[str] = []
+    if any("\ud800" <= ch <= "\udfff" for ch in text):
+        text = "".join("?" if "\ud800" <= ch <= "\udfff" else ch for ch in text)
+        warnings.append(f"text {text[:40]!r}: lone surrogate not encodable as UTF-8, "
+                        "replaced with '?'")
     stripped = "".join(ch for ch in text if ch == "\n" or ch >= " ")
     if stripped != text:
         warnings.append(f"text {stripped[:40]!r}: control bytes stripped")

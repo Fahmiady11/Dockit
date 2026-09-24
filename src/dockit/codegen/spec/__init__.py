@@ -24,6 +24,10 @@ A page number is never `halaman.lanjutan` (v1 has no page placeholder).
 With `--pages`, the table is still found on the whole document; a
 penutup is only built when the table's real last page is selected.
 
+Pages stacked under the penutup stop where a fresh page would be full.
+The last pass (`_fit_paper`) holds every element, `grup` children
+included, inside the paper; what lies wholly off it is dropped.
+
 Every degradation is a warning; nothing the source shows disappears
 without one.
 
@@ -46,6 +50,7 @@ TOL_PT = 1.5
 STACK_GAP_MM = 3.0
 Y_MAXPAGE_MM = 8.0       # SKEMA: y_maxpage = page height - 8
 MAX_LIST = 200           # PdfSpecValidator: every list <= 200 items
+PAPER_MM = (50.0, 1500.0)  # PdfSpecValidator: kertas.ukuran, each side
 IDENT = re.compile(r"[^A-Za-z0-9_-]")
 ID_OK = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
@@ -164,29 +169,132 @@ def _label(element) -> str:
     return element.get("id") or f"at y {_top_mm(element)}mm"
 
 
+# Every field the validator bounds by the paper (`x`/`w` by its width,
+# `y`/`h` by its height; PdfSpecValidator::cekNilai), per kind of value.
+X_KEYS = ("x", "x_label", "x_titik", "x_isi", "x_nilai")
+W_KEYS = {"w": "x", "w_isi": "x_isi", "w_label": None}   # width -> the x it starts at
+Y_KEYS = ("y", "alir")
+H_KEYS = ("h", "min_tinggi")
+MIN_SIZE_MM = 0.1
+
+
+def _clip(value, low: float, high: float):
+    """`value` itself when inside [low, high], else the bound (0.1mm)."""
+    if low <= value <= high:
+        return value
+    return round(min(max(float(value), low), high), 1)
+
+
 def _on_paper(element: dict, width_mm: float, height_mm: float, *,
               warnings: list[str]) -> dict | None:
-    """A garis/kotak (absolute mm) held inside the paper -- the validator
-    rejects the whole recipe for one coordinate outside it. A garis left
-    with no length once clamped is dropped."""
+    """One element held inside the paper -- the validator rejects the
+    whole recipe for one coordinate outside it. `x`, `w` (and `x + w`)
+    are held to the width, `y`, `h` to the height; an element that
+    starts off the paper, or a garis that lies wholly outside it, is
+    dropped. Frames are the recipe's own: a penutup child's `y` is
+    relative to where it starts, which is what the validator sees too.
+    A `grup`'s children are the caller's (`_fit_paper`)."""
+    tipe = element["tipe"]
+    where = f"{tipe} {element['id']!r}" if "id" in element else f"{tipe}"
+    where += f" at y {element.get('y', element.get('y1'))}mm"
+    if tipe == "garis":
+        off = (min(element["x1"], element["x2"]) > width_mm
+               or min(element["y1"], element["y2"]) > height_mm)
+    else:
+        off = (element.get("x", 0.0) > width_mm - MIN_SIZE_MM
+               or element.get("y", 0.0) > height_mm - MIN_SIZE_MM)
+    if off:
+        warnings.append(f"{where}: entirely off the paper ({width_mm}x{height_mm}mm); dropped")
+        return None
     moved = dict(element)
-    if element["tipe"] == "garis":
+    if tipe == "garis":
         for key, limit in (("x1", width_mm), ("x2", width_mm),
                            ("y1", height_mm), ("y2", height_mm)):
-            moved[key] = round(min(max(moved[key], 0.0), limit), 1)
-    elif element["tipe"] == "kotak":
-        moved["x"] = round(min(max(moved["x"], 0.0), width_mm), 1)
-        moved["y"] = round(min(max(moved["y"], 0.0), height_mm), 1)
-        moved["w"] = round(min(max(moved["w"], 0.1), width_mm), 1)
-        moved["h"] = round(min(max(moved["h"], 0.1), height_mm), 1)
-    if moved == element:
+            moved[key] = _clip(moved[key], 0.0, limit)
+        if (moved["x1"], moved["y1"]) == (moved["x2"], moved["y2"]):
+            warnings.append(f"{where}: entirely off the paper ({width_mm}x{height_mm}mm); "
+                            "dropped")
+            return None
+    for key in X_KEYS:
+        if key in moved:
+            moved[key] = _clip(moved[key], 0.0, width_mm)
+    for key, anchor in W_KEYS.items():
+        if key in moved:
+            room = width_mm - (moved.get(anchor, 0.0) if anchor else 0.0)
+            moved[key] = _clip(moved[key], MIN_SIZE_MM, max(room, MIN_SIZE_MM))
+    for key in Y_KEYS:
+        if key in moved:
+            moved[key] = _clip(moved[key], 0.0, height_mm)
+    for key in H_KEYS:
+        if key in moved:
+            moved[key] = _clip(moved[key], MIN_SIZE_MM, height_mm)
+    if "kolom" in moved:
+        moved["kolom"] = [_clip(w, MIN_SIZE_MM, width_mm) for w in moved["kolom"]]
+    if tipe == "biodata":
+        rows = [row for row in moved["baris"] if row["y"] <= height_mm - MIN_SIZE_MM]
+        if not rows:
+            warnings.append(f"{where}: every row off the paper; dropped")
+            return None
+        moved["baris"] = [dict(row, y=_clip(row["y"], 0.0, height_mm)) for row in rows]
+    if tipe == "rekap":
+        moved["baris"] = [dict(row, tinggi=_clip(row["tinggi"], MIN_SIZE_MM, height_mm))
+                          for row in moved["baris"]]
+    changed = {key for key in moved if moved[key] != element[key]}
+    if not changed:
         return element
-    where = f"{element['tipe']} at y {element.get('y', element.get('y1'))}mm"
-    if element["tipe"] == "garis" and (moved["x1"], moved["y1"]) == (moved["x2"], moved["y2"]):
-        warnings.append(f"{where}: entirely off the paper; skipped")
-        return None
-    warnings.append(f"{where}: off the paper, clamped to {width_mm}x{height_mm}mm")
+    warnings.append(f"{where}: off the paper, clamped to {width_mm}x{height_mm}mm "
+                    f"({', '.join(sorted(changed))})")
     return moved
+
+
+def _fit_list(elements: list[dict], width_mm: float, height_mm: float, name: str,
+              warnings: list[str]) -> list[dict]:
+    out = []
+    for element in elements:
+        fitted = _on_paper(element, width_mm, height_mm, warnings=warnings)
+        if fitted is not None and fitted["tipe"] == "grup":
+            fitted = dict(fitted, elemen=_fit_list(fitted["elemen"], width_mm, height_mm,
+                                                    name, warnings))
+            if not fitted["elemen"]:
+                warnings.append(f"{name}: grup {fitted.get('id')!r} empty once its "
+                                "elements off the paper were dropped; dropped")
+                fitted = None
+        if fitted is not None:
+            out.append(fitted)
+    return out
+
+
+def _fit_paper(recipe: dict, width_mm: float, height_mm: float, *,
+               warnings: list[str]) -> None:
+    """The last pass over every element of the recipe (`grup` children
+    included), in place: `_on_paper` on each, for the paper as oriented.
+    Whatever put a coordinate there, the recipe handed to the validator
+    holds none outside the page."""
+    halaman = recipe["halaman"]
+    for part in ("pertama", "lanjutan"):
+        if part in halaman:
+            halaman[part] = _fit_list(halaman[part], width_mm, height_mm,
+                                      f"halaman.{part}", warnings)
+    block = recipe.get("penutup")
+    if not block:
+        return
+    before = block["elemen"]
+    block["elemen"] = _fit_list(before, width_mm, height_mm, "penutup.elemen", warnings)
+    if not block["elemen"]:
+        warnings.append("penutup: no element left on the paper; no penutup")
+        del recipe["penutup"]
+        return
+    if "bagian_atas" in block and len(block["elemen"]) != len(before):
+        leading = 0
+        for element in block["elemen"]:
+            if element["tipe"] not in ("judul_ta", "rekap"):
+                break
+            leading += 1
+        kinds = {e["tipe"] for e in block["elemen"][:leading]}
+        if {"judul_ta", "rekap"} <= kinds:
+            block["bagian_atas"] = leading
+        else:
+            del block["bagian_atas"]
 
 
 def _half_mm(value) -> float:
@@ -218,8 +326,13 @@ def _signature(element) -> str:
                       ensure_ascii=False)
 
 
-PAGE_NUMBER = (re.compile(r"\b(halaman|hal\.?|page)\s*\d", re.IGNORECASE),
-               re.compile(r"\d+\s*(dari|of)\s*\d+", re.IGNORECASE))
+# "Halaman 2", "Hal: 2", "page iv", "2 dari 7", "- 2 -", "2/3". The
+# "n/m" shape is matched on the whole value only: unanchored it would
+# take a date or a serial ("2030/2031") for a page number.
+PAGE_NUMBER = (re.compile(r"\b(halaman|hal|page)\s*[:.]?\s*(\d+|[ivxlc]+\b)", re.I | re.A),
+               re.compile(r"\d+\s*(dari|of)\s*\d+", re.I | re.A),
+               re.compile(r"^\W*\d+\W*$", re.A),
+               re.compile(r"^\W*\d+\s*/\s*\d+\W*$", re.A))
 
 
 def _page_number(value: str) -> bool:
@@ -295,18 +408,31 @@ def _check_penutup_fits(elements: list[dict], height_mm: float, y_lanjutan: floa
 
 
 def _stack_after(items: list[tuple[int, dict]], table_part: list[dict], base_mm: float,
-                 warnings: list[str]) -> list[dict]:
-    """Pages after the last table page, stacked under the closing part."""
+                 warnings: list[str], *, budget_mm: float | None = None) -> list[dict]:
+    """Pages after the last table page, stacked under the closing part.
+
+    The penutup is drawn whole, on a fresh page when it does not fit
+    under the table, so it can be no taller than `budget_mm` (page height
+    - 8 - y_lanjutan). Stacking stops at the first page that would take
+    it past that; that page and every later one are dropped, with a
+    warning."""
     if not items:
         return []
     cursor = max((_bottom_mm(e) for e in table_part), default=base_mm) + STACK_GAP_MM
+    start = min((_top_mm(e) for e in table_part), default=None)
     out = []
     for n in sorted({n for n, _ in items}):
         page_items = [e for m, e in items if m == n]
         top = min(_top_mm(e) for e in page_items)
         moved = [graphics.shift(e, top - cursor) for e in page_items]
+        bottom = max(_bottom_mm(e) for e in moved)
+        first = min(_top_mm(e) for e in moved) if start is None else start
+        if budget_mm is not None and bottom - first > budget_mm:
+            warnings.append(f"penutup: halaman {n}+ tidak muat, dibuang")
+            break
+        start = first
         out += moved
-        cursor = max(_bottom_mm(e) for e in moved) + STACK_GAP_MM
+        cursor = bottom + STACK_GAP_MM
         warnings.append(f"page {n}: content after the table's last page stacked "
                         "into penutup")
     return out
@@ -391,6 +517,12 @@ def build(pack, *, pages: list[int] | None = None) -> SpecResult:
                           hint="check --pages against the docpack's page count")
     first = ir["pages"][0]
     width_mm, height_mm = units.mm(first["width"]), units.mm(first["height"])
+    if not all(PAPER_MM[0] <= side <= PAPER_MM[1] for side in (width_mm, height_mm)):
+        raise DockitError("BAD_INPUT",
+                          f"page {first['n']} is {width_mm}x{height_mm}mm; recipe v1 paper is "
+                          f"{PAPER_MM[0]:g}-{PAPER_MM[1]:g}mm per side",
+                          hint="--target spec cannot describe this paper; use --target "
+                               "tcpdf or fpdf")
     for page in ir["pages"][1:]:
         if (page["width"], page["height"]) != (first["width"], first["height"]):
             warnings.append(f"page {page['n']}: size differs from page "
@@ -553,10 +685,6 @@ def build(pack, *, pages: list[int] | None = None) -> SpecResult:
             placed.append((classify(_top_mm(element)), element))
 
         for where, element in placed:
-            if element["tipe"] in ("garis", "kotak"):
-                element = _on_paper(element, width_mm, height_mm, warnings=warnings)
-                if element is None:
-                    continue
             if where in ("band", "below"):
                 dropped(where, f"{element['tipe']} {_label(element)}")
             elif where == "pertama":
@@ -593,7 +721,8 @@ def build(pack, *, pages: list[int] | None = None) -> SpecResult:
             base = units.mm(mk.last.body_bottom)
             table_part = [e for kind, _n, e in closing if kind == "table"]
             after = _stack_after([(n, e) for kind, n, e in closing if kind == "after"],
-                                 table_part, base, warnings)
+                                 table_part, base, warnings,
+                                 budget_mm=height_mm - Y_MAXPAGE_MM - mk.element["y_lanjutan"])
             block = penutup.compose(table_part + after, base, warnings=warnings)
             if block:
                 _cap_tree(block["elemen"], "penutup.elemen", warnings)
@@ -601,7 +730,8 @@ def build(pack, *, pages: list[int] | None = None) -> SpecResult:
                 _check_penutup_fits(table_part + after, height_mm,
                                     mk.element["y_lanjutan"], warnings)
 
+    _fit_paper(recipe, width_mm, height_mm, warnings=warnings)
     _unique_ids(recipe, warnings=warnings)
-    stats = {"target": "spec", "pages": len(ir["pages"]), "elements": _counts(recipe)}
+    stats ={"target": "spec", "pages": len(ir["pages"]), "elements": _counts(recipe)}
     return SpecResult(recipe=recipe, sample={"content": mk.sample if mk else []},
                       warnings=common._dedupe(warnings), stats=stats)

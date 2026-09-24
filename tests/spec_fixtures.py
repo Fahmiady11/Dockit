@@ -380,3 +380,30 @@ def make_header_with_brace_pdf(path) -> Path:
              ("SKS", "Credit"), ("NILAI", "Grade")]
     _ruled_course_table(pdf, 12, 40, heads, courses, TWO_BLOCK_WIDTHS)
     return _finish(pdf, path)
+
+
+# -- Final review fix wave fixtures -------------------------------------------
+
+def make_table_then_dense_pages_pdf(path, *, dense_pages: int = 2, lines: int = 40) -> Path:
+    """Final review C2: the mini transcript (table + signature on page 1),
+    then `dense_pages` pages of prose, `lines` lines 5mm apart from 20mm
+    down -- more than one fresh page's worth once stacked into penutup."""
+    pdf = _pdf("P")
+    pdf.add_page()
+    bottom = _body(pdf, 12, 15)
+    _ttd(pdf, 120, bottom + 8)
+    for page in range(2, dense_pages + 2):
+        pdf.add_page()
+        for line in range(lines):
+            _text(pdf, 20, 20 + line * 5, 4.5, f"Baris isi nomor {line + 1} halaman {page}.",
+                  size=10)
+    return _finish(pdf, path)
+
+
+def make_small_paper_pdf(path) -> Path:
+    """Final review M5: a 40x40mm page, under recipe v1's 50mm minimum."""
+    pdf = FPDF(orientation="P", unit="mm", format=(40, 40))
+    pdf.set_auto_page_break(False)
+    pdf.add_page()
+    _text(pdf, 5, 5, 4, "Kecil")
+    return _finish(pdf, path)

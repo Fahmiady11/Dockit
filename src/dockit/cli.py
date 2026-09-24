@@ -305,19 +305,35 @@ def _cmd_codegen_spec(args) -> int:
         if value:
             raise DockitError("BAD_INPUT", f"{flag} does not apply to --target spec",
                               hint="validate the recipe with spec-validate.php instead")
+    out_arg = args.out or "resep.json"
+    if args.sample_data and Path(args.sample_data).resolve() == Path(out_arg).resolve():
+        raise DockitError("BAD_INPUT", "--sample-data is the same file as the recipe "
+                          f"({Path(out_arg).resolve()}); it would overwrite it",
+                          hint="give --sample-data its own path, e.g. data.json")
     pack = DocPack.open(args.docpack)
     pages = parse_pages(args.pages, pack.page_count()) if args.pages else None
     result = spec.build(pack, pages=pages)
-    out = Path(_ensure_parent(args.out or "resep.json"))
-    out.write_text(json.dumps(result.recipe, ensure_ascii=False, indent=1) + "\n",
-                   encoding="utf-8")
+    # A receipt is printed as UTF-8 too: a lone surrogate quoted in a
+    # warning must not turn a written recipe into a failed run.
+    warnings = [w.encode("utf-8", "replace").decode("utf-8") for w in result.warnings]
+
+    def write_json(path: Path, payload) -> None:
+        text = json.dumps(payload, ensure_ascii=False, indent=1) + "\n"
+        try:
+            data = text.encode("utf-8")
+        except UnicodeEncodeError:
+            data = text.encode("utf-8", "replace")
+            warnings.append(f"{path.name}: text not encodable as UTF-8 (lone surrogate) "
+                            "written as '?'")
+        path.write_bytes(data)
+
+    out = Path(_ensure_parent(out_arg))
+    write_json(out, result.recipe)
     written = [str(out)]
     if args.sample_data:
         sample = Path(_ensure_parent(args.sample_data))
-        sample.write_text(json.dumps(result.sample, ensure_ascii=False, indent=1) + "\n",
-                          encoding="utf-8")
+        write_json(sample, result.sample)
         written.append(str(sample))
-    warnings = list(result.warnings)
     if args.mode != "flow":
         warnings.insert(0, f"--mode {args.mode} ignored: --target spec always "
                            "reads the template IR")

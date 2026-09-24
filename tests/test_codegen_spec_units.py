@@ -99,3 +99,27 @@ def test_slugs_are_data_keys_and_unique():
     assert units.slug("Mata Kuliah", taken, "kolom2") == "mata_kuliah_2"
     assert units.slug("", taken, "kolom3") == "kolom3"
     assert units.slug("Nilai × SKS", taken, "kolom4") == "nilai_sks"
+
+
+def test_is_white_takes_any_value():
+    """Final review M8: a non-string colour is simply not white."""
+    for value in ((255, 255, 255), 16777215, None, ["#ffffff"]):
+        assert units.is_white(value) is False
+    assert units.is_white(" #FFFFFF ")
+
+
+def test_literal_replaces_a_lone_surrogate_with_a_warning():
+    """Final review M6: a lone surrogate cannot be written as UTF-8."""
+    text, warning = units.literal("a\ud800b")
+    assert text == "a?b"
+    assert "not encodable" in warning
+
+
+def test_align_maps_codegen_names_and_warns_on_justify():
+    """Final review M3."""
+    warnings = []
+    assert [units.align(v, warnings) for v in ("left", "center", "right", None)] == [
+        "L", "C", "R", "L"]
+    assert warnings == []
+    assert units.align("justify", warnings) == "L"
+    assert warnings == ["align justify -> L (recipe v1 has no justify)"]

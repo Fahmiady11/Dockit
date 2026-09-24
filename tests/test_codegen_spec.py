@@ -345,3 +345,135 @@ def test_cli_next_hint_names_the_recipe_by_its_absolute_path(tmp_path, capsys, m
     receipt = json.loads(capsys.readouterr().out)
     assert receipt["next"] == ("php devtools/rep-harness/spec-validate.php "
                                f"{(tmp_path / 'resep.json').resolve()}")
+
+
+# ---------- final review fix wave ----------
+
+def _probe(**fields):
+    return dict({"tipe": "teks", "h": 3.7, "font": ["Arial", "", 9.0], "isi": "Probe"}, **fields)
+
+
+def test_elements_off_the_paper_are_clamped_or_dropped_in_every_part(tmp_path, monkeypatch):
+    """Final review C1: the validator's probes -- teks x 250 on A4, y 300,
+    a run wider than the page (w 678.6) -- plus a kotak past the right
+    edge and a teks_ganda off it, in halaman.pertama and in penutup."""
+    real_detect, real_ttd = spec.biodata.detect, spec.penutup.ttd_blocks
+
+    def detect(runs, *, warnings, taken):
+        found, consumed = real_detect(runs, warnings=warnings, taken=taken)
+        return found + [
+            _probe(id="probe_x", x=250.0, y=20.0),
+            _probe(id="probe_y", x=20.0, y=300.0),
+            _probe(id="probe_w", x=10.0, y=25.0, w=678.6),
+            {"tipe": "kotak", "x": 200.0, "y": 30.0, "w": 20.0, "h": 5.0},
+            {"tipe": "teks_ganda", "id": "probe_ganda", "x": 250.0, "y": 20.0, "h": 3.7,
+             "potongan": [{"isi": "a"}, {"isi": "b", "font": ["Arial", "B", 9.0]}]},
+        ], consumed
+
+    def ttd_blocks(runs, *, warnings):
+        out, consumed = real_ttd(runs, warnings=warnings)
+        return out + [_probe(id="probe_penutup_w", x=100.0, y=out[0]["y"], w=678.6),
+                      _probe(id="probe_penutup_x", x=260.0, y=out[0]["y"])], consumed
+
+    monkeypatch.setattr(spec.biodata, "detect", detect)
+    monkeypatch.setattr(spec.penutup, "ttd_blocks", ttd_blocks)
+    pdf = spec_fixtures.make_mini_transkrip_pdf(tmp_path / "t.pdf")
+    result = spec.build(_pack(tmp_path, pdf))
+    by_id = {e["id"]: e for e in _all_elements(result.recipe) if "id" in e}
+    for gone in ("probe_x", "probe_y", "probe_ganda", "probe_penutup_x"):
+        assert gone not in by_id, gone
+        assert any(gone in w and "entirely off the paper" in w for w in result.warnings), gone
+    assert by_id["probe_w"]["w"] == 200.0          # x 10 + w <= 210
+    assert by_id["probe_penutup_w"]["w"] == 110.0  # x 100 + w <= 210
+    kotak = next(e for e in result.recipe["halaman"]["pertama"] if e["tipe"] == "kotak")
+    assert (kotak["x"], kotak["w"]) == (200.0, 10.0)
+    assert sum("off the paper, clamped" in w for w in result.warnings) == 3
+    checked = validate(_write(tmp_path, result)[0])
+    assert checked.stdout == "VALID\n", checked.stdout
+
+
+def test_the_paper_pass_walks_grup_children_and_landscape_width():
+    """C1: grup children are fitted too, against the page as oriented (a
+    landscape A4 is 297 wide, 210 high); a grup left empty is dropped."""
+    warnings = []
+    recipe = {"kertas": {"ukuran": [210.0, 297.0], "orientasi": "L"},
+              "halaman": {"pertama": [_probe(id="a", x=250.0, y=20.0, w=100.0)]},
+              "penutup": {"jarak": 2.0, "elemen": [
+                  {"tipe": "grup", "id": "g", "y": 0.0, "elemen": [
+                      _probe(id="b", x=10.0, y=220.0),
+                      {"tipe": "garis", "x1": 300.0, "y1": 5.0, "x2": 310.0, "y2": 5.0}]},
+                  _probe(id="c", x=10.0, y=5.0)]}}
+    spec._fit_paper(recipe, 297.0, 210.0, warnings=warnings)
+    assert recipe["halaman"]["pertama"][0]["w"] == 47.0
+    assert [e["id"] for e in recipe["penutup"]["elemen"]] == ["c"]
+    assert any("'g'" in w and "empty" in w for w in warnings)
+
+
+def test_pages_after_the_table_stop_stacking_when_a_fresh_page_is_full(tmp_path):
+    """Final review C2: two dense text pages after the table's last page
+    stack past the page height; the one that no longer fits is dropped."""
+    pdf = spec_fixtures.make_table_then_dense_pages_pdf(tmp_path / "t.pdf")
+    result = spec.build(_pack(tmp_path, pdf))
+    assert "penutup: halaman 3+ tidak muat, dibuang" in result.warnings
+    assert any("page 2: content after the table's last page stacked" in w
+               for w in result.warnings)
+    texts = [e.get("isi", "") for e in _all_elements(result.recipe)]
+    assert "Baris isi nomor 40 halaman 2." in texts
+    assert not any(t.endswith("halaman 3.") for t in texts)
+    assert not any("PdfSpecOverflowException" in w for w in result.warnings)
+    recipe_path, data_path = _write(tmp_path, result)
+    checked = validate(recipe_path)
+    assert checked.stdout == "VALID\n", checked.stdout
+    assert render(recipe_path, data_path, tmp_path / "out.pdf") == 0
+
+
+def test_a_paper_size_outside_the_recipe_range_is_bad_input(tmp_path):
+    """Final review M5: the validator takes 50-1500mm per side."""
+    pack = _pack(tmp_path, spec_fixtures.make_small_paper_pdf(tmp_path / "t.pdf"))
+    try:
+        spec.build(pack)
+    except spec.DockitError as err:
+        assert err.code == "BAD_INPUT"
+        assert "50-1500" in err.message and "40.0" in err.message
+    else:
+        raise AssertionError("no DockitError")
+
+
+def test_more_page_number_shapes():
+    """Final review M7."""
+    for value in ("Hal: 2", "- 2 -", "2/3", "Halaman ii", "page iv", "3", "(4)"):
+        assert spec._page_number(value), value
+    for value in ("Halaman ini", "Tahun 2030/2031", "Semester 2", "Halaman Pengesahan"):
+        assert not spec._page_number(value), value
+
+
+def test_cli_refuses_sample_data_on_the_recipe_path(tmp_path, capsys):
+    """Final review M4: the sample would overwrite the recipe."""
+    ingest(spec_fixtures.make_text_only_pdf(tmp_path / "t.pdf"), tmp_path / "dp")
+    out = tmp_path / "resep.json"
+    code = main(["codegen", str(tmp_path / "dp"), "--target", "spec", "-o", str(out),
+                 "--sample-data", str(tmp_path / "sub" / ".." / "resep.json")])
+    receipt = json.loads(capsys.readouterr().out)
+    assert code != 0 and receipt["error"]["code"] == "BAD_INPUT"
+    assert "--sample-data" in receipt["error"]["message"]
+    assert not out.exists()
+
+
+def test_cli_writes_unencodable_text_replaced_with_a_warning(tmp_path, capsys, monkeypatch):
+    """Final review M6: a lone surrogate reaching the writer is replaced
+    and reported -- one receipt, no UNSUPPORTED traceback text."""
+    ingest(spec_fixtures.make_text_only_pdf(tmp_path / "t.pdf"), tmp_path / "dp")
+    bad = spec.SpecResult(
+        recipe={"versi": 1, "halaman": {"pertama": [_probe(x=1.0, isi="a\ud800b")]}},
+        sample={"content": [{"nama": "\udcff"}]}, warnings=["teks 'a\ud800b' odd"],
+        stats={"target": "spec"})
+    monkeypatch.setattr(spec, "build", lambda pack, pages=None: bad)
+    out, data = tmp_path / "resep.json", tmp_path / "data.json"
+    code = main(["codegen", str(tmp_path / "dp"), "--target", "spec", "-o", str(out),
+                 "--sample-data", str(data)])
+    receipt = json.loads(capsys.readouterr().out)
+    assert code == 0 and receipt["ok"] is True
+    assert json.loads(out.read_text(encoding="utf-8"))["halaman"]["pertama"][0]["isi"] == "a?b"
+    assert json.loads(data.read_text(encoding="utf-8")) == {"content": [{"nama": "?"}]}
+    assert sum("not encodable" in w for w in receipt["warnings"]) == 2
+    assert "teks 'a?b' odd" in receipt["warnings"]

@@ -1,5 +1,7 @@
+import json
+
 from dockit.codegen.spec import text, units
-from tests.spec_helpers import record, run
+from tests.spec_helpers import record, run, validate
 
 
 def test_a_run_becomes_teks_on_its_own_baseline():
@@ -156,3 +158,36 @@ def test_the_space_between_joined_pieces_is_read_from_the_ink_gap():
     right["ink_w"] = 25.0
     (element,) = text.elements([left, right], page=1, align_of=lambda r: None, warnings=[])
     assert [p["isi"] for p in element["potongan"]] == ["Nomor ", "Induk"]
+
+
+def test_more_than_200_pieces_are_split_into_several_teks_ganda(tmp_path):
+    """Final review C4: the validator caps `potongan` at 200. 250 runs of
+    alternating faces on one line -> teks_ganda of <= 200 pieces each, on
+    the same y, the next one starting at its own first run's x."""
+    line = [run(20.0 + 2.0 * i, 100, "ab"[i % 2], w=2.0, style="B" if i % 2 else "",
+                baseline=108) for i in range(250)]
+    warnings = []
+    parts = text.elements(line, page=1, align_of=lambda r: None, warnings=warnings)
+    assert [e["tipe"] for e in parts] == ["teks_ganda", "teks_ganda"]
+    assert [len(e["potongan"]) for e in parts] == [200, 50]
+    assert parts[0]["y"] == parts[1]["y"]
+    assert parts[1]["x"] == round(units.mm(20.0 + 2.0 * 200) - units.CMARGIN_MM, 1)
+    assert "".join(p["isi"] for e in parts for p in e["potongan"]) == "ab" * 125
+    assert len({e["id"] for e in parts}) == 2
+    assert any("250 potongan" in w and "2 teks_ganda" in w for w in warnings)
+    recipe = {"versi": 1, "kertas": {"ukuran": [210, 297], "orientasi": "P",
+                                     "margin": [10, 10, 10]},
+              "halaman": {"pertama": parts}}
+    path = tmp_path / "resep.json"
+    path.write_text(json.dumps(recipe, ensure_ascii=False), encoding="utf-8")
+    checked = validate(path)
+    assert checked.stdout == "VALID\n", checked.stdout
+
+
+def test_justify_is_drawn_left_with_a_warning():
+    """Final review M3."""
+    warnings = []
+    (element,) = text.elements([run(100, 50, "Rata kiri kanan", baseline=58)], page=1,
+                               align_of=lambda r: "justify", warnings=warnings)
+    assert "align" not in element
+    assert any("justify -> L" in w for w in warnings)

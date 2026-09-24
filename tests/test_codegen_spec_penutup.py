@@ -551,3 +551,65 @@ def test_top_and_bottom_measure_like_the_engine():
     assert (penutup._top(garis), penutup._bottom(garis)) == (4.0, 9.0)
     grup = {"tipe": "grup", "elemen": [garis, {"tipe": "teks", "x": 0, "y": 20.0, "isi": "x"}]}
     assert (penutup._top(grup), penutup._bottom(grup)) == (4.0, 23.6)
+
+
+# ---------- final review fix wave: tabel_keterangan limits (C3) ----------
+
+def _legend(ncols, nrows, *, col_w=30.0, every=10):
+    """An ID/EN header over `nrows` rows; the last column names a group
+    on every `every`-th row (the first included)."""
+    head = [cell(i * col_w, 0, (i + 1) * col_w, 20,
+                 record(i * col_w + 2, 2, i * col_w + 20, 10, (f"K{i}", True, False)),
+                 record(i * col_w + 2, 11, i * col_w + 20, 19, (f"C{i}", False, True, 8.0)))
+            for i in range(ncols)]
+    body = []
+    for r in range(nrows):
+        top = 20 + r * 10
+        row = [cell(i * col_w, top, (i + 1) * col_w, top + 10,
+                    record(i * col_w + 2, top + 1, i * col_w + 20, top + 9, (f"v{r}", False, False)))
+               for i in range(ncols - 1)]
+        last = ([record((ncols - 1) * col_w + 2, top + 1, ncols * col_w - 2, top + 9,
+                        (f"Grup {r}", False, False))] if r % every == 0 else [])
+        row.append(cell((ncols - 1) * col_w, top, ncols * col_w, top + 10, *last))
+        body.append(row)
+    return [head] + body
+
+
+def _validates(tmp_path, element):
+    recipe = {"versi": 1, "kertas": {"ukuran": [210, 297], "orientasi": "P",
+                                     "margin": [10, 10, 10]},
+              "halaman": {"pertama": []}, "penutup": {"elemen": [element]}}
+    path = tmp_path / "resep.json"
+    path.write_text(json.dumps(recipe, ensure_ascii=False), encoding="utf-8")
+    return validate(path)
+
+
+def test_a_legend_over_12_columns_is_not_tabel_keterangan(tmp_path):
+    """Final review C3: 14 columns -> primitives, with a warning; 12 still validate."""
+    warnings = []
+    assert penutup.tabel_keterangan({"id": "t9"}, _legend(14, 3, col_w=12.0), [],
+                                    warnings=warnings) is None
+    assert any("t9" in w and "14 kolom" in w for w in warnings)
+    element = penutup.tabel_keterangan({"id": "t9"}, _legend(12, 3, col_w=12.0), [],
+                                       warnings=[])
+    assert len(element["kolom"]) == 12
+    checked = _validates(tmp_path, element)
+    assert checked.stdout == "VALID\n", checked.stdout
+
+
+def test_a_legend_over_200_rows_is_cut_with_a_warning(tmp_path):
+    warnings = []
+    element = penutup.tabel_keterangan({"id": "t9"}, _legend(3, 250), [], warnings=warnings)
+    assert sum(len(g["baris"]) for g in element["grup"]) == 200
+    assert len(element["grup"]) == 20
+    assert any("t9" in w and "250" in w and "200" in w for w in warnings)
+    checked = _validates(tmp_path, element)
+    assert checked.stdout == "VALID\n", checked.stdout
+
+
+def test_a_legend_with_a_zero_width_column_is_not_tabel_keterangan():
+    cells = _legend(3, 3)
+    cells[0][1]["bbox"][2] = cells[0][1]["bbox"][0]
+    warnings = []
+    assert penutup.tabel_keterangan({"id": "t9"}, cells, [], warnings=warnings) is None
+    assert any("t9" in w and "lebar" in w for w in warnings)

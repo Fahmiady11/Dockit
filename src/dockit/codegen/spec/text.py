@@ -21,6 +21,9 @@ from . import units
 # No. : 0864..." -- and become one `teks_ganda`. Wider is a column gap.
 JOIN_GAP_MM = 1.5
 
+# PdfSpecValidator::MAKS_DAFTAR: every list, `potongan` included.
+MAX_POTONGAN = 200
+
 
 def visible(run: dict) -> bool:
     """F0 report M7: drop specks under 2pt and white text."""
@@ -192,6 +195,24 @@ def chunk_element(chunk: list[dict], *, align: str, ident: str,
     return element
 
 
+def chunk_elements(chunk: list[dict], *, align: str, ident: str,
+                   warnings: list[str]) -> list[dict]:
+    """`chunk_element`, held to the validator's 200-item list limit: a
+    chunk of more than `MAX_POTONGAN` pieces is cut, at a piece's first
+    run, into several `teks_ganda` on the same baseline, each starting
+    at its own first run's x (ids `ident`, `ident_2`, ...)."""
+    pieces = _joined(chunk)
+    if len(pieces) <= MAX_POTONGAN:
+        return [chunk_element(chunk, align=align, ident=ident, warnings=warnings)]
+    starts = [next(i for i, run in enumerate(chunk) if run is meta["run"])
+              for _, meta in pieces[::MAX_POTONGAN]]
+    parts = [chunk[a:b] for a, b in zip(starts, starts[1:] + [len(chunk)])]
+    warnings.append(f"{ident}: {len(pieces)} potongan, dipecah menjadi {len(parts)} "
+                    f"teks_ganda (recipe v1 list limit {MAX_POTONGAN})")
+    return [chunk_element(part, align=align, ident=ident if k == 0 else f"{ident}_{k + 1}",
+                          warnings=warnings) for k, part in enumerate(parts)]
+
+
 def elements(runs: list[dict], *, page: int, align_of,
              warnings: list[str]) -> list[dict]:
     """A list of runs -> recipe elements, one per chunk, ids `p{page}_l{line}_r{run}`.
@@ -203,13 +224,12 @@ def elements(runs: list[dict], *, page: int, align_of,
     for line_index, line in enumerate(lines_of([r for r in runs if visible(r)]), 1):
         run_index = 1
         for chunk in chunks(line):
-            align = units.ALIGN.get(align_of(chunk[0]) or "left", "L")
+            ident = f"p{page}_l{line_index}_r{run_index}"
+            align = units.align(align_of(chunk[0]), warnings)
             if len(line) > 1 and align == "C" and len(chunks(line)) > 1:
                 # A centred ROW of several columns is centred as a whole;
                 # each column piece keeps its own measured x instead.
                 align = "L"
-            out.append(chunk_element(chunk, align=align,
-                                     ident=f"p{page}_l{line_index}_r{run_index}",
-                                     warnings=warnings))
+            out += chunk_elements(chunk, align=align, ident=ident, warnings=warnings)
             run_index += len(chunk)
     return out
