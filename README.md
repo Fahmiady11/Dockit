@@ -525,10 +525,10 @@ same line geometry.
 Generates runnable TCPDF or FPDF PHP source from selected docpack pages.
 
 ```text
-dockit codegen DOCPACK --target {tcpdf,fpdf}
+dockit codegen DOCPACK --target {tcpdf,fpdf,spec}
                [--mode {flow,absolute,template}] [--fields SCHEMA]
-               -o OUT [--pages PAGES] [--lib-path PATH]
-               [--verify] [--source SOURCE]
+               [-o OUT] [--pages PAGES] [--lib-path PATH]
+               [--verify] [--source SOURCE] [--sample-data DATA]
 ```
 
 | Parameter | Required | Default | Meaning |
@@ -536,11 +536,13 @@ dockit codegen DOCPACK --target {tcpdf,fpdf}
 | `DOCPACK` | Yes | — | Source docpack. |
 | `--target tcpdf` | One target required | — | Generate PHP for TCPDF. |
 | `--target fpdf` | One target required | — | Generate PHP for FPDF. |
+| `--target spec` | One target required | — | Write a SIAKAD recipe v1 JSON instead of PHP (see below). |
 | `--mode flow` | No | `flow` | Simpler top-to-bottom output that is easier to modify. |
 | `--mode absolute` | No | — | Coordinate-oriented output that prioritizes visual fidelity. |
 | `--mode template` | No | — | Flowing PHP with resolved field placeholders for reusable document templates. |
 | `--fields SCHEMA` | No | None | Field schema JSON used to bind placeholders. Valid only with `--mode template`. |
-| `-o`, `--out OUT` | Yes | — | Generated `.php` file. |
+| `-o`, `--out OUT` | Yes for tcpdf/fpdf | `resep.json` for spec | Generated `.php` file, or the recipe. |
+| `--sample-data DATA` | No | None | `spec` only: the source's table rows as recipe data, keyed by the column slugs. |
 | `--pages PAGES` | No | All pages | One-based page selection such as `1-3,7`. |
 | `--lib-path PATH` | No | Auto-discovery | Local TCPDF or FPDF installation used by generated code and verification. |
 | `--verify` | No | Off | Execute the generated PHP and compare its render with the source PDF. Requires PHP and the matching PHP PDF library. |
@@ -576,6 +578,89 @@ Examples:
 If generated PHP references images, Dockit copies the docpack image directory
 next to the PHP file. The Python `fpdf2` package is used internally; generated
 FPDF source requires the PHP FPDF library.
+
+#### `--target spec`: a SIAKAD recipe instead of PHP
+
+`--target spec` writes a recipe v1 (`"versi": 1`) for SIAKAD's
+`PdfSpecEngine` — data, not code. The contract is
+`includes/customreport/pdfspec/SKEMA-v1.md` in the SIAKAD repo, and the
+recipe is checked by `php devtools/rep-harness/spec-validate.php` (the
+receipt's `next`), against the SIAKAD validator baseline `3b291403f7`. It
+reuses codegen's own measurements — the template IR's runs, font map and
+row alignment, `graphic_ops`, table rule ownership — and only chooses
+recipe elements:
+
+| Source shape | Recipe element |
+| --- | --- |
+| a run, or runs of one face on a line | `teks` (`id` `p{page}_l{line}_r{run}`) |
+| several faces on one line | `teks_ganda` |
+| rule / stroked box | `garis` / `kotak` |
+| the main table (+ its `continues` pages) | `tabel_mk@1`; `duplicate_header` → two `blok` |
+| `Label : value` columns with EN lines | `biodata@1` |
+| a box whose label ends in `:` | `judul_ta@1` |
+| a 2-column `Label / EN` table | `rekap@1` |
+| a small ID/EN legend with grouped rows | `tabel_keterangan@1` |
+| jabatan / nama / NIK on `ttd@1` offsets | `ttd@1` |
+
+`-o` defaults to `resep.json` when omitted; it is still required for
+`tcpdf`/`fpdf`. `--fields`, `--verify`, `--lib-path` and `--source` do not
+apply to `--target spec` and are refused with `BAD_INPUT`; conversely
+`--sample-data` only applies to `--target spec` and is refused for
+`tcpdf`/`fpdf`. Passing `--mode` other than the default `flow` is accepted
+but ignored, with a warning, because `--target spec` always reads the
+template IR regardless of mode. `--pages` restricts which pages are
+*drawn*, not which pages the main table is detected on — the table is
+always found across the whole docpack first, and any of its own pages
+left outside the `--pages` selection are reported as left out; if the
+table's last page is not selected there is no `penutup` at all, with a
+warning naming how many trailing elements were dropped.
+
+```bash
+dockit codegen transcript.docpack --target spec -o resep.json --sample-data data.json
+php devtools/rep-harness/spec-validate.php resep.json          # in the SIAKAD checkout
+php devtools/rep-harness/spec-render.php resep.json data.json > out.pdf
+```
+
+Fidelity gate (`tests/test_codegen_spec_fidelity.py`, threshold 0.93 per
+page): a synthetic transcript-shaped document at 0.9550/0.9511 (pages 1-2),
+and a real KHS transcript at 0.9840 (page 1).
+
+What the recipe does **not** know, and the next step (custom-report-ai F3)
+must fill in: every `isi` is the source's literal text, and each
+`tabel_mk.isi` entry is the slug of its column heading (`KODE` → `kode`,
+`MATA KULIAH` → `{"id": "mata_kuliah", "en": "mata_kuliah_en"}`), not a
+catalog key. F3 maps slugs to keys and literals to placeholders, addressing
+elements by their `id`.
+
+Known limitations of recipe v1, beyond the missing images/shading below:
+row height (`h_baris`) is one global value derived from codegen's own
+measurement of the source, not re-measured against the SIAKAD PHP engine's
+own text re-wrap, so a cell's actual line count at render time can differ;
+non-ASCII letter transliteration is not fully reproduced, so the
+`judul_ta` HTML-safety check conservatively treats `<` before an
+unrecognised character as a tag opener and substitutes `[`; `tabel_mk`
+always writes `garis_baris: false` (row rules are never drawn); `biodata`
+places `label_en` at a fixed 4.2mm offset regardless of the source's own
+offset; there is no page-number placeholder in v1, so anything
+shaped like a page number ("Halaman 2", "2 dari 10", …) is dropped from
+`halaman.lanjutan` instead of being emitted, with a warning; and `ttd`/
+`biodata` values stay literal source text, for F3 to map to placeholders.
+
+| Warning | Meaning |
+| --- | --- |
+| `<family> -> helvetica (core-font fallback)` | the face was substituted upstream, in codegen's own font map; the recipe then silently writes the SIAKAD face as `Arial`/`Times`/`Courier` |
+| `font symbol -> Arial (recipe v1 has Arial\|Times\|Courier only)` | a Symbol/ZapfDingbats font, which the core-font map does not turn into helvetica/times/courier, falls back to `Arial` in the recipe itself, with its own warning |
+| `page N: … image(s) skipped (gambar belum ada di v1; F4)` | images are not in recipe v1 |
+| `filled box … skipped (recipe v1 kotak is stroke-only)` | shading is lost |
+| `table …: rows are ruled; recipe v1 tabel_mk draws no row rules (garis_baris false only)` | row rules are lost |
+| `table …: two-level header 'A' over 'B' kept as 'B'` | the parent heading is lost |
+| `penutup: <tipe> recognised …` | a component is a heuristic guess — review it |
+| `… does not match ttd@1 geometry; kept as teks` | a signature block stays literal |
+| `page N: skipped -- without a table, recipe v1 draws one page only` | multi-page documents need a table |
+| `… inside the table band; dropped` | text beside the main table is lost |
+| `--pages leaves out table page(s) […]` | `--pages` excluded some of the table's own pages |
+| `penutup: the table's last page (N) is not selected; no penutup (…)` | `--pages` excluded the table's last page, so nothing after the table is emitted |
+| `halaman.lanjutan: nomor halaman '…' dibuang (SKEMA v1 tanpa placeholder halaman)` | page-number-shaped text is never kept as repeating content |
 
 ## PDF Operations
 

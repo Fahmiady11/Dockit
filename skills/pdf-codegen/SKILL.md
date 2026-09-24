@@ -142,6 +142,19 @@ common cause, it is just no longer silent; see
 Details: [tcpdf](references/tcpdf.md) · [fpdf](references/fpdf.md) ·
 [fonts](references/fonts.md) · [templating](references/templating.md)
 
+## `--target spec`: a SIAKAD recipe, not PHP
+
+    dockit codegen <docpack> --target spec -o resep.json [--sample-data data.json]
+
+Writes a recipe v1 JSON for SIAKAD's `PdfSpecEngine` (contract:
+`includes/customreport/pdfspec/SKEMA-v1.md`), reusing the template IR's
+measurements. The receipt's `next` is the validator
+(`php devtools/rep-harness/spec-validate.php resep.json`, run in the SIAKAD
+checkout). Literals stay literal and table columns are keyed by heading
+slugs (`kode`, `mata_kuliah`); mapping them to catalog keys is the caller's
+job. Every `penutup: … recognised` warning marks a heuristic component to
+review. `--mode`, `--fields`, `--verify` and `--lib-path` do not apply.
+
 ## Next
 
 - Just need the document in another *format*, not PHP source? → the
