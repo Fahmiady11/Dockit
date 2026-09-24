@@ -1,5 +1,5 @@
-from dockit.codegen.spec import text
-from tests.spec_helpers import run
+from dockit.codegen.spec import text, units
+from tests.spec_helpers import record, run
 
 
 def test_a_run_becomes_teks_on_its_own_baseline():
@@ -51,3 +51,83 @@ def test_a_centred_row_of_columns_keeps_each_column_left():
     line = [run(24.0, 100, "A", w=30), run(300.0, 100, "B", w=40)]
     elements = text.elements(line, page=1, align_of=lambda r: "center", warnings=[])
     assert all("align" not in e for e in elements)
+
+
+# --- F1/F2: runs_from_line_record (a table cell's line_records -> runs) ---
+
+def test_runs_from_line_record_measures_x_and_w_from_word_geometry():
+    """A cell's line_records give word boxes narrower than the bbox --
+    the run is measured from the words, not the surrounding bbox."""
+    line_record = {
+        "bbox": [100.0, 50.0, 300.0, 60.0],
+        "runs": [{"text": "Nama Lengkap", "words": [[110.0, 150.0], [160.0, 210.0]],
+                  "font": {"family": "Arial", "size": 9.0}}],
+        "baseline": 58.0,
+    }
+    runs = text.runs_from_line_record(line_record, warnings=[])
+    assert len(runs) == 1
+    assert runs[0]["x"] == 110.0
+    assert runs[0]["w"] == 100.0
+
+
+def test_runs_from_line_record_uses_the_records_baseline_when_given():
+    rec = record(10.0, 20.0, 60.0, 30.0, ("Label", False, False), baseline=27.5)
+    runs = text.runs_from_line_record(rec, warnings=[])
+    assert runs[0]["baseline"] == 27.5
+
+
+def test_runs_from_line_record_falls_back_to_bbox_bottom_when_baseline_absent():
+    rec = record(10.0, 20.0, 60.0, 30.0, ("Label", False, False))
+    del rec["baseline"]
+    runs = text.runs_from_line_record(rec, warnings=[])
+    assert runs[0]["baseline"] == 30.0 - 0.2 * 9.0
+
+
+def test_runs_from_line_record_maps_font_family_and_style():
+    rec = record(10.0, 20.0, 60.0, 30.0, ("Bold Label", True, False))
+    runs = text.runs_from_line_record(rec, warnings=[])
+    assert runs[0]["family"] == "helvetica" and runs[0]["style"] == "B"
+
+
+def test_runs_from_line_record_carries_the_records_colour():
+    rec = record(10.0, 20.0, 60.0, 30.0, ("Italic Label", False, True))
+    runs = text.runs_from_line_record(rec, warnings=[])
+    assert runs[0]["color"] == "#0066ff"
+
+
+def test_runs_from_line_record_drops_empty_and_whitespace_only_runs():
+    rec = record(10.0, 20.0, 60.0, 30.0, ("", False, False), ("   ", False, False),
+                 ("kept", False, False))
+    runs = text.runs_from_line_record(rec, warnings=[])
+    assert [r["text"] for r in runs] == ["kept"]
+
+
+def test_runs_from_line_record_reports_an_unmapped_family():
+    """F2: `map_font`'s warning must not be swallowed."""
+    rec = record(10.0, 20.0, 60.0, 30.0, ("Fancy", False, False))
+    rec["runs"][0]["font"]["family"] = "Lucida Bright"
+    rec["runs"][0]["font"]["name"] = "LucidaBright"
+    warnings = []
+    text.runs_from_line_record(rec, warnings=warnings)
+    assert any("Lucida Bright" in w for w in warnings)
+
+
+# --- F3: a teks_ganda that would need align R degrades to L, with a warning ---
+
+def test_teks_ganda_align_right_falls_back_to_left_with_a_warning():
+    chunk = [run(24.0, 100, "Kanan", w=30, size=9.0),
+             run(60.0, 100, "Rata", w=30, style="I", color="#097eff", size=9.0)]
+    warnings = []
+    element = text.chunk_element(chunk, align="R", ident="p1_l1_r1", warnings=warnings)
+    assert element["tipe"] == "teks_ganda" and "align" not in element
+    assert any("p1_l1_r1: teks_ganda align R -> L" in w for w in warnings)
+
+
+# --- M4: teks() warns when a negative x/y is clamped to the page edge ---
+
+def test_teks_reports_a_clamp_off_the_left_edge():
+    warnings = []
+    element = text.teks(run(0.5 * units.PT_PER_MM, 100, "Off", w=10, baseline=108),
+                        ident="p1_l1_r1", warnings=warnings)
+    assert element["x"] == 0.0
+    assert any("-0.5" in w and "0.0" in w for w in warnings)

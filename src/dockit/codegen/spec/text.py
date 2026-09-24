@@ -4,6 +4,13 @@ The runs are codegen's own (`ops.run_ops` via `common.build_ir`): font
 already mapped to a core face and narrowed to the width the source gave
 it, baseline recorded, table text already left out. This module only
 chooses the element and solves its box from the baseline.
+
+`elements()` numbers its ids `p{page}_l{line}_r{run}` starting fresh
+from 1 on every call -- it has no memory of a previous call. A caller
+that invokes it more than once for the same page (the orchestrator,
+Task 7, calling it once for page prose and again per table cell) must
+pass a `page` value or otherwise namespace the ids itself, or ids from
+different sources will collide.
 """
 
 from ..fonts import map_font
@@ -22,19 +29,28 @@ def visible(run: dict) -> bool:
             and bool((run.get("text") or "").strip()))
 
 
-def runs_from_line_record(record: dict) -> list[dict]:
+def runs_from_line_record(record: dict, *, warnings: list[str]) -> list[dict]:
     """A table cell's `line_records` entry -> run dicts shaped like
-    `ops.run_ops` output, so cell text goes through the same emitter."""
+    `ops.run_ops` output, so cell text goes through the same emitter.
+
+    A run with no visible text (blank, or whitespace only) is left out --
+    it would otherwise become an empty `teks` further down the pipeline.
+    """
     x0, top, x1, bottom = (float(v) for v in record["bbox"])
     out = []
     for run in record.get("runs") or []:
+        text = run.get("text") or ""
+        if not text.strip():
+            continue
         words = run.get("words") or [[x0, x1]]
-        family, style, _ = map_font(run.get("font"))
+        family, style, warning = map_font(run.get("font"))
+        if warning:
+            warnings.append(warning)
         size = float((run.get("font") or {}).get("size") or 9.0)
         out.append({
             "op": "run", "x": float(words[0][0]), "y": top,
             "w": float(words[-1][1]) - float(words[0][0]), "h": bottom - top,
-            "text": run.get("text") or "", "family": family, "style": style,
+            "text": text, "family": family, "style": style,
             "size": size, "color": (run.get("font") or {}).get("color"),
             "baseline": record.get("baseline") or bottom - 0.2 * size,
         })
@@ -80,9 +96,17 @@ def teks(run: dict, *, align: str = "L", ident: str | None = None,
     element = {"tipe": "teks"}
     if ident:
         element["id"] = ident
+    label = ident or "teks"
+    x = units.mm(run["x"]) - units.CMARGIN_MM
+    if x < 0.0:
+        warnings.append(f"{label}: x {x}mm -> 0.0mm (off the left edge)")
+        x = 0.0
+    y = units.cell_top(_baseline(run), h, run["size"])
+    if y < 0.0:
+        warnings.append(f"{label}: y {y}mm -> 0.0mm (off the top edge)")
+        y = 0.0
     element.update({
-        "x": max(units.mm(run["x"]) - units.CMARGIN_MM, 0.0),
-        "y": max(units.cell_top(_baseline(run), h, run["size"]), 0.0),
+        "x": x, "y": y,
         "w": max(units.mm(run["w"]) + 2 * units.CMARGIN_MM, 0.1),
         "h": h, "font": face,
     })
@@ -148,8 +172,13 @@ def chunk_element(chunk: list[dict], *, align: str, ident: str,
     if align == "C":
         # SKEMA: `w` is required for a centred teks_ganda -- it is the
         # box the engine centres the pieces' total width in.
-        element["w"] = units.mm(last["x"] + last["w"] - first["x"]) + 2 * units.CMARGIN_MM
+        element["w"] = max(units.mm(last["x"] + last["w"] - first["x"])
+                           + 2 * units.CMARGIN_MM, 0.1)
         element["align"] = "C"
+    elif align == "R":
+        # SKEMA: `teks_ganda` only supports L/C -- R silently draws as L,
+        # so the degradation has to be said out loud instead.
+        warnings.append(f"{ident}: teks_ganda align R -> L (recipe v1 has no R)")
     element["potongan"] = potongan
     return element
 
