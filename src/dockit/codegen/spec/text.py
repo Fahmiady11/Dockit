@@ -1,0 +1,177 @@
+"""Run ops -> `teks` / `teks_ganda` elements.
+
+The runs are codegen's own (`ops.run_ops` via `common.build_ir`): font
+already mapped to a core face and narrowed to the width the source gave
+it, baseline recorded, table text already left out. This module only
+chooses the element and solves its box from the baseline.
+"""
+
+from ..fonts import map_font
+from . import units
+
+# Two runs of one source line closer than this (mm) are one stretch of
+# type set in several styles -- "No. Seri Transkrip / Transcript Serial
+# No. : 0864..." -- and become one `teks_ganda`. Wider is a column gap.
+JOIN_GAP_MM = 1.5
+
+
+def visible(run: dict) -> bool:
+    """F0 report M7: drop specks under 2pt and white text."""
+    return (float(run.get("size") or 0) >= units.MIN_TEXT_PT
+            and not units.is_white(run.get("color"))
+            and bool((run.get("text") or "").strip()))
+
+
+def runs_from_line_record(record: dict) -> list[dict]:
+    """A table cell's `line_records` entry -> run dicts shaped like
+    `ops.run_ops` output, so cell text goes through the same emitter."""
+    x0, top, x1, bottom = (float(v) for v in record["bbox"])
+    out = []
+    for run in record.get("runs") or []:
+        words = run.get("words") or [[x0, x1]]
+        family, style, _ = map_font(run.get("font"))
+        size = float((run.get("font") or {}).get("size") or 9.0)
+        out.append({
+            "op": "run", "x": float(words[0][0]), "y": top,
+            "w": float(words[-1][1]) - float(words[0][0]), "h": bottom - top,
+            "text": run.get("text") or "", "family": family, "style": style,
+            "size": size, "color": (run.get("font") or {}).get("color"),
+            "baseline": record.get("baseline") or bottom - 0.2 * size,
+        })
+    return out
+
+
+def lines_of(runs: list[dict]) -> list[list[dict]]:
+    """Runs grouped by source line (same top and baseline), top to bottom,
+    each line left to right."""
+    lines: dict[tuple, list[dict]] = {}
+    for run in runs:
+        key = (round(run["y"], 1), round(run.get("baseline") or run["y"], 1))
+        lines.setdefault(key, []).append(run)
+    return [sorted(group, key=lambda r: r["x"])
+            for _, group in sorted(lines.items())]
+
+
+def chunks(line: list[dict]) -> list[list[dict]]:
+    """One line cut at its column gaps."""
+    out: list[list[dict]] = []
+    for run in line:
+        if out and units.mm(run["x"] - (out[-1][-1]["x"] + out[-1][-1]["w"]), 2) < JOIN_GAP_MM:
+            out[-1].append(run)
+        else:
+            out.append([run])
+    return out
+
+
+def _baseline(run: dict) -> float:
+    return run.get("baseline") or run["y"] + 0.8 * run["h"]
+
+
+def teks(run: dict, *, align: str = "L", ident: str | None = None,
+         warnings: list[str]) -> dict:
+    """One run -> `teks`, its Cell box solved from the source baseline."""
+    face, warning = units.font(run["family"], run["style"], run["size"])
+    if warning:
+        warnings.append(warning)
+    text, warning = units.literal(run["text"].strip())
+    if warning:
+        warnings.append(warning)
+    h = units.text_height(run["size"])
+    element = {"tipe": "teks"}
+    if ident:
+        element["id"] = ident
+    element.update({
+        "x": max(units.mm(run["x"]) - units.CMARGIN_MM, 0.0),
+        "y": max(units.cell_top(_baseline(run), h, run["size"]), 0.0),
+        "w": max(units.mm(run["w"]) + 2 * units.CMARGIN_MM, 0.1),
+        "h": h, "font": face,
+    })
+    if align != "L":
+        element["align"] = align
+    tint = units.colour(run.get("color"))
+    if tint:
+        element["warna"] = tint
+    element["isi"] = text
+    return element
+
+
+def _joined(chunk: list[dict]) -> list[tuple[str, dict]]:
+    """A chunk's pieces, each with the space the source left after it,
+    adjacent pieces of one face merged."""
+    pieces: list[tuple[str, dict]] = []
+    for index, run in enumerate(chunk):
+        text = run["text"].strip()
+        if index + 1 < len(chunk):
+            gap = chunk[index + 1]["x"] - (run["x"] + run["w"])
+            if gap > 0.15 * float(run["size"]):
+                text += " "
+        face = (run["family"], run["style"], round(float(run["size"]), 1),
+                units.colour(run.get("color")))
+        if pieces and pieces[-1][1]["face"] == face:
+            pieces[-1] = (pieces[-1][0] + text, pieces[-1][1])
+        else:
+            pieces.append((text, {"face": face, "run": run}))
+    return pieces
+
+
+def chunk_element(chunk: list[dict], *, align: str, ident: str,
+                  warnings: list[str]) -> dict:
+    """One chunk -> `teks` (one face) or `teks_ganda` (several)."""
+    pieces = _joined(chunk)
+    first, last = chunk[0], chunk[-1]
+    if len(pieces) == 1:
+        run = dict(first, w=last["x"] + last["w"] - first["x"],
+                   text=pieces[0][0])
+        return teks(run, align=align, ident=ident, warnings=warnings)
+
+    size = max(float(run["size"]) for run in chunk)
+    h = units.text_height(size)
+    potongan = []
+    for text, meta in pieces:
+        family, style, piece_size, tint = meta["face"]
+        face, warning = units.font(family, style, piece_size)
+        if warning:
+            warnings.append(warning)
+        literal, warning = units.literal(text)
+        if warning:
+            warnings.append(warning)
+        piece = {"isi": literal, "font": face}
+        if tint:
+            piece["warna"] = tint
+        potongan.append(piece)
+    element = {
+        "tipe": "teks_ganda", "id": ident,
+        "x": max(units.mm(first["x"]) - units.CMARGIN_MM, 0.0),
+        "y": max(units.cell_top(_baseline(first), h, size), 0.0),
+        "h": h,
+    }
+    if align == "C":
+        # SKEMA: `w` is required for a centred teks_ganda -- it is the
+        # box the engine centres the pieces' total width in.
+        element["w"] = units.mm(last["x"] + last["w"] - first["x"]) + 2 * units.CMARGIN_MM
+        element["align"] = "C"
+    element["potongan"] = potongan
+    return element
+
+
+def elements(runs: list[dict], *, page: int, align_of,
+             warnings: list[str]) -> list[dict]:
+    """A list of runs -> recipe elements, one per chunk, ids `p{page}_l{line}_r{run}`.
+
+    `align_of(run)` returns codegen's inferred row alignment for a run
+    ("left"/"center"/"right"/"justify"), or None.
+    """
+    out = []
+    for line_index, line in enumerate(lines_of([r for r in runs if visible(r)]), 1):
+        run_index = 1
+        for chunk in chunks(line):
+            align = units.ALIGN.get(align_of(chunk[0]) or "left", "L")
+            if len(line) > 1 and align == "C" and len(chunks(line)) > 1:
+                # A centred ROW of several columns is centred as a whole;
+                # each column piece keeps its own measured x instead.
+                align = "L"
+            out.append(chunk_element(chunk, align=align,
+                                     ident=f"p{page}_l{line_index}_r{run_index}",
+                                     warnings=warnings))
+            run_index += len(chunk)
+    return out
