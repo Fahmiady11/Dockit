@@ -987,6 +987,59 @@ def test_centred_by_measurement_reads_centring_off_the_block_alone():
     assert not dl.centred_by_measurement([[140.94, 69.35, 467.28, 81.35]])
 
 
+# An ijazah page (custom-report-ai job 7fa6476d), reduced: most lines
+# centre on 372-373, a legal footer starts at the left margin and widens
+# the text column to 60-704 (centre 382), and a signature block sits right.
+IJAZAH_COLUMN = [60.0, 704.0]
+IJAZAH_LINES = [
+    [217.2, 113, 511.8, 123], [289.1, 130, 456.4, 148],
+    [264.3, 159, 478.2, 169], [258.0, 172, 485.0, 182],
+    [169.0, 279, 577.0, 289], [196.0, 291, 550.0, 300],
+    [179.0, 306, 567.0, 316], [229.0, 318, 517.0, 327],
+    [460.0, 397, 569.0, 407], [470.0, 409, 560.0, 418],
+    [60.0, 440, 244.0, 448], [60.0, 450, 395.0, 458],
+]
+
+
+def test_page_axis_is_where_most_of_the_page_centred_its_lines():
+    axis = dl.page_axis(IJAZAH_LINES, IJAZAH_COLUMN)
+    assert axis is not None and 371 <= axis <= 374
+
+    # A left-aligned page: centres scatter with line length, no axis.
+    ragged = [[60.0, y, 60.0 + w, y + 10] for y, w in
+              zip(range(100, 400, 20), [300, 180, 420, 90, 250, 330, 140,
+                                         400, 210, 360, 120, 280, 390, 160, 230])]
+    assert dl.page_axis(ragged, [60.0, 500.0]) is None
+
+    # Lines nearly as wide as the column do not vote: a justified page's
+    # centres all agree by construction and say nothing about centring.
+    justified = [[60.0, y, 499.0, y + 10] for y in range(100, 300, 20)]
+    assert dl.page_axis(justified, [60.0, 500.0]) is None
+
+
+def test_a_line_on_the_page_axis_is_centred_where_the_column_cannot_say():
+    axis = dl.page_axis(IJAZAH_LINES, IJAZAH_COLUMN)
+    # The student's name: one line, centred on the page's axis but not on
+    # the column's (382) nor the page's (421).
+    name = [[289.1, 130, 456.4, 148]]
+    assert dl.infer_alignment(name, IJAZAH_COLUMN, page_center=421.0) == "left"
+    assert dl.infer_alignment(name, IJAZAH_COLUMN, page_center=421.0,
+                              axis=axis) == "center"
+
+    # A bilingual block whose majority is on the axis, two lines set a few
+    # points off by the source: still centred.
+    bilingual = [[233.0, 190, 498.0, 200], [274.0, 203, 421.0, 212],
+                 [298.0, 218, 430.0, 228], [222.0, 230, 413.0, 240],
+                 [281.0, 246, 447.0, 256], [287.0, 258, 436.0, 268]]
+    assert dl.infer_alignment(bilingual, IJAZAH_COLUMN, page_center=421.0,
+                              axis=axis) == "center"
+
+    # The footer starts at the margin: not on the axis, stays left.
+    footer = [[60.0, 440, 244.0, 448]]
+    assert dl.infer_alignment(footer, IJAZAH_COLUMN, page_center=421.0,
+                              axis=axis) == "left"
+
+
 def test_measured_center_is_the_median_not_the_mean():
     """`tes10`'s masthead prints 'FAKULTAS KEDOKTERAN DAN KEDOKTERAN
     HEWAN' 14.87pt right of the axis its other five lines share. The mean

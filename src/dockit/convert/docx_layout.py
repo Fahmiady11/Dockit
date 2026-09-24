@@ -212,6 +212,80 @@ CELL_VALIGN_FRACTION = 0.375
 # widest accepted block and 0.215 below the narrowest rejected one.
 CENTER_EVIDENCE_RATIO = 0.25
 
+# A page axis (`page_axis`) is a measurement only when enough lines agree
+# on it: at least this many, and at least this share of the page's
+# measurable lines. An ijazah centres ~16 of its ~28 body lines on one
+# axis; a left-aligned page's line centres scatter with their lengths and
+# never gather this many within `ALIGN_TOL`.
+PAGE_AXIS_MIN_LINES = 5
+PAGE_AXIS_MIN_SHARE = 1 / 3
+# A line this wide relative to the text column says nothing about how it
+# was aligned -- left, centred and justified all put it edge to edge --
+# so it neither votes for an axis nor is centred by one.
+PAGE_AXIS_MAX_WIDTH_SHARE = 0.9
+
+
+def page_axis(line_bboxes: list[list[float]], column: list[float] | None,
+              tol: float = ALIGN_TOL) -> float | None:
+    """The axis most of a page's centred lines share, or None.
+
+    `text_column` measures the column from every body block, so one line
+    printed off the axis -- an ijazah's legal footer starting at the left
+    margin -- widens it until the column's centre is no longer where the
+    page's text was centred (7fa6476d: column 60-704, centre 382, while
+    sixteen lines centre on 372-373). Each of those lines alone is one line
+    and `infer_alignment` rightly will not call one line centred on its own
+    evidence; the page, though, has sixteen of them. The axis is the median
+    of the largest group of line centres within `tol` of each other, taken
+    only when that group is big enough to be a measurement
+    (`PAGE_AXIS_MIN_LINES`, `PAGE_AXIS_MIN_SHARE`). Lines nearly as wide as
+    the column (`PAGE_AXIS_MAX_WIDTH_SHARE`) do not vote.
+    """
+    width = None if column is None else column[1] - column[0]
+    mids = sorted(
+        (b[0] + b[2]) / 2.0 for b in line_bboxes
+        if width is None or width <= 0
+        or (b[2] - b[0]) < PAGE_AXIS_MAX_WIDTH_SHARE * width
+    )
+    if not mids:
+        return None
+    best: list[float] = []
+    for mid in mids:
+        group = [m for m in mids if abs(m - mid) <= tol]
+        if len(group) > len(best):
+            best = group
+    if (len(best) < PAGE_AXIS_MIN_LINES
+            or len(best) < PAGE_AXIS_MIN_SHARE * len(mids)):
+        return None
+    return best[len(best) // 2]
+
+
+def centred_on_axis(line_bboxes: list[list[float]], axis: float | None,
+                    column: list[float] | None,
+                    tol: float = ALIGN_TOL) -> bool:
+    """Whether a block sits on the page's measured axis (`page_axis`).
+
+    One line on it counts: the evidence is the page's, not the line's.
+    Several lines count when a strict majority is on it -- a block of
+    bilingual lines (`Jakarta, 09 Januari 2002 / Jakarta , January 09,
+    2002`) carries a line or two the source set a few points off, which
+    must not turn the whole block left-aligned. Membership allows twice
+    `tol`: the axis is a page-wide median, and a centred line's ink sits
+    within a few points of it either way (a trailing space the source
+    centred with, an italic overhang). A line nearly as wide as the column
+    is no evidence (`PAGE_AXIS_MAX_WIDTH_SHARE`).
+    """
+    if axis is None or not line_bboxes:
+        return False
+    width = None if column is None else column[1] - column[0]
+    if width is not None and width > 0 and any(
+            (b[2] - b[0]) >= PAGE_AXIS_MAX_WIDTH_SHARE * width
+            for b in line_bboxes):
+        return False
+    on = sum(1 for b in line_bboxes
+             if abs((b[0] + b[2]) / 2.0 - axis) <= 2 * tol)
+    return on * 2 > len(line_bboxes)
+
 
 def centred_by_measurement(line_bboxes: list[list[float]],
                            tol: float = ALIGN_TOL) -> bool:
@@ -451,7 +525,8 @@ def text_column(blocks: list[dict]) -> list[float] | None:
 def infer_alignment(line_bboxes: list[list[float]],
                     column: list[float] | None,
                     tol: float = ALIGN_TOL,
-                    *, page_center: float | None = None) -> str:
+                    *, page_center: float | None = None,
+                    axis: float | None = None) -> str:
     """"left" | "center" | "right" | "justify" for one block's lines.
 
     Order matters, and it is not the obvious one. A SINGLE line satisfies
@@ -530,6 +605,12 @@ def infer_alignment(line_bboxes: list[list[float]],
     # justified block, whose centres agree as well as its edges do by
     # construction, is never diverted here.
     if centred_by_measurement(line_bboxes, tol):
+        return "center"
+
+    # And last of the centring tests: the page's own axis (`page_axis`),
+    # for the blocks the column cannot explain because the column is
+    # wider than the text that was centred.
+    if centred_on_axis(line_bboxes, axis, column, tol):
         return "center"
 
     if len(line_bboxes) >= 2 and right_const and not left_const:
@@ -3878,7 +3959,8 @@ def _emit_paragraph(document, block: dict, lines: list[dict],
             list(block["bbox"]), paragraph,
             block["bbox"][1] - space_before))
 
-    alignment = infer_alignment(bboxes, column, page_center=page_center)
+    alignment = infer_alignment(bboxes, column, page_center=page_center,
+                                axis=block.get("page_axis"))
     paragraph.alignment = {
         "left": WD_ALIGN_PARAGRAPH.LEFT,
         "center": WD_ALIGN_PARAGRAPH.CENTER,
@@ -8245,6 +8327,11 @@ def _write_docx_layout(pack, out, manifest: dict, document, plans) -> Path:
         border_rules = graphics["rules"] + box_edges(graphics["boxes"])
 
         column = text_column(blocks)
+        # Carried on the block, like `reference_pitch` above, so every
+        # piece `_sub_block` cuts from it keeps the page's answer.
+        axis = page_axis([line["bbox"] for line in body_lines], column)
+        if axis is not None:
+            blocks = [{**block, "page_axis": axis} for block in blocks]
         # Margins from the content, never zero: flow needs somewhere to
         # lay out inside. docx_exact zeroes them because its grid owns
         # absolute position; this target does not.
