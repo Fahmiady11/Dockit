@@ -36,6 +36,7 @@ TTD_NIP_TOL_MM = 1.5
 TTD_HEIGHT_MM = 49.4    # SKEMA: `ttd` = 49,4 -- fixed, whatever the data
 TTD_DATE_GAP_PT = 25.0  # > ~9mm between the date line and the jabatan
 NIP = re.compile(r"^(NIK|NIP|NIDN|NIY)\b\.?", re.IGNORECASE)
+TTD_LITERAL_WARNING = "ttd: nama/nip literal dari sumber; F3 harus memetakan ke placeholder"
 
 # Validator ranges (PdfSpecValidator::cekNilai): `h_baris` 2-20, `kecil` 0-20.
 H_BARIS_RANGE = (2.0, 20.0)
@@ -52,13 +53,31 @@ def _literal(value: str, warnings: list[str]) -> str:
     return clean
 
 
-def _ident(prefix: str, raw, warnings: list[str]) -> str:
+def _ident(prefix: str, raw, warnings: list[str], taken: set[str] | None = None) -> str:
     """`prefix_raw` as an element id the validator accepts
-    (`[A-Za-z0-9_-]{1,64}`); anything else in the source id is replaced."""
-    safe = IDENT.sub("_", str(raw))[:64 - len(prefix) - 1] or "x"
+    (`[A-Za-z0-9_-]{1,64}`); anything else in the source id is replaced.
+
+    `taken` is the set of ids already in the recipe, kept by the caller
+    across components: a slug that collides (`p1.t2` and `p1_t2` both
+    slug to `p1_t2`) gets `_2`, `_3`, ... so F3 can still patch by id.
+    """
+    safe = IDENT.sub("_", str(raw)) or "x"
     if safe != str(raw):
         warnings.append(f"penutup: id {raw!r} -> {safe!r} (recipe v1 id is [A-Za-z0-9_-])")
-    return f"{prefix}_{safe}"
+    base = f"{prefix}_{safe}"
+    if len(base) > 64:
+        warnings.append(f"penutup: id {base[:24]!r}... cut to 64 bytes (recipe v1 id length)")
+        base = base[:64]
+    name, index = base, 2
+    while taken is not None and name in taken:
+        suffix = f"_{index}"
+        name = base[:64 - len(suffix)] + suffix
+        index += 1
+    if name != base:
+        warnings.append(f"penutup: id {base!r} already used -> {name!r}")
+    if taken is not None:
+        taken.add(name)
+    return name
 
 
 def _split_id_en(record) -> tuple[str, str]:
@@ -111,16 +130,27 @@ def judul_ta(cell: dict, *, warnings: list[str]) -> dict | None:
     """A box whose left part is a label ending in ':' (ID over EN) and
     whose right part is the title (ID over EN) -> `judul_ta` in absolute mm."""
     records = tabel._lines(cell)
-    colon_right = [float(r["bbox"][2]) for r in records
-                   if tabel._text(r).rstrip().endswith(":") and not tabel._italic(r)]
-    if not colon_right:
+    x0, top, x1, bottom = (float(v) for v in cell["bbox"])
+    colons = [r for r in records
+              if tabel._text(r).rstrip().endswith(":") and not tabel._italic(r)]
+    if not colons:
         return None
-    split = max(colon_right)
+    # The label is the LEFTMOST colon line: a title can end with ':' too,
+    # and it sits to the right of the label.
+    label_line = min(colons, key=lambda r: float(r["bbox"][0]))
+    where = f"penutup: box at y {units.mm(top)}mm"
+    if float(label_line["bbox"][0]) > (x0 + x1) / 2:
+        warnings.append(f"{where}: colon line {tabel._text(label_line)[:30]!r} is not in "
+                        "the left half of the box, not a judul_ta")
+        return None
+    split = float(label_line["bbox"][2])
     label = [r for r in records if float(r["bbox"][2]) <= split + 1.0]
     isi = [r for r in records if float(r["bbox"][0]) > split]
     if not isi or len(label) + len(isi) != len(records):
+        warnings.append(f"{where}: label/title split at {units.mm(split)}mm leaves "
+                        f"{len(isi)} title line(s) and {len(records) - len(label) - len(isi)} "
+                        "straddling, not a judul_ta")
         return None
-    x0, top, x1, bottom = (float(v) for v in cell["bbox"])
 
     def joined(rows, italic):
         return _texts(sorted((r for r in rows if tabel._italic(r) == italic),
@@ -153,48 +183,105 @@ def judul_ta(cell: dict, *, warnings: list[str]) -> dict | None:
     return element
 
 
-# What glibc's //TRANSLIT makes of the angle-bracket lookalikes when the
-# engine converts to cp1252 (measured with iconv on this machine; the first
-# five of each are SIAKAD F1 C1's list). The validator checks the
-# TRANSLITERATED string, so the emitter has to look at the same one.
-LOOKALIKE = {
+# The validator checks the literal AFTER `PdfSpecFormat::cp1252()` (iconv
+# //TRANSLIT//IGNORE), so the emitter has to look at what glibc makes of
+# it. Two tables, both measured with iconv on this machine (glibc):
+#
+# PURE: single code points that become a bare '<' or '>' (SIAKAD F1 C1's
+# five of each, plus U+29FC/U+29FD). These are normalised in the OUTPUT --
+# they mean '<' and the engine would translit them anyway.
+PURE = {
     "〈": "<", "〈": "<", "⟨": "<", "﹤": "<", "＜": "<", "⧼": "<",
-    "≪": "<<", "⟪": "<<", "⋘": "<<<",
-    "〉": ">", "〉": ">", "⟩": ">", "﹥": ">", "＞": ">",
+    "〉": ">", "〉": ">", "⟩": ">", "﹥": ">", "＞": ">", "⧽": ">",
 }
-TOKEN = re.compile(r"</?[ib]>", re.IGNORECASE)
+# TRANSLIT: every other code point whose translit contains '<', '>' or '/'
+# (`≤` -> '<=', `≪` -> '<<', `≮` -> '!<', U+1F494 -> '</3', `⁄` -> '/',
+# ...). These are NEVER rewritten in the output -- `≤` and `→` must come
+# back byte-identical -- they only shape the VIEW the rule is checked on.
+TRANSLIT = {
+    "←": "<-", "↔": "<->", "↮": "!<->", "⇍": "!<=", "⇎": "!<=>",
+    "⇐": "<=", "⇔": "<=>", "≤": "<=", "≪": "<<", "≮": "!<",
+    "≰": "!<=", "≴": "!<~", "≸": "!<>", "≹": "!><", "⋘": "<<<",
+    "♡": "<3", "♥": "<3", "❤": "<3", "⟪": "<<", "⦉": "<|",
+    "\U0001f493": "<3", "\U0001f494": "</3", "\U0001f496": "<3", "\U0001f497": "<3",
+    "\U0001f499": "<3", "\U0001f49a": "<3", "\U0001f49b": "<3", "\U0001f49c": "<3",
+    "\U0001f5a4": "<3", "\U0001f90d": "<3", "\U0001f90e": "<3", "\U0001f9e1": "<3",
+    "→": "->", "⇏": "!=>", "⇒": "=>", "≥": ">=", "≫": ">>",
+    "≯": "!>", "≱": "!>=", "≵": "!>~", "⋙": ">>>", "⟫": ">>",
+    "⦊": "|>", "\U0001f608": ">:)", "\U0001f620": ">:-(",
+    "⁄": "/", "∕": "/", "╱": "/", "⟋": "/", "⧸": "/", "／": "/",
+}
+# re.ASCII: PHP's /i without /u folds ASCII only; Python's Unicode folding
+# would let [ib] match 'ı' (U+0131) and 'ſ' (U+017F) and count fake tokens.
+TOKEN = re.compile(r"</?[ib]>", re.IGNORECASE | re.ASCII)
 TAG_WARNING = "judul_ta: '<' berbentuk tag diganti '['"
+LOOKALIKE_WARNING = "judul_ta: lookalike '<'/'>' dinormalkan"
+
+
+def _translit_view(text: str) -> tuple[str, list[int]]:
+    """The string as glibc will hand it to the validator, as far as this
+    module can tell, with each view character's index in `text`."""
+    view, origin = [], []
+    for index, ch in enumerate(text):
+        for out in TRANSLIT.get(ch, ch):
+            view.append(out)
+            origin.append(index)
+    return "".join(view), origin
+
+
+def _tag_shaped(following: str) -> bool:
+    """Is a '<' followed by this character one the validator refuses?
+    PHP tests `/<[A-Za-z\\/]/` on the translit; a character cp1252 cannot
+    hold may translit to a letter or '/' (ā -> a, ı -> i, ⁄ -> /) or be
+    dropped by //IGNORE, so it is treated as tag-shaped whatever it is."""
+    if not following:
+        return False
+    if following in string.ascii_letters or following == "/":
+        return True
+    try:
+        following.encode("cp1252")
+    except UnicodeEncodeError:
+        return True
+    return False
 
 
 def html_literal(value: str, warnings: list[str]) -> str:
     """A `teks HTML` literal the validator accepts, changed as little as possible.
 
     Mirrors `PdfSpecValidator::teks` (`$html`) at SIAKAD 3b291403f7, in
-    the validator's own order:
+    the validator's own order, on the translit VIEW of the string:
 
-    1. lookalike '<'/'>' code points become ASCII, as `cp1252()` would
-       make them (one warning);
+    1. pure lookalike '<'/'>' code points become ASCII in the output, as
+       `cp1252()` would make them (one warning);
     2. the EXACT tokens `<i>` `</i>` `<b>` `</b>` (case-insensitive) are
-       counted; unbalanced counts reject the whole literal there, so here
-       EVERY tag-shaped '<' -- one followed by an ASCII letter or '/',
-       the orphan tokens included -- becomes '[';
-    3. balanced tokens stay verbatim, and only a tag-shaped '<' outside
-       them (a literal `<br>`, an `<img>` inside a pair) becomes '['.
+       counted on the view; unbalanced counts reject the whole literal
+       there, so here EVERY tag-shaped '<' -- one followed by an ASCII
+       letter, '/' or a non-cp1252 character, the orphan tokens included
+       -- becomes '[';
+    3. balanced tokens are stripped one by one, as PHP's preg_replace
+       does, and the JOINED remainder is checked: a '<' right before a
+       token is followed by whatever came after that token.
 
-    Comparison signs (`a < b`, `≤`, `≥`, `→`) are never touched: their
-    '<' is followed by a space, digit or '='.
+    An offending '<' in the view is replaced at its source character, so
+    `≪b` (view `<<b`) becomes `[b`, never `<[b`. Comparison signs
+    (`a < b`, `≤`, `≥`, `→`) are never touched: their '<' is followed by
+    a space, digit or '='.
     """
-    normal = "".join(LOOKALIKE.get(ch, ch) for ch in value)
+    normal = "".join(PURE.get(ch, ch) for ch in value)
     if normal != value:
-        warnings.append("judul_ta: lookalike '<'/'>' dinormalkan")
-    counts = Counter(m.group(0).lower() for m in TOKEN.finditer(normal))
+        warnings.append(LOOKALIKE_WARNING)
+    view, origin = _translit_view(normal)
+    tokens = list(TOKEN.finditer(view))
+    counts = Counter(m.group(0).lower() for m in tokens)
     balanced = counts["<i>"] == counts["</i>"] and counts["<b>"] == counts["</b>"]
-    masked = TOKEN.sub(lambda m: "\0" * len(m.group(0)), normal) if balanced else normal
+    inside = {i for m in tokens for i in range(m.start(), m.end())} if balanced else set()
+    keep = [i for i in range(len(view)) if i not in inside]
+    remainder = "".join(view[i] for i in keep)
     out, changed = list(normal), False
-    for index, ch in enumerate(masked):
-        following = masked[index + 1] if index + 1 < len(masked) else ""
-        if ch == "<" and (following in string.ascii_letters or following == "/"):
-            out[index] = "["
+    for k, ch in enumerate(remainder):
+        following = remainder[k + 1] if k + 1 < len(remainder) else ""
+        if ch == "<" and _tag_shaped(following):
+            out[origin[keep[k]]] = "["
             changed = True
     if changed:
         warnings.append(TAG_WARNING)
@@ -207,10 +294,18 @@ def _grid(cells):
     return [row for row in cells if any(row)]
 
 
-def rekap(entry: dict, cells, *, warnings: list[str]) -> dict | None:
+FONT_DEFAULT_WARNING = "font/warna EN memakai default mesin"
+
+
+def rekap(entry: dict, cells, *, warnings: list[str],
+          taken: set[str] | None = None) -> dict | None:
     """A two-column table of "Label / EN" rows with a value on the right
     -> `rekap` in absolute mm. Every row needs an EN label: that is what
-    tells a summary block from any other two-column table."""
+    tells a summary block from any other two-column table.
+
+    `font`/`font_en`/`warna_en` are not extracted this round: the engine's
+    defaults are used and said so in a warning.
+    """
     rows = _grid(cells)
     if not rows or any(len(row) != 2 or not all(row) for row in rows):
         return None
@@ -234,10 +329,11 @@ def rekap(entry: dict, cells, *, warnings: list[str]) -> dict | None:
         baris.append(item)
     x0 = float(rows[0][0]["bbox"][0])
     element = {"tipe": "rekap", "komponen": "rekap@1",
-               "id": _ident("rekap", entry["id"], warnings),
+               "id": _ident("rekap", entry["id"], warnings, taken),
                "y": units.mm(float(rows[0][0]["bbox"][1])), "x": units.mm(x0),
                "w": units.mm(float(rows[0][1]["bbox"][2]) - x0),
                "x_nilai": units.mm(float(rows[0][1]["bbox"][0])), "baris": baris}
+    warnings.append(f"penutup: rekap {entry['id']}: {FONT_DEFAULT_WARNING}")
     warnings.append(f"penutup: rekap recognised from table {entry['id']}")
     return element
 
@@ -249,12 +345,35 @@ def _clamped(value: float, low: float, high: float, name: str, warnings: list[st
     return clamped
 
 
+def _sebutan(records, label: str, warnings: list[str]) -> tuple[str, str]:
+    """A group's name cell -> (ID, EN): one "ID / EN" line, or an ID line
+    over an italic EN line like a `rekap` value. More lines than that are
+    joined, with a warning, rather than dropped."""
+    ids, ens = [], []
+    for record in records:
+        if tabel._italic(record):
+            ens.append(tabel._text(record))
+        else:
+            id_, en = _split_id_en(record)
+            ids.append(id_)
+            if en:
+                ens.append(en)
+    if len(ids) > 1 or len(ens) > 1:
+        warnings.append(f"penutup: {label}: sebutan cell has {len(ids)} ID lines / "
+                        f"{len(ens)} EN lines; joined")
+    return _glue(ids), _glue(ens)
+
+
 def tabel_keterangan(entry: dict, cells, rules: list[dict], *,
-                     warnings: list[str]) -> dict | None:
+                     warnings: list[str], taken: set[str] | None = None) -> dict | None:
     """A header row of ID/EN pairs over rows whose last column names a
     group -> `tabel_keterangan`. Groups are cut by the table's own
     full-width horizontal rules; without any, every row that carries a
-    name starts a group (`garis_grup: false`)."""
+    name starts a group (`garis_grup: false`).
+
+    `font`/`font_en`/`warna_en` are not extracted this round: the engine's
+    defaults are used and said so in a warning.
+    """
     rows = _grid(cells)
     if len(rows) < 3 or any(not all(row) for row in rows):
         return None
@@ -292,14 +411,14 @@ def tabel_keterangan(entry: dict, cells, rules: list[dict], *,
         if last:
             if groups[-1]["sebutan"] is not None:
                 return None
-            groups[-1]["sebutan"] = _split_id_en(last[0])
+            groups[-1]["sebutan"] = _sebutan(last, f"tabel_keterangan {entry['id']}", warnings)
     if any(g["sebutan"] is None for g in groups):
         return None
     n_body = len(rows) - 1
     first_col = [r for row in rows[1:] for r in tabel._lines(row[0])]
     element = {
         "tipe": "tabel_keterangan", "komponen": "tabel_keterangan@1",
-        "id": _ident("keterangan", entry["id"], warnings), "y": units.mm(head_top),
+        "id": _ident("keterangan", entry["id"], warnings, taken), "y": units.mm(head_top),
         "x": units.mm(x0),
         "kolom": [units.mm(float(c["bbox"][2]) - float(c["bbox"][0])) for c in head],
         "h_header": units.mm(head_bottom - head_top),
@@ -317,6 +436,7 @@ def tabel_keterangan(entry: dict, cells, rules: list[dict], *,
     if first_col:
         inset = units.mm(min(float(r["bbox"][0]) for r in first_col) - x0) - units.CMARGIN_MM
         element["inset_sel"] = _clamped(round(inset, 1), *KECIL_RANGE, "inset_sel", warnings)
+    warnings.append(f"penutup: tabel_keterangan {entry['id']}: {FONT_DEFAULT_WARNING}")
     warnings.append(f"penutup: tabel_keterangan recognised from table {entry['id']}")
     return element
 
@@ -398,6 +518,10 @@ def ttd_blocks(runs: list[dict], *, warnings: list[str]) -> tuple[list[dict], se
         out.append(element)
         for run in tanggal + tanggal_en + jab_idn + jabatan_en + [nama, nip]:
             consumed.add(id(run))
+        # The signer's name and number are the source document's, written
+        # as literals: a recipe reused for another document would print
+        # them unchanged until F3 maps them to placeholders.
+        warnings.append(TTD_LITERAL_WARNING)
         warnings.append(f"penutup: ttd recognised at x {element['x']}mm")
     return out, consumed
 
@@ -418,8 +542,16 @@ def _top(element) -> float:
 
 def _bottom(element) -> float:
     """Where an element ends: SKEMA `penutup`, "tinggi hasil ukur per
-    elemen", from the recipe alone (no data), so `judul_ta` is its
-    `min_tinggi` and `teks_multi` its literal's line count."""
+    elemen", from the recipe alone (no data).
+
+    Exact for teks/teks_ganda/garis/kotak/grup/rekap/tabel_keterangan/ttd.
+    Approximate, by design, for the two the engine measures with data:
+    `judul_ta` is its `min_tinggi` (the engine may wrap a longer title),
+    `teks_multi` its literal's newline count x `h` (the engine wraps on
+    width too), and `biodata` its last row's y + 3.6 (the engine adds the
+    wrapped EN lines; `ukurBiodata`). Task 7 decides whether pagination
+    needs the exact measures; nothing here depends on them.
+    """
     tipe = element["tipe"]
     y = element.get("y", 0.0)
     if tipe == "judul_ta":
@@ -443,7 +575,19 @@ def _bottom(element) -> float:
     return round(y + lines * element.get("h", 3.6), 2)
 
 
-def compose(elements: list[dict], base_mm: float) -> dict | None:
+def _gap(value: float, what: str, reason: str, warnings: list[str]) -> float:
+    """A source gap as a recipe `jarak`/`alir`: never negative. The engine
+    cannot draw an element above the one before it, so an overlap in the
+    source is flattened to 0 and reported -- the recipe then differs from
+    the source by exactly that much."""
+    gap = round(value, 1)
+    if gap < 0.0:
+        warnings.append(f"penutup: {what} {gap}mm clamped to 0 ({reason})")
+        return 0.0
+    return gap
+
+
+def compose(elements: list[dict], base_mm: float, *, warnings: list[str]) -> dict | None:
     """Absolute-mm elements under the table -> the `penutup` object.
 
     `base_mm` is where the table ends on its last page; `jarak` is the
@@ -451,7 +595,8 @@ def compose(elements: list[dict], base_mm: float) -> dict | None:
     chain with `alir`; the rest is one `grup` `alir` mm under them, with
     child `y` relative to the group's top. `bagian_atas` is only written
     when the prefix holds BOTH kinds (a title alone is not worth keeping
-    on the table page by itself).
+    on the table page by itself). Every negative gap the source shows
+    (an overlap) is clamped to 0 with a warning.
     """
     if not elements:
         return None
@@ -464,7 +609,8 @@ def compose(elements: list[dict], base_mm: float) -> dict | None:
             break
     rest = ordered[len(leading):]
     start = _top(ordered[0])
-    penutup = {"jarak": round(max(start - base_mm, 0.0), 1)}
+    penutup = {"jarak": _gap(start - base_mm, "jarak",
+                             "first element starts above the table bottom", warnings)}
     out = []
     previous_bottom = None
     for element in leading:
@@ -473,15 +619,17 @@ def compose(elements: list[dict], base_mm: float) -> dict | None:
         if previous_bottom is None:
             placed = {"tipe": placed.pop("tipe"), "y": 0.0, **placed}
         else:
-            placed = {"tipe": placed.pop("tipe"),
-                      "alir": round(max(element["y"] - previous_bottom, 0.0), 1), **placed}
+            alir = _gap(element["y"] - previous_bottom, f"{element['tipe']} alir",
+                        "overlaps the element above it", warnings)
+            placed = {"tipe": placed.pop("tipe"), "alir": alir, **placed}
         out.append(placed)
         previous_bottom = max(previous_bottom or 0.0, _bottom(element))
     if rest:
         rest_top = min(_top(e) for e in rest)
         if leading:
             out.append({"tipe": "grup", "id": "penutup_bawah",
-                        "alir": round(max(rest_top - previous_bottom, 0.0), 1),
+                        "alir": _gap(rest_top - previous_bottom, "penutup_bawah alir",
+                                     "overlaps the element above it", warnings),
                         "elemen": [graphics.shift(e, rest_top) for e in rest]})
         else:
             out += [graphics.shift(e, start) for e in rest]

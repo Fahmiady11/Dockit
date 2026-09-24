@@ -3,17 +3,24 @@ import json
 from dockit.codegen.spec import penutup
 from tests.spec_helpers import cell, record, run_on, validate
 
+TAG = "judul_ta: '<' berbentuk tag diganti '['"
+LOOKALIKE = "judul_ta: lookalike '<'/'>' dinormalkan"
+TTD_LITERAL = "ttd: nama/nip literal dari sumber; F3 harus memetakan ke placeholder"
+
+
+def _judul_box():
+    """example1 page 2's title row (points)."""
+    return cell(24.35, 159.8, 583.45, 202.3,
+                record(156.8, 162.7, 578.0, 171.8, ("Analisa Kandungan Alkohol", True, False)),
+                record(52.7, 167.5, 145.7, 176.3, ("JUDUL KARYA TULIS", True, False)),
+                record(109.4, 177.7, 145.7, 186.8, ("ILMIAH :", True, False)),
+                record(156.8, 183.4, 578.0, 191.3, ("Analysis of Alcohol", False, True, 8.0)),
+                record(60.7, 187.4, 145.7, 195.9, ("Title of Academic Paper", False, True, 8.0)))
+
 
 def test_a_box_with_a_colon_label_becomes_judul_ta():
-    """example1 page 2's title row (points)."""
-    box = cell(24.35, 159.8, 583.45, 202.3,
-               record(156.8, 162.7, 578.0, 171.8, ("Analisa Kandungan Alkohol", True, False)),
-               record(52.7, 167.5, 145.7, 176.3, ("JUDUL KARYA TULIS", True, False)),
-               record(109.4, 177.7, 145.7, 186.8, ("ILMIAH :", True, False)),
-               record(156.8, 183.4, 578.0, 191.3, ("Analysis of Alcohol", False, True, 8.0)),
-               record(60.7, 187.4, 145.7, 195.9, ("Title of Academic Paper", False, True, 8.0)))
     warnings = []
-    element = penutup.judul_ta(box, warnings=warnings)
+    element = penutup.judul_ta(_judul_box(), warnings=warnings)
     assert element["label"] == "JUDUL KARYA TULIS ILMIAH :"
     assert element["label_en"] == "Title of Academic Paper"
     assert element["isi"] == "Analisa Kandungan Alkohol"
@@ -27,12 +34,32 @@ def test_a_box_with_a_colon_label_becomes_judul_ta():
     assert warnings == ["penutup: judul_ta recognised at y 56.4mm"]
 
 
+def test_a_title_ending_with_a_colon_still_becomes_judul_ta():
+    """The label is the LEFTMOST colon line, not the rightmost: a title
+    'Analisis Kinerja:' must not be mistaken for the label."""
+    box = _judul_box()
+    box["line_records"][0]["runs"][0]["text"] = "Analisis Kinerja:"
+    element = penutup.judul_ta(box, warnings=[])
+    assert element["label"] == "JUDUL KARYA TULIS ILMIAH :"
+    assert element["isi"] == "Analisis Kinerja:"
+    assert element["w_label"] == 43.8
+
+
+def test_a_colon_line_in_the_right_half_only_is_refused_with_a_warning():
+    box = cell(0, 0, 500, 40,
+               record(10, 5, 90, 15, ("Catatan", True, False)),
+               record(300, 5, 490, 15, ("Analisis Kinerja:", True, False)))
+    warnings = []
+    assert penutup.judul_ta(box, warnings=warnings) is None
+    assert len(warnings) == 1 and "left half" in warnings[0]
+
+
 def test_judul_ta_keeps_comparison_signs_and_italic_pairs_verbatim():
     """SIAKAD 3b291403f7 accepts '≤ ≥ →', 'a < b' and balanced <i>/<b>
     tokens in teks HTML, so the source text is not touched."""
     warnings = []
     for value in ("IPK ≥ 3,5 → cum laude", "p < 0.05 dan x ≤ 2", "Uji <i>in vitro</i>",
-                  "<B>tebal</B> dan <i>miring</i>"):
+                  "<B>tebal</B> dan <i>miring</i>", "x <= y", "a <- b"):
         assert penutup.html_literal(value, warnings) == value
     assert warnings == []
 
@@ -40,19 +67,31 @@ def test_judul_ta_keeps_comparison_signs_and_italic_pairs_verbatim():
 def test_judul_ta_replaces_only_a_tag_shaped_lt():
     """Mirror of PdfSpecValidator::teks ($html) at 3b291403f7: balanced exact
     tokens stay, everything else tag-shaped becomes '['."""
-    warnings = []
-    assert penutup.html_literal("Satu<br>Dua", warnings) == "Satu[br>Dua"
-    assert warnings == ["judul_ta: '<' berbentuk tag diganti '['"]
+    for value, expected in (("Satu<br>Dua", "Satu[br>Dua"),
+                            # unbalanced: the orphan tokens themselves are replaced too
+                            ("<b>x</i> y", "[b>x[/i> y"),
+                            # balanced pair, foreign tag INSIDE it: only the foreign tag goes
+                            ("<i><img src=x></i>", "<i>[img src=x></i>")):
+        warnings = []
+        assert penutup.html_literal(value, warnings) == expected
+        assert warnings == [TAG]
 
-    warnings = []
-    # unbalanced: the orphan tokens themselves are replaced too
-    assert penutup.html_literal("<b>x</i> y", warnings) == "[b>x[/i> y"
-    assert warnings == ["judul_ta: '<' berbentuk tag diganti '['"]
 
+def test_html_literal_checks_the_joined_remainder_like_php():
+    """PHP strips the balanced tokens and checks what is LEFT, joined: a
+    '<' right before a token is followed by the character after that token."""
+    for value, expected in (("a <<i>b</i>", "a [<i>b</i>"),
+                            ("<<b>z</b>", "[<b>z</b>"),
+                            ("x<</i>y<i>", "x[</i>y<i>")):
+        warnings = []
+        assert penutup.html_literal(value, warnings) == expected
+        assert warnings == [TAG]
+
+
+def test_a_trailing_lt_is_kept():
     warnings = []
-    # balanced pair, foreign tag INSIDE it: the pair stays, the foreign tag goes
-    assert penutup.html_literal("<i><img src=x></i>", warnings) == "<i>[img src=x></i>"
-    assert warnings == ["judul_ta: '<' berbentuk tag diganti '['"]
+    assert penutup.html_literal("akhir <", warnings) == "akhir <"
+    assert warnings == []
 
 
 def test_judul_ta_normalises_lookalike_angle_brackets_first():
@@ -60,22 +99,57 @@ def test_judul_ta_normalises_lookalike_angle_brackets_first():
     the emitter must see the same string the validator will."""
     warnings = []
     assert penutup.html_literal("〈script>", warnings) == "[script>"
-    assert warnings == ["judul_ta: lookalike '<'/'>' dinormalkan",
-                        "judul_ta: '<' berbentuk tag diganti '['"]
+    assert warnings == [LOOKALIKE, TAG]
 
     warnings = []
     # a lookalike '>' completes an exact token after translit: balanced, kept
     assert penutup.html_literal("＜i＞x</i>", warnings) == "<i>x</i>"
-    assert warnings == ["judul_ta: lookalike '<'/'>' dinormalkan"]
+    assert warnings == [LOOKALIKE]
 
     warnings = []
-    # '≪' is two '<' after translit; the second one is tag-shaped
-    assert penutup.html_literal("a ≪b", warnings) == "a <[b"
-    assert len(warnings) == 2
+    # '≪' is two '<' after translit and the second is tag-shaped, so the
+    # source character itself goes (the output never spells out '<<')
+    assert penutup.html_literal("a ≪b", warnings) == "a [b"
+    assert warnings == [TAG]
+
+
+def test_translit_compounds_and_unencodable_followers_are_tag_shaped():
+    """glibc: '≮' -> '!<', '≹' -> '!><', U+1F494 -> '</3'; and a character
+    the engine cannot encode in cp1252 may translit to a letter or '/'
+    (ā -> a, ı -> i, ⁄ -> /) or vanish (//IGNORE), so a '<' before one is
+    tag-shaped whatever Python can see of it."""
+    for value, expected in (("a ≮b", "a [b"), ("a ≹b", "a [b"),
+                            ("cinta \U0001f494 x", "cinta [ x"),
+                            ("<ā", "[ā"), ("<ı>x", "[ı>x"),
+                            ("<⁄i>", "[⁄i>"), ("<​br>", "[​br>"),
+                            ("<ｉ>x</i>", "[ｉ>x[/i>")):
+        warnings = []
+        assert penutup.html_literal(value, warnings) == expected, value
+        assert warnings == [TAG], value
+    warnings = []
+    # a '/' lookalike completing a real close token is a token in PHP too
+    assert penutup.html_literal("<i>x<⁄i>", warnings) == "<i>x<⁄i>"
+    # and a cp1252 letter after '<' is not [A-Za-z] for PHP either
+    assert penutup.html_literal("<été>", warnings) == "<été>"
+    assert warnings == []
 
 
 HTML_EXAMPLES = ("Uji <i>in vitro</i>", "p < 0.05 dan x ≤ 2", "Satu<br>Dua", "<b>x</i> y",
                  "<i><img src=x></i>", "〈script>")
+COMPARISONS = ("p < 0.05 ≤ x", "IPK ≥ 3,5 → cum laude", "x <= y", "a <- b", "akhir <")
+ADVERSARIAL = ("<ā", "<ı>x", "<ｉ>x</i>", "<⁄i>", "<​br>", "a ≮b",
+               "a ≹b", "\U0001f494", "a <<i>b</i>", "<<b>z</b>", "x<</i>y<i>",
+               "<I>x</i>", "<b><i>x</b></i>", "<i >x</i>", "<i onclick=x>y</i>", "a </5 b",
+               "<i>x<⁄i>", "a ≪b", "〈b〉", "<été>",
+               "<i>x</i><ı>", "<i>x</ı>") + COMPARISONS
+# What the validator accepts as-is, so html_literal must not touch it
+# ("a </5 b" is NOT here: PHP's /<[A-Za-z\/]/ refuses any '</').
+SAFE_AS_IS = ("Uji <i>in vitro</i>", "p < 0.05 dan x ≤ 2", "<I>x</i>", "<b><i>x</b></i>",
+              "<i>x<⁄i>", "<été>") + COMPARISONS
+# Accepted raw by PHP too (glibc makes 'ｉ'/'ı' into 'i', so the pair is
+# balanced there), but Python cannot reproduce letter translit and rewrites
+# the '<' before an unencodable character anyway: valid, not minimal.
+CONSERVATIVE = ("<ｉ>x</i>", "<i>x</ı>")
 
 
 def _recipe(literals):
@@ -88,27 +162,44 @@ def _recipe(literals):
 
 
 def test_judul_ta_literals_pass_the_validator(tmp_path):
-    """The Python rule and PdfSpecValidator (3b291403f7) agree on every example:
-    html_literal's output validates, and the raw unsafe inputs do not (so the
-    round trip proves something)."""
+    """The Python rule and PdfSpecValidator (3b291403f7) agree on every example
+    and on the adversarial corpus: html_literal's output validates in ONE
+    recipe, comparison signs come back byte-identical, and the raw unsafe
+    inputs do not validate (so the round trip proves something)."""
     box = cell(0, 0, 500, 40,
                record(10, 5, 90, 15, ("JUDUL :", True, False)),
                record(100, 5, 490, 15, ("p < 0.05 ≤ x → y<br>z", True, False)))
     element = penutup.judul_ta(box, warnings=[])
     assert element["isi"] == "p < 0.05 ≤ x → y[br>z"
 
-    safe = [penutup.html_literal(value, []) for value in HTML_EXAMPLES] + [element["isi"]]
+    corpus = HTML_EXAMPLES + ADVERSARIAL
+    safe = [penutup.html_literal(value, []) for value in corpus] + [element["isi"]]
+    assert [penutup.html_literal(value, []) for value in COMPARISONS] == list(COMPARISONS)
     path = tmp_path / "resep.json"
     path.write_text(json.dumps(_recipe(safe), ensure_ascii=False), encoding="utf-8")
     result = validate(path)
     assert result.returncode == 0 and result.stdout == "VALID\n", result.stdout + result.stderr
 
-    unsafe = [value for value in HTML_EXAMPLES if penutup.html_literal(value, []) != value]
-    assert len(unsafe) == 4
+    unsafe = [value for value in corpus if penutup.html_literal(value, []) != value]
+    assert unsafe == [value for value in corpus if value not in SAFE_AS_IS]
     path.write_text(json.dumps(_recipe(unsafe), ensure_ascii=False), encoding="utf-8")
     result = validate(path)
     assert result.returncode != 0
-    assert result.stdout.count("isi:") == 4, result.stdout
+    # Two of them PHP accepts raw (translit makes them '<i>x</i>'); Python
+    # cannot see that and rewrites them conservatively -- still valid.
+    rejected = [value for value in unsafe if value not in CONSERVATIVE]
+    assert result.stdout.count("isi:") == len(rejected), result.stdout
+    for index, value in enumerate(unsafe):
+        assert (f"elemen[{index}].isi" in result.stdout) == (value not in CONSERVATIVE), value
+
+
+def _ttd_runs(x=131.0, y=160.0):
+    return [run_on(x, y, "Kota Contoh, 1 Januari 2026", h_mm=4.0),
+            run_on(x, y + 11.3, "Ketua Program Studi", h_mm=4.1),
+            run_on(x, y + 15.4, "Head of Study Program", h_mm=3.7, size=9, style="I",
+                   color="#0066ff"),
+            run_on(x, y + 41.2, "Dr. Contoh Pejabat", h_mm=4.1, style="B"),
+            run_on(x, y + 45.3, "NIK. 0000000000", h_mm=4.1)]
 
 
 def test_a_composed_penutup_with_every_component_passes_the_validator(tmp_path):
@@ -126,21 +217,18 @@ def test_a_composed_penutup_with_every_component_passes_the_validator(tmp_path):
                   record(506.6, 219.4, 529.0, 228.5, ("406.5", True, False)))]]
     rekap = penutup.rekap({"id": "t2"}, rows, warnings=warnings)
     legend = penutup.tabel_keterangan({"id": "t4"}, _keterangan_cells(), [], warnings=warnings)
-    runs = [run_on(131.0, 160.0, "Kota Contoh, 1 Januari 2026", h_mm=4.0),
-            run_on(131.0, 171.3, "Ketua Program Studi", h_mm=4.1),
-            run_on(131.0, 175.4, "Head of Study Program", h_mm=3.7, size=9, style="I",
-                   color="#0066ff"),
-            run_on(131.0, 201.2, "Dr. Contoh Pejabat", h_mm=4.1, style="B"),
-            run_on(131.0, 205.3, "NIK. 0000000000", h_mm=4.1)]
-    ttd, _ = penutup.ttd_blocks(runs, warnings=warnings)
+    ttd, _ = penutup.ttd_blocks(_ttd_runs(), warnings=warnings)
     teks = {"tipe": "teks", "id": "p2_l9_r1", "x": 12.5, "y": 110.0, "h": 3.7,
             "font": ["Arial", "B", 9.0], "isi": "KETERANGAN"}
     garis = {"tipe": "garis", "x1": 10.0, "y1": 112.0, "x2": 100.0, "y2": 112.0}
-    block = penutup.compose([judul, rekap, legend, teks, garis] + ttd, 50.0)
+    block = penutup.compose([judul, rekap, legend, teks, garis] + ttd, 50.0, warnings=warnings)
     assert [e["tipe"] for e in block["elemen"]] == ["judul_ta", "rekap", "grup"]
     assert [e["tipe"] for e in block["elemen"][2]["elemen"]] == [
         "teks", "garis", "tabel_keterangan", "ttd"]
-    assert [w for w in warnings if "recognised" not in w] == []
+    assert sorted(w for w in warnings if "recognised" not in w) == [
+        "penutup: rekap t2: font/warna EN memakai default mesin",
+        "penutup: tabel_keterangan t4: font/warna EN memakai default mesin",
+        TTD_LITERAL]
     recipe = {"versi": 1, "kertas": {"ukuran": [210, 297], "orientasi": "P",
                                      "margin": [10, 10, 10]},
               "halaman": {"pertama": []}, "penutup": block}
@@ -152,11 +240,13 @@ def test_a_composed_penutup_with_every_component_passes_the_validator(tmp_path):
 
 def test_a_box_without_a_colon_label_is_not_judul_ta():
     box = cell(0, 0, 500, 40, record(10, 5, 400, 15, ("Catatan", False, False)))
-    assert penutup.judul_ta(box, warnings=[]) is None
+    warnings = []
+    assert penutup.judul_ta(box, warnings=warnings) is None
+    assert warnings == []
 
 
-def test_label_value_rows_become_rekap():
-    rows = [
+def _rekap_rows():
+    return [
         [cell(24.35, 213.1, 451.9, 233.4,
               record(29.8, 219.4, 209.8, 228.5, ("Jumlah Nilai /", False, False),
                      ("Total Score", False, True, 8.0))),
@@ -168,15 +258,19 @@ def test_label_value_rows_become_rekap():
               record(486.4, 234.5, 549.0, 243.6, ("Dengan Pujian", True, False)),
               record(495.8, 245.0, 539.4, 253.0, ("Cum Laude", True, True, 8.0)))],
     ]
+
+
+def test_label_value_rows_become_rekap():
     warnings = []
-    element = penutup.rekap({"id": "t2"}, rows, warnings=warnings)
+    element = penutup.rekap({"id": "t2"}, _rekap_rows(), warnings=warnings)
     assert (element["x"], element["w"], element["x_nilai"]) == (8.6, 197.2, 159.4)
     assert element["baris"][0] == {"tinggi": 7.2, "label": "Jumlah Nilai",
                                    "label_en": "Total Score", "isi": "406.5"}
     assert element["baris"][1]["isi_en"] == "Cum Laude"
     assert element["baris"][1]["tebal"] is True
     assert (element["komponen"], element["id"], element["y"]) == ("rekap@1", "rekap_t2", 75.2)
-    assert warnings == ["penutup: rekap recognised from table t2"]
+    assert warnings == ["penutup: rekap t2: font/warna EN memakai default mesin",
+                        "penutup: rekap recognised from table t2"]
 
 
 def test_a_table_without_en_labels_is_not_rekap():
@@ -185,14 +279,33 @@ def test_a_table_without_en_labels_is_not_rekap():
     assert penutup.rekap({"id": "t9"}, rows, warnings=[]) is None
 
 
-def test_an_id_the_validator_would_refuse_is_slugged_with_a_warning():
-    rows = [[cell(0, 0, 100, 20, record(5, 5, 60, 15, ("Total /", False, False),
+def _one_rekap_row():
+    return [[cell(0, 0, 100, 20, record(5, 5, 60, 15, ("Total /", False, False),
                                         ("Total", False, True, 8.0))),
              cell(100, 0, 200, 20, record(105, 5, 150, 15, ("12", True, False)))]]
+
+
+def test_an_id_the_validator_would_refuse_is_slugged_with_a_warning():
     warnings = []
-    element = penutup.rekap({"id": "p1.t 2"}, rows, warnings=warnings)
+    element = penutup.rekap({"id": "p1.t 2"}, _one_rekap_row(), warnings=warnings)
     assert element["id"] == "rekap_p1_t_2"
     assert any("id" in w and "p1.t 2" in w for w in warnings)
+
+
+def test_colliding_ids_get_a_numeric_suffix_with_a_warning():
+    taken: set[str] = set()
+    warnings = []
+    first = penutup.rekap({"id": "p1.t2"}, _one_rekap_row(), warnings=warnings, taken=taken)
+    second = penutup.rekap({"id": "p1_t2"}, _one_rekap_row(), warnings=warnings, taken=taken)
+    third = penutup.rekap({"id": "p1-t2"}, _one_rekap_row(), warnings=warnings, taken=taken)
+    assert (first["id"], second["id"], third["id"]) == ("rekap_p1_t2", "rekap_p1_t2_2",
+                                                        "rekap_p1-t2")
+    assert taken == {"rekap_p1_t2", "rekap_p1_t2_2", "rekap_p1-t2"}
+    assert sum("rekap_p1_t2_2" in w for w in warnings) == 1
+    # a long id is cut so the suffix still fits the validator's 64 bytes
+    long = penutup.rekap({"id": "x" * 80}, _one_rekap_row(), warnings=warnings, taken=taken)
+    clash = penutup.rekap({"id": "x" * 80}, _one_rekap_row(), warnings=warnings, taken=taken)
+    assert len(long["id"]) == 64 and len(clash["id"]) == 64 and clash["id"].endswith("_2")
 
 
 def _keterangan_cells():
@@ -225,7 +338,29 @@ def test_a_grade_legend_without_group_rules_becomes_tabel_keterangan():
     assert element["h_header"] == 8.2 and element["h_baris"] == 3.81
     assert element["kolom"] == [19.9, 59.5] and element["x"] == 118.6
     assert (element["komponen"], element["id"]) == ("tabel_keterangan@1", "keterangan_t4")
-    assert warnings == ["penutup: tabel_keterangan recognised from table t4"]
+    assert warnings == ["penutup: tabel_keterangan t4: font/warna EN memakai default mesin",
+                        "penutup: tabel_keterangan recognised from table t4"]
+
+
+def test_a_sebutan_cell_of_two_lines_keeps_the_en_line():
+    """ID line (bold) over an italic EN line in the same cell, like a
+    rekap value -- the EN line must not be dropped."""
+    cells = _keterangan_cells()
+    for row in cells[1:]:
+        (id_, _, en), top = [run["text"] for run in row[1]["line_records"][0]["runs"]], row[1]["bbox"][1]
+        row[1]["line_records"] = [record(398.5, top + 1, 480.0, top + 5, (id_, True, False)),
+                                  record(398.5, top + 5.5, 470.0, top + 10, (en, False, True, 8.0))]
+    warnings = []
+    element = penutup.tabel_keterangan({"id": "t4"}, cells, [], warnings=warnings)
+    assert element["grup"][0] == {"baris": [["3.51 - 4.00"]], "sebutan": "Dengan Pujian",
+                                  "sebutan_en": "Cum Laude"}
+    assert not any("sebutan" in w for w in warnings)
+
+    cells[1][1]["line_records"].append(record(398.5, 380.0, 470.0, 383.0, ("(lagi)", True, False)))
+    warnings = []
+    element = penutup.tabel_keterangan({"id": "t4"}, cells, [], warnings=warnings)
+    assert element["grup"][0]["sebutan"] == "Dengan Pujian (lagi)"
+    assert any("sebutan" in w and "2 ID lines" in w for w in warnings)
 
 
 def _letter_grade_cells():
@@ -277,28 +412,28 @@ def test_a_legend_whose_first_group_has_no_name_is_not_tabel_keterangan():
 
 
 def test_a_signature_block_on_ttd_offsets_becomes_ttd():
-    runs = [run_on(131.0, 100.0, "Denpasar, 05 Januari 2026", h_mm=4.0),
-            run_on(131.0, 103.9, "Denpasar, January 5, 2026", h_mm=3.7, size=9, style="I",
+    runs = [run_on(131.0, 100.0, "Kota Contoh, 05 Januari 2026", h_mm=4.0),
+            run_on(131.0, 103.9, "Kota Contoh, January 5, 2026", h_mm=3.7, size=9, style="I",
                    color="#0066ff"),
-            run_on(131.0, 111.3, "Ketua STIKES Contoh", h_mm=4.1),
-            run_on(131.0, 115.4, "Chairman of STIKES Contoh", h_mm=3.7, size=9, style="I",
+            run_on(131.0, 111.3, "Ketua Institusi Contoh", h_mm=4.1),
+            run_on(131.0, 115.4, "Chairman of Institusi Contoh", h_mm=3.7, size=9, style="I",
                    color="#097eff"),
             run_on(131.0, 141.2, "dr. Contoh Pejabat", h_mm=4.1, style="B"),
-            run_on(131.0, 145.3, "NIK. 2.04.13.695", h_mm=4.1)]
+            run_on(131.0, 145.3, "NIK. 0000000000", h_mm=4.1)]
     warnings = []
     elements, consumed = penutup.ttd_blocks(runs, warnings=warnings)
     assert len(elements) == 1 and len(consumed) == 6
     assert consumed == {id(run) for run in runs}
     element = elements[0]
     assert (element["x"], element["y"]) == (130.0, 100.0)
-    assert element["tanggal"] == "Denpasar, 05 Januari 2026"
-    assert element["tanggal_en"] == "Denpasar, January 5, 2026"
-    assert element["jabatan"] == "Ketua STIKES Contoh"
-    assert element["jabatan_en"] == "Chairman of STIKES Contoh"
-    assert (element["nama"], element["nip"]) == ("dr. Contoh Pejabat", "NIK. 2.04.13.695")
+    assert element["tanggal"] == "Kota Contoh, 05 Januari 2026"
+    assert element["tanggal_en"] == "Kota Contoh, January 5, 2026"
+    assert element["jabatan"] == "Ketua Institusi Contoh"
+    assert element["jabatan_en"] == "Chairman of Institusi Contoh"
+    assert (element["nama"], element["nip"]) == ("dr. Contoh Pejabat", "NIK. 0000000000")
     assert element["warna_en"] == "#097eff"
     assert (element["komponen"], element["id"]) == ("ttd@1", "ttd_1")
-    assert warnings == ["penutup: ttd recognised at x 130.0mm"]
+    assert warnings == [TTD_LITERAL, "penutup: ttd recognised at x 130.0mm"]
 
 
 def test_a_signature_block_without_a_date_still_becomes_ttd():
@@ -315,21 +450,24 @@ def test_a_signature_block_off_ttd_geometry_stays_primitive():
     """KHS shape: nama 24mm under jabatan, not ttd@1's 29.9."""
     runs = [run_on(129.0, 154.4, "Ketua Jurusan", h_mm=4.1),
             run_on(129.0, 178.6, "DR. CONTOH, M.T.", h_mm=4.1, style="B"),
-            run_on(129.0, 182.7, "NIP. 197805102005011003", h_mm=4.1)]
+            run_on(129.0, 182.7, "NIP. 000000000000000000", h_mm=4.1)]
     warnings = []
     elements, consumed = penutup.ttd_blocks(runs, warnings=warnings)
     assert elements == [] and consumed == set()
     assert "ttd@1 geometry" in warnings[0]
 
 
+JUDUL = {"tipe": "judul_ta", "y": 60.0, "x": 8.6, "w": 197.2, "w_label": 43.8,
+         "x_isi": 55.3, "min_tinggi": 15.0, "label": "JUDUL :", "isi": "T"}
+REKAP = {"tipe": "rekap", "y": 78.8, "x": 8.6, "w": 197.2, "x_nilai": 159.4,
+         "baris": [{"tinggi": 7.2, "label": "A", "isi": "1"},
+                   {"tinggi": 7.2, "label": "B", "isi": "2"}]}
+
+
 def test_compose_chains_the_leading_components_and_groups_the_rest():
-    judul = {"tipe": "judul_ta", "y": 60.0, "x": 8.6, "w": 197.2, "w_label": 43.8,
-             "x_isi": 55.3, "min_tinggi": 15.0, "label": "JUDUL :", "isi": "T"}
-    rekap = {"tipe": "rekap", "y": 78.8, "x": 8.6, "w": 197.2, "x_nilai": 159.4,
-             "baris": [{"tinggi": 7.2, "label": "A", "isi": "1"},
-                       {"tinggi": 7.2, "label": "B", "isi": "2"}]}
     teks = {"tipe": "teks", "x": 12.5, "y": 100.0, "h": 3.7, "isi": "KETERANGAN"}
-    block = penutup.compose([teks, rekap, judul], 60.0)
+    warnings = []
+    block = penutup.compose([teks, REKAP, JUDUL], 60.0, warnings=warnings)
     assert block["jarak"] == 0.0 and block["bagian_atas"] == 2
     first, second, rest = block["elemen"]
     assert (first["tipe"], first["y"]) == ("judul_ta", 0.0)
@@ -337,13 +475,25 @@ def test_compose_chains_the_leading_components_and_groups_the_rest():
     assert rest["tipe"] == "grup" and rest["alir"] == 6.8 and rest["id"] == "penutup_bawah"
     assert rest["elemen"] == [dict(teks, y=0.0)]
     assert "tinggi" not in block and "tinggi_atas" not in block
+    assert warnings == []
+
+
+def test_compose_reports_every_negative_gap_it_clamps():
+    """A summary overlapping the title box, a title starting above the
+    table bottom, a group overlapping the summary: each clamp is said."""
+    teks = {"tipe": "teks", "x": 12.5, "y": 80.0, "h": 3.7, "isi": "KETERANGAN"}
+    warnings = []
+    block = penutup.compose([teks, dict(REKAP, y=72.0), JUDUL], 65.0, warnings=warnings)
+    assert block["jarak"] == 0.0
+    assert block["elemen"][1]["alir"] == 0.0 and block["elemen"][2]["alir"] == 0.0
+    assert len(warnings) == 3
+    assert all("clamped" in w for w in warnings)
+    assert "jarak" in warnings[0] and "rekap" in warnings[1] and "penutup_bawah" in warnings[2]
 
 
 def test_compose_with_one_leading_kind_writes_no_bagian_atas():
-    judul = {"tipe": "judul_ta", "y": 60.0, "x": 8.6, "w": 197.2, "w_label": 43.8,
-             "x_isi": 55.3, "min_tinggi": 15.0, "label": "JUDUL :", "isi": "T"}
     garis = {"tipe": "garis", "x1": 10.0, "y1": 80.0, "x2": 100.0, "y2": 80.0}
-    block = penutup.compose([judul, garis], 55.0)
+    block = penutup.compose([JUDUL, garis], 55.0, warnings=[])
     assert block["jarak"] == 5.0 and "bagian_atas" not in block
     assert block["elemen"][1] == {"tipe": "grup", "id": "penutup_bawah", "alir": 5.0,
                                   "elemen": [dict(garis, y1=0.0, y2=0.0)]}
@@ -351,11 +501,12 @@ def test_compose_with_one_leading_kind_writes_no_bagian_atas():
 
 def test_compose_without_components_keeps_relative_y():
     block = penutup.compose([{"tipe": "teks", "x": 10, "y": 80.0, "h": 3.6, "isi": "a"},
-                             {"tipe": "teks", "x": 10, "y": 90.0, "h": 3.6, "isi": "b"}], 70.0)
+                             {"tipe": "teks", "x": 10, "y": 90.0, "h": 3.6, "isi": "b"}], 70.0,
+                            warnings=[])
     assert block == {"jarak": 10.0, "elemen": [
         {"tipe": "teks", "x": 10, "y": 0.0, "h": 3.6, "isi": "a"},
         {"tipe": "teks", "x": 10, "y": 10.0, "h": 3.6, "isi": "b"}]}
-    assert penutup.compose([], 70.0) is None
+    assert penutup.compose([], 70.0, warnings=[]) is None
 
 
 def test_top_and_bottom_measure_like_the_engine():
