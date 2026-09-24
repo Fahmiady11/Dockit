@@ -153,7 +153,8 @@ measurements. The receipt's `next` is the validator
 checkout). Literals stay literal and table columns are keyed by heading
 slugs (`kode`, `mata_kuliah`); mapping them to catalog keys is the caller's
 job. Every `penutup: … recognised` warning marks a heuristic component to
-review. `--mode`, `--fields`, `--verify` and `--lib-path` do not apply.
+review. `--mode` is accepted but ignored, with a warning; `--fields`,
+`--verify`, `--lib-path` and `--source` are refused with `BAD_INPUT`.
 
 ## Next
 

@@ -622,8 +622,9 @@ php devtools/rep-harness/spec-render.php resep.json data.json > out.pdf
 ```
 
 Fidelity gate (`tests/test_codegen_spec_fidelity.py`, threshold 0.93 per
-page): a synthetic transcript-shaped document at 0.9550/0.9511 (pages 1-2),
-and a real KHS transcript at 0.9840 (page 1).
+page): a real transcript (untracked, not in this repo) at 0.9550/0.9511
+(pages 1-2), and a real KHS transcript (likewise untracked) at 0.9840
+(page 1). Both tests skip when their source is absent.
 
 What the recipe does **not** know, and the next step (custom-report-ai F3)
 must fill in: every `isi` is the source's literal text, and each
@@ -661,6 +662,8 @@ shaped like a page number ("Halaman 2", "2 dari 10", …) is dropped from
 | `--pages leaves out table page(s) […]` | `--pages` excluded some of the table's own pages |
 | `penutup: the table's last page (N) is not selected; no penutup (…)` | `--pages` excluded the table's last page, so nothing after the table is emitted |
 | `halaman.lanjutan: nomor halaman '…' dibuang (SKEMA v1 tanpa placeholder halaman)` | page-number-shaped text is never kept as repeating content |
+| `… off the paper, clamped …` / `… entirely off the paper …; dropped` | a coordinate outside the page was held to it, or the element was dropped |
+| `penutup: halaman N+ tidak muat, dibuang` | pages after the table no longer fit one fresh page under the penutup; page N and later are lost |
 
 ## PDF Operations
 
