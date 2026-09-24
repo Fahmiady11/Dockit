@@ -10,6 +10,17 @@ The recipe's `isi` wants data keys, which only F3 can know, so each
 column gets the slug of its header text (`KODE` -> `kode`) and F3's
 RuleMapper maps slugs to catalog keys. `sample_rows` returns the source's
 own rows under those slugs, so a recipe can be rendered before F3.
+
+Known limitations:
+- `h_baris` is one global value, derived from the source's own line
+  pitch and line count. The engine re-wraps each name from scratch at
+  `blok['kolom'][i] - 2` in `font_isi` (Arial), so a given row's actual
+  line count at render time can differ from what informed `h_baris`
+  here -- recipe v1 has no per-row height.
+- Skipping a whole `continues` chain when one of its members fails to
+  parse (see `detect()`'s "tidak bisa dibaca" warning) can let a
+  smaller, unrelated chain be picked as the main table instead of no
+  table being emitted at all.
 """
 
 import statistics
@@ -91,15 +102,20 @@ def _split_rows(cells) -> tuple[list[int], list[int], list[int]] | None:
 
 
 def _header_row_texts(cells, header_rows: list[int]) -> list[str]:
-    """The first header row's own ID-line texts, one per column -- used
-    only to check that a continuation page actually repeats the head's
-    header, not to build the recipe's own `header` (that only ever
-    looks at the head member, via `_header_text`)."""
+    """The first header row's own text, one per column, normalised
+    (every line of the cell joined, whitespace collapsed, casefolded) --
+    used only to check that a continuation page repeats the head's
+    header well enough, not to build the recipe's own `header` (that
+    only ever looks at the head member, via `_header_text`). Comparing
+    normalised text -- not the exact line split -- means a header that
+    happens to wrap its words differently on a later page (still the
+    same words) is not misfiled as a data row."""
     row = cells[header_rows[0]]
     out = []
     for c in row:
-        lines = [x for x in _lines(c) if not _italic(x)] if c else []
-        out.append(_text(lines[0]) if lines else "")
+        lines = _lines(c) if c else []
+        text = " ".join(_text(x) for x in lines)
+        out.append(" ".join(text.split()).casefold())
     return out
 
 
@@ -387,8 +403,15 @@ def detect(pack, *, page_rules: dict[int, list[dict]], page_height_mm: float,
         ref = members[1]
         tol_pt = PAGE_DRIFT_TOL_MM * units.PT_PER_MM
         for m in members[2:]:
-            if (abs(m.top - ref.top) > tol_pt
-                    or abs(m.body_bottom - ref.body_bottom) > tol_pt):
+            # `top` must match page 2 on every continuation page -- every
+            # one of them is drawn at `y_lanjutan`. `body_bottom` is only
+            # comparable on a page that is itself full (not the chain's
+            # last member, which legitimately ends early once the rows
+            # run out).
+            top_drift = abs(m.top - ref.top) > tol_pt
+            bottom_drift = (m is not members[-1]
+                            and abs(m.body_bottom - ref.body_bottom) > tol_pt)
+            if top_drift or bottom_drift:
                 warnings.append(f"tabel_mk: halaman lanjutan {m.page} berbeda dari "
                                 "halaman 2 (y_lanjutan/batas_y memakai halaman 2)")
 

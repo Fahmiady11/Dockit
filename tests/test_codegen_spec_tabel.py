@@ -186,10 +186,44 @@ def test_a_continuation_page_that_skips_its_header_keeps_its_data():
     assert len(table.sample) == 4
 
 
-def test_a_third_page_whose_geometry_drifts_from_page_two_warns():
-    """Finding 6 (a): y_lanjutan/batas_y.lanjutan are only ever measured
-    from page 2 -- page 3+ is assumed to match it. When it doesn't,
-    that assumption must say so."""
+def test_a_continuation_header_that_wraps_differently_is_still_recognised():
+    """Finding 6 (b), fix round 2: comparing header text line-by-line
+    misfiles a header that repeats the same words but happens to wrap
+    them across a different number of lines on a later page. Comparing
+    normalised (all lines joined, whitespace collapsed, casefolded)
+    text on both sides fixes that -- it is still recognised as a
+    repeated header, no warning, and the row is not lost as data."""
+    head_cells = [
+        [cell(0, 0, 20, 10, record(1, 1, 19, 9, ("KODE", False, False))),
+         cell(20, 0, 60, 10, record(21, 1, 59, 9, ("NAMA LENGKAP", False, False)))],
+        [cell(0, 10, 20, 20, record(1, 11, 19, 19, ("MK1", False, False))),
+         cell(20, 10, 60, 20, record(21, 11, 59, 19, ("Basis Data", False, False)))],
+    ]
+    cont_cells = [
+        [cell(0, 0, 20, 10, record(1, 1, 19, 4, ("KODE", False, False))),
+         cell(20, 0, 60, 10, record(21, 1, 59, 4, ("NAMA", False, False)),
+              record(21, 5, 59, 9, ("LENGKAP", False, False)))],
+        [cell(0, 10, 20, 20, record(1, 11, 19, 19, ("MK2", False, False))),
+         cell(20, 10, 60, 20, record(21, 11, 59, 19, ("Statistika", False, False)))],
+    ]
+    entries = [{"id": "a", "page": 1, "continues": None},
+               {"id": "b", "page": 2, "continues": "a"}]
+    pack = _FakePack(entries, {"a": head_cells, "b": cont_cells})
+    warnings = []
+    table = tabel.detect(pack, page_rules={1: [], 2: []}, page_height_mm=297.0,
+                         eligible={"a", "b"}, warnings=warnings)
+    assert table is not None
+    assert table.members[1].header_rows == [0]
+    assert table.members[1].body_rows == [1]
+    assert not any("tanpa header berulang" in w for w in warnings)
+    assert {"kode": "MK2", "nama_lengkap": "Statistika"} in table.sample
+    assert len(table.sample) == 2
+
+
+def test_a_third_page_whose_top_drifts_from_page_two_warns():
+    """Finding 6 (a), fix round 2: `top` must match page 2 on EVERY
+    continuation page (they are all drawn at `y_lanjutan`) -- including
+    the chain's last page, since a wrong `top` there is still wrong."""
     head_cells = _two_col_table([("KODE", "NAMA"), ("MK1", "Basis Data")])
     page2_cells = _two_col_table([("KODE", "NAMA"), ("MK2", "Statistika")])
     page3_cells = _two_col_table([("KODE", "NAMA"), ("MK3", "Metodologi")], y0=5.0)
@@ -202,6 +236,32 @@ def test_a_third_page_whose_geometry_drifts_from_page_two_warns():
                  eligible={"a", "b", "c"}, warnings=warnings)
     assert ("tabel_mk: halaman lanjutan 3 berbeda dari halaman 2 "
             "(y_lanjutan/batas_y memakai halaman 2)") in warnings
+
+
+def test_a_non_last_page_whose_body_bottom_drifts_from_page_two_warns():
+    """Finding 6 (a), fix round 2: `body_bottom` is only comparable on a
+    page that is itself full -- so it is checked for every continuation
+    member EXCEPT the chain's last one (which legitimately ends early).
+    Here page 3 is not last (page 4 follows), so its own shorter body
+    (matching top, one fewer row than page 2) must still warn."""
+    head_cells = _two_col_table([("KODE", "NAMA"), ("MK1", "Basis Data")])
+    page2_cells = _two_col_table([("KODE", "NAMA"), ("MK2", "Statistika"), ("MK3", "Lainnya")])
+    page3_cells = _two_col_table([("KODE", "NAMA"), ("MK4", "Metodologi")])
+    page4_cells = _two_col_table([("KODE", "NAMA"), ("MK5", "Terakhir")])
+    entries = [{"id": "a", "page": 1, "continues": None},
+               {"id": "b", "page": 2, "continues": "a"},
+               {"id": "c", "page": 3, "continues": "b"},
+               {"id": "d", "page": 4, "continues": "c"}]
+    pack = _FakePack(entries, {"a": head_cells, "b": page2_cells,
+                               "c": page3_cells, "d": page4_cells})
+    warnings = []
+    tabel.detect(pack, page_rules={1: [], 2: [], 3: [], 4: []}, page_height_mm=297.0,
+                 eligible={"a", "b", "c", "d"}, warnings=warnings)
+    assert ("tabel_mk: halaman lanjutan 3 berbeda dari halaman 2 "
+            "(y_lanjutan/batas_y memakai halaman 2)") in warnings
+    # Page 4 IS the last member: its own (also shorter) body must not
+    # trigger the same warning.
+    assert not any("halaman lanjutan 4" in w for w in warnings)
 
 
 def test_detect_on_a_two_level_header_warns_about_the_dropped_parent():
@@ -238,14 +298,18 @@ def test_two_block_table_continuing_to_a_second_page_locks_geometry(tmp_path):
 
 def test_three_page_table_locks_batas_y_lanjutan_to_page_two(tmp_path):
     """Finding 3: batas_y.lanjutan on a 3+ page table is measured from
-    page 2's own body bottom, not page 1's or the last page's."""
+    page 2's own body bottom, not page 1's or the last page's.
+
+    Fix round 2 (finding 6a): a normal transcript's last page legitimately
+    has fewer rows than page 2 (it's simply where the courses run out),
+    so this must NOT trip the page-geometry-drift warning -- page 3's own
+    `top` still matches page 2's, and it is the chain's last member, so
+    its shorter `body_bottom` is not compared."""
     pdf = spec_fixtures.make_three_page_transkrip_pdf(tmp_path / "t.pdf")
     table, warnings = _detect(pdf, tmp_path)
     assert table.element["batas_y"] == {"pertama": 277.9, "lanjutan": 279.3}
     assert len(table.sample) == 63
-    # The (shorter) 3rd page's own body bottom differs from page 2's --
-    # finding 6(a)'s warning is expected here too.
-    assert any("halaman lanjutan 3 berbeda dari halaman 2" in w for w in warnings)
+    assert not any("berbeda dari halaman 2" in w for w in warnings)
 
 
 def test_duplicate_header_with_mismatched_halves_stays_one_block(tmp_path):
