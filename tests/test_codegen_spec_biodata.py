@@ -22,12 +22,12 @@ def _rows():
         run(24.1, 209.08, "Place of Birth", w=134.73, size=8, style="I", color=BLUE, baseline=215.42),
         run(347.65, 185.61, "Tanggal Lulus", w=74.53, baseline=192.72),
         run(465.48, 185.61, ":", w=3.0, style="B", baseline=192.72),
-        run(478.98, 185.61, "31 Oktober 2025", w=67.02, baseline=192.72),
+        run(478.98, 185.61, "01 Januari 2030", w=67.02, baseline=192.72),
         run(347.65, 208.61, "Gelar", w=22.0, baseline=215.72),
         run(465.48, 208.61, ":", w=3.0, style="B", baseline=215.72),
-        run(478.98, 208.61, "A.Md.Kes.", w=43.52, style="B", baseline=215.72),
+        run(478.98, 208.61, "A.Md.Contoh", w=43.52, style="B", baseline=215.72),
         run(347.65, 218.99, "Academic Degree", w=131.73, size=8, style="I", color=BLUE, baseline=225.33),
-        run(479.38, 218.99, "Associate in Health", w=68.54, size=8, style="I", color=BLUE, baseline=225.33),
+        run(479.38, 218.99, "Associate in Sector", w=68.54, size=8, style="I", color=BLUE, baseline=225.33),
         run(479.38, 227.19, "Science", w=28.54, size=8, style="I", color=BLUE, baseline=233.53),
     ]
 
@@ -68,7 +68,7 @@ def _wrapped(element, row=0):
 
 
 TWO_ROWS = [("Nama", "Name", "Contoh Mahasiswa", None),
-            ("Nomor Induk", "Student Number", "221310000", None)]
+            ("Nomor Induk", "Student Number", "000000001", None)]
 
 
 def test_two_colon_columns_become_two_biodata():
@@ -82,7 +82,7 @@ def test_two_colon_columns_become_two_biodata():
     assert left["baris"][0]["font_isi"] == ["Arial", "B", 10.0]
     # the right column's EN label on the same baseline is not part of the value
     assert left["baris"][1]["isi"] == "Kota Contoh"
-    assert right["baris"][1]["isi_en"] == "Associate in Health Science"
+    assert right["baris"][1]["isi_en"] == "Associate in Sector Science"
     assert right["baris"][1]["font_isi"] == ["Arial", "B", 9.0]
     assert right["warna_en"] == BLUE
     assert len(consumed) == len(runs)  # every run, "Graduation Date" as an EN label
@@ -90,10 +90,10 @@ def test_two_colon_columns_become_two_biodata():
     assert [b["y"] for b in left["baris"]] == [61.3, 69.3]
     assert (right["x_label"], right["x_titik"], right["x_isi"]) == (121.6, 163.2, 168.0)
     # w_isi: left has no EN value -> widest value "Kota Contoh" 118.1pt = 41.66mm,
-    # ceil-to-0.1 of 41.66 + 2.05 -> 43.8; right: "Associate in Health" measures
+    # ceil-to-0.1 of 41.66 + 2.05 -> 43.8; right: "Associate in Sector" measures
     # 68.47pt in Arial-I 8 = 24.16mm -> 26.3
     assert (left["w_isi"], right["w_isi"]) == (43.8, 26.3)
-    assert _wrapped(right, 1) == ["Associate in Health", "Science"]
+    assert _wrapped(right, 1) == ["Associate in Sector", "Science"]
     assert left["font_label"] == ["Arial", "", 9.0]
     assert right["font_en"] == ["Arial", "I", 8.0]
     assert (left["komponen"], left["id"], right["id"]) == ("biodata@1", "biodata_1", "biodata_2")
@@ -136,7 +136,7 @@ def test_a_column_with_fewer_than_two_clean_rows_stays_primitive():
 def test_a_label_with_its_colon_inside_one_run_is_not_biodata():
     """KHS 'TAHUN AKADEMIK :' -- no free-standing colon, so no row."""
     runs = [run(300, 190, "TAHUN AKADEMIK :", w=80, baseline=197),
-            run(410, 190, "2024/2025", w=40, baseline=197)]
+            run(410, 190, "2030/2031", w=40, baseline=197)]
     assert biodata.detect(runs, warnings=[]) == ([], set())
 
 
@@ -158,11 +158,11 @@ def test_a_colon_without_a_label_or_a_value_is_reported():
 
 
 def test_en_offset_is_written_only_when_it_differs_from_the_default():
-    rows = [("Gelar", "Academic Degree", "A.Md.Kes.", "Associate in Health"),
+    rows = [("Gelar", "Academic Degree", "A.Md.Contoh", "Associate in Sector"),
             ("Prodi", None, "Ilmu Contoh", "Science of Examples")]
     on_default = biodata.detect(_column(10.0, 50.0, rows), warnings=[])[0][0]
     assert all("en_offset" not in b for b in on_default["baris"])
-    assert on_default["baris"][0]["isi_en"] == "Associate in Health"
+    assert on_default["baris"][0]["isi_en"] == "Associate in Sector"
     lower = biodata.detect(_column(10.0, 50.0, rows, en_gap=6.0), warnings=[])[0][0]
     assert [b["en_offset"] for b in lower["baris"]] == [6.0, 6.0]
 
@@ -282,23 +282,23 @@ def test_w_isi_is_the_measured_en_width_rounded_up():
 def test_a_value_wider_than_its_en_does_not_widen_w_isi():
     """`Cell(w_isi)` never clips the value, so the value's width must not
     enter w_isi -- it would merge the source's two EN lines into one."""
-    rows = [("Gelar", None, "Contoh Mahasiswa Panjang Sekali", ["Associate in", "Health Science"]),
+    rows = [("Gelar", None, "Contoh Mahasiswa Panjang Sekali", ["Associate in", "Sector Science"]),
             ("Prodi", None, "X", None)]
     warnings = []
     element = biodata.detect(_column(10.0, 50.0, rows, pitch=12.0), warnings=warnings)[0][0]
-    assert element["w_isi"] == 21.1  # "Health Science" 53.8pt = 18.98mm + 2.05, up to 0.1
-    assert _wrapped(element) == ["Associate in", "Health Science"]
+    assert element["w_isi"] == 21.1  # "Sector Science" 53.8pt = 18.98mm + 2.05, up to 0.1
+    assert _wrapped(element) == ["Associate in", "Sector Science"]
     assert not any("terbungkus" in w for w in warnings)
 
 
 def test_an_en_the_engine_would_wrap_differently_is_reported():
-    """Source lines 'Associate' / 'in Health Science': the engine's greedy
-    fill at that width gives 'Associate in' / 'Health Science' instead."""
-    rows = [("Gelar", None, "A", ["Associate", "in Health Science"]), ("Prodi", None, "X", None)]
+    """Source lines 'Associate' / 'in Sector Science': the engine's greedy
+    fill at that width gives 'Associate in' / 'Sector Science' instead."""
+    rows = [("Gelar", None, "A", ["Associate", "in Sector Science"]), ("Prodi", None, "X", None)]
     warnings = []
     element = biodata.detect(_column(10.0, 50.0, rows, pitch=12.0), warnings=warnings)[0][0]
     assert element["w_isi"] == 24.1
-    assert _wrapped(element) == ["Associate in", "Health Science"]
+    assert _wrapped(element) == ["Associate in", "Sector Science"]
     assert "biodata biodata_1: baris EN terbungkus berbeda dari sumber (baris 1)" in warnings
 
 
@@ -323,7 +323,7 @@ def test_an_italic_under_an_unlabelled_colon_is_not_swallowed_by_the_row_above()
     must still stop the row above's EN chain (4mm under 'Number', inside
     the chain gap)."""
     rows = [("Nama", "Name", "Contoh Mahasiswa", None),
-            ("Nomor Induk", None, "221310000", ["Student", "Number"])]
+            ("Nomor Induk", None, "000000001", ["Student", "Number"])]
     runs = _column(10.0, 50.0, rows)
     runs += [run_on(10.0, 67.0, "Catatan", h_mm=3.6, size=9.0),
              run_on(50.0, 67.0, ":", h_mm=3.6, size=9.0, style="B")]
@@ -340,12 +340,12 @@ def test_a_right_column_row_without_a_label_does_not_eat_the_left_value():
     """Two columns; the right column's first ':' has no label. The left
     row's own value must not be taken for that missing label."""
     left = _column(10.0, 50.0, TWO_ROWS)
-    right = _column(120.0, 50.0, [("", None, "31 Oktober 2025", None),
-                                  ("Gelar", None, "A.Md.Kes.", None)])
+    right = _column(120.0, 50.0, [("", None, "01 Januari 2030", None),
+                                  ("Gelar", None, "A.Md.Contoh", None)])
     right = [r for r in right if r["text"] != ""]
     warnings = []
     elements, _ = biodata.detect(left + right, warnings=warnings)
-    assert [b["isi"] for b in elements[0]["baris"]] == ["Contoh Mahasiswa", "221310000"]
+    assert [b["isi"] for b in elements[0]["baris"]] == ["Contoh Mahasiswa", "000000001"]
     assert len(elements) == 1  # the right column keeps one row: fewer than 2
     assert any("no label/value beside it" in w for w in warnings)
 

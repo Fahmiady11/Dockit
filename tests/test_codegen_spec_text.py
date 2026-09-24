@@ -21,7 +21,7 @@ def test_several_styles_on_one_line_become_one_centred_teks_ganda():
         run(236.05, 152.32, "Transcript Serial No", w=79.5, h=10.15, style="I", color="#097eff", baseline=160.22),
         run(315.55, 152.32, ".", w=2.27, h=10.15, style="I", color="#097eff", baseline=160.22),
         run(317.85, 152.32, ":", w=2.64, h=10.15, size=10.0, baseline=160.22),
-        run(322.65, 152.32, "0864/083054-13453/TN/I/2026", w=136.33, h=10.15, size=10.0, baseline=160.22),
+        run(322.65, 152.32, "0000/000000-00000/XX/I/2030", w=136.33, h=10.15, size=10.0, baseline=160.22),
     ]
     elements = text.elements(line, page=1, align_of=lambda r: "center", warnings=[])
     assert len(elements) == 1
@@ -29,7 +29,7 @@ def test_several_styles_on_one_line_become_one_centred_teks_ganda():
     assert element["tipe"] == "teks_ganda" and element["align"] == "C"
     assert element["w"] > 0
     assert [p["isi"] for p in element["potongan"]] == [
-        "No. Seri Transkrip / ", "Transcript Serial No.", ": 0864/083054-13453/TN/I/2026"]
+        "No. Seri Transkrip / ", "Transcript Serial No.", ": 0000/000000-00000/XX/I/2030"]
     assert element["potongan"][1]["warna"] == "#097eff"
 
 

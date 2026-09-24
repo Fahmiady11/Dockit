@@ -11,10 +11,10 @@ TTD_LITERAL = "ttd: nama/nip literal dari sumber; F3 harus memetakan ke placehol
 def _judul_box():
     """example1 page 2's title row (points)."""
     return cell(24.35, 159.8, 583.45, 202.3,
-                record(156.8, 162.7, 578.0, 171.8, ("Analisa Kandungan Alkohol", True, False)),
+                record(156.8, 162.7, 578.0, 171.8, ("Analisa Kandungan Contoh", True, False)),
                 record(52.7, 167.5, 145.7, 176.3, ("JUDUL KARYA TULIS", True, False)),
                 record(109.4, 177.7, 145.7, 186.8, ("ILMIAH :", True, False)),
-                record(156.8, 183.4, 578.0, 191.3, ("Analysis of Alcohol", False, True, 8.0)),
+                record(156.8, 183.4, 578.0, 191.3, ("Analysis of Sample Content", False, True, 8.0)),
                 record(60.7, 187.4, 145.7, 195.9, ("Title of Academic Paper", False, True, 8.0)))
 
 
@@ -23,8 +23,8 @@ def test_a_box_with_a_colon_label_becomes_judul_ta():
     element = penutup.judul_ta(_judul_box(), warnings=warnings)
     assert element["label"] == "JUDUL KARYA TULIS ILMIAH :"
     assert element["label_en"] == "Title of Academic Paper"
-    assert element["isi"] == "Analisa Kandungan Alkohol"
-    assert element["isi_en"] == "Analysis of Alcohol"
+    assert element["isi"] == "Analisa Kandungan Contoh"
+    assert element["isi_en"] == "Analysis of Sample Content"
     assert (element["x"], element["w"], element["w_label"], element["x_isi"],
             element["min_tinggi"]) == (8.6, 197.2, 43.8, 55.3, 15.0)
     assert element["font_isi"] == ["Arial", "B", 9.0]
@@ -223,7 +223,7 @@ def test_a_composed_penutup_with_every_component_passes_the_validator(tmp_path):
     compose(), as one recipe: what Task 7 will hand the validator."""
     warnings = []
     box = cell(24.35, 159.8, 583.45, 202.3,
-               record(156.8, 162.7, 578.0, 171.8, ("Analisa Kandungan Alkohol", True, False)),
+               record(156.8, 162.7, 578.0, 171.8, ("Analisa Kandungan Contoh", True, False)),
                record(109.4, 177.7, 145.7, 186.8, ("JUDUL :", True, False)))
     judul = penutup.judul_ta(box, warnings=warnings)
     rows = [[cell(24.35, 213.1, 451.9, 233.4,
@@ -441,8 +441,8 @@ def test_a_legend_whose_first_group_has_no_name_is_not_tabel_keterangan():
 
 
 def test_a_signature_block_on_ttd_offsets_becomes_ttd():
-    runs = [run_on(131.0, 100.0, "Kota Contoh, 05 Januari 2026", h_mm=4.0),
-            run_on(131.0, 103.9, "Kota Contoh, January 5, 2026", h_mm=3.7, size=9, style="I",
+    runs = [run_on(131.0, 100.0, "Kota Contoh, 01 Januari 2030", h_mm=4.0),
+            run_on(131.0, 103.9, "Kota Contoh, January 1, 2030", h_mm=3.7, size=9, style="I",
                    color="#0066ff"),
             run_on(131.0, 111.3, "Ketua Institusi Contoh", h_mm=4.1),
             run_on(131.0, 115.4, "Chairman of Institusi Contoh", h_mm=3.7, size=9, style="I",
@@ -455,8 +455,8 @@ def test_a_signature_block_on_ttd_offsets_becomes_ttd():
     assert consumed == {id(run) for run in runs}
     element = elements[0]
     assert (element["x"], element["y"]) == (130.0, 100.0)
-    assert element["tanggal"] == "Kota Contoh, 05 Januari 2026"
-    assert element["tanggal_en"] == "Kota Contoh, January 5, 2026"
+    assert element["tanggal"] == "Kota Contoh, 01 Januari 2030"
+    assert element["tanggal_en"] == "Kota Contoh, January 1, 2030"
     assert element["jabatan"] == "Ketua Institusi Contoh"
     assert element["jabatan_en"] == "Chairman of Institusi Contoh"
     assert (element["nama"], element["nip"]) == ("dr. Contoh Pejabat", "NIK. 0000000000")

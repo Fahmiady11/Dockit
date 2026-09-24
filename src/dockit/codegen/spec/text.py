@@ -18,7 +18,7 @@ from . import units
 
 # Two runs of one source line closer than this (mm) are one stretch of
 # type set in several styles -- "No. Seri Transkrip / Transcript Serial
-# No. : 0864..." -- and become one `teks_ganda`. Wider is a column gap.
+# No. : 0000..." -- and become one `teks_ganda`. Wider is a column gap.
 JOIN_GAP_MM = 1.5
 
 # PdfSpecValidator::MAKS_DAFTAR: every list, `potongan` included.
