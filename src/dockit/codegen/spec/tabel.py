@@ -24,6 +24,8 @@ H_PAD_MM = 1.0          # extra height per course, as in the reference recipe
 DEFAULT_Y_LANJUTAN = 25.0
 BREAK_SLACK_MM = 1.0    # batas_y above a measured break, so rounding keeps it
 EDGE_TOL_PT = 1.5
+MAX_KOLOM = 12          # PdfSpecValidator::MAKS_KOLOM -- over this, the whole recipe is rejected
+PAGE_DRIFT_TOL_MM = 0.5  # a continuation page's own top/body_bottom vs. page 2's
 
 
 @dataclass
@@ -88,7 +90,21 @@ def _split_rows(cells) -> tuple[list[int], list[int], list[int]] | None:
     return (header, body, footer) if body else None
 
 
-def _member(pack, entry) -> Member | None:
+def _header_row_texts(cells, header_rows: list[int]) -> list[str]:
+    """The first header row's own ID-line texts, one per column -- used
+    only to check that a continuation page actually repeats the head's
+    header, not to build the recipe's own `header` (that only ever
+    looks at the head member, via `_header_text`)."""
+    row = cells[header_rows[0]]
+    out = []
+    for c in row:
+        lines = [x for x in _lines(c) if not _italic(x)] if c else []
+        out.append(_text(lines[0]) if lines else "")
+    return out
+
+
+def _member(pack, entry, *, header_texts: list[str] | None = None,
+            warnings: list[str] | None = None) -> Member | None:
     cells = pack.table_cells(entry["id"])
     if not cells or not any(cell for row in cells for cell in row):
         return None
@@ -96,8 +112,25 @@ def _member(pack, entry) -> Member | None:
     if split is None:
         return None
     header, body, footer = split
-    top = min(_row_span(cells[r])[0] for r in header)
-    header_bottom = max(_row_span(cells[r])[1] for r in header)
+    if header_texts is not None and header:
+        if _header_row_texts(cells, header) != header_texts:
+            # This continuation page never repeated the head's header --
+            # its first row is data, not a header, and must not be
+            # dropped on the floor.
+            (warnings if warnings is not None else []).append(
+                f"tabel_mk: halaman {entry['page']} tanpa header berulang")
+            body = header + body
+            header = []
+    if not body:
+        return None
+    if header:
+        top = min(_row_span(cells[r])[0] for r in header)
+        header_bottom = max(_row_span(cells[r])[1] for r in header)
+    else:
+        # No repeated header row on this page to anchor the header rule
+        # on -- fall back to the first body row's own top.
+        top = _row_span(cells[body[0]])[0]
+        header_bottom = top
     body_bottom = max(_row_span(cells[r])[1] for r in body)
     bottom = max(_row_span(cells[r])[1] for r in header + body + footer)
     return Member(entry, entry["page"], cells, header, body, footer,
@@ -214,6 +247,29 @@ def _name_column(member: Member, columns: list[int]) -> int | None:
     return best if best_count * 2 >= len(member.body_rows) else None
 
 
+def _wrap_name_column(member: Member, columns: list[int],
+                      edges: list[float]) -> tuple[int | None, bool]:
+    """When no ID/EN pair column exists, the column whose cells wrap
+    into >= 2 lines in >= half the body rows -- a name column with no
+    English translation at all, still meant to be drawn `tumpuk` so the
+    engine wraps it instead of squashing both lines into one Cell.
+
+    Returns `(column, ambiguous)`; `ambiguous` is true when more than
+    one column qualifies and the widest was picked."""
+    candidates = []
+    if not member.body_rows:
+        return None, False
+    for c in columns:
+        counts = [len(_lines(member.cells[r][c])) for r in member.body_rows]
+        wrapped = sum(1 for n in counts if n >= 2)
+        if wrapped > 0 and wrapped * 2 >= len(member.body_rows):
+            candidates.append((edges[c + 1] - edges[c], c))
+    if not candidates:
+        return None, False
+    candidates.sort(key=lambda item: -item[0])
+    return candidates[0][1], len(candidates) > 1
+
+
 def _segments(member: Member, columns: list[int], name: int | None) -> list[dict]:
     """The courses of one block of one member, in reading order.
 
@@ -227,11 +283,13 @@ def _segments(member: Member, columns: list[int], name: int | None) -> list[dict
     starts: list[float] = []
     previous_en = True
     for r in member.body_rows:
+        new_row = True
         for record in _lines(member.cells[r][anchor]):
             italic = _italic(record)
-            if name is None or (not italic and previous_en):
+            if name is None or (not italic and (previous_en or new_row)):
                 starts.append(float(record["bbox"][1]))
             previous_en = italic if name is not None else True
+            new_row = False
     if not starts:
         return []
     segments = [{"top": top, "cols": {c: {"id": [], "en": []} for c in columns}}
@@ -294,8 +352,26 @@ def detect(pack, *, page_rules: dict[int, list[dict]], page_height_mm: float,
     for chain in chains(manifest):
         if any(entry["id"] not in eligible for entry in chain):
             continue
-        members = [m for m in (_member(pack, entry) for entry in chain) if m]
-        if not members or len(members[0].cells[members[0].body_rows[0]]) < 2:
+        head_member = _member(pack, chain[0])
+        if head_member is None:
+            warnings.append(f"tabel_mk: anggota rantai halaman {chain[0]['page']} "
+                            "tidak bisa dibaca, tabel dilewati")
+            continue
+        expected_header = (_header_row_texts(head_member.cells, head_member.header_rows)
+                           if head_member.header_rows else None)
+        members = [head_member]
+        broken = False
+        for entry in chain[1:]:
+            m = _member(pack, entry, header_texts=expected_header, warnings=warnings)
+            if m is None:
+                warnings.append(f"tabel_mk: anggota rantai halaman {entry['page']} "
+                                "tidak bisa dibaca, tabel dilewati")
+                broken = True
+                break
+            members.append(m)
+        if broken:
+            continue
+        if len(members[0].cells[members[0].body_rows[0]]) < 2:
             continue
         size = sum(len(m.body_rows) for m in members)
         if best is None or size > best[0]:
@@ -306,6 +382,15 @@ def detect(pack, *, page_rules: dict[int, list[dict]], page_height_mm: float,
     head = members[0]
     edges = _edges(head)
     ncols = len(edges) - 1
+
+    if len(members) > 2:
+        ref = members[1]
+        tol_pt = PAGE_DRIFT_TOL_MM * units.PT_PER_MM
+        for m in members[2:]:
+            if (abs(m.top - ref.top) > tol_pt
+                    or abs(m.body_bottom - ref.body_bottom) > tol_pt):
+                warnings.append(f"tabel_mk: halaman lanjutan {m.page} berbeda dari "
+                                "halaman 2 (y_lanjutan/batas_y memakai halaman 2)")
 
     blocks = [list(range(ncols))]
     if head.entry.get("suspect") == "duplicate_header" and ncols % 2 == 0:
@@ -319,7 +404,23 @@ def detect(pack, *, page_rules: dict[int, list[dict]], page_height_mm: float,
                             "differ; emitted as one block")
     columns = blocks[0]
 
+    if any(len(block) > MAX_KOLOM for block in blocks):
+        n = max(len(block) for block in blocks)
+        warnings.append(f"tabel_mk: {n} kolom melebihi {MAX_KOLOM}, tabel dilewati")
+        return None
+
     name = _name_column(head, columns)
+    wrap_name = False
+    if name is None:
+        wrap_c, ambiguous = _wrap_name_column(head, columns, edges)
+        if wrap_c is not None:
+            name, wrap_name = wrap_c, True
+            warnings.append("tabel_mk: kolom nama tanpa baris EN "
+                            "(deteksi dari nama 2 baris)")
+            if ambiguous:
+                warnings.append(f"tabel_mk: beberapa kolom nama 2-baris tanpa EN; "
+                                f"kolom {name + 1} (terlebar) dipilih")
+
     taken: set[str] = set()
     isi, header, header_faces, header_en_faces = [], [], [], []
     for c in columns:
@@ -328,16 +429,24 @@ def detect(pack, *, page_rules: dict[int, list[dict]], page_height_mm: float,
             warnings.append(f"table {head.entry['id']}: two-level header "
                             f"{' '.join(parents)!r} over {' '.join(ids)!r} kept as "
                             f"{' '.join(ids)!r} (tabel_mk has one heading line)")
-        id_text, _ = units.literal(" ".join(ids))
+        id_text, warning = units.literal(" ".join(ids))
+        if warning:
+            warnings.append(warning)
         slug = units.slug(id_text, taken, f"kolom{c + 1}")
         if c == name:
-            en_key = units.slug(slug + "_en", taken, slug + "_en")
-            isi.append({"id": slug, "en": en_key, "mode": "tumpuk"})
+            if wrap_name:
+                isi.append({"id": slug, "mode": "tumpuk"})
+            else:
+                en_key = units.slug(slug + "_en", taken, slug + "_en")
+                isi.append({"id": slug, "en": en_key, "mode": "tumpuk"})
         else:
             isi.append(slug)
         pair = [id_text]
         if ens:
-            pair.append(units.literal(" ".join(ens))[0])
+            en_text, warning = units.literal(" ".join(ens))
+            if warning:
+                warnings.append(warning)
+            pair.append(en_text)
         header.append(pair)
         header_faces += [_face(r) for r in records if not _italic(r)]
         header_en_faces += [_face(r) for r in records if _italic(r)]
@@ -414,7 +523,8 @@ def detect(pack, *, page_rules: dict[int, list[dict]], page_height_mm: float,
             values = s["cols"][c]
             if isinstance(key, dict):
                 row[key["id"]] = " ".join(values["id"])
-                row[key["en"]] = " ".join(values["en"])
+                if "en" in key:
+                    row[key["en"]] = " ".join(values["en"])
             else:
                 row[key] = " ".join(values["id"])
         table.sample.append(row)

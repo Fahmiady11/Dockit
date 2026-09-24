@@ -109,3 +109,181 @@ def make_text_only_pdf(path) -> Path:
         for line in range(5):
             _text(pdf, 20, 32 + line * 5, 4.5, f"Baris isi nomor {line + 1} halaman {page}.", size=10)
     return _finish(pdf, path)
+
+
+# -- Fix round 1 (code review) fixtures -------------------------------------
+#
+# The shapes below are additional to the two above, added for findings from
+# the first `--target spec` tabel_mk review round. They follow the same
+# rules: fpdf2 at test time, never committed, no real data.
+
+TWO_BLOCK_WIDTHS = [14, 52, 10, 12]
+TWO_BLOCK_HEADS = [("KODE", "Code"), ("MATA KULIAH", "Course"),
+                   ("SKS", "Credit"), ("NILAI", "Grade")]
+
+
+def _mk_courses(n: int) -> list[tuple[str, str, str, str, str]]:
+    """`n` invented courses, cycling a handful of made-up names/grades."""
+    names = [("Pengantar Ilmu", "Introduction to Science"),
+             ("Bahasa Indonesia", "Indonesian Language"),
+             ("Statistika Dasar", "Basic Statistics"),
+             ("Etika Profesi", "Professional Ethics"),
+             ("Metodologi Penelitian", "Research Methodology")]
+    grades = ["A", "B+", "A-", "B", "B-"]
+    return [(f"MK{100 + i}", *names[i % len(names)], "2", grades[i % len(grades)])
+            for i in range(n)]
+
+
+def _ruled_course_table(pdf, left, top, heads, courses, widths, *, blocks=1,
+                        en_line=True, row_lines=False) -> float:
+    """A ruled course table, 1+ side-by-side blocks (a `duplicate_header`
+    shape when `blocks > 1` and every block's `heads` match). Each course
+    is one row with a name split over two lines -- italic EN under ID
+    when `en_line`, plain-over-plain (no EN at all) otherwise. A
+    horizontal rule is drawn under every course when `row_lines` (a
+    *ruled*-rows table, not tabel_mk's own `unruled_rows` shape).
+    Returns the table's own bottom (mm)."""
+    block_w = sum(widths)
+    right = left + blocks * block_w
+    for b in range(blocks):
+        x = left + b * block_w
+        block_heads = heads[b] if isinstance(heads[0], list) else heads
+        for w, (head, head_en) in zip(widths, block_heads):
+            _text(pdf, x, top + 0.3, 3.6, head, "B", 9, w=w, align="C")
+            if head_en:
+                _text(pdf, x, top + 3.8, 3.2, head_en, "I", 8, BLUE, w=w, align="C")
+            x += w
+    header_bottom = top + 7.3
+    pdf.line(left, top, right, top)
+    pdf.line(left, header_bottom, right, header_bottom)
+    per = (len(courses) + blocks - 1) // blocks
+    bottoms = []
+    for b in range(blocks):
+        chunk = courses[b * per:(b + 1) * per]
+        y = header_bottom
+        x0 = left + b * block_w
+        for code, name, name_en, sks, grade in chunk:
+            ym = y + 0.5
+            _text(pdf, x0, ym, 3.6, code, w=widths[0], align="C")
+            _text(pdf, x0 + widths[0], ym, 3.6, name, w=widths[1])
+            if en_line:
+                _text(pdf, x0 + widths[0], ym + 3.6, 3.6, name_en, "I", 8, BLUE, w=widths[1])
+            else:
+                _text(pdf, x0 + widths[0], ym + 3.6, 3.6, "Lanjutan nama", w=widths[1])
+            _text(pdf, x0 + widths[0] + widths[1], ym, 3.6, sks, w=widths[2], align="C")
+            _text(pdf, x0 + sum(widths[:3]), ym, 3.6, grade, w=widths[3], align="C")
+            y += 8.2
+            if row_lines:
+                pdf.line(x0, y, x0 + block_w, y)
+        bottoms.append(y)
+    bottom = max(bottoms)
+    x = left
+    for w in [0] + widths * blocks:
+        x += w
+        pdf.line(x, top, x, bottom)
+    pdf.line(left, bottom, right, bottom)
+    return bottom
+
+
+def make_two_block_two_page_transkrip_pdf(path) -> Path:
+    """Finding 3: a `duplicate_header` table (2 blocks) that continues
+    onto a second page -- locks blok[].x, per-block column widths,
+    batas_y.pertama (source body bottom + 1mm) and y_lanjutan."""
+    pdf = _pdf("P")
+    courses = _mk_courses(56 + 20)
+    pdf.add_page()
+    _ruled_course_table(pdf, 12, 40, TWO_BLOCK_HEADS, courses[:56], TWO_BLOCK_WIDTHS, blocks=2)
+    pdf.add_page()
+    _ruled_course_table(pdf, 12, 25, TWO_BLOCK_HEADS, courses[56:], TWO_BLOCK_WIDTHS, blocks=2)
+    return _finish(pdf, path)
+
+
+def make_three_page_transkrip_pdf(path) -> Path:
+    """Finding 3: a single-block table spanning 3 pages -- locks
+    batas_y.lanjutan against the *second* page's own body bottom, not
+    the first's. Row counts (28/30/5) are chosen to fit each page's own
+    A4 height at the 8.2mm row pitch, same as the 2-page fixture above."""
+    pdf = _pdf("P")
+    courses = _mk_courses(28 + 30 + 5)
+    pdf.add_page()
+    _ruled_course_table(pdf, 12, 40, TWO_BLOCK_HEADS, courses[:28], TWO_BLOCK_WIDTHS)
+    pdf.add_page()
+    _ruled_course_table(pdf, 12, 25, TWO_BLOCK_HEADS, courses[28:58], TWO_BLOCK_WIDTHS)
+    pdf.add_page()
+    _ruled_course_table(pdf, 12, 25, TWO_BLOCK_HEADS, courses[58:], TWO_BLOCK_WIDTHS)
+    return _finish(pdf, path)
+
+
+def make_duplicate_header_mismatch_pdf(path) -> Path:
+    """Finding 3: repeated header text (`duplicate_header` fires because
+    KODE/MATA KULIAH/SKS each appear twice) but the two halves' own
+    NILAI/GRADE heading differs -- one block, with a warning, not two."""
+    pdf = _pdf("P")
+    pdf.add_page()
+    courses = _mk_courses(20)
+    right_heads = [("KODE", "Code"), ("MATA KULIAH", "Course"),
+                   ("SKS", "Credit"), ("GRADE", "Grade")]
+    _ruled_course_table(pdf, 12, 40, [TWO_BLOCK_HEADS, right_heads], courses,
+                        TWO_BLOCK_WIDTHS, blocks=2)
+    return _finish(pdf, path)
+
+
+def make_wrapped_name_no_en_pdf(path) -> Path:
+    """Finding 2: a course table whose name column wraps to two lines
+    with no italic EN line at all -- the KHS 'no EN' shape."""
+    pdf = _pdf("P")
+    pdf.add_page()
+    courses = _mk_courses(6)
+    _ruled_course_table(pdf, 12, 40, TWO_BLOCK_HEADS, courses, TWO_BLOCK_WIDTHS,
+                        en_line=False)
+    return _finish(pdf, path)
+
+
+def make_wide_table_pdf(path, ncols: int = 13) -> Path:
+    """Finding 1: more than 12 columns -- the validator's MAKS_KOLOM=12
+    rejects the whole recipe, so tabel_mk must refuse to emit one
+    instead of handing back a recipe the engine will reject outright."""
+    pdf = _pdf("P")
+    pdf.add_page()
+    left, top, w = 12, 20, 10
+    right = left + ncols * w
+    row_h = 5.0
+    header_bottom = top + row_h
+    bottom = header_bottom + row_h
+    x = left
+    for i in range(ncols):
+        _text(pdf, x, top + 0.7, row_h - 1.4, f"H{i}", "B", 8, w=w, align="C")
+        _text(pdf, x, header_bottom + 0.7, row_h - 1.4, str(i), w=w, align="C")
+        x += w
+    pdf.line(left, top, right, top)
+    pdf.line(left, header_bottom, right, header_bottom)
+    pdf.line(left, bottom, right, bottom)
+    x = left
+    for w_col in [0] + [w] * ncols:
+        x += w_col
+        pdf.line(x, top, x, bottom)
+    return _finish(pdf, path)
+
+
+def make_ruled_rows_transkrip_pdf(path) -> Path:
+    """Finding 3: a course table with an actual rule under every row --
+    NOT tabel_mk's `unruled_rows` shape, so `garis_baris` cannot be
+    emitted false without saying so."""
+    pdf = _pdf("P")
+    pdf.add_page()
+    courses = _mk_courses(4)
+    _ruled_course_table(pdf, 12, 40, TWO_BLOCK_HEADS, courses, TWO_BLOCK_WIDTHS,
+                        row_lines=True)
+    return _finish(pdf, path)
+
+
+def make_header_with_brace_pdf(path) -> Path:
+    """Finding 4: a header cell containing '{' -- units.literal must
+    warn about the substitution, not silently rewrite it."""
+    pdf = _pdf("P")
+    pdf.add_page()
+    courses = _mk_courses(4)
+    heads = [("KO{DE", "Code"), ("MATA KULIAH", "Course"),
+             ("SKS", "Credit"), ("NILAI", "Grade")]
+    _ruled_course_table(pdf, 12, 40, heads, courses, TWO_BLOCK_WIDTHS)
+    return _finish(pdf, path)
