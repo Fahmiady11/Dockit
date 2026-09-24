@@ -23,7 +23,7 @@ engine measures them from the real data.
 
 import re
 import string
-from collections import Counter
+from collections import Counter, defaultdict
 
 from .. import ops
 from . import graphics, tabel, units
@@ -262,10 +262,13 @@ def html_literal(value: str, warnings: list[str]) -> str:
        does, and the JOINED remainder is checked: a '<' right before a
        token is followed by whatever came after that token.
 
-    An offending '<' in the view is replaced at its source character, so
-    `≪b` (view `<<b`) becomes `[b`, never `<[b`. Comparison signs
-    (`a < b`, `≤`, `≥`, `→`) are never touched: their '<' is followed by
-    a space, digit or '='.
+    A source character whose view holds an offending '<' is emitted as its
+    VIEW with only the offending '<' replaced: `≪b` (view `<<b`) becomes
+    `<[b`, and `≪i>x</i>` becomes `[<i>x</i>` -- the second '<' opens a
+    real token and must survive, or the pair comes apart and the whole
+    literal is rejected. Every other source character stays byte-identical
+    (comparison signs `a < b`, `≤`, `≥`, `→` included: their '<' is
+    followed by a space, digit or '=').
     """
     normal = "".join(PURE.get(ch, ch) for ch in value)
     if normal != value:
@@ -277,14 +280,24 @@ def html_literal(value: str, warnings: list[str]) -> str:
     inside = {i for m in tokens for i in range(m.start(), m.end())} if balanced else set()
     keep = [i for i in range(len(view)) if i not in inside]
     remainder = "".join(view[i] for i in keep)
-    out, changed = list(normal), False
+    offending = set()
     for k, ch in enumerate(remainder):
         following = remainder[k + 1] if k + 1 < len(remainder) else ""
         if ch == "<" and _tag_shaped(following):
-            out[origin[keep[k]]] = "["
-            changed = True
-    if changed:
-        warnings.append(TAG_WARNING)
+            offending.add(keep[k])
+    if not offending:
+        return normal
+    positions: dict[int, list[int]] = defaultdict(list)
+    for j, source_index in enumerate(origin):
+        positions[source_index].append(j)
+    out = []
+    for source_index, ch in enumerate(normal):
+        mine = positions[source_index]
+        if any(j in offending for j in mine):
+            out.append("".join("[" if j in offending else view[j] for j in mine))
+        else:
+            out.append(ch)
+    warnings.append(TAG_WARNING)
     return "".join(out)
 
 
@@ -361,6 +374,12 @@ def _sebutan(records, label: str, warnings: list[str]) -> tuple[str, str]:
     if len(ids) > 1 or len(ens) > 1:
         warnings.append(f"penutup: {label}: sebutan cell has {len(ids)} ID lines / "
                         f"{len(ens)} EN lines; joined")
+    if not ids and ens:
+        # `sebutan` is required; an italic-only cell gives its EN text
+        # as the name rather than an empty string (and no `sebutan_en`,
+        # or the engine would print the same line twice).
+        warnings.append(f"penutup: {label}: sebutan hanya punya baris EN")
+        return _glue(ens), ""
     return _glue(ids), _glue(ens)
 
 

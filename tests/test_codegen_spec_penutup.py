@@ -107,10 +107,23 @@ def test_judul_ta_normalises_lookalike_angle_brackets_first():
     assert warnings == [LOOKALIKE]
 
     warnings = []
-    # '≪' is two '<' after translit and the second is tag-shaped, so the
-    # source character itself goes (the output never spells out '<<')
-    assert penutup.html_literal("a ≪b", warnings) == "a [b"
+    # '≪' is two '<' after translit and only the second is tag-shaped: the
+    # source character is emitted as its view with just that one replaced
+    assert penutup.html_literal("a ≪b", warnings) == "a <[b"
     assert warnings == [TAG]
+
+
+def test_a_source_char_with_several_lt_keeps_the_harmless_ones():
+    """'≪' is '<<' to the validator: when the SECOND '<' opens a real token
+    only the first may go, or the pair would come apart and the whole
+    literal be rejected. A source character none of whose '<' offend stays
+    byte-identical, even when one of them opens a token."""
+    for value, expected in (("≪i>x</i>", "[<i>x</i>"), ("⟪b>z</b>", "[<b>z</b>"),
+                            ("⋘i>x</i>", "<[<i>x</i>"), ("a ≪i>x</i> b", "a [<i>x</i> b"),
+                            ("≹i>\U0001f494⋘b>q</b></i>", "≹i>[/3<[<b>q</b></i>")):
+        warnings = []
+        assert penutup.html_literal(value, warnings) == expected, value
+        assert warnings == [TAG], value
 
 
 def test_translit_compounds_and_unencodable_followers_are_tag_shaped():
@@ -118,8 +131,8 @@ def test_translit_compounds_and_unencodable_followers_are_tag_shaped():
     the engine cannot encode in cp1252 may translit to a letter or '/'
     (ā -> a, ı -> i, ⁄ -> /) or vanish (//IGNORE), so a '<' before one is
     tag-shaped whatever Python can see of it."""
-    for value, expected in (("a ≮b", "a [b"), ("a ≹b", "a [b"),
-                            ("cinta \U0001f494 x", "cinta [ x"),
+    for value, expected in (("a ≮b", "a ![b"), ("a ≹b", "a !>[b"),
+                            ("cinta \U0001f494 x", "cinta [/3 x"),
                             ("<ā", "[ā"), ("<ı>x", "[ı>x"),
                             ("<⁄i>", "[⁄i>"), ("<​br>", "[​br>"),
                             ("<ｉ>x</i>", "[ｉ>x[/i>")):
@@ -141,7 +154,10 @@ ADVERSARIAL = ("<ā", "<ı>x", "<ｉ>x</i>", "<⁄i>", "<​br>", "a ≮b",
                "a ≹b", "\U0001f494", "a <<i>b</i>", "<<b>z</b>", "x<</i>y<i>",
                "<I>x</i>", "<b><i>x</b></i>", "<i >x</i>", "<i onclick=x>y</i>", "a </5 b",
                "<i>x<⁄i>", "a ≪b", "〈b〉", "<été>",
-               "<i>x</i><ı>", "<i>x</ı>") + COMPARISONS
+               "<i>x</i><ı>", "<i>x</ı>",
+               # a source character whose translit holds several '<'
+               "≪i>x</i>", "⟪b>z</b>", "⋘i>x</i>", "a ≪i>x</i> b",
+               "≹i>\U0001f494⋘b>q</b></i>") + COMPARISONS
 # What the validator accepts as-is, so html_literal must not touch it
 # ("a </5 b" is NOT here: PHP's /<[A-Za-z\/]/ refuses any '</').
 SAFE_AS_IS = ("Uji <i>in vitro</i>", "p < 0.05 dan x ≤ 2", "<I>x</i>", "<b><i>x</b></i>",
@@ -361,6 +377,19 @@ def test_a_sebutan_cell_of_two_lines_keeps_the_en_line():
     element = penutup.tabel_keterangan({"id": "t4"}, cells, [], warnings=warnings)
     assert element["grup"][0]["sebutan"] == "Dengan Pujian (lagi)"
     assert any("sebutan" in w and "2 ID lines" in w for w in warnings)
+
+
+def test_a_sebutan_cell_with_only_an_en_line_uses_it_as_sebutan():
+    """`sebutan` is required by the validator; an italic-only cell must not
+    leave it empty."""
+    cells = _keterangan_cells()
+    top = cells[1][1]["bbox"][1]
+    cells[1][1]["line_records"] = [record(398.5, top + 1, 470.0, top + 10,
+                                          ("Cum Laude", False, True, 8.0))]
+    warnings = []
+    element = penutup.tabel_keterangan({"id": "t4"}, cells, [], warnings=warnings)
+    assert element["grup"][0] == {"baris": [["3.51 - 4.00"]], "sebutan": "Cum Laude"}
+    assert any("sebutan hanya punya baris EN" in w for w in warnings)
 
 
 def _letter_grade_cells():
