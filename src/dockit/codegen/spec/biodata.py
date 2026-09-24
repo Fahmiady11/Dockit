@@ -5,26 +5,34 @@ row needs a label run to its left and a value run to its right on the
 same baseline; an italic run under the label is its EN label, italic
 runs under the value are its EN value (wrapped over several lines in the
 source, joined here and re-wrapped by the engine's `MultiCell` at
-`w_isi`). `w_isi` is the widest value or EN line plus the two cell
-margins, so the engine breaks the EN text where the source did.
+`w_isi`). `w_isi` is the widest EN line *as Arial-I measures it*, rounded
+UP to 0.1 mm, plus the two cell margins, so the engine breaks the EN
+text where the source did -- the value's own width is not in it (`Cell`
+never clips the value, and a wide value would merge the EN lines). The
+re-wrap is then checked line for line against the source and any
+difference is reported.
 
 A group whose labels or values do not share an x is not clean: those
 rows stay as primitives, with a warning, and a group left with fewer
 than two clean rows is dropped altogether -- a wrong component is worse
-than none. Nothing here raises; every degradation (a row skipped, an
-italic line that could not be attached, a clamp, a literal or font
+than none. Nothing here raises; every degradation (a row skipped, a run
+inside the element's box that no row took, a clamp, a literal or font
 substitution) is a warning.
 
 Geometry follows `PdfSpecEngine::biodata()`: label and value are
-`Cell(3.6)` at the row's `y`, the EN label a `Cell(3.2)` at `y + 4.2`,
-the EN value a `MultiCell(w_isi, 2.8)` at `y + en_offset` (default 4.2).
-`bottom()` mirrors `ukurBiodata()` for Task 7's pagination.
+`Cell(3.6)` at the row's `y`, the EN label a `Cell(3.2)` at `y + 4.2`
+(fixed -- a source EN label elsewhere is reported), the EN value a
+`MultiCell(w_isi, 2.8)` at `y + en_offset` (default 4.2). `bottom()`
+mirrors `ukurBiodata()` for Task 7's pagination.
 
 Values from the PDF are literal strings: a recipe reused for another
 student would print them unchanged until F3 maps them to placeholders,
 which is said once per element in a warning.
 """
 
+import itertools
+import math
+import statistics
 from collections import Counter
 
 from .. import fit
@@ -32,14 +40,19 @@ from . import text, units
 
 TOL_PT = 4.0          # x agreement within a column (pt)
 LINE_TOL_PT = 1.5     # same line: baselines this close (pt)
-EN_BELOW_PT = 20.0    # an EN line starts at most this far under the line above it
+EN_BELOW_PT = 20.0    # the first EN line starts at most this far under its row
+EN_CHAIN_FACTOR = 1.5  # a further EN line at most 1.5 x the size of the one above
 
 # PdfSpecEngine::biodata() cell heights and offsets, in mm.
 LABEL_H_MM = 3.6
+LABEL_EN_H_MM = 3.2
+LABEL_EN_OFFSET_MM = 4.2     # fixed in the engine
 LABEL_EN_BOTTOM_MM = 7.4     # 4.2 offset + Cell(3.2)
+LABEL_EN_TOL_MM = 0.5
 EN_LINE_MM = 2.8
 EN_OFFSET_DEFAULT = 4.2
 EN_OFFSET_TOL = 0.2
+W_EPS_MM = 0.05              # keeps a width that lands on a 0.1 boundary inside the room
 # Validator ranges (PdfSpecValidator::cekNilai): `kecil` 0-20, `ukuran_font` 4-40.
 EN_OFFSET_RANGE = (0.0, 20.0)
 SIZE_RANGE = (units.MIN_FONT, units.MAX_FONT)
@@ -64,6 +77,10 @@ def _italic(run: dict) -> bool:
 
 def _face(run: dict) -> tuple:
     return (run["family"], run["style"], round(float(run["size"]), 1))
+
+
+def _right(run: dict) -> float:
+    return run["x"] + run["w"]
 
 
 def _clusters(colons: list[dict]) -> list[list[dict]]:
@@ -108,6 +125,70 @@ def _ident(index: int, taken: set[str] | None, warnings: list[str]) -> str:
     return name
 
 
+# ---------- what each colon has beside it ----------
+
+def _analyse(runs: list[dict], clusters: list[list[dict]]) -> dict[int, dict]:
+    """Per colon: its line, the first chunk after it (its value, as far
+    as this pass can tell) and its label.
+
+    A label is the nearest non-italic run ending left of the colon on its
+    line that is NOT the value of a colon further left on the same line
+    (the left column's value is not the right column's label). When that
+    leaves a colon without a label, a run at its column's modal label x
+    is accepted after all: the left column's own value chunk can be
+    empty and the right column's label the first thing after its colon.
+    """
+    info: dict[int, dict] = {}
+    colons = [colon for cluster in clusters for colon in cluster]
+    for colon in colons:
+        line = [r for r in runs if r is not colon and _same_line(r, colon)]
+        after = sorted([r for r in line if r["x"] >= colon["x"] + colon["w"] - 0.5],
+                       key=lambda r: r["x"])
+        info[id(colon)] = {"line": line,
+                           "after": {id(r) for r in text.chunks(after)[0]} if after else set()}
+    for colon in colons:
+        entry = info[id(colon)]
+        claimed, left_edge = set(), float("-inf")
+        for other in colons:
+            if other is not colon and other["x"] < colon["x"] and _same_line(other, colon):
+                claimed |= info[id(other)]["after"]
+                left_edge = max(left_edge, _right(other))
+        entry["claimed"] = claimed
+        # a label lies between the previous colon on the line and this one:
+        # the left column's label is not a candidate for the right column
+        plain = [r for r in entry["line"] if _right(r) <= colon["x"] + 0.5
+                 and r["x"] > left_edge - 0.5 and not _italic(r) and id(r) not in claimed]
+        entry["label"] = max(plain, key=lambda r: r["x"], default=None)
+    for cluster in clusters:
+        modes = Counter(round(info[id(c)]["label"]["x"]) for c in cluster if info[id(c)]["label"])
+        mode = modes.most_common(1)[0][0] if modes else None
+        for colon in cluster:
+            entry = info[id(colon)]
+            if entry["label"] is None and mode is not None:
+                fallback = [r for r in entry["line"] if id(r) in entry["claimed"]
+                            and not _italic(r) and _right(r) <= colon["x"] + 0.5
+                            and abs(r["x"] - mode) <= TOL_PT]
+                entry["label"] = max(fallback, key=lambda r: r["x"], default=None)
+    return info
+
+
+def _next_label_x(colon: dict, info: dict[int, dict], clusters: list[list[dict]]) -> float:
+    """Where the next group's row starts on this line -- the value of this
+    row stops there (the right-hand biodata column): at that colon's
+    label, or at the colon itself when it has none."""
+    cutoff = float("inf")
+    for other in clusters:
+        for right in other:
+            if right["x"] <= colon["x"] + TOL_PT or not _same_line(right, colon):
+                continue
+            label = info[id(right)]["label"]
+            if label is not None and label["x"] > colon["x"]:
+                cutoff = min(cutoff, label["x"])
+            else:
+                cutoff = min(cutoff, right["x"])
+    return cutoff
+
+
 # ---------- detection ----------
 
 def detect(runs: list[dict], *, warnings: list[str],
@@ -120,17 +201,18 @@ def detect(runs: list[dict], *, warnings: list[str],
     absolute mm, as the engine adds them to a base of 0 on `pertama`.
     """
     clusters = _clusters([r for r in runs if (r.get("text") or "").strip() == ":"])
+    info = _analyse(runs, clusters)
     elements: list[dict] = []
+    boxes: list[tuple] = []
     consumed: set[int] = set()
     for cluster in clusters:
         where = f"biodata: colon column at x {units.mm(cluster[0]['x'])}mm"
         rows = []
         for colon in cluster:
-            line = [r for r in runs if r is not colon and _same_line(r, colon)]
-            labels = [r for r in line if r["x"] + r["w"] <= colon["x"] + 0.5 and not _italic(r)]
-            label = max(labels, key=lambda r: r["x"], default=None)
-            cutoff = _next_label_x(colon, line, clusters)
-            values = sorted([r for r in line
+            entry = info[id(colon)]
+            label = entry["label"]
+            cutoff = _next_label_x(colon, info, clusters)
+            values = sorted([r for r in entry["line"]
                              if colon["x"] + colon["w"] - 0.5 <= r["x"] < cutoff],
                             key=lambda r: r["x"])
             if label is None or not values:
@@ -156,52 +238,64 @@ def detect(runs: list[dict], *, warnings: list[str],
             warnings.append(f"{where} has {len(clean)} clean row(s), fewer than 2; kept as teks")
             continue
         ident = _ident(len(elements) + 1, taken, warnings)
-        tops = sorted(row["label"]["y"] for row in rows)
-        element, used = _element(ident, clean, tops, runs, warnings)
+        element, used, box = _element(ident, clean, cluster, runs, warnings)
         consumed |= used
         elements.append(element)
+        boxes.append(box)
         warnings.append(LITERAL_WARNING)
         warnings.append(f"biodata: {ident} recognised at x {element['x_label']}mm "
                         f"({len(clean)} rows)")
-    for element in elements:
-        _report_unattached(element, runs, consumed, warnings)
+    for element, box in zip(elements, boxes):
+        _report_unattached(element, box, runs, consumed, warnings)
     return elements, consumed
 
 
-def _next_label_x(colon: dict, line: list[dict], clusters: list[list[dict]]) -> float:
-    """Where the next group's label starts on this line -- the value of
-    this row stops there (the right-hand biodata column)."""
-    cutoff = float("inf")
-    for other in clusters:
-        for right in other:
-            if right["x"] <= colon["x"] + TOL_PT or not _same_line(right, colon):
-                continue
-            between = [r for r in line if colon["x"] < r["x"]
-                       and r["x"] + r["w"] <= right["x"] + 0.5 and not _italic(r)]
-            label = max(between, key=lambda r: r["x"], default=None)
-            cutoff = min(cutoff, label["x"] if label else right["x"])
-    return cutoff
-
-
 def _en_below(anchor: dict, runs: list[dict], stop: float) -> list[dict]:
-    """Italic runs under `anchor` at its x, top to bottom, each within
-    EN_BELOW_PT of the line above it (so a wrapped EN value chains) and
-    above `stop` (the next row's label top)."""
-    candidates = sorted([r for r in runs if _italic(r)
-                         and abs(r["x"] - anchor["x"]) <= TOL_PT
-                         and anchor["y"] + 1.0 < r["y"] < stop],
-                        key=lambda r: r["y"])
+    """Italic runs under `anchor` at its x, top to bottom: the first within
+    EN_BELOW_PT of the anchor, each further one within 1.5 x the size of
+    the line above it (a wrapped EN value chains, another block's italic
+    does not), all above `stop` -- the next row's top, the last row's
+    pitch, or the first non-italic run under the anchor, whichever comes
+    first."""
+    below = [r for r in runs if abs(r["x"] - anchor["x"]) <= TOL_PT
+             and r["y"] > anchor["y"] + 1.0]
+    stop = min([stop] + [r["y"] for r in below if not _italic(r)])
     out: list[dict] = []
-    for run in candidates:
-        if run["y"] - (out[-1] if out else anchor)["y"] >= EN_BELOW_PT:
+    for run in sorted((r for r in below if _italic(r) and r["y"] < stop), key=lambda r: r["y"]):
+        previous = out[-1] if out else None
+        limit = EN_CHAIN_FACTOR * float(previous["size"]) if previous else EN_BELOW_PT
+        if run["y"] - (previous or anchor)["y"] >= limit:
             break
         out.append(run)
     return out
 
 
-def _element(ident: str, rows: list[dict], tops: list[float], runs: list[dict],
-             warnings: list[str]) -> tuple[dict, set[int]]:
+def _ceil_mm(width_pt: float) -> float:
+    """A `w_isi` whose `MultiCell` room (w - 2 cMargin) holds `width_pt`:
+    rounded UP to 0.1 mm, with a hair of slack for a width that lands on
+    the boundary."""
+    return math.ceil((width_pt / units.PT_PER_MM + 2 * units.CMARGIN_MM + W_EPS_MM)
+                     * 10 - 1e-9) / 10
+
+
+def _en_width(run: dict, font_en: list, ident: str, warnings: list[str]) -> float:
+    """An EN line's width as the engine will set it (fpdf2 carries FPDF's
+    core-font metrics); the source width when a core font cannot carry
+    the text at all."""
+    value = run["text"].strip()
+    if fit.measurable(value):
+        return fit.width(value, FPDF_FAMILY.get(font_en[0], "helvetica"),
+                         font_en[1], float(font_en[2]))
+    warnings.append(f"{ident}: EN line {value[:30]!r} not measurable in a core font; "
+                    "source width used")
+    return float(run["w"])
+
+
+def _element(ident: str, rows: list[dict], cluster: list[dict], runs: list[dict],
+             warnings: list[str]) -> tuple[dict, set[int], tuple]:
     consumed: set[int] = set()
+    tops = [colon["y"] for colon in cluster]
+    pitch = statistics.median(b - a for a, b in itertools.pairwise(tops))
     faces = Counter(_face(row["label"]) for row in rows)
     label_face = faces.most_common(1)[0][0]
     if label_face[1]:
@@ -210,13 +304,38 @@ def _element(ident: str, rows: list[dict], tops: list[float], runs: list[dict],
     font_label, warning = units.font(label_face[0], "", label_face[2])
     if warning:
         warnings.append(warning)
-    en_runs, baris, widths = [], [], []
+
+    # Pass 1: what each row owns. EN lines are bounded by the next colon
+    # of the column (labelled or not), the column's pitch after the last.
+    parsed = []
     for row in rows:
+        colon = row["colon"]
+        later = [top for top in tops if top > colon["y"] + 1.0]
+        stop = min(later) - 0.5 if later else colon["y"] + pitch
+        parsed.append(dict(row, label_en=_en_below(row["label"], runs, stop)[:1],
+                           value_en=_en_below(row["values"][0], runs, stop)))
+
+    # Pass 2: the EN face, then w_isi from the EN lines measured in it.
+    en_runs = [r for row in parsed for r in row["label_en"] + row["value_en"]]
+    font_en = None
+    if en_runs:
+        en_face = Counter(_face(r) for r in en_runs).most_common(1)[0][0]
+        font_en, warning = units.font(*en_face)
+        if warning:
+            warnings.append(warning)
+    en_lines = [r for row in parsed for r in row["value_en"]]
+    if en_lines:
+        widths = [_en_width(r, font_en, ident, warnings) for r in en_lines]
+    else:
+        widths = [_right(row["values"][-1]) - row["values"][0]["x"] for row in parsed]
+    w_isi = _ceil_mm(max(widths))
+    room = w_isi * units.PT_PER_MM - 2 * fit.PAD
+
+    # Pass 3: the rows.
+    baris = []
+    for number, row in enumerate(parsed, 1):
         label, colon, values = row["label"], row["colon"], row["values"]
-        later = [top for top in tops if top > label["y"] + 1.0]
-        stop = min(later) - 0.5 if later else float("inf")
-        label_en = _en_below(label, runs, stop)[:1]
-        value_en = _en_below(values[0], runs, stop)
+        label_en, value_en = row["label_en"], row["value_en"]
         size = float(label["size"])
         y = units.cell_top(_base(label), LABEL_H_MM, size)
         if y < 0.0:
@@ -225,6 +344,11 @@ def _element(ident: str, rows: list[dict], tops: list[float], runs: list[dict],
         item = {"y": y, "label": _literal(label["text"].strip(), warnings)}
         if label_en:
             item["label_en"] = _joined(label_en, warnings)
+            en = label_en[0]
+            offset = round(units.cell_top(_base(en), LABEL_EN_H_MM, en["size"]) - y, 1)
+            if abs(offset - LABEL_EN_OFFSET_MM) > LABEL_EN_TOL_MM:
+                warnings.append(f"{ident}: label_en {item['label_en'][:30]!r} sits {offset}mm "
+                                f"under its row; biodata@1 draws it at {LABEL_EN_OFFSET_MM}mm")
         item["isi"] = _joined(values, warnings)
         if value_en:
             item["isi_en"] = _joined(value_en, warnings)
@@ -234,6 +358,13 @@ def _element(ident: str, rows: list[dict], tops: list[float], runs: list[dict],
             if abs(offset - EN_OFFSET_DEFAULT) > EN_OFFSET_TOL:
                 item["en_offset"] = _clamped(offset, *EN_OFFSET_RANGE,
                                              f"{ident}: en_offset", warnings)
+            source = [r["text"].strip() for r in value_en]
+            if all(fit.measurable(line) for line in source):
+                wrapped = fit.wrap(" ".join(source), FPDF_FAMILY.get(font_en[0], "helvetica"),
+                                   font_en[1], float(font_en[2]), room)
+                if wrapped != source:
+                    warnings.append(f"biodata {ident}: baris EN terbungkus berbeda dari "
+                                    f"sumber (baris {number})")
         value_face = _face(values[0])
         if len({_face(r) for r in values}) > 1:
             warnings.append(f"{ident}: value {item['isi'][:30]!r} mixes faces; "
@@ -246,9 +377,6 @@ def _element(ident: str, rows: list[dict], tops: list[float], runs: list[dict],
             item["size_label"] = _clamped(round(size, 1), *SIZE_RANGE,
                                           f"{ident}: size_label", warnings)
         baris.append(item)
-        widths.append(values[-1]["x"] + values[-1]["w"] - values[0]["x"])
-        widths += [r["w"] for r in value_en]
-        en_runs += label_en + value_en
         for run in [label, colon, *values, *label_en, *value_en]:
             consumed.add(id(run))
 
@@ -265,37 +393,36 @@ def _element(ident: str, rows: list[dict], tops: list[float], runs: list[dict],
         "x_label": x_of(first["label"], "x_label"),
         "x_titik": x_of(first["colon"], "x_titik"),
         "x_isi": x_of(first["values"][0], "x_isi"),
-        "w_isi": round(units.mm(max(widths)) + 2 * units.CMARGIN_MM, 1),
+        "w_isi": w_isi,
         "font_label": font_label,
     }
     if en_runs:
-        en_face = Counter(_face(r) for r in en_runs).most_common(1)[0][0]
-        element["font_en"], warning = units.font(*en_face)
-        if warning:
-            warnings.append(warning)
+        element["font_en"] = font_en
         # The engine's default is blue (#0066ff): a black EN line has to be
         # said explicitly or it would come out blue.
         tint = Counter(units.colour(r.get("color")) for r in en_runs).most_common(1)[0][0]
         element["warna_en"] = tint or "#000000"
     element["baris"] = baris
-    return element, consumed
+    # The element's box in source points: labels to the widest value or EN
+    # line, first colon to one row pitch (plus a row) under the last colon.
+    owned = [r for row in parsed for r in [row["label"], *row["values"], *row["label_en"],
+                                            *row["value_en"]]]
+    box = (min(r["x"] for r in owned) - TOL_PT, max(_right(r) for r in owned) + TOL_PT,
+           tops[0] - 1.0, tops[-1] + pitch + LABEL_H_MM * units.PT_PER_MM)
+    return element, consumed, box
 
 
-def _report_unattached(element: dict, runs: list[dict], consumed: set[int],
+def _report_unattached(element: dict, box: tuple, runs: list[dict], consumed: set[int],
                        warnings: list[str]) -> None:
-    """An italic run inside the element's box that no row took (a second
-    EN label line, an EN line at an x no row has) stays a teks -- said so."""
-    ident = element["id"]
-    rows = element["baris"]
-    x0 = (element["x_label"] + units.CMARGIN_MM - TOL_PT / units.PT_PER_MM) * units.PT_PER_MM
-    x1 = (element["x_isi"] + element["w_isi"]) * units.PT_PER_MM + TOL_PT
-    y0 = rows[0]["y"] * units.PT_PER_MM
-    y1 = rows[-1]["y"] * units.PT_PER_MM + LABEL_H_MM * units.PT_PER_MM + EN_BELOW_PT
+    """A run inside the element's box that no row took (a second EN label
+    line, a 'Prodi:' row with its colon glued to the label, a value's
+    second line) stays a teks -- said so, with where it is."""
+    x0, x1, y0, y1 = box
     for run in runs:
-        if id(run) in consumed or not _italic(run):
+        if id(run) in consumed:
             continue
         if x0 <= run["x"] <= x1 and y0 <= run["y"] <= y1:
-            warnings.append(f"{ident}: italic line {run['text'].strip()[:30]!r} at y "
+            warnings.append(f"{element['id']}: run {run['text'].strip()[:30]!r} at y "
                             f"{units.mm(run['y'])}mm not attached; kept as teks")
 
 
