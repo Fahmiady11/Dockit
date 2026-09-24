@@ -292,32 +292,81 @@ def _title_and_biodata(pdf: FPDF, left: float, top: float) -> float:
     return y
 
 
-def make_multi_page_transkrip_pdf(path, *, ttd_on_own_page: bool = False) -> Path:
-    """Task 7: a transcript whose course table runs over three pages.
+def make_multi_page_transkrip_pdf(path, *, ttd_on_own_page: bool = False,
+                                  continuation_pages: int = 2, cover: bool = False,
+                                  strays: bool = False) -> Path:
+    """Task 7: a transcript whose course table runs over several pages.
 
-    Page 1 has the title and biodata above the table; pages 2 and 3
-    repeat a running header line (the same on both) with a page number
-    on the same line (different on each) above the continued table --
-    on page 2 the IR gives the header run a `w` reaching the number's x
-    (room, not ink), the shape `ink_w` exists for; the signature
-    block sits under the table on page 3 -- or, with `ttd_on_own_page`,
-    alone on a fourth page after the table's last page."""
+    Page 1 has the title and biodata above the table; each continuation
+    page (`continuation_pages`, 1 or 2) repeats a running header line
+    with a page number on the same line (different on each) above the
+    continued table -- on page 2 the IR gives the header run a `w`
+    reaching the number's x (room, not ink), the shape `ink_w` exists
+    for. The signature block sits under the table on the last table
+    page -- or, with `ttd_on_own_page`, alone on the page after it.
+
+    `cover` puts a title-only page before everything; `strays` adds, on
+    the table's first page, a note beside the table (inside its band)
+    and a footnote under it (a non-final table page)."""
     pdf = _pdf("P")
-    courses = _mk_courses(26 + 30 + 6)
+    if cover:
+        pdf.add_page()
+        _text(pdf, 60, 120, 8, "HALAMAN SAMPUL CONTOH", "B", 14)
+    chunks = [26] + [30] * (continuation_pages - 1) + [6]
+    courses = _mk_courses(sum(chunks))
     pdf.add_page()
     y = _title_and_biodata(pdf, 12, 15)
     _ruled_course_table(pdf, 12, y + 4, TWO_BLOCK_HEADS, courses[:26], TWO_BLOCK_WIDTHS)
-    bottom = 0.0
-    for page, chunk in ((2, courses[26:56]), (3, courses[56:])):
+    if strays:
+        _text(pdf, 150, 150, 3.6, "Catatan samping")
+        _text(pdf, 12, 283, 3.6, "Catatan kaki halaman pertama")
+    bottom, used = 0.0, 26
+    for offset, count in enumerate(chunks[1:]):
+        page = offset + 2
         pdf.add_page()
         _text(pdf, 12, 12, 3.6, "Transkrip Akademik - lanjutan")
         _text(pdf, 170, 12, 3.6, f"Halaman {page}")
-        bottom = _ruled_course_table(pdf, 12, 25, TWO_BLOCK_HEADS, chunk, TWO_BLOCK_WIDTHS)
+        bottom = _ruled_course_table(pdf, 12, 25, TWO_BLOCK_HEADS, courses[used:used + count],
+                                     TWO_BLOCK_WIDTHS)
+        used += count
     if ttd_on_own_page:
         pdf.add_page()
         _ttd(pdf, 120, 30)
     else:
         _ttd(pdf, 120, bottom + 8)
+    return _finish(pdf, path)
+
+
+def make_closing_extras_pdf(path) -> Path:
+    """Task 7 review: one page, the course table ending in a merged footer
+    row that holds a thesis title (label ':' over EN, title over EN), then
+    a small unrecognised 2x2 table, then the signature block."""
+    pdf = _pdf("P")
+    pdf.add_page()
+    left, widths = 12, TWO_BLOCK_WIDTHS
+    right = left + sum(widths)
+    y = _title_and_biodata(pdf, left, 15)
+    bottom = _ruled_course_table(pdf, left, y + 4, TWO_BLOCK_HEADS, _mk_courses(4), widths)
+    foot = bottom + 14
+    pdf.line(left, bottom, left, foot)
+    pdf.line(right, bottom, right, foot)
+    pdf.line(left, foot, right, foot)
+    # label over two lines, title set between their baselines (as the
+    # source transcripts do): ingest keeps them as separate line records
+    _text(pdf, left + 1, bottom + 1, 3.6, "Judul")
+    _text(pdf, left + 1, bottom + 5, 3.6, "Tugas Akhir :")
+    _text(pdf, left + 1, bottom + 9, 3.2, "Thesis", "I", 8, BLUE)
+    _text(pdf, left + 45, bottom + 3, 3.6, "Analisis Contoh Data")
+    _text(pdf, left + 45, bottom + 7.5, 3.2, "Analysis of Sample Data", "I", 8, BLUE)
+    top = foot + 6
+    for r, (label, value) in enumerate([("Catatan", "Isi satu"), ("Nomor", "Isi dua")]):
+        _text(pdf, left + 1, top + r * 6 + 1, 3.6, label)
+        _text(pdf, left + 31, top + r * 6 + 1, 3.6, value)
+    for r in range(3):
+        pdf.line(left, top + r * 6, left + 60, top + r * 6)
+    for x in (left, left + 30, left + 60):
+        pdf.line(x, top, x, top + 12)
+    _ttd(pdf, 120, top + 18)
     return _finish(pdf, path)
 
 

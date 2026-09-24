@@ -20,6 +20,10 @@ reads it. What this package adds is the choice of recipe element.
 | any table page            | inside the table band | dropped, with a warning          |
 | a document with no table  | page 1                | `halaman.pertama`; others skipped|
 
+A page number is never `halaman.lanjutan` (v1 has no page placeholder).
+With `--pages`, the table is still found on the whole document; a
+penutup is only built when the table's real last page is selected.
+
 Every degradation is a warning; nothing the source shows disappears
 without one.
 
@@ -185,38 +189,109 @@ def _on_paper(element: dict, width_mm: float, height_mm: float, *,
     return moved
 
 
+def _half_mm(value) -> float:
+    return round(float(value) * 2) / 2
+
+
+def _plain(element) -> str:
+    """The text an element prints (teks/teks_multi `isi`, teks_ganda pieces)."""
+    if element["tipe"] == "teks_ganda":
+        return "".join(piece["isi"] for piece in element["potongan"])
+    value = element.get("isi")
+    return value if isinstance(value, str) else ""
+
+
 def _signature(element) -> str:
-    return json.dumps({k: v for k, v in element.items() if k != "id"},
-                      sort_keys=True, ensure_ascii=False)
+    """What makes two continuation-page elements the same header: kind,
+    text, face and position to 0.5mm. Not `w`/`h`: the template IR's run
+    width is the room up to the next piece, which differs page to page,
+    and floats drift ~0.1mm."""
+    tipe = element["tipe"]
+    if tipe in ("garis", "kotak"):
+        keys = ("x1", "y1", "x2", "y2") if tipe == "garis" else ("x", "y", "w", "h")
+        return json.dumps([tipe] + [_half_mm(element[k]) for k in keys])
+    pieces = ([[p["isi"], p.get("font"), p.get("warna")] for p in element["potongan"]]
+              if tipe == "teks_ganda" else [[_plain(element), element.get("font"),
+                                             element.get("warna")]])
+    return json.dumps([tipe, pieces, element.get("align"),
+                       _half_mm(element.get("x", 0.0)), _half_mm(element.get("y", 0.0))],
+                      ensure_ascii=False)
+
+
+PAGE_NUMBER = (re.compile(r"\b(halaman|hal\.?|page)\s*\d", re.IGNORECASE),
+               re.compile(r"\d+\s*(dari|of)\s*\d+", re.IGNORECASE))
+
+
+def _page_number(value: str) -> bool:
+    return any(pattern.search(value or "") for pattern in PAGE_NUMBER)
 
 
 def _lanjutan(items: list[tuple[int, dict]], pages: list[int],
               warnings: list[str]) -> list[dict]:
     """Continuation-page content above the table: it is a page header only
     when it repeats on the continuation pages (or there is only one such
-    page, which cannot tell a header from one-off content)."""
-    if not items:
-        return []
-    seen: dict[str, set[int]] = {}
+    page, which cannot tell a header from one-off content). A page number
+    never is: recipe v1 has no page placeholder, so it would print the
+    same number on every page."""
+    kept_items = []
     for n, element in items:
-        seen.setdefault(_signature(element), set()).add(n)
+        value = _plain(element)
+        if value and _page_number(value):
+            warnings.append(f"halaman.lanjutan: nomor halaman {value[:40]!r} dibuang "
+                            "(SKEMA v1 tanpa placeholder halaman)")
+        else:
+            kept_items.append((n, element))
+    items = kept_items
+    if not items or not pages:
+        return []
     ref = pages[0]
     if len(pages) == 1:
         warnings.append("halaman.lanjutan: taken from the only continuation "
                         "page; it cannot be told apart from one-off content")
         return [element for n, element in items if n == ref]
-    out, kept = [], set()
+    seen: dict[str, set[int]] = {}
+    for n, element in items:
+        seen.setdefault(_signature(element), set()).add(n)
+    out, reported = [], set()
     for n, element in items:
         signature = _signature(element)
-        repeats = len(seen[signature]) > 1
-        if n == ref and repeats:
-            out.append(element)
-            kept.add(signature)
-        elif signature not in kept or not repeats:
-            warnings.append(f"page {n}: {element['tipe']} {_label(element)} above the "
-                            "continued table does not repeat on the other continuation "
-                            "pages; dropped (halaman.lanjutan is drawn on every page)")
+        on = seen[signature]
+        what = f"page {n}: {element['tipe']} {_label(element)} above the continued table"
+        if n == ref:
+            if len(on) > 1:
+                out.append(element)
+            else:
+                others = [p for p in pages if p != ref]
+                warnings.append(f"{what} appears only on page {ref}, not on page(s) "
+                                f"{others}; dropped (halaman.lanjutan is drawn on every page)")
+        elif ref not in on and signature not in reported:
+            reported.add(signature)
+            warnings.append(f"{what} is missing on page {ref} (halaman.lanjutan is taken "
+                            f"from page {ref}; seen on page(s) {sorted(on)}); dropped")
     return out
+
+
+def _check_overlap(elements: list[dict], limit_mm: float, name: str, what: str,
+                   warnings: list[str]) -> None:
+    """Header content that reaches below where the table starts overprints it."""
+    if not elements:
+        return
+    low = max(_bottom_mm(e) for e in elements)
+    if low > limit_mm:
+        warnings.append(f"{name}: content reaches {round(low, 1)}mm, under "
+                        f"{what} {limit_mm}mm (overlap)")
+
+
+def _check_penutup_fits(elements: list[dict], height_mm: float, y_lanjutan: float,
+                        warnings: list[str]) -> None:
+    if not elements:
+        return
+    height = max(_bottom_mm(e) for e in elements) - min(_top_mm(e) for e in elements)
+    room = height_mm - Y_MAXPAGE_MM - y_lanjutan
+    if height > room:
+        warnings.append(f"penutup: {round(height, 1)}mm tall, more than the "
+                        f"{round(room, 1)}mm a fresh page holds; the engine "
+                        "may refuse it (PdfSpecOverflowException)")
 
 
 def _stack_after(items: list[tuple[int, dict]], table_part: list[dict], base_mm: float,
@@ -287,6 +362,15 @@ def _cap(elements: list[dict], name: str, warnings: list[str]) -> list[dict]:
     return elements
 
 
+def _cap_tree(elements: list[dict], name: str, warnings: list[str]) -> list[dict]:
+    """`_cap` on a list and, in place, on every `grup` child list in it."""
+    elements[:] = _cap(elements, name, warnings)
+    for index, element in enumerate(elements):
+        if element["tipe"] == "grup":
+            _cap_tree(element["elemen"], f"{name}[{index}].elemen", warnings)
+    return elements
+
+
 def _counts(recipe: dict) -> dict[str, int]:
     """Elements by tipe, `grup` children included; the `grup` penutup
     itself adds is left out (it is layout, not source content)."""
@@ -314,25 +398,33 @@ def build(pack, *, pages: list[int] | None = None) -> SpecResult:
 
     parts = {page["n"]: _page_parts(pack, page, warnings) for page in ir["pages"]}
     rules = {n: [op for op in graphic if op["op"] == "rule"] for n, (_, graphic) in parts.items()}
-    eligible = {op["id"] for page in ir["pages"] for op in page["ops"]
+    # Which tables codegen draws is decided on the WHOLE document: a
+    # --pages subset must not hide the table chain's other members from
+    # `tabel.detect` (it skips a chain with any member not eligible).
+    whole = common.build_ir(pack, mode="template") if pages else ir
+    eligible = {op["id"] for page in whole["pages"] for op in page["ops"]
                 if op["op"] == "table" and op.get("id")}
     mk = tabel.detect(pack, page_rules=rules, page_height_mm=height_mm,
                       eligible=eligible, warnings=warnings)
     wanted = [page["n"] for page in ir["pages"]]
-    if mk is not None and pages:
-        kept = [m for m in mk.members if m.page in wanted]
-        if len(kept) != len(mk.members):
-            left_out = [m.page for m in mk.members if m.page not in wanted]
+    # `mk.members` stays the whole chain (`mk.first_page`, `mk.last` are the
+    # table's real first and last pages); `members` is what is drawn here.
+    selected = [m for m in mk.members if m.page in wanted] if mk else []
+    if mk is not None and len(selected) != len(mk.members):
+        left_out = [m.page for m in mk.members if m.page not in wanted]
+        if selected:
             warnings.append(f"tabel_mk: --pages leaves out table page(s) {left_out}; "
                             "the component is still measured on the whole table")
-        if kept:
-            mk.members = kept
         else:
             warnings.append("tabel_mk: no page of the table is selected; no tabel_mk")
             mk = None
+    if mk is not None and mk.first_page not in wanted:
+        warnings.append(f"tabel_mk: the table's first page ({mk.first_page}) is not "
+                        "selected; halaman.pertama gets no content from it")
     mk_ids = {m.entry["id"] for m in mk.members} if mk else set()
-    members = {m.page: m for m in mk.members} if mk else {}
+    members = {m.page: m for m in selected} if mk else {}
     last_table_page = mk.last.page if mk else None
+    head_page = mk.first_page if mk else wanted[0]
     taken: set[str] = set()
 
     pertama: list[dict] = []
@@ -441,7 +533,7 @@ def build(pack, *, pages: list[int] | None = None) -> SpecResult:
 
         # text: biodata on the first page, ttd in the closing part, teks for the rest
         consumed_runs: set[int] = set()
-        if n == wanted[0]:
+        if n == head_page:
             head_runs = [r for r in runs if classify(units.mm(r["y"])) == "pertama"]
             found, consumed_runs = biodata.detect(head_runs, warnings=warnings, taken=taken)
             placed += [("pertama", e) for e in found]
@@ -474,7 +566,7 @@ def build(pack, *, pages: list[int] | None = None) -> SpecResult:
             else:
                 closing.append((section, n, element))
 
-    continuation = [m.page for m in mk.members[1:]] if mk else []
+    continuation = [m.page for m in selected if m.page != mk.first_page] if mk else []
     recipe = {
         "versi": 1,
         "kertas": {"ukuran": sorted([width_mm, height_mm]),
@@ -482,28 +574,32 @@ def build(pack, *, pages: list[int] | None = None) -> SpecResult:
         "kop": "preprinted",
         "font_default": _font_default(ir["pages"], warnings),
         "halaman": {
-            "pertama": _cap(sorted(pertama, key=_top_mm), "halaman.pertama", warnings),
-            "lanjutan": _cap(_lanjutan(lanjutan, continuation, warnings),
-                             "halaman.lanjutan", warnings),
+            "pertama": _cap_tree(sorted(pertama, key=_top_mm), "halaman.pertama", warnings),
+            "lanjutan": _cap_tree(_lanjutan(lanjutan, continuation, warnings),
+                                  "halaman.lanjutan", warnings),
         },
     }
     if mk is not None:
         recipe["tabel_mk"] = mk.element
-        base = units.mm(mk.last.body_bottom)
-        table_part = [e for kind, _n, e in closing if kind == "table"]
-        after = _stack_after([(n, e) for kind, n, e in closing if kind == "after"],
-                             table_part, base, warnings)
-        block = penutup.compose(table_part + after, base, warnings=warnings)
-        if block:
-            block["elemen"] = _cap(block["elemen"], "penutup.elemen", warnings)
-            recipe["penutup"] = block
-            everything = table_part + after
-            height = max(_bottom_mm(e) for e in everything) - min(_top_mm(e) for e in everything)
-            room = height_mm - Y_MAXPAGE_MM - mk.element["y_lanjutan"]
-            if height > room:
-                warnings.append(f"penutup: {round(height, 1)}mm tall, more than the "
-                                f"{round(room, 1)}mm a fresh page holds; the engine "
-                                "may refuse it (PdfSpecOverflowException)")
+        _check_overlap(recipe["halaman"]["pertama"], mk.element["y_pertama"],
+                       "halaman.pertama", "tabel_mk.y_pertama", warnings)
+        _check_overlap(recipe["halaman"]["lanjutan"], mk.element["y_lanjutan"],
+                       "halaman.lanjutan", "tabel_mk.y_lanjutan", warnings)
+        if last_table_page not in wanted:
+            warnings.append(f"penutup: the table's last page ({last_table_page}) is not "
+                            f"selected; no penutup ({len(closing)} element(s) after the "
+                            "table left out)")
+        else:
+            base = units.mm(mk.last.body_bottom)
+            table_part = [e for kind, _n, e in closing if kind == "table"]
+            after = _stack_after([(n, e) for kind, n, e in closing if kind == "after"],
+                                 table_part, base, warnings)
+            block = penutup.compose(table_part + after, base, warnings=warnings)
+            if block:
+                _cap_tree(block["elemen"], "penutup.elemen", warnings)
+                recipe["penutup"] = block
+                _check_penutup_fits(table_part + after, height_mm,
+                                    mk.element["y_lanjutan"], warnings)
 
     _unique_ids(recipe, warnings=warnings)
     stats = {"target": "spec", "pages": len(ir["pages"]), "elements": _counts(recipe)}

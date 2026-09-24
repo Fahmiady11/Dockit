@@ -322,7 +322,7 @@ def _cmd_codegen_spec(args) -> int:
         warnings.insert(0, f"--mode {args.mode} ignored: --target spec always "
                            "reads the template IR")
     receipt.emit("codegen", out=written, stats=result.stats, warnings=warnings,
-                 next_=f"php devtools/rep-harness/spec-validate.php {out}")
+                 next_=f"php devtools/rep-harness/spec-validate.php {out.resolve()}")
     return 0
 
 

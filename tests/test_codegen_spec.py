@@ -84,15 +84,16 @@ def test_a_document_without_a_table_keeps_page_one_as_text(tmp_path):
 
 def test_a_multi_page_transcript_validates_renders_and_keeps_its_running_header(tmp_path):
     """Controller note: end to end on a three-page table -- page-1 head,
-    a continuation header repeated on pages 2 and 3 (the page number that
-    differs per page is not a header, and says so), ttd under the table
+    a continuation header repeated on pages 2 and 3 (the page number on
+    its line is never a header, and says so), ttd under the table
     on the last page; ids unique across the whole recipe."""
     pdf = spec_fixtures.make_multi_page_transkrip_pdf(tmp_path / "t.pdf")
     result = spec.build(_pack(tmp_path, pdf))
     recipe = result.recipe
     assert [e["tipe"] for e in recipe["halaman"]["pertama"]] == ["teks", "biodata"]
     assert [e["isi"] for e in recipe["halaman"]["lanjutan"]] == ["Transkrip Akademik - lanjutan"]
-    assert any("'Halaman 2'" in w and "does not repeat" in w for w in result.warnings)
+    assert all(f"halaman.lanjutan: nomor halaman 'Halaman {n}' dibuang (SKEMA v1 tanpa "
+               "placeholder halaman)" in result.warnings for n in (2, 3))
     assert [e["tipe"] for e in recipe["penutup"]["elemen"]] == ["ttd"]
     assert result.stats["pages"] == 3
     assert result.stats["elements"] == {"biodata": 1, "tabel_mk": 1, "teks": 2, "ttd": 1}
@@ -103,7 +104,7 @@ def test_a_multi_page_transcript_validates_renders_and_keeps_its_running_header(
     checked = validate(recipe_path)
     assert checked.stdout == "VALID\n", checked.stdout
     assert render(recipe_path, data_path, tmp_path / "out.pdf") == 0
-    assert len(PdfReader(str(tmp_path / "out.pdf")).pages) >= 2
+    assert len(PdfReader(str(tmp_path / "out.pdf")).pages) == 3
 
 
 def test_content_after_the_tables_last_page_is_stacked_into_penutup(tmp_path):
@@ -152,7 +153,7 @@ def test_cli_writes_recipe_and_sample_and_points_at_the_validator(tmp_path, caps
     assert code == 0 and receipt["ok"] is True and receipt["cmd"] == "codegen"
     assert receipt["out"] == [str(out), str(data)]
     assert receipt["stats"]["target"] == "spec"
-    assert receipt["next"] == f"php devtools/rep-harness/spec-validate.php {out}"
+    assert receipt["next"] == f"php devtools/rep-harness/spec-validate.php {out.resolve()}"
     assert json.loads(out.read_text())["versi"] == 1
     assert len(json.loads(data.read_text())["content"]) == 4
 
@@ -203,3 +204,144 @@ def test_run_ops_carry_their_ink_width_beside_the_room(tmp_path):
         for op in page["ops"]:
             if op["op"] == "run":
                 assert 0 < op["ink_w"] <= op["w"] + 0.01
+
+
+# ---------- fix round 1 (Task 7 review) ----------
+
+def _multi(tmp_path, **kwargs):
+    return _pack(tmp_path, spec_fixtures.make_multi_page_transkrip_pdf(tmp_path / "t.pdf",
+                                                                        **kwargs))
+
+
+def test_pages_subset_keeps_the_table_and_says_what_is_left_out(tmp_path):
+    """Review #1: `eligible` must come from the whole document, and a
+    penutup must not be built from a last table page that is not selected."""
+    result = spec.build(_multi(tmp_path), pages=[1, 2])
+    assert result.recipe["tabel_mk"]["komponen"] == "tabel_mk@1"
+    assert any("--pages leaves out table page(s) [3]" in w for w in result.warnings)
+    assert "penutup" not in result.recipe
+    assert any("penutup: the table's last page (3) is not selected" in w
+               for w in result.warnings)
+    assert validate(_write(tmp_path, result)[0]).stdout == "VALID\n"
+
+
+def test_a_repeat_is_matched_without_its_room_width_or_float_noise():
+    """Review #2: the same header drawn with a different `w` (room) and
+    y 0.1mm apart on pages 2 and 3 is one repeat."""
+    warnings = []
+    two = {"tipe": "teks", "id": "p2_l1_r1", "x": 11.9, "y": 11.4, "w": 160.0, "h": 3.7,
+           "font": ["Arial", "", 9.0], "isi": "Kepala"}
+    three = dict(two, id="p3_l1_r1", x=12.0, y=11.5, w=43.0)
+    assert spec._lanjutan([(2, two), (3, three)], [2, 3], warnings) == [two]
+    assert warnings == []
+
+
+def test_page_numbers_never_become_halaman_lanjutan(tmp_path):
+    """Review #4 (ruling) on a two-page transcript: the only continuation
+    page's header is kept (with its warning), its page number is not."""
+    result = spec.build(_multi(tmp_path, continuation_pages=1))
+    assert [e["isi"] for e in result.recipe["halaman"]["lanjutan"]] == [
+        "Transkrip Akademik - lanjutan"]
+    assert ("halaman.lanjutan: nomor halaman 'Halaman 2' dibuang "
+            "(SKEMA v1 tanpa placeholder halaman)") in result.warnings
+    assert any("taken from the only continuation page" in w for w in result.warnings)
+    assert validate(_write(tmp_path, result)[0]).stdout == "VALID\n"
+
+
+def test_page_number_shapes():
+    for value in ("Halaman 2", "hal. 3", "Hal 4", "Page 5", "2 dari 7", "3 of 9"):
+        assert spec._page_number(value), value
+    for value in ("Transkrip Akademik", "Semester 2", "Halaman Pengesahan"):
+        assert not spec._page_number(value), value
+
+
+def test_biodata_is_read_on_the_tables_first_page_after_a_cover(tmp_path):
+    """Review #5: a cover page before the table -- biodata still found."""
+    result = spec.build(_multi(tmp_path, cover=True))
+    assert [e["tipe"] for e in result.recipe["halaman"]["pertama"]] == ["teks", "biodata"]
+    assert any("page 1: before the table's first page; skipped" in w for w in result.warnings)
+
+
+def test_halaman_pertama_reaching_under_the_table_top_is_warned():
+    """Review #6."""
+    warnings = []
+    pertama = [{"tipe": "teks", "x": 10.0, "y": 50.0, "h": 3.7, "isi": "x"},
+               {"tipe": "biodata", "id": "biodata_1", "w_isi": 40.0,
+                "baris": [{"y": 52.0, "label": "A", "isi": "B", "label_en": "C"}]}]
+    spec._check_overlap(pertama, 55.0, "halaman.pertama", "tabel_mk.y_pertama", warnings)
+    assert warnings == ["halaman.pertama: content reaches 59.4mm, under "
+                        "tabel_mk.y_pertama 55.0mm (overlap)"]
+    warnings.clear()
+    spec._check_overlap(pertama, 60.0, "halaman.pertama", "tabel_mk.y_pertama", warnings)
+    assert warnings == []
+
+
+def test_grup_children_are_capped_too():
+    """Review #8: the validator's 200-item limit holds for every list."""
+    warnings = []
+    child = {"tipe": "teks", "x": 0.0, "isi": "x"}
+    penutup = {"elemen": [{"tipe": "grup", "elemen": [dict(child) for _ in range(250)]}]}
+    spec._cap_tree(penutup["elemen"], "penutup.elemen", warnings)
+    assert len(penutup["elemen"][0]["elemen"]) == 200
+    assert any("penutup.elemen[0].elemen: 250 elements, cut to 200" in w for w in warnings)
+
+
+def test_lanjutan_warnings_say_where_the_repeat_is_missing():
+    """Review #9: only on the reference page vs missing on it."""
+    warnings = []
+    head = {"tipe": "teks", "x": 12.0, "y": 11.5, "h": 3.7, "isi": "Kepala"}
+    only_two = {"tipe": "teks", "x": 150.0, "y": 11.5, "h": 3.7, "isi": "Sekali"}
+    three_four = {"tipe": "teks", "x": 150.0, "y": 16.0, "h": 3.7, "isi": "Tanpa dua"}
+    items = [(2, head), (2, only_two), (3, head), (3, three_four), (4, head), (4, three_four)]
+    assert spec._lanjutan(items, [2, 3, 4], warnings) == [head]
+    assert any("'Sekali'" in w and "only on page 2" in w for w in warnings)
+    assert sum("'Tanpa dua'" in w and "missing on page 2" in w for w in warnings) == 1
+
+
+def test_band_and_non_final_page_drops_are_warned(tmp_path):
+    result = spec.build(_multi(tmp_path, strays=True))
+    assert any("page 1: teks 'Catatan samping' inside the table band; dropped" in w
+               for w in result.warnings)
+    assert any("page 1: teks 'Catatan kaki halaman pertama' under the table on a "
+               "non-final table page; dropped" in w for w in result.warnings)
+
+
+def test_footer_title_and_static_table_under_the_table(tmp_path):
+    """A merged footer row becomes judul_ta; an unrecognised small table
+    becomes garis + teks with table-prefixed ids, both in penutup."""
+    result = spec.build(_pack(tmp_path, spec_fixtures.make_closing_extras_pdf(tmp_path / "t.pdf")))
+    elements = result.recipe["penutup"]["elemen"]
+    assert elements[0]["tipe"] == "judul_ta" and elements[0]["isi"] == "Analisis Contoh Data"
+    assert elements[0]["label"] == "Judul Tugas Akhir :"
+    group = elements[1]
+    assert group["tipe"] == "grup"
+    texts = [e for e in group["elemen"] if e["tipe"] == "teks"]
+    assert [e["isi"] for e in texts] == ["Catatan", "Isi satu", "Nomor", "Isi dua"]
+    assert all(e["id"].startswith("p0001_t02_") for e in texts)
+    assert sum(e["tipe"] == "garis" for e in group["elemen"]) == 6
+    assert any("not a recognised component; drawn as garis + teks" in w
+               for w in result.warnings)
+    recipe_path, data_path = _write(tmp_path, result)
+    assert validate(recipe_path).stdout == "VALID\n"
+    assert render(recipe_path, data_path, tmp_path / "out.pdf") == 0
+
+
+def test_a_penutup_taller_than_a_fresh_page_is_warned():
+    warnings = []
+    tall = [{"tipe": "ttd", "y": 0.0}, {"tipe": "teks", "y": 270.0, "h": 3.7, "isi": "x"}]
+    spec._check_penutup_fits(tall, 297.0, 25.0, warnings)
+    assert warnings == ["penutup: 273.7mm tall, more than the 264.0mm a fresh page "
+                        "holds; the engine may refuse it (PdfSpecOverflowException)"]
+    warnings.clear()
+    spec._check_penutup_fits(tall[:1], 297.0, 25.0, warnings)
+    assert warnings == []
+
+
+def test_cli_next_hint_names_the_recipe_by_its_absolute_path(tmp_path, capsys, monkeypatch):
+    """Review #7: the hint is run from the SIAKAD checkout, not from here."""
+    ingest(spec_fixtures.make_text_only_pdf(tmp_path / "t.pdf"), tmp_path / "dp")
+    monkeypatch.chdir(tmp_path)
+    assert main(["codegen", "dp", "--target", "spec"]) == 0
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["next"] == ("php devtools/rep-harness/spec-validate.php "
+                               f"{(tmp_path / 'resep.json').resolve()}")
