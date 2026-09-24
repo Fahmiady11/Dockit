@@ -1,6 +1,511 @@
 """docpack -> recipe v1 (`"versi": 1`) for SIAKAD's PdfSpecEngine.
 
+`dockit codegen <docpack> --target spec` is the third codegen target. It
+does not re-measure anything the PHP targets already measure: runs,
+their core-font mapping, fitted sizes, baselines and row alignment come
+from `common.build_ir(mode="template")`; rules, boxes and table
+ownership from `ops.graphic_ops` / `ops.table_owned_rules`; table cell
+geometry and fonts from the docpack's bbox sidecar, as `ops.table_ops`
+reads it. What this package adds is the choice of recipe element.
+
+`build()` splits every page around the main table (`tabel.detect`):
+
+| page                      | where                 | goes to                          |
+|---------------------------|-----------------------|----------------------------------|
+| the table's first page    | above the table       | `halaman.pertama` (+ `biodata`)  |
+| a continuation page       | above the table       | `halaman.lanjutan`, when it      |
+|                           |                       | repeats on every such page       |
+| the table's last page     | under its body        | `penutup` (components first)     |
+| after the table's last    | everything            | stacked under the penutup        |
+| any table page            | inside the table band | dropped, with a warning          |
+| a document with no table  | page 1                | `halaman.pertama`; others skipped|
+
+Every degradation is a warning; nothing the source shows disappears
+without one.
+
 The contract is `includes/customreport/pdfspec/SKEMA-v1.md` in the SIAKAD
-repo. This package's modules each choose one kind of recipe element; the
-orchestrator `build()` arrives with the CLI wiring.
+repo; `PdfSpecValidator` is its source of truth, and the recipe this
+package writes has to pass it (`devtools/rep-harness/spec-validate.php`).
 """
+
+import json
+import re
+from dataclasses import dataclass, field
+
+from ...errors import DockitError
+from .. import common, ops
+from . import biodata, graphics, penutup, tabel, text, units
+
+DEFAULT_MARGIN = [10.0, 10.0, 10.0]
+DEFAULT_FONT = ["Arial", "", 9.0]
+TOL_PT = 1.5
+STACK_GAP_MM = 3.0
+Y_MAXPAGE_MM = 8.0       # SKEMA: y_maxpage = page height - 8
+MAX_LIST = 200           # PdfSpecValidator: every list <= 200 items
+IDENT = re.compile(r"[^A-Za-z0-9_-]")
+ID_OK = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+# Template-mode warnings about the PHP it would write, not about the recipe.
+PHP_ONLY = ("owned by flowing table", "derived left margin", "sit side-by-side",
+            "table skipped to avoid")
+
+
+@dataclass
+class SpecResult:
+    recipe: dict
+    sample: dict
+    warnings: list[str] = field(default_factory=list)
+    stats: dict = field(default_factory=dict)
+
+
+def _relevant(warning: str) -> bool:
+    return not any(marker in warning for marker in PHP_ONLY)
+
+
+def _safe(raw) -> str:
+    return IDENT.sub("_", str(raw)) or "x"
+
+
+def _align_lookup(page: dict):
+    """run -> codegen's row alignment, keyed by the run's own geometry
+    (template rows copy the run dicts, so identity does not survive)."""
+    table = {}
+    for row in page.get("rows") or []:
+        for cell in row.get("cells") or []:
+            table[(round(cell["x"], 2), round(cell["y"], 2), cell["text"])] = row.get("align")
+    return lambda run: table.get((round(run["x"], 2), round(run["y"], 2), run["text"]))
+
+
+def _font_default(pages: list[dict], warnings: list[str]) -> list:
+    """The face most of the page text is set in, by character count."""
+    sizes: dict[tuple, int] = {}
+    for page in pages:
+        for op in page["ops"]:
+            if op["op"] == "run" and text.visible(op):
+                key = (op["family"], round(float(op["size"])))
+                sizes[key] = sizes.get(key, 0) + len(op["text"])
+    if not sizes:
+        return list(DEFAULT_FONT)
+    family, size = max(sizes, key=sizes.get)
+    face, warning = units.font(family, "", size)
+    if warning:
+        warnings.append(f"font_default: {warning}")
+    return face
+
+
+def _page_parts(pack, page: dict, warnings: list[str]):
+    """One page's visible runs and its graphic ops (rules + boxes), the
+    rule dicts being the same objects `tabel.detect` sees."""
+    runs = [op for op in page["ops"] if op["op"] == "run" and text.visible(op)]
+    dropped = [op for op in page["ops"] if op["op"] == "run" and not text.visible(op)
+               and (op.get("text") or "").strip()]
+    if dropped:
+        warnings.append(f"page {page['n']}: {len(dropped)} run(s) under "
+                        f"{units.MIN_TEXT_PT:g}pt or white dropped")
+    graphic, graphic_warnings = ops.graphic_ops(pack, page["n"])
+    warnings.extend(graphic_warnings)
+    images = [op for op in page["ops"] if op["op"] == "image"]
+    if images:
+        warnings.append(f"page {page['n']}: {len(images)} image(s) skipped "
+                        "(gambar belum ada di v1; F4)")
+    return runs, graphic
+
+
+def _static_tables(pack, page_n: int, skip: set[str], eligible: set[str]) -> list[dict]:
+    """The page's other tables codegen drew (a table it skipped has its
+    text in the page's runs already)."""
+    return [entry for entry in pack.manifest().get("tables", [])
+            if entry["page"] == page_n and entry["id"] not in skip
+            and entry["id"] in eligible]
+
+
+def _cell_runs(cells: list[dict], warnings: list[str]) -> list[dict]:
+    return [run for cell in cells for record in tabel._lines(cell)
+            for run in text.runs_from_line_record(record, warnings=warnings)]
+
+
+def _table_primitives(entry, cells, rules, warnings) -> tuple[list[dict], set[int]]:
+    """An unrecognised static table: its own rules as garis, its cell
+    text as teks -- position-faithful, not dynamic."""
+    owned = set(ops.table_owned_rules(cells, rules))
+    out = [element for element in (graphics.garis(rules[i], warnings=warnings)
+                                   for i in sorted(owned)) if element]
+    runs = _cell_runs([cell for row in cells for cell in row if cell], warnings)
+    prefix = _safe(entry["id"])
+    for element in text.elements(runs, page=entry["page"], align_of=lambda r: None,
+                                 warnings=warnings):
+        element["id"] = f"{prefix}_{element['id']}"[:64]
+        out.append(element)
+    warnings.append(f"table {entry['id']}: not a recognised component; drawn as "
+                    "garis + teks (static, not data-driven)")
+    return out, {id(rules[i]) for i in owned}
+
+
+def _top_mm(element) -> float:
+    return penutup._top(element)
+
+
+def _bottom_mm(element) -> float:
+    if element["tipe"] == "biodata":
+        return biodata.bottom(element)
+    return penutup._bottom(element)
+
+
+def _label(element) -> str:
+    value = element.get("isi")
+    if isinstance(value, str):
+        return repr(value[:30])
+    if element["tipe"] == "teks_ganda":
+        return repr("".join(p["isi"] for p in element["potongan"])[:30])
+    return element.get("id") or f"at y {_top_mm(element)}mm"
+
+
+def _on_paper(element: dict, width_mm: float, height_mm: float, *,
+              warnings: list[str]) -> dict | None:
+    """A garis/kotak (absolute mm) held inside the paper -- the validator
+    rejects the whole recipe for one coordinate outside it. A garis left
+    with no length once clamped is dropped."""
+    moved = dict(element)
+    if element["tipe"] == "garis":
+        for key, limit in (("x1", width_mm), ("x2", width_mm),
+                           ("y1", height_mm), ("y2", height_mm)):
+            moved[key] = round(min(max(moved[key], 0.0), limit), 1)
+    elif element["tipe"] == "kotak":
+        moved["x"] = round(min(max(moved["x"], 0.0), width_mm), 1)
+        moved["y"] = round(min(max(moved["y"], 0.0), height_mm), 1)
+        moved["w"] = round(min(max(moved["w"], 0.1), width_mm), 1)
+        moved["h"] = round(min(max(moved["h"], 0.1), height_mm), 1)
+    if moved == element:
+        return element
+    where = f"{element['tipe']} at y {element.get('y', element.get('y1'))}mm"
+    if element["tipe"] == "garis" and (moved["x1"], moved["y1"]) == (moved["x2"], moved["y2"]):
+        warnings.append(f"{where}: entirely off the paper; skipped")
+        return None
+    warnings.append(f"{where}: off the paper, clamped to {width_mm}x{height_mm}mm")
+    return moved
+
+
+def _signature(element) -> str:
+    return json.dumps({k: v for k, v in element.items() if k != "id"},
+                      sort_keys=True, ensure_ascii=False)
+
+
+def _lanjutan(items: list[tuple[int, dict]], pages: list[int],
+              warnings: list[str]) -> list[dict]:
+    """Continuation-page content above the table: it is a page header only
+    when it repeats on the continuation pages (or there is only one such
+    page, which cannot tell a header from one-off content)."""
+    if not items:
+        return []
+    seen: dict[str, set[int]] = {}
+    for n, element in items:
+        seen.setdefault(_signature(element), set()).add(n)
+    ref = pages[0]
+    if len(pages) == 1:
+        warnings.append("halaman.lanjutan: taken from the only continuation "
+                        "page; it cannot be told apart from one-off content")
+        return [element for n, element in items if n == ref]
+    out, kept = [], set()
+    for n, element in items:
+        signature = _signature(element)
+        repeats = len(seen[signature]) > 1
+        if n == ref and repeats:
+            out.append(element)
+            kept.add(signature)
+        elif signature not in kept or not repeats:
+            warnings.append(f"page {n}: {element['tipe']} {_label(element)} above the "
+                            "continued table does not repeat on the other continuation "
+                            "pages; dropped (halaman.lanjutan is drawn on every page)")
+    return out
+
+
+def _stack_after(items: list[tuple[int, dict]], table_part: list[dict], base_mm: float,
+                 warnings: list[str]) -> list[dict]:
+    """Pages after the last table page, stacked under the closing part."""
+    if not items:
+        return []
+    cursor = max((_bottom_mm(e) for e in table_part), default=base_mm) + STACK_GAP_MM
+    out = []
+    for n in sorted({n for n, _ in items}):
+        page_items = [e for m, e in items if m == n]
+        top = min(_top_mm(e) for e in page_items)
+        moved = [graphics.shift(e, top - cursor) for e in page_items]
+        out += moved
+        cursor = max(_bottom_mm(e) for e in moved) + STACK_GAP_MM
+        warnings.append(f"page {n}: content after the table's last page stacked "
+                        "into penutup")
+    return out
+
+
+def _walk(elements):
+    for element in elements:
+        yield element
+        if element["tipe"] == "grup":
+            yield from _walk(element["elemen"])
+
+
+def _recipe_elements(recipe: dict):
+    yield from _walk(recipe["halaman"]["pertama"])
+    yield from _walk(recipe["halaman"].get("lanjutan") or [])
+    yield from _walk((recipe.get("penutup") or {}).get("elemen") or [])
+
+
+def _unique_ids(recipe: dict, *, warnings: list[str]) -> None:
+    """Element ids unique across the whole recipe (F3 patches by id);
+    a collision keeps the first and suffixes the rest, with a warning."""
+    elements = list(_recipe_elements(recipe))
+    every = {e["id"] for e in elements if "id" in e}
+    seen: set[str] = set()
+    for element in elements:
+        if "id" not in element:
+            continue
+        ident = element["id"]
+        if not ID_OK.fullmatch(ident):
+            fixed = _safe(ident)[:64]
+            warnings.append(f"id {ident!r} -> {fixed!r} (recipe v1 id is [A-Za-z0-9_-], "
+                            "1-64 bytes)")
+            ident = fixed
+        if ident in seen:
+            index = 2
+            while True:
+                suffix = f"_{index}"
+                candidate = ident[:64 - len(suffix)] + suffix
+                if candidate not in seen and candidate not in every:
+                    break
+                index += 1
+            warnings.append(f"id {ident!r} already used -> {candidate!r}")
+            ident = candidate
+        element["id"] = ident
+        seen.add(ident)
+
+
+def _cap(elements: list[dict], name: str, warnings: list[str]) -> list[dict]:
+    if len(elements) > MAX_LIST:
+        warnings.append(f"{name}: {len(elements)} elements, cut to {MAX_LIST} "
+                        "(recipe v1 list limit); the rest dropped")
+        return elements[:MAX_LIST]
+    return elements
+
+
+def _counts(recipe: dict) -> dict[str, int]:
+    """Elements by tipe, `grup` children included; the `grup` penutup
+    itself adds is left out (it is layout, not source content)."""
+    counts: dict[str, int] = {}
+    for element in _recipe_elements(recipe):
+        if element["tipe"] != "grup":
+            counts[element["tipe"]] = counts.get(element["tipe"], 0) + 1
+    if "tabel_mk" in recipe:
+        counts["tabel_mk"] = 1
+    return dict(sorted(counts.items()))
+
+
+def build(pack, *, pages: list[int] | None = None) -> SpecResult:
+    ir = common.build_ir(pack, pages=pages, mode="template")
+    warnings: list[str] = [w for w in ir["warnings"] if _relevant(w)]
+    if not ir["pages"]:
+        raise DockitError("BAD_INPUT", "no pages selected",
+                          hint="check --pages against the docpack's page count")
+    first = ir["pages"][0]
+    width_mm, height_mm = units.mm(first["width"]), units.mm(first["height"])
+    for page in ir["pages"][1:]:
+        if (page["width"], page["height"]) != (first["width"], first["height"]):
+            warnings.append(f"page {page['n']}: size differs from page "
+                            f"{first['n']}; recipe v1 has one paper size")
+
+    parts = {page["n"]: _page_parts(pack, page, warnings) for page in ir["pages"]}
+    rules = {n: [op for op in graphic if op["op"] == "rule"] for n, (_, graphic) in parts.items()}
+    eligible = {op["id"] for page in ir["pages"] for op in page["ops"]
+                if op["op"] == "table" and op.get("id")}
+    mk = tabel.detect(pack, page_rules=rules, page_height_mm=height_mm,
+                      eligible=eligible, warnings=warnings)
+    wanted = [page["n"] for page in ir["pages"]]
+    if mk is not None and pages:
+        kept = [m for m in mk.members if m.page in wanted]
+        if len(kept) != len(mk.members):
+            left_out = [m.page for m in mk.members if m.page not in wanted]
+            warnings.append(f"tabel_mk: --pages leaves out table page(s) {left_out}; "
+                            "the component is still measured on the whole table")
+        if kept:
+            mk.members = kept
+        else:
+            warnings.append("tabel_mk: no page of the table is selected; no tabel_mk")
+            mk = None
+    mk_ids = {m.entry["id"] for m in mk.members} if mk else set()
+    members = {m.page: m for m in mk.members} if mk else {}
+    last_table_page = mk.last.page if mk else None
+    taken: set[str] = set()
+
+    pertama: list[dict] = []
+    lanjutan: list[tuple[int, dict]] = []
+    closing: list[tuple[str, int, dict]] = []
+
+    for page in ir["pages"]:
+        n = page["n"]
+        runs, graphic = parts[n]
+        page_rules = rules[n]
+        member = members.get(n)
+        if mk is None:
+            if n != wanted[0]:
+                warnings.append(f"page {n}: skipped -- without a table, recipe v1 "
+                                "draws one page only")
+                continue
+            section = "single"
+        elif n > last_table_page:
+            section = "after"
+        elif n < mk.first_page:
+            warnings.append(f"page {n}: before the table's first page; skipped")
+            continue
+        elif member is None:
+            warnings.append(f"page {n}: between the table's pages but holds no part "
+                            "of it; skipped")
+            continue
+        else:
+            section = "table"
+        consumed_rules = set(mk.consumed.get(n, set())) if mk else set()
+        top_limit = units.mm(member.top - TOL_PT) if member else None
+        bottom_limit = units.mm(member.body_bottom - TOL_PT) if member else None
+
+        def classify(top_mm: float) -> str:
+            if section == "single":
+                return "pertama"
+            if section == "after":
+                return "closing"
+            if top_mm < top_limit:
+                return "pertama" if n == mk.first_page else "lanjutan"
+            if top_mm >= bottom_limit:
+                return "closing" if n == last_table_page else "below"
+            return "band"
+
+        def dropped(where: str, what: str) -> None:
+            if where == "band":
+                warnings.append(f"page {n}: {what} inside the table band; dropped")
+            else:
+                warnings.append(f"page {n}: {what} under the table on a non-final "
+                                "table page; dropped (recipe v1 has no page footer)")
+
+        placed: list[tuple[str, dict]] = []
+
+        # static tables: a component under the table, else primitives
+        for entry in _static_tables(pack, n, mk_ids, eligible):
+            cells = pack.table_cells(entry["id"]) or []
+            where = classify(units.mm(entry["bbox"][1]))
+            if where in ("band", "below"):
+                dropped(where, f"table {entry['id']}")
+                continue
+            component = None
+            if where == "closing":
+                component = penutup.rekap(entry, cells, warnings=warnings, taken=taken)
+                if component is None:
+                    component = penutup.tabel_keterangan(entry, cells, page_rules,
+                                                         warnings=warnings, taken=taken)
+                    if component is not None and not ops.table_owned_rules(cells, page_rules):
+                        warnings.append(f"penutup: tabel_keterangan {entry['id']}: the "
+                                        "source has no rules; the engine draws its box "
+                                        "and header lines anyway")
+                filled = [c for row in cells for c in row if c]
+                if component is None and len(filled) == 1:
+                    component = penutup.judul_ta(filled[0], warnings=warnings)
+            if component is not None:
+                consumed_rules |= {id(page_rules[i]) for i in
+                                   ops.table_owned_rules(cells, page_rules)}
+                placed.append((where, component))
+                continue
+            prims, owned = _table_primitives(entry, cells, page_rules, warnings)
+            consumed_rules |= owned
+            placed += [(where, e) for e in prims]
+
+        # footer rows of the main table (last page): judul_ta, else primitives
+        if mk and member is mk.last and mk.footer_cells:
+            leftover = []
+            footer_rules = list(mk.footer_rules)
+            for cell in mk.footer_cells:
+                component = penutup.judul_ta(cell, warnings=warnings)
+                if component is None:
+                    leftover.append(cell)
+                    continue
+                placed.append(("closing", component))
+                band = (cell["bbox"][1] - TOL_PT, cell["bbox"][3] + TOL_PT)
+                footer_rules = [r for r in footer_rules
+                                if not (band[0] <= r["y"] and r["y"] + r["h"] <= band[1])]
+            for rule in footer_rules:
+                element = graphics.garis(rule, warnings=warnings)
+                if element:
+                    placed.append(("closing", element))
+            if leftover:
+                warnings.append(f"tabel_mk: {len(leftover)} footer cell(s) not a "
+                                "judul_ta; drawn as teks in penutup")
+            for element in text.elements(_cell_runs(leftover, warnings), page=n,
+                                         align_of=lambda r: None, warnings=warnings):
+                element["id"] = f"footer_{element['id']}"
+                placed.append(("closing", element))
+
+        # text: biodata on the first page, ttd in the closing part, teks for the rest
+        consumed_runs: set[int] = set()
+        if n == wanted[0]:
+            head_runs = [r for r in runs if classify(units.mm(r["y"])) == "pertama"]
+            found, consumed_runs = biodata.detect(head_runs, warnings=warnings, taken=taken)
+            placed += [("pertama", e) for e in found]
+        closing_runs = [r for r in runs if id(r) not in consumed_runs
+                        and classify(units.mm(r["y"])) == "closing"]
+        signatures, signed = penutup.ttd_blocks(closing_runs, warnings=warnings)
+        consumed_runs |= signed
+        placed += [("closing", e) for e in signatures]
+
+        rest_runs = [r for r in runs if id(r) not in consumed_runs]
+        for element in text.elements(rest_runs, page=n, align_of=_align_lookup(page),
+                                     warnings=warnings):
+            placed.append((classify(_top_mm(element)), element))
+
+        free = [op for op in graphic if not (op["op"] == "rule" and id(op) in consumed_rules)]
+        for element in graphics.elements(free, warnings=warnings):
+            placed.append((classify(_top_mm(element)), element))
+
+        for where, element in placed:
+            if element["tipe"] in ("garis", "kotak"):
+                element = _on_paper(element, width_mm, height_mm, warnings=warnings)
+                if element is None:
+                    continue
+            if where in ("band", "below"):
+                dropped(where, f"{element['tipe']} {_label(element)}")
+            elif where == "pertama":
+                pertama.append(element)
+            elif where == "lanjutan":
+                lanjutan.append((n, element))
+            else:
+                closing.append((section, n, element))
+
+    continuation = [m.page for m in mk.members[1:]] if mk else []
+    recipe = {
+        "versi": 1,
+        "kertas": {"ukuran": sorted([width_mm, height_mm]),
+                   "orientasi": first["orient"], "margin": list(DEFAULT_MARGIN)},
+        "kop": "preprinted",
+        "font_default": _font_default(ir["pages"], warnings),
+        "halaman": {
+            "pertama": _cap(sorted(pertama, key=_top_mm), "halaman.pertama", warnings),
+            "lanjutan": _cap(_lanjutan(lanjutan, continuation, warnings),
+                             "halaman.lanjutan", warnings),
+        },
+    }
+    if mk is not None:
+        recipe["tabel_mk"] = mk.element
+        base = units.mm(mk.last.body_bottom)
+        table_part = [e for kind, _n, e in closing if kind == "table"]
+        after = _stack_after([(n, e) for kind, n, e in closing if kind == "after"],
+                             table_part, base, warnings)
+        block = penutup.compose(table_part + after, base, warnings=warnings)
+        if block:
+            block["elemen"] = _cap(block["elemen"], "penutup.elemen", warnings)
+            recipe["penutup"] = block
+            everything = table_part + after
+            height = max(_bottom_mm(e) for e in everything) - min(_top_mm(e) for e in everything)
+            room = height_mm - Y_MAXPAGE_MM - mk.element["y_lanjutan"]
+            if height > room:
+                warnings.append(f"penutup: {round(height, 1)}mm tall, more than the "
+                                f"{round(room, 1)}mm a fresh page holds; the engine "
+                                "may refuse it (PdfSpecOverflowException)")
+
+    _unique_ids(recipe, warnings=warnings)
+    stats = {"target": "spec", "pages": len(ir["pages"]), "elements": _counts(recipe)}
+    return SpecResult(recipe=recipe, sample={"content": mk.sample if mk else []},
+                      warnings=common._dedupe(warnings), stats=stats)

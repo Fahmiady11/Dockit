@@ -292,10 +292,53 @@ def _cmd_convert(args) -> int:
     return 0
 
 
+def _cmd_codegen_spec(args) -> int:
+    """`--target spec`: a recipe v1 JSON for SIAKAD's PdfSpecEngine, not PHP."""
+    import json
+
+    from .codegen import spec
+    from .docpack import DocPack
+    from .ingest import parse_pages
+
+    for flag, value in (("--fields", args.fields), ("--verify", args.verify),
+                        ("--lib-path", args.lib_path), ("--source", args.source)):
+        if value:
+            raise DockitError("BAD_INPUT", f"{flag} does not apply to --target spec",
+                              hint="validate the recipe with spec-validate.php instead")
+    pack = DocPack.open(args.docpack)
+    pages = parse_pages(args.pages, pack.page_count()) if args.pages else None
+    result = spec.build(pack, pages=pages)
+    out = Path(_ensure_parent(args.out or "resep.json"))
+    out.write_text(json.dumps(result.recipe, ensure_ascii=False, indent=1) + "\n",
+                   encoding="utf-8")
+    written = [str(out)]
+    if args.sample_data:
+        sample = Path(_ensure_parent(args.sample_data))
+        sample.write_text(json.dumps(result.sample, ensure_ascii=False, indent=1) + "\n",
+                          encoding="utf-8")
+        written.append(str(sample))
+    warnings = list(result.warnings)
+    if args.mode != "flow":
+        warnings.insert(0, f"--mode {args.mode} ignored: --target spec always "
+                           "reads the template IR")
+    receipt.emit("codegen", out=written, stats=result.stats, warnings=warnings,
+                 next_=f"php devtools/rep-harness/spec-validate.php {out}")
+    return 0
+
+
 def _cmd_codegen(args) -> int:
     from .codegen import common
     from .docpack import DocPack
     from .ingest import parse_pages
+
+    if args.target == "spec":
+        return _cmd_codegen_spec(args)
+    if not args.out:
+        raise DockitError("BAD_INPUT", "-o/--out is required for --target "
+                          f"{args.target}", hint="pass -o path/to/out.php")
+    if args.sample_data:
+        raise DockitError("BAD_INPUT", "--sample-data applies to --target spec only",
+                          hint="drop --sample-data")
 
     if args.target == "tcpdf":
         from .codegen.tcpdf import generate as gen
@@ -530,14 +573,21 @@ def build_parser() -> argparse.ArgumentParser:
     convert_parser.add_argument("--lang", default="eng")
     convert_parser.set_defaults(func=_cmd_convert)
 
-    codegen_parser = sub.add_parser("codegen", help="docpack -> TCPDF/FPDF PHP")
+    codegen_parser = sub.add_parser(
+        "codegen", help="docpack -> TCPDF/FPDF PHP, or a SIAKAD recipe (spec)")
     codegen_parser.add_argument("docpack")
-    codegen_parser.add_argument("--target", required=True, choices=("tcpdf", "fpdf"))
+    codegen_parser.add_argument("--target", required=True,
+                                choices=("tcpdf", "fpdf", "spec"))
     codegen_parser.add_argument("--mode", default="flow",
                                 choices=("flow", "absolute", "template"))
     codegen_parser.add_argument("--fields", default=None,
                                 help="field schema JSON; template mode only")
-    codegen_parser.add_argument("-o", "--out", required=True)
+    codegen_parser.add_argument("-o", "--out", default=None,
+                                help="required for tcpdf/fpdf; spec defaults "
+                                     "to resep.json")
+    codegen_parser.add_argument("--sample-data", default=None,
+                                help="spec only: also write the source's table "
+                                     "rows as recipe data JSON")
     codegen_parser.add_argument("--pages", default=None)
     codegen_parser.add_argument("--lib-path", default=None)
     codegen_parser.add_argument("--verify", action="store_true",

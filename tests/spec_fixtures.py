@@ -277,6 +277,51 @@ def make_ruled_rows_transkrip_pdf(path) -> Path:
     return _finish(pdf, path)
 
 
+def _title_and_biodata(pdf: FPDF, left: float, top: float) -> float:
+    """The mini transcript's title and biodata rows; returns the y under them (mm)."""
+    _text(pdf, left, top, 6, "TRANSKRIP AKADEMIK", "B", 12)
+    y = top + 10
+    for label, label_en, value in [("Nama", "Name", "Contoh Mahasiswa"),
+                                   ("Program Studi", "Study Program", "Ilmu Contoh"),
+                                   ("Nomor Induk", "Student Number", "0000000001")]:
+        _text(pdf, left, y, 3.6, label)
+        _text(pdf, left + 40, y, 3.6, ":", "B")
+        _text(pdf, left + 44, y, 3.6, value)
+        _text(pdf, left, y + 4.2, 3.2, label_en, "I", 8, BLUE)
+        y += 9
+    return y
+
+
+def make_multi_page_transkrip_pdf(path, *, ttd_on_own_page: bool = False) -> Path:
+    """Task 7: a transcript whose course table runs over three pages.
+
+    Page 1 has the title and biodata above the table; pages 2 and 3
+    repeat a running header line (the same on both) and a page number
+    (different on each) above the continued table -- the number on its
+    own line: on the header's line, ingest glued the two into one run on
+    page 2 only (a run width spanning the gap), which is not what this
+    fixture is about; the signature
+    block sits under the table on page 3 -- or, with `ttd_on_own_page`,
+    alone on a fourth page after the table's last page."""
+    pdf = _pdf("P")
+    courses = _mk_courses(26 + 30 + 6)
+    pdf.add_page()
+    y = _title_and_biodata(pdf, 12, 15)
+    _ruled_course_table(pdf, 12, y + 4, TWO_BLOCK_HEADS, courses[:26], TWO_BLOCK_WIDTHS)
+    bottom = 0.0
+    for page, chunk in ((2, courses[26:56]), (3, courses[56:])):
+        pdf.add_page()
+        _text(pdf, 12, 12, 3.6, "Transkrip Akademik - lanjutan")
+        _text(pdf, 170, 18, 3.6, f"Halaman {page}")
+        bottom = _ruled_course_table(pdf, 12, 25, TWO_BLOCK_HEADS, chunk, TWO_BLOCK_WIDTHS)
+    if ttd_on_own_page:
+        pdf.add_page()
+        _ttd(pdf, 120, 30)
+    else:
+        _ttd(pdf, 120, bottom + 8)
+    return _finish(pdf, path)
+
+
 def make_header_with_brace_pdf(path) -> Path:
     """Finding 4: a header cell containing '{' -- units.literal must
     warn about the substitution, not silently rewrite it."""
