@@ -20,7 +20,7 @@ def test_a_heavy_rule_is_reported():
 def test_stroked_boxes_become_kotak_and_filled_ones_are_reported():
     warnings = []
     stroked = {"op": "box", "x": 28.35, "y": 56.69, "w": 283.46, "h": 28.35,
-               "stroke": True, "fill": None}
+               "width": 0.0, "stroke": True, "fill": None}
     filled = dict(stroked, fill="#dddddd")
     assert graphics.kotak(stroked, warnings=warnings) == {
         "tipe": "kotak", "x": 10.0, "y": 20.0, "w": 100.0, "h": 10.0}
@@ -28,6 +28,35 @@ def test_stroked_boxes_become_kotak_and_filled_ones_are_reported():
     assert "stroke-only" in warnings[0]
 
 
+def test_a_heavy_box_border_is_reported():
+    warnings = []
+    graphics.kotak({"op": "box", "x": 0, "y": 0, "w": 100, "h": 50, "width": 5.0,
+                    "stroke": True, "fill": None}, warnings=warnings)
+    assert warnings and "0.2mm" in warnings[0]
+
+
+def test_a_tiny_box_is_floored_and_reported():
+    warnings = []
+    tiny = {"op": "box", "x": 0, "y": 0, "w": 0.05, "h": 0.02, "width": 0.0,
+            "stroke": True, "fill": None}
+    assert graphics.kotak(tiny, warnings=warnings) == {
+        "tipe": "kotak", "x": 0.0, "y": 0.0, "w": 0.1, "h": 0.1}
+    assert warnings and "0.1mm" in warnings[0]
+
+
+def test_zero_length_rule_is_warned_and_skipped():
+    warnings = []
+    out = graphics.elements([{"op": "rule", "x": 10, "y": 20, "w": 0, "h": 0,
+                              "width": 0, "dir": "h"}], warnings=warnings)
+    assert out == []
+    assert len(warnings) == 1
+    assert "skipped" in warnings[0]
+
+
 def test_shift_makes_y_relative_and_never_negative():
     moved = graphics.shift({"tipe": "garis", "x1": 0, "y1": 50.0, "x2": 9, "y2": 49.9}, 50.0)
     assert moved["y1"] == 0.0 and moved["y2"] == 0.0
+
+    unclamped = graphics.shift({"tipe": "garis", "x1": 3, "y1": 35.3, "x2": 9, "y2": 35.3}, 10.0)
+    assert unclamped["y1"] == 25.3 and unclamped["y2"] == 25.3
+    assert unclamped["x1"] == 3 and unclamped["x2"] == 9

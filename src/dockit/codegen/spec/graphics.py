@@ -12,10 +12,24 @@ from . import units
 HEAVY_PT = 1.2
 
 
-def garis(rule: dict, *, warnings: list[str]) -> dict:
-    """One rule op (pt, page-top origin) -> `garis` on its centre line."""
+def garis(rule: dict, *, warnings: list[str]) -> dict | None:
+    """One rule op (pt, page-top origin) -> `garis` on its centre line.
+
+    A rule with zero length in its own direction is a point, not a
+    line -- reported and left out rather than emitted as a degenerate
+    `garis` with equal endpoints.
+    """
     x, y, w, h = rule["x"], rule["y"], rule["w"], rule["h"]
-    if rule.get("dir") == "v":
+    vertical = rule.get("dir") == "v"
+    if vertical and h == 0:
+        warnings.append(f"rule at y {units.mm(y)}mm: zero length (h=0), "
+                        "skipped (a point is not a line)")
+        return None
+    if not vertical and w == 0:
+        warnings.append(f"rule at y {units.mm(y)}mm: zero length (w=0), "
+                        "skipped (a point is not a line)")
+        return None
+    if vertical:
         cx = units.mm(x + w / 2)
         element = {"tipe": "garis", "x1": cx, "y1": units.mm(y),
                    "x2": cx, "y2": units.mm(y + h)}
@@ -37,15 +51,26 @@ def kotak(box: dict, *, warnings: list[str]) -> dict | None:
         return None
     if not box.get("stroke"):
         return None
+    width = float(box.get("width") or 0)
+    if width > HEAVY_PT:
+        warnings.append(f"kotak border at y {units.mm(box['y'])}mm: {width:.1f}pt "
+                        "drawn at the engine's 0.2mm (recipe v1 has no line width)")
+    w_mm, h_mm = units.mm(box["w"]), units.mm(box["h"])
+    floored_w, floored_h = max(w_mm, 0.1), max(h_mm, 0.1)
+    if floored_w != w_mm or floored_h != h_mm:
+        warnings.append(f"kotak at y {units.mm(box['y'])}mm: {w_mm}x{h_mm}mm too small, "
+                        "floored to 0.1mm (recipe v1 kotak has a minimum size)")
     return {"tipe": "kotak", "x": units.mm(box["x"]), "y": units.mm(box["y"]),
-            "w": max(units.mm(box["w"]), 0.1), "h": max(units.mm(box["h"]), 0.1)}
+            "w": floored_w, "h": floored_h}
 
 
 def elements(ops: list[dict], *, warnings: list[str]) -> list[dict]:
     out = []
     for op in ops:
         if op["op"] == "rule":
-            out.append(garis(op, warnings=warnings))
+            element = garis(op, warnings=warnings)
+            if element:
+                out.append(element)
         elif op["op"] == "box":
             element = kotak(op, warnings=warnings)
             if element:
