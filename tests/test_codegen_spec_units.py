@@ -48,6 +48,51 @@ def test_literal_text_cannot_become_a_placeholder():
     assert len(long_text.encode("utf-8")) <= 1000 and warning
 
 
+def test_text_height_ratio_is_documented_and_exact():
+    """1.15 x size in mm -> 3.7mm at 9pt; the hand-made recipe uses 3.6,
+    the 0.1mm difference is below the engine's cell rounding."""
+    assert units.text_height(9.0) == 3.7
+    assert units.text_height(8.0) == 3.2
+    assert units.text_height(13.0) == 5.3
+
+
+def test_font_reports_every_degradation_not_just_the_first():
+    face, warning = units.font("unknownface", "IU", 999)
+    assert face == ["Arial", "I", 40.0]
+    assert "unknownface" in warning
+    assert "style" in warning
+    assert "40" in warning
+    assert warning.count(";") == 2
+
+
+def test_font_size_zero_is_not_treated_as_the_default():
+    """`size=0` is a real (if degenerate) value, not a missing one --
+    only `None` should fall back to 9.0pt."""
+    face, warning = units.font("helvetica", "", 0)
+    assert face == ["Arial", "", 4.0]
+    assert warning and "4.0" in warning
+
+
+def test_colour_degrades_non_string_input_without_raising():
+    assert units.colour((255, 0, 0)) is None
+    assert units.colour(None) is None
+    assert units.colour(42) is None
+
+
+def test_literal_reports_every_degradation_not_just_the_first():
+    text, warning = units.literal("{a} " * 400)
+    assert "{" not in text and "}" not in text
+    assert len(text.encode("utf-8")) <= 1000
+    assert "curly" in warning
+    assert "1000" in warning
+
+
+def test_literal_keeps_newlines_and_strips_other_control_bytes():
+    text, warning = units.literal("a\x00b\nc")
+    assert text == "ab\nc"
+    assert warning
+
+
 def test_slugs_are_data_keys_and_unique():
     taken: set[str] = set()
     assert units.slug("MATA KULIAH", taken, "kolom1") == "mata_kuliah"

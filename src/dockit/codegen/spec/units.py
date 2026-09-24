@@ -38,29 +38,45 @@ def mm(pt, digits: int = 1) -> float:
     return round(float(pt) / PT_PER_MM, digits)
 
 
-def font(family: str, style: str, size: float) -> tuple[list, str | None]:
-    """`([Family, style, size], warning)` in the recipe's font vocabulary."""
-    warning = None
+def font(family: str, style: str, size: float | None) -> tuple[list, str | None]:
+    """`([Family, style, size], warning)` in the recipe's font vocabulary.
+
+    Every degradation is reported, not just the first: an unmapped
+    family, a style outside the recipe's set, and an out-of-range size
+    can all fire on the same call, so `warning` is every message that
+    fired, joined with `"; "` (or `None` when nothing degraded).
+
+    `size=None` means "not given" and defaults to 9.0pt; `size=0` is a
+    real value and is clamped (with a warning) like any other
+    out-of-range size -- the two must not be conflated by falsiness.
+    """
+    warnings: list[str] = []
     mapped = FAMILY.get(family)
     if mapped is None:
         mapped = "Arial"
-        warning = f"font {family} -> Arial (recipe v1 has Arial|Times|Courier only)"
-    style = "".join(flag for flag in "BIU" if flag in (style or "").upper())
-    if style not in STYLES:
-        style = style.replace("U", "")
-        warning = warning or f"font style {style}U -> {style} (recipe v1 style set)"
-    size = round(float(size or 9.0), 1)
+        warnings.append(f"font {family} -> Arial (recipe v1 has Arial|Times|Courier only)")
+    style_flags = "".join(flag for flag in "BIU" if flag in (style or "").upper())
+    if style_flags not in STYLES:
+        normalised = style_flags.replace("U", "")
+        warnings.append(f"font style {style_flags} -> {normalised} (recipe v1 style set)")
+        style_flags = normalised
+    size = 9.0 if size is None else round(float(size), 1)
     if size < MIN_FONT or size > MAX_FONT:
         clamped = min(MAX_FONT, max(MIN_FONT, size))
-        warning = warning or f"font size {size}pt -> {clamped}pt (recipe v1 range 4-40)"
+        warnings.append(f"font size {size}pt -> {clamped}pt (recipe v1 range 4-40)")
         size = clamped
-    return [mapped, style, size], warning
+    return [mapped, style_flags, size], "; ".join(warnings) or None
 
 
 def colour(value) -> str | None:
     """`#rrggbb`, or None for black -- black is every element's default,
-    so it is left out of the recipe rather than repeated on every line."""
-    text = (value or "").strip().lower()
+    so it is left out of the recipe rather than repeated on every line.
+    A value that was never a colour string (a tuple, `None`, a number)
+    degrades to None the same silent way: there is nothing more specific
+    to warn about than "not a hex colour"."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip().lower()
     if not re.fullmatch(r"#[0-9a-f]{6}", text) or text == "#000000":
         return None
     return text
@@ -71,8 +87,10 @@ def is_white(value) -> bool:
 
 
 def text_height(size_pt: float) -> float:
-    """A Cell height for one line at this size: 1.15 x the em, the
-    ratio the hand-made reference recipe uses (3.6mm at 9pt)."""
+    """A Cell height for one line at this size: 1.15 x the em, in mm --
+    3.7mm at 9pt. The hand-made reference recipe uses 3.6mm at 9pt; the
+    0.1mm difference is below the engine's cell rounding, so the ratio
+    is kept as-is rather than chased to an exact match."""
     return max(round(float(size_pt) / PT_PER_MM * 1.15, 1), 1.0)
 
 
@@ -87,21 +105,32 @@ def cell_top(baseline_pt: float, h_mm: float, size_pt: float) -> float:
 def literal(text: str) -> tuple[str, str | None]:
     """Source text made safe as a recipe literal.
 
-    Curly braces would be read as placeholders (`{...}` must match the
-    grammar or the recipe is invalid), so they become parentheses. The
-    validator also refuses control bytes and anything over 1000 bytes.
-    UTF-8 stays UTF-8: the engine converts to cp1252 itself.
+    Every degradation is reported, not just the first: stripped control
+    bytes, replaced braces, and a length cut can all fire on the same
+    string, so `warning` is every message that fired, joined with `"; "`
+    (or `None` when nothing degraded).
+
+    Newline (`\\n`) is the one control character kept -- the engine's
+    MultiCell/`teks_multi` wraps on it -- everything else below 0x20
+    (NUL, tab, ...) is stripped outright. Curly braces would be read as
+    placeholders (`{...}` must match the grammar or the recipe is
+    invalid), so they become parentheses. The validator also refuses
+    anything over 1000 bytes. UTF-8 stays UTF-8: the engine converts to
+    cp1252 itself.
     """
-    warning = None
-    clean = "".join(ch for ch in text if ch >= " " or ch == "\t").replace("\t", " ")
+    warnings: list[str] = []
+    stripped = "".join(ch for ch in text if ch == "\n" or ch >= " ")
+    if stripped != text:
+        warnings.append(f"text {stripped[:40]!r}: control bytes stripped")
+    clean = stripped
     if "{" in clean or "}" in clean:
         clean = clean.replace("{", "(").replace("}", ")")
-        warning = f"text {clean[:40]!r}: curly braces replaced (placeholder syntax)"
+        warnings.append(f"text {clean[:40]!r}: curly braces replaced (placeholder syntax)")
     raw = clean.encode("utf-8")
     if len(raw) > MAX_TEXT_BYTES:
         clean = raw[:MAX_TEXT_BYTES].decode("utf-8", "ignore")
-        warning = f"text {clean[:40]!r}: cut to {MAX_TEXT_BYTES} bytes"
-    return clean, warning
+        warnings.append(f"text {clean[:40]!r}: cut to {MAX_TEXT_BYTES} bytes")
+    return clean, "; ".join(warnings) or None
 
 
 def slug(text: str, taken: set[str], fallback: str) -> str:
