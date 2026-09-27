@@ -58,7 +58,7 @@ def test_two_blocks_side_by_side_with_their_own_row_pitch(tmp_path):
     warnings = []
     table = tabel_runs.detect(pages, kosakata=VOCAB, page_height_mm=297.0, warnings=warnings)
     element = table.element
-    assert [b["x"] for b in element["blok"]] == [10.5, 108.5]
+    assert [b["x"] for b in element["blok"]] == [10.4, 108.4]   # F4b amendment: the first column reaches its heading
     assert element["isi"] == ["no", "kode", {"id": "mata_kuliah", "mode": "tumpuk"}, "sks", "nilai"]
     assert len(table.sample) == 48
     assert table.sample[0]["mata_kuliah"] == "Mata Kuliah 01 Lanjutan Nama"   # wrapped line joined

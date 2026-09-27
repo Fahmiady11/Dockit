@@ -3,9 +3,34 @@
 synthetic (tests/spec_fixtures.py); the rule functions of `mk2` are also
 checked on hand-built geometry, where a lattice ingest cannot read the shape."""
 
+import json
+
+from pypdf import PdfReader
+
+from dockit.codegen import spec
 from dockit.codegen.spec import mk2, units
+from dockit.docpack import DocPack
+from dockit.ingest import ingest
+from tests import spec_fixtures
+from tests.spec_helpers import render, validate
 
 PT = units.PT_PER_MM
+
+
+def _build(tmp_path, maker, jenis="transkrip", **kw):
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    ingest(maker(tmp_path / "t.pdf", **kw), tmp_path / "dp")
+    return spec.build(DocPack.open(tmp_path / "dp"), jenis=jenis)
+
+
+def _rendered_pages(tmp_path, result) -> int:
+    recipe, data = tmp_path / "resep.json", tmp_path / "data.json"
+    recipe.write_text(json.dumps(result.recipe, ensure_ascii=False), encoding="utf-8")
+    data.write_text(json.dumps(result.sample, ensure_ascii=False), encoding="utf-8")
+    checked = validate(recipe)
+    assert checked.stdout == "VALID\n", checked.stdout
+    assert render(recipe, data, tmp_path / "out.pdf") == 0
+    return len(PdfReader(str(tmp_path / "out.pdf")).pages)
 
 
 def _rule(x0, y0, x1, y1, width=0.57):
@@ -29,6 +54,18 @@ BOX = [_rule(10, 50, 100, 50), _rule(10, 60, 100, 60), _rule(10, 50, 10, 60), _r
 HEAD_IN = [_rule(40, 50, 40, 60), _rule(70, 50, 70, 60)]
 BODY_IN = [_rule(40, 60, 40, 75), _rule(70, 60, 70, 75)]
 BODY_OUT = [_rule(10, 60, 10, 75), _rule(100, 60, 100, 75), _rule(10, 75, 100, 75)]
+
+
+def test_a1_a_rule_under_every_course_is_per_mk(tmp_path):
+    result = _build(tmp_path, spec_fixtures.make_mk2_lines_pdf, row_lines=True)
+    mk = result.recipe["tabel_mk"]
+    assert mk["komponen"] == "tabel_mk@2" and mk["garis"] == {"baris": "per_mk"}
+    assert "garis_baris" not in mk and "warna_en" not in mk
+    assert _rendered_pages(tmp_path, result) == 1
+    warnings = []
+    per_mk = mk2.garis(_facts(BOX + HEAD_IN + BODY_IN + BODY_OUT + [
+        _rule(10, 65, 100, 65), _rule(10, 70, 100, 70)]), warnings)
+    assert per_mk["baris"] == "per_mk" and warnings == []
 
 
 def test_a2_every_zone_side_maps_to_the_garis_tabel_enum():
@@ -90,6 +127,16 @@ def test_a3b_valign_picks_the_engines_nearest_placement():
     assert mk2.valign_of([tight]) is None             # a cell no taller than its text says nothing
 
 
+def test_a3c_a_parent_heading_over_two_columns_is_header_induk(tmp_path):
+    result = _build(tmp_path, spec_fixtures.make_mk2_header_induk_pdf)
+    mk = result.recipe["tabel_mk"]
+    assert mk["header_induk"] == [{"teks": ["Nilai"], "dari": 4, "sampai": 5}]
+    assert mk["h_header_induk"] == 5.0 and mk["h_header"] == 10.0
+    assert [h[0] for h in mk["header"]] == ["No", "Kode", "Mata Kuliah", "SKS", "Huruf", "Angka"]
+    assert "valign_header" not in mk                  # centred in their cells: the default M
+    assert _rendered_pages(tmp_path, result) == 1
+
+
 def test_a3d_a_source_line_break_stays_when_the_joined_line_fits():
     face = ["Arial", "B", 9.0]
     assert mk2._joined(["Kode", "MK"], 30.0, face) == "Kode\nMK"
@@ -114,6 +161,52 @@ def test_a4_the_line_pitch_of_wrapped_cells_is_h_baris():
     assert mk2._row_metrics(facts, {"h_baris": 3.6, "h_pad": 1.0}) == (4.2, 3.1)
     facts.exact_rows = False                           # rows holding several courses: keep @1's
     assert mk2._row_metrics(facts, {"h_baris": 3.6, "h_pad": 1.0}) == (3.6, 1.0)
+
+
+def test_a5_a_continuation_without_its_header_draws_none(tmp_path):
+    result = _build(tmp_path, spec_fixtures.make_mk2_no_header_continuation_pdf)
+    mk = result.recipe["tabel_mk"]
+    assert mk["header_lanjutan"] is False
+    assert mk["y_lanjutan"] == 20.0                   # the first course row's own top on page 2
+    assert len(result.sample["content"]) == 41
+    assert _rendered_pages(tmp_path, result) == 2
+
+
+def test_a6_a_black_en_line_is_never_blue(tmp_path):
+    result = _build(tmp_path, spec_fixtures.make_mk2_en_colour_pdf)
+    mk = result.recipe["tabel_mk"]
+    assert mk["komponen"] == "tabel_mk@2" and "warna_en" not in mk and "warna_header_en" not in mk
+    assert result.sample["content"][0]["mata_kuliah_en"] == "Course 01"
+    red = _build(tmp_path / "red", spec_fixtures.make_mk2_en_colour_pdf, colour=spec_fixtures.RED)
+    assert red.recipe["tabel_mk"]["warna_en"] == "#cc0000"
+
+
+def test_a7_level_rows_are_sejajar_and_a_lower_block_gets_geser_y(tmp_path):
+    level = _build(tmp_path, spec_fixtures.make_mk2_side_by_side_pdf)
+    mk = level.recipe["tabel_mk"]
+    assert [b["x"] for b in mk["blok"]] == [8.0, 106.0]
+    assert mk["susunan"]["baris"] == "sejajar"
+    assert [row["no"] for row in level.sample["content"]] == [str(n) for n in range(1, 20)]
+    assert _rendered_pages(tmp_path, level) == 1
+    dropped = _build(tmp_path / "drop", spec_fixtures.make_mk2_side_by_side_pdf, right_drop=5.0)
+    mk = dropped.recipe["tabel_mk"]
+    assert "baris" not in mk["susunan"]                  # mandiri: the default
+    assert mk["blok"][1]["geser_y"] == {"pertama": 5.0}
+    assert "penutup" not in dropped.recipe               # the blocks' own bottom lines are the table's
+
+
+def test_a7_a_coloured_value_column_is_warna_kolom(tmp_path):
+    result = _build(tmp_path, spec_fixtures.make_mk2_lines_pdf, value_colour=spec_fixtures.RED)
+    assert result.recipe["tabel_mk"]["warna_kolom"] == [None, None, None, None, "#cc0000", "#cc0000"]
+
+
+def test_the_lowest_component_that_is_enough_stays_tabel_mk1(tmp_path):
+    """§14.2 item 6: the mini transcript's table (boxed, blue EN, @1's header
+    spots) needs nothing @2 has -- tabel_mk@1 and recipe v1, as before."""
+    result = _build(tmp_path, spec_fixtures.make_mini_transkrip_pdf)
+    assert result.recipe["versi"] == 1
+    assert result.recipe["tabel_mk"]["komponen"] == "tabel_mk@1"
+    assert result.recipe["tabel_mk"]["warna_en"] == "#0066ff"
 
 
 def test_fitted_faces_never_grow_a_font():

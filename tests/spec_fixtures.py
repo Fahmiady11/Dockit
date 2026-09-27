@@ -635,3 +635,132 @@ def make_legends_pdf(path) -> Path:
     _grid(pdf, 12, top + 30, [30, 40], [["Kategori", "Catatan"], ["K1", "Isi satu"],
                                         ["K2", "Isi dua"], ["K3", "Isi tiga"]])
     return _finish(pdf, path)
+
+
+# -- F4b amendment fixtures (2026-09-27): tabel_mk@2, pages, text style -----
+#
+# Synthetic like everything above: courses "Mata Kuliah 01", codes "MK101",
+# students "MHS-0001". One maker per rule of spec §14.5 (A1-A7, B1-B6,
+# C1-C5, D), built on one ruled-table drawer whose lines are switched on
+# zone by zone.
+
+MK2_WIDTHS = [10, 20, 70, 12, 14, 14]
+MK2_HEADS = [("No", ""), ("Kode", ""), ("Mata Kuliah", ""), ("SKS", ""), ("Huruf", ""), ("Angka", "")]
+RED = (204, 0, 0)
+
+
+def _mk2_course(n: int) -> list[str]:
+    grade, point = GRADES[n % len(GRADES)]
+    return [str(n + 1), f"MK{101 + n}", f"Mata Kuliah {n + 1:02d}", "3", grade, point]
+
+
+def _mk2_table(pdf, left: float, top: float, first: int, count: int, *, header: bool = True,
+               header_lines: str = "kotak", header_inner: bool = True, body_inner: bool = True,
+               body_outer: str = "kotak", row_lines: bool = False, induk: bool = False,
+               en_colour=None, value_colour=(0, 0, 0), row_h: float = 6.0,
+               widths=MK2_WIDTHS) -> float:
+    """A ruled course table whose lines are drawn zone by zone (`garis_tabel`
+    vocabulary): header box/top-bottom/none and inner lines, body verticals,
+    body outline, a line under every course. With `induk`, "Nilai" spans
+    the last two columns over "Huruf | Angka" and the other headings are
+    rowspan cells. `en_colour`: each name gets an italic EN line in it.
+    Returns the table bottom (mm)."""
+    xs = [left]
+    for w in widths:
+        xs.append(xs[-1] + w)
+    right = xs[-1]
+    h_head = 10.0
+    y = top
+    if header:
+        pdf.set_draw_color(0, 0, 0)
+        for c, (head, _) in enumerate(MK2_HEADS):
+            if induk and c >= 4:
+                _text(pdf, xs[c], top + 5.6, 4, head, "B", 9, w=widths[c], align="C")
+            else:
+                _text(pdf, xs[c], top + 3.0, 4, head, "B", 9, w=widths[c], align="C")
+        if induk:
+            _text(pdf, xs[4], top + 0.6, 4, "Nilai", "B", 9, w=widths[4] + widths[5], align="C")
+            if header_inner:
+                pdf.line(xs[4], top + 5, right, top + 5)
+        if header_lines in ("kotak", "atas_bawah"):
+            pdf.line(left, top, right, top)
+            pdf.line(left, top + h_head, right, top + h_head)
+        if header_lines == "kotak":
+            pdf.line(left, top, left, top + h_head)
+            pdf.line(right, top, right, top + h_head)
+        if header_inner:
+            for c in range(1, len(widths)):
+                pdf.line(xs[c], top + (5 if induk and c == 5 else 0), xs[c], top + h_head)
+        y = top + h_head
+    body_top = y
+    if not header and body_outer == "kotak":
+        pdf.line(left, body_top, right, body_top)
+    for n in range(first, first + count):
+        values = _mk2_course(n)
+        for c, value in enumerate(values):
+            align = "L" if c == 2 else "C"
+            colour = value_colour if c >= 4 else (0, 0, 0)
+            line_h = 3.6 if en_colour is not None and c == 2 else 4.0
+            dy = 0.7 if en_colour is not None and c == 2 else (row_h - 4.0) / 2
+            _text(pdf, xs[c], y + dy, line_h, value, "", 9, colour, w=widths[c], align=align)
+        if en_colour is not None:
+            _text(pdf, xs[2], y + 4.0, 3.2, f"Course {n + 1:02d}", "I", 8, en_colour, w=widths[2])
+        y += row_h
+        if row_lines and n < first + count - 1:
+            pdf.line(left, y, right, y)
+    if body_inner:
+        for c in range(1, len(widths)):
+            pdf.line(xs[c], body_top, xs[c], y)
+    if body_outer in ("kotak", "samping"):
+        pdf.line(left, body_top, left, y)
+        pdf.line(right, body_top, right, y)
+    if body_outer in ("kotak", "bawah"):
+        pdf.line(left, y, right, y)
+    return y
+
+
+def make_mk2_lines_pdf(path, **lines) -> Path:
+    """A1/A2: one page, a biodata block and a 12-course table whose lines are
+    `lines` (the keyword arguments of `_mk2_table`)."""
+    pdf = _pdf("P")
+    pdf.add_page()
+    y = _title_and_biodata(pdf, 12, 15)
+    _mk2_table(pdf, 12, y + 6, 0, 12, **lines)
+    return _finish(pdf, path)
+
+
+def make_mk2_header_induk_pdf(path) -> Path:
+    """A3: "Nilai" over "Huruf | Angka", the other headings centred in their
+    full-height cells; codes centred, names left, numbers centred."""
+    return make_mk2_lines_pdf(path, induk=True)
+
+
+def make_mk2_no_header_continuation_pdf(path) -> Path:
+    """A5/B2: the table goes on to page 2 without repeating its header; the
+    last page ends with a short remainder."""
+    pdf = _pdf("P")
+    pdf.add_page()
+    y = _title_and_biodata(pdf, 12, 15)
+    _mk2_table(pdf, 12, y + 6, 0, 36, row_lines=True)
+    pdf.add_page()
+    bottom = _mk2_table(pdf, 12, 20, 36, 5, header=False, row_lines=True)
+    _ttd(pdf, 120, bottom + 6)
+    return _finish(pdf, path)
+
+
+def make_mk2_en_colour_pdf(path, colour=(0, 0, 0)) -> Path:
+    """A6: every name with an italic EN line in `colour` (black by default)."""
+    return make_mk2_lines_pdf(path, en_colour=colour, row_h=8.0)
+
+
+def make_mk2_side_by_side_pdf(path, *, right_drop: float = 0.0) -> Path:
+    """A7/B3: two ruled tables side by side with the same columns, 10 courses
+    left and 9 right; the right one's header `right_drop` mm lower (rows
+    then no longer level with the left's)."""
+    pdf = _pdf("P")
+    pdf.add_page()
+    y = _title_and_biodata(pdf, 12, 15)
+    widths = [8, 14, 40, 8, 10, 10]
+    _mk2_table(pdf, 8, y + 6, 0, 10, widths=widths)
+    _mk2_table(pdf, 106, y + 6 + right_drop, 10, 9, widths=widths)
+    return _finish(pdf, path)

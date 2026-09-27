@@ -42,7 +42,7 @@ from dataclasses import dataclass, field
 
 from ...errors import DockitError
 from .. import common, ops
-from . import biodata, daftar, graphics, penutup, tabel, tabel_runs, text, units, versi
+from . import biodata, daftar, graphics, mk2, penutup, tabel, tabel_runs, text, units, versi
 from . import kosakata as vocab
 
 DEFAULT_MARGIN = [10.0, 10.0, 10.0]
@@ -141,8 +141,19 @@ def _table_primitives(entry, cells, rules, warnings) -> tuple[list[dict], set[in
     """An unrecognised static table: its own rules as garis, its cell
     text as teks -- position-faithful, not dynamic."""
     owned = set(ops.table_owned_rules(cells, rules))
-    out = [element for element in (graphics.garis(rules[i], warnings=warnings)
-                                   for i in sorted(owned)) if element]
+    top, bottom = float(entry["bbox"][1]), float(entry["bbox"][3])
+    out = []
+    for i in sorted(owned):
+        rule = rules[i]
+        if rule.get("dir") == "v" and (rule["y"] < top - TOL_PT or rule["y"] + rule["h"] > bottom + TOL_PT):
+            # F4b amendment: a border shared with the table above stops at this table's edge
+            y0, y1 = max(rule["y"], top), min(rule["y"] + rule["h"], bottom)
+            if y1 - y0 <= TOL_PT:
+                continue
+            rule = dict(rule, y=y0, h=y1 - y0)
+        element = graphics.garis(rule, warnings=warnings)
+        if element:
+            out.append(element)
     runs = _cell_runs([cell for row in cells for cell in row if cell], warnings)
     prefix = _safe(entry["id"])
     for element in text.elements(runs, page=entry["page"], align_of=lambda r: None,
@@ -389,8 +400,12 @@ def _lanjutan(items: list[tuple[int, dict]], pages: list[int],
 
 
 def _check_overlap(elements: list[dict], limit_mm: float, name: str, what: str,
-                   warnings: list[str]) -> None:
-    """Header content that reaches below where the table starts overprints it."""
+                   warnings: list[str], below_mm: float | None = None) -> None:
+    """Header content that reaches below where the table starts overprints it
+    (content under the table's own limit, a page number in the bottom band,
+    does not)."""
+    if below_mm is not None:
+        elements = [e for e in elements if _top_mm(e) < below_mm]
     if not elements:
         return
     low = max(_bottom_mm(e) for e in elements)
@@ -637,7 +652,7 @@ def build(pack, *, pages: list[int] | None = None, jenis: str | None = None) -> 
     if mk is not None and mk.first_page not in wanted:
         warnings.append(f"tabel_mk: the table's first page ({mk.first_page}) is not "
                         "selected; halaman.pertama gets no content from it")
-    mk_ids = {m.entry["id"] for m in mk.members} if mk else set()
+    mk_ids = ({m.entry["id"] for m in mk.members} | mk.extra_ids) if mk else set()
     members = {m.page: m for m in selected} if mk else {}
     last_table_page = mk.last.page if mk else None
     head_page = mk.first_page if mk else wanted[0]
@@ -819,7 +834,26 @@ def build(pack, *, pages: list[int] | None = None, jenis: str | None = None) -> 
             placed.append((where_of(element), element))
 
         free = [op for op in graphic if not (op["op"] == "rule" and id(op) in consumed_rules)]
+        block_bottoms = []
+        if mk is not None and mk.facts is not None and member is not None:
+            for bp in next((p for p in mk.facts.pages if p and p[0].page == n), []):
+                block_bottoms.append((units.mm(bp.x0), units.mm(bp.x1), units.mm(bp.body_bottom)))
         for element in graphics.elements(free, warnings=warnings):
+            if element["tipe"] == "garis" and element["y1"] == element["y2"] and any(
+                    x0 - 1.0 <= min(element["x1"], element["x2"]) and max(element["x1"], element["x2"]) <= x1 + 1.0
+                    and abs(element["y1"] - bottom) <= 1.0 for x0, x1, bottom in block_bottoms):
+                continue    # a block's own bottom line: tabel_mk@2 draws it (garis_tabel)
+            if (member is not None and n == last_table_page and element["tipe"] == "garis"
+                    and element["x1"] == element["x2"]
+                    and left_limit - 1.0 <= element["x1"] <= right_limit + 1.0
+                    and min(element["y1"], element["y2"]) < bottom_limit
+                    and max(element["y1"], element["y2"]) > units.mm(member.body_bottom) + 1.0):
+                # a table border drawn on down past the course rows (footer rows,
+                # a summary box): its part under the rows is penutup, the rest the table's
+                element = dict(element, y1=round(max(bottom_limit, units.mm(member.body_bottom)), 1),
+                               y2=max(element["y1"], element["y2"]))
+                placed.append(("closing", element))
+                continue
             placed.append((where_of(element), element))
 
         beside = [element for where, element in placed if where == "beside"]
@@ -861,10 +895,16 @@ def build(pack, *, pages: list[int] | None = None, jenis: str | None = None) -> 
     }
     if mk is not None:
         recipe["tabel_mk"] = mk.element
+        if mk.facts is not None:
+            # F4b amendment §14.5 A: tabel_mk@2 when the source needs it (lowest component otherwise)
+            mk.facts.rules = {n: mk2.strokes(parts[n][1]) for n in parts}
+            recipe["tabel_mk"] = mk2.upgrade(mk.element, mk.facts, warnings=warnings)
         _check_overlap(recipe["halaman"]["pertama"], mk.element["y_pertama"],
-                       "halaman.pertama", "tabel_mk.y_pertama", warnings)
+                       "halaman.pertama", "tabel_mk.y_pertama", warnings,
+                       below_mm=mk.element["batas_y"]["pertama"])
         _check_overlap(recipe["halaman"]["lanjutan"], mk.element["y_lanjutan"],
-                       "halaman.lanjutan", "tabel_mk.y_lanjutan", warnings)
+                       "halaman.lanjutan", "tabel_mk.y_lanjutan", warnings,
+                       below_mm=mk.element["batas_y"]["lanjutan"])
         if last_table_page not in wanted:
             warnings.append(f"penutup: the table's last page ({last_table_page}) is not "
                             f"selected; no penutup ({len(closing)} element(s) after the "

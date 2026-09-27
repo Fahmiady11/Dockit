@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 from .. import ops
 from ..fonts import map_font
 from . import kosakata as vocab
-from . import units
+from . import mk2, units
 
 H_PAD_MM = 1.0          # extra height per course, as in the reference recipe
 DEFAULT_Y_LANJUTAN = 25.0
@@ -74,6 +74,10 @@ class MkTable:
     footer_cells: list[dict] = field(default_factory=list)
     footer_rules: list[dict] = field(default_factory=list)
     consumed_runs: dict[int, set[int]] = field(default_factory=dict)  # page -> id(run), run tables
+    sample_pages: list[int] = field(default_factory=list)   # page of each sample row (B3 merge)
+    facts: object = None     # mk2.Facts: the source geometry tabel_mk@2 is read from
+    extra_ids: set = field(default_factory=set)   # manifest tables merged in as a block (B3)
+    copy_pages: list[int] = field(default_factory=list)   # pages of a later chain copying this one (B6)
 
     @property
     def first_page(self) -> int:
@@ -105,9 +109,21 @@ def _split_rows(cells) -> tuple[list[int], list[int], list[int]] | None:
                           if _row_span(cells[r])[0] < head_bottom - EDGE_TOL_PT]
     rest = [r for r in rows if r not in header]
     body = []
+    reach = [0.0] * len(cells[rows[0]])   # per column: bottom of the last cell seen
+    for r in header:
+        for c, cell in enumerate(cells[r]):
+            if cell and c < len(reach):
+                reach[c] = max(reach[c], float(cell["bbox"][3]))
     for r in rest:
-        if not all(cells[r]):
+        top = _row_span(cells[r])[0]
+        # F4b amendment: a column covered by a taller cell from the row above
+        # (two blocks whose rows do not line up, TA) still makes the row complete
+        if not all(cell or (c < len(reach) and reach[c] > top + EDGE_TOL_PT)
+                   for c, cell in enumerate(cells[r])):
             break
+        for c, cell in enumerate(cells[r]):
+            if cell and c < len(reach):
+                reach[c] = max(reach[c], float(cell["bbox"][3]))
         body.append(r)
     footer = [r for r in rest if r not in body]
     return (header, body, footer) if body else None
@@ -309,6 +325,8 @@ def _segments(member: Member, columns: list[int], name: int | None) -> list[dict
     holds its centre, since codes and grades are centred against a
     course name of several lines.
     """
+    if rows_are_courses(member, columns):
+        return _row_segments(member, columns, name)
     anchor = name if name is not None else columns[0]
     starts: list[float] = []
     previous_en = True
@@ -338,6 +356,70 @@ def _segments(member: Member, columns: list[int], name: int | None) -> list[dict
         if name is not None:
             segment["lines"] = (len(segment["cols"][name]["id"])
                                 + len(segment["cols"][name]["en"]))
+        else:
+            segment["lines"] = max(len(v["id"]) for v in segment["cols"].values())
+    return segments
+
+
+SHORT_CELL = 8           # a column of values this short (a number, a code, a grade) ...
+
+
+def rows_are_courses(member: Member, columns: list[int]) -> bool:
+    """F4b amendment: is every lattice body row one course? It is when the
+    leftmost short-value column (a course number or code) never holds more
+    than one line in a row -- a row holding several courses stacks them there."""
+    if member.entry.get("strategy", "lattice") != "lattice" or not member.body_rows:
+        return False
+    short = []
+    for c in columns:
+        lines = [_text(x) for r in member.body_rows if c < len(member.cells[r])
+                 for x in _lines(member.cells[r][c])]
+        if lines and statistics.median(len(t) for t in lines) <= SHORT_CELL:
+            short.append(c)
+    if not short:
+        return False
+    first = short[0]      # the leftmost one: a course number or code
+    return all(len(_lines(member.cells[r][first])) <= 1 for r in member.body_rows
+               if first < len(member.cells[r]))
+
+
+def course_rows(member: Member, columns: list[int]) -> list[list[int]]:
+    """F4b amendment: the body rows of one block grouped per course. In a
+    lattice every body row is one course -- each cell's lines are that
+    course's, however the source centred them -- except a row whose only
+    text is in the block's main text column (a name the source wrapped onto
+    a row of its own, tes3), which continues the course above."""
+    rows = [r for r in member.body_rows
+            if any(_lines(member.cells[r][c]) for c in columns if c < len(member.cells[r]))]
+    lengths = {c: sum(len(_cell_text(member.cells[r][c])) for r in rows if c < len(member.cells[r]))
+               for c in columns}
+    main = max(columns, key=lambda c: lengths[c]) if columns else None
+    groups: list[list[int]] = []
+    for r in rows:
+        filled = [c for c in columns if c < len(member.cells[r]) and _lines(member.cells[r][c])]
+        if groups and filled == [main]:
+            groups[-1].append(r)
+        else:
+            groups.append([r])
+    return groups
+
+
+def _row_segments(member: Member, columns: list[int], name: int | None) -> list[dict]:
+    """One segment per course (`course_rows`), in reading order."""
+    segments = []
+    for group in course_rows(member, columns):
+        cols = {c: {"id": [], "en": []} for c in columns}
+        for r in group:
+            for c in columns:
+                lines = _lines(member.cells[r][c]) if c < len(member.cells[r]) else []
+                cols[c]["id"] += [_text(x) for x in lines if not (c == name and _italic(x))]
+                cols[c]["en"] += [_text(x) for x in lines if c == name and _italic(x)]
+        top = _row_span(member.cells[group[0]])[0]
+        segments.append({"top": top, "cols": cols})
+    for k, segment in enumerate(segments):
+        segment["pitch"] = segments[k + 1]["top"] - segment["top"] if k + 1 < len(segments) else None
+        if name is not None:
+            segment["lines"] = len(segment["cols"][name]["id"]) + len(segment["cols"][name]["en"])
         else:
             segment["lines"] = max(len(v["id"]) for v in segment["cols"].values())
     return segments
@@ -406,7 +488,7 @@ def column_role(role: str | None, texts: list[str], patterns: dict) -> tuple[str
     pattern matches -- the header's role when there is one, else the role
     that fits the cells best (first in vocabulary order on a tie)."""
     texts = [text for text in texts if text]
-    if not texts:
+    if not texts or not patterns:   # a vocabulary with no cell shapes (ijazah) matches nothing
         return role, 0.0
 
     def share(name: str) -> float:
@@ -530,6 +612,74 @@ def detect(pack, *, page_rules: dict[int, list[dict]], page_height_mm: float,
     best = pick(candidates)
     if best is None:
         return None
+    partner = _partner(best, candidates, kosakata)
+    if partner is not None and partner.members[0].x0 < best.members[0].x0:
+        best, partner = partner, best      # the left table is the first block
+    table = _build(best, page_rules, page_height_mm, warnings)
+    if partner is not None:
+        # F4b amendment B3: a second table beside it on the same page(s), same roles and
+        # column pattern, is its right block -- never a chain of its own
+        right = _build(partner, page_rules, page_height_mm, [])
+        table = _merge(table, right, warnings)
+    table.copy_pages = _copies(best, partner, candidates, kosakata, warnings)
+    return table
+
+
+COPY_TOL_MM = 2.5        # B6: a copy chain's header top and column starts, this close
+COPY_ROWS = 0.10         # B6: ... and as many body rows, within this share
+
+
+def _copies(best, partner, candidates: list, kosakata, warnings: list[str]) -> list[int]:
+    """B6: the pages of every later chain that repeats the chosen one page by
+    page (a translated copy): same header roles in the same order, header top
+    and column starts within COPY_TOL_MM, as many body rows (COPY_ROWS)."""
+    last = max(m.page for m in best.members + (partner.members if partner else []))
+    head = best.members[0]
+    edges = _edges(head)
+    roles = _roles(head, best.blocks[0], kosakata)
+    pages = []
+    for other in candidates:
+        if other is best or other is partner or other.first_page <= last:
+            continue
+        if len(other.members) != len(best.members) or len(other.blocks) != len(best.blocks):
+            continue
+        ok = True
+        for a, b in zip(best.members, other.members):
+            ea, eb = _edges(a), _edges(b)
+            if (len(ea) != len(eb) or abs(units.mm(a.top - b.top)) > COPY_TOL_MM
+                    or any(abs(units.mm(x - y)) > COPY_TOL_MM for x, y in zip(ea, eb))
+                    or abs(len(a.body_rows) - len(b.body_rows)) > COPY_ROWS * max(len(a.body_rows), 1)):
+                ok = False
+                break
+        if ok and _roles(other.members[0], other.blocks[0], kosakata) == roles and edges:
+            pages += [m.page for m in other.members]
+            warnings.append(f"tabel_mk: rantai halaman {[m.page for m in other.members]} mengulang "
+                            f"tabel halaman {[m.page for m in best.members]}; salinan (B6)")
+    return pages
+
+
+def course_header_only(pack, kosakata, eligible: set[str]) -> bool:
+    """§14.5 E: does a table of the document carry a course-table header (the
+    vocabulary's roles, a code or name column among >= MIN_KOLOM) but no
+    course rows -- a KHS/KRS printed without course data?"""
+    if kosakata is None or not kosakata.kolom_mk:
+        return False
+    for entry in pack.manifest().get("tables", []):
+        cells = pack.table_cells(entry["id"]) or []
+        rows = [row for row in cells if any(row)]
+        if not rows:
+            continue
+        head = [_cell_text(c) for c in rows[0] if c]
+        roles = [kosakata.role_of([h]) for h in head]
+        found = [r for r in roles if r]
+        if len(found) >= MIN_KOLOM and {"kode", "nama"} & set(found):
+            split = _split_rows(cells)
+            if split is None or len(split[1]) < MIN_BARIS:
+                return True
+    return False
+
+
+def _build(best, page_rules, page_height_mm, warnings) -> MkTable:
     warnings.extend(best.notes)
     members = best.members
     blocks = best.blocks
@@ -661,6 +811,10 @@ def detect(pack, *, page_rules: dict[int, list[dict]], page_height_mm: float,
     element["susunan"] = {"halaman_penuh": "isi_kiri_dulu", "halaman_akhir": "bagi_rata"}
 
     table = MkTable(element=element, members=members, sample=[])
+    seg_pages = [member.page for member in members for block in blocks
+                 for _ in _segments(member, block, name if block is columns else
+                                    (None if name is None else name + len(columns)))]
+    table.sample_pages = seg_pages
     for s in segments:
         row = {}
         for position, c in enumerate(s["cols"]):
@@ -693,6 +847,184 @@ def detect(pack, *, page_rules: dict[int, list[dict]], page_height_mm: float,
         if member.footer_rows:
             warnings.append(f"table {member.entry['id']}: merged rows on a "
                             "non-final page dropped (tabel_mk repeats only its header)")
+    table.facts = _facts(members, blocks, name, page_rules)
+    return table
+
+
+# ---------- F4b amendment: source geometry for tabel_mk@2 (mk2.Facts) ----------
+
+def _mk2_line(record) -> mk2.Line:
+    x0, top, x1, bottom = (float(v) for v in record["bbox"])
+    runs = [r for r in record.get("runs") or [] if (r.get("text") or "").strip()]
+    font = (runs[0].get("font") or {}) if runs else {}
+    colours = Counter((r.get("font") or {}).get("color") or "#000000" for r in runs)
+    return mk2.Line(text=_text(record), x0=x0, x1=x1, top=top, bottom=bottom,
+                    size=float(font.get("size") or 9.0), italic=_italic(record),
+                    colour=colours.most_common(1)[0][0] if colours else None)
+
+
+def _facts(members: list[Member], blocks: list[list[int]], name: int | None,
+           page_rules: dict[int, list[dict]]) -> mk2.Facts:
+    pages = []
+    for index, member in enumerate(members):
+        edges = _edges(member)
+        page = []
+        for b, block in enumerate(blocks):
+            cols = [(edges[c], edges[c + 1]) for c in block]
+            courses = []
+            for group in course_rows(member, block):
+                cells = [[] for _ in block]
+                en = []
+                boxes = []
+                for r in group:
+                    row = member.cells[r]
+                    for position, c in enumerate(block):
+                        lines = _lines(row[c]) if c < len(row) else []
+                        if name is not None and position == name:
+                            cells[position] += [_mk2_line(x) for x in lines if not _italic(x)]
+                            en += [_mk2_line(x) for x in lines if _italic(x)]
+                        else:
+                            cells[position] += [_mk2_line(x) for x in lines]
+                    boxes += [cell["bbox"] for cell in (row[c] for c in block if c < len(row)) if cell]
+                if not boxes:
+                    continue
+                courses.append(mk2.Course(top=min(float(x[1]) for x in boxes),
+                                          bottom=max(float(x[3]) for x in boxes), cells=cells, en=en))
+            has_header = bool(member.header_rows)
+            bp = mk2.BlockPage(page=member.page, cols=cols,
+                               header_top=member.top if has_header else None,
+                               header_bottom=member.header_bottom if has_header else None,
+                               courses=courses)
+            if index == 0 and has_header:
+                bp.cells = _head_cells(member, block, edges)
+            page.append(bp)
+        pages.append(page)
+    exact = all(rows_are_courses(m, block) for m in members for block in blocks)
+    return mk2.Facts(pages=pages, rules={m.page: page_rules.get(m.page, []) for m in members},
+                     name=name, exact_rows=exact)
+
+
+def _head_cells(member: Member, block: list[int], edges: list[float]) -> list:
+    """The header cells of one block, columns numbered within the block: the
+    lowest cell with text per column (`anak` under a parent, else `penuh`) and
+    each parent spanning >= 2 columns (`induk`)."""
+    out, parents = [], {}
+    for position, c in enumerate(block):
+        chosen, level = None, "penuh"
+        for depth, r in enumerate(member.header_rows):
+            cell = _covering(member.cells, r, c, edges)
+            if cell is None or not _lines(cell):
+                continue
+            spans = [q for q in block if float(cell["bbox"][0]) - EDGE_TOL_PT <= edges[q]
+                     and edges[q + 1] <= float(cell["bbox"][2]) + EDGE_TOL_PT]
+            lower = any(_covering(member.cells, r2, c, edges) not in (None, cell)
+                        and _lines(_covering(member.cells, r2, c, edges))
+                        for r2 in member.header_rows[depth + 1:])
+            if len(spans) >= 2 and lower:
+                entry = parents.setdefault(id(cell), [cell, []])
+                entry[1].append(position)
+                continue
+            chosen, level = cell, ("anak" if any(position in v[1] for v in parents.values()) else "penuh")
+        if chosen is None:
+            continue
+        x0, top, x1, bottom = (float(v) for v in chosen["bbox"])
+        out.append(mk2.HeadCell(dari=position, sampai=position, x0=x0, x1=x1, top=top, bottom=bottom,
+                                lines=[_mk2_line(x) for x in _lines(chosen)], level=level))
+    for cell, positions in parents.values():
+        x0, top, x1, bottom = (float(v) for v in cell["bbox"])
+        out.append(mk2.HeadCell(dari=min(positions), sampai=max(positions), x0=x0, x1=x1, top=top,
+                                bottom=bottom, lines=[_mk2_line(x) for x in _lines(cell)], level="induk"))
+    return out
+
+
+PARTNER_TOL_MM = 1.5     # B3: the other table's column starts, relative to its first, this close
+                         # (spec 1.0; example7's two halves differ by 1.3mm -- ledger)
+PARTNER_TOP_MM = 15.0    # B3: its header may start this much lower (-> geser_y)
+
+
+def _partner(best: _Candidate, candidates: list, kosakata):
+    """B3: the chain beside `best` on its pages -- same header roles in the
+    same order, the same relative column pattern, on the same pages, to its
+    right -- or None."""
+    if len(best.blocks) != 1:
+        return None
+    head = best.members[0]
+    edges = _edges(head)
+    widths = [units.mm(edges[c] - edges[best.blocks[0][0]]) for c in best.blocks[0]]   # relative starts
+    roles = _roles(head, best.blocks[0], kosakata)
+    for other in candidates:
+        if other is best or len(other.blocks) != 1 or other.first_page != best.first_page:
+            continue
+        o_head = other.members[0]
+        o_edges = _edges(o_head)
+        o_widths = [units.mm(o_edges[c] - o_edges[other.blocks[0][0]]) for c in other.blocks[0]]
+        beside = o_edges[0] >= edges[-1] - EDGE_TOL_PT or o_edges[-1] <= edges[0] + EDGE_TOL_PT
+        if (len(o_widths) != len(widths) or not beside
+                or any(abs(a - b) > PARTNER_TOL_MM for a, b in zip(widths, o_widths))
+                or _roles(o_head, other.blocks[0], kosakata) != roles
+                or abs(units.mm(o_head.top - head.top)) > PARTNER_TOP_MM
+                or [m.page for m in other.members] != [m.page for m in best.members][:len(other.members)]):
+            continue
+        return other
+    return None
+
+
+def _roles(member: Member, block: list[int], kosakata) -> list:
+    edges = _edges(member)
+    out = []
+    for c in block:
+        ids, ens, _, parents = _header_text(member, c, edges)
+        out.append(kosakata.role_of(parents + ids + ens) if kosakata is not None else
+                   vocab.normalise(" ".join(ids)))
+    return out
+
+
+def _merge(left: MkTable, right: MkTable, warnings: list[str]) -> MkTable:
+    """Two one-block tables side by side (B3) as one two-block tabel_mk: the
+    left element with the right block added, the sample in the engine's order
+    (per page: left rows, then right rows), members and rules of both."""
+    element = dict(left.element)
+    element["blok"] = left.element["blok"] + right.element["blok"]
+    key_map = dict(zip([k["id"] if isinstance(k, dict) else k for k in right.element["isi"]],
+                       [k["id"] if isinstance(k, dict) else k for k in left.element["isi"]]))
+    for r_key, l_key in zip(right.element["isi"], left.element["isi"]):
+        if isinstance(r_key, dict) and isinstance(l_key, dict) and "en" in r_key and "en" in l_key:
+            key_map[r_key["en"]] = l_key["en"]
+    pages = sorted(set(left.sample_pages) | set(right.sample_pages))
+    sample, sample_pages = [], []
+    for n in pages:
+        for table in (left, right):
+            for row, page in zip(table.sample, table.sample_pages):
+                if page == n:
+                    sample.append({key_map.get(k, k) if table is right else k: v for k, v in row.items()})
+                    sample_pages.append(n)
+    element["h_baris"] = round((left.element["h_baris"] + right.element["h_baris"]) / 2, 2)
+    by_page = {m.page: m for m in right.members}
+    members = []
+    for m in left.members:
+        o = by_page.get(m.page)
+        if o is None:
+            members.append(m)
+            continue
+        members.append(Member(m.entry, m.page, m.cells, m.header_rows, m.body_rows, m.footer_rows,
+                              min(m.top, o.top), max(m.header_bottom, o.header_bottom),
+                              max(m.body_bottom, o.body_bottom), max(m.bottom, o.bottom),
+                              min(m.x0, o.x0), max(m.x1, o.x1)))
+    table = MkTable(element=element, members=members, sample=sample,
+                    consumed={n: left.consumed.get(n, set()) | right.consumed.get(n, set())
+                              for n in set(left.consumed) | set(right.consumed)},
+                    footer_cells=left.footer_cells + right.footer_cells,
+                    footer_rules=left.footer_rules + right.footer_rules)
+    table.sample_pages = sample_pages
+    table.extra_ids = {m.entry["id"] for m in right.members}
+    if left.facts is not None and right.facts is not None:
+        pages_f = []
+        by_page_f = {page[0].page: page for page in right.facts.pages}
+        for page in left.facts.pages:
+            pages_f.append(page + by_page_f.get(page[0].page, []))
+        table.facts = mk2.Facts(pages=pages_f, rules=left.facts.rules, name=left.facts.name)
+    warnings.append(f"tabel_mk: tabel {right.members[0].entry['id']} di samping tabel "
+                    f"{left.members[0].entry['id']} dibaca sebagai blok kanan (B3)")
     return table
 
 

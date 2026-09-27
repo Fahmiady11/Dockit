@@ -30,7 +30,7 @@ import statistics
 from collections import Counter
 from dataclasses import dataclass, field
 
-from . import tabel, text, units
+from . import mk2, tabel, text, units
 
 ROW_TOL = 0.5            # x the smallest size in the row: one baseline
 HEADER_GAP_LINES = 1.8   # header lines at most this many line heights apart
@@ -42,6 +42,7 @@ CONT_GAP_LINES = 1.6     # a wrapped name line is at most this far below
 END_GAP_PITCH = 2.5      # a row this many pitches below the last ends the table
 ROW_MATCH = 0.6          # share of a row's cells matching their column
 ALIGN_TOL_MM = 0.4       # spread under which a column is left/right/centre aligned
+HEAD_CENTRE_MM = 1.0     # A3a: same-width values centred under their heading this close are centred
 H_PAD_RUNS = 1.0
 MAX_UNREAD = 2           # rows right under the header that may be unreadable (overprinted)
 SMALL_FACE_SHARE = 0.25  # body text mixing sizes is drawn at the smallest one with this share
@@ -517,6 +518,12 @@ def _align(block: Block, i: int) -> str:
     x0 = _spread([c.x0 for c in chunks])
     x1 = _spread([c.x1 for c in chunks])
     xc = _spread([c.xc for c in chunks])
+    if chunks and x0 <= ALIGN_TOL_MM and x1 <= ALIGN_TOL_MM:
+        # F4b amendment A3a: every value the same width (a digit, a grade) -- the
+        # spreads cannot tell; centred under its heading is centred
+        head = header_for_regions(block.header, block.regions)[i]
+        if abs(_mm(statistics.median(c.xc for c in chunks) - head.xc)) <= HEAD_CENTRE_MM:
+            return "C"
     if x0 <= ALIGN_TOL_MM or (x0 <= x1 and x0 <= xc):
         return "L"
     if x1 <= ALIGN_TOL_MM or x1 < xc:
@@ -539,7 +546,10 @@ def _edges(block: Block, aligns: list[str]) -> list[float]:
             edges.append(min(right, left + margin))
         else:
             edges.append((left + right) / 2)
-    edges.append(regions[-1][1] + margin)
+    # F4b amendment: the outer columns reach as far as their heading does
+    heads = header_for_regions(block.header, regions)
+    edges[0] = min(edges[0], heads[0].x0 - margin)
+    edges.append(max(regions[-1][1], heads[-1].x1) + margin)
     return edges
 
 
@@ -720,7 +730,88 @@ def _table(chain: list[PageTable], kosakata, page_height_mm: float,
                         "(teks bertumpuk); dibuang")
     table = tabel.MkTable(element=element, members=members, sample=sample)
     table.consumed_runs = {t.page: t.consumed for t in chain}
+    table.sample_pages = [t.page for t in chain for block in t.blocks for _ in block.courses]
+    table.facts = _facts(chain, aligns, name, y_pertama, y_lanjutan, element["h_header"])
     return table
+
+
+def _run_line(chunk: Chunk) -> mk2.Line:
+    italic = all("I" in (r.get("style") or "") for r in chunk.runs) if chunk.runs else False
+    colours = Counter(r.get("color") or "#000000" for r in chunk.runs)
+    return mk2.Line(text=chunk.text, x0=chunk.x0, x1=chunk.x1, top=chunk.top, bottom=chunk.bottom,
+                    size=chunk.size, italic=italic,
+                    colour=colours.most_common(1)[0][0] if colours else None)
+
+
+def _facts(chain: list[PageTable], aligns: list[str], name: int | None, y_pertama: float,
+           y_lanjutan: float, h_header: float) -> mk2.Facts:
+    """The source geometry of an unruled table (mk2.Facts): column edges as
+    the recipe draws them, the header zone the recipe gives it, header cells
+    from the header chunks (a chunk over >= 2 columns is a parent), and every
+    course with the chunks of its rows."""
+    pt = units.PT_PER_MM
+    pages = []
+    for index, table in enumerate(chain):
+        y_head = (y_pertama if index == 0 else y_lanjutan) * pt
+        page = []
+        for block in table.blocks:
+            edges = _edges(block, aligns)
+            cols = [(edges[i], edges[i + 1]) for i in range(len(edges) - 1)]
+            courses = []
+            starts = {c.baseline for c in block.courses}
+            current = None
+            for row in block.rows:
+                placed = place(row, block.regions) or []
+                if row.baseline in starts or current is None:
+                    current = mk2.Course(top=row.top, bottom=row.bottom, cells=[[] for _ in cols])
+                    courses.append(current)
+                current.bottom = max(current.bottom, row.bottom)
+                for i, chunk in placed:
+                    if i >= len(cols) or chunk.synthetic:
+                        continue
+                    line = _run_line(chunk)
+                    if name is not None and i == name and line.italic:
+                        current.en.append(line)
+                    else:
+                        current.cells[i].append(line)
+            for k, course in enumerate(courses):   # a course's box reaches halfway to its neighbours
+                if k + 1 < len(courses):
+                    mid = (course.bottom + courses[k + 1].top) / 2
+                    course.bottom, courses[k + 1].top = mid, mid
+            bp = mk2.BlockPage(page=table.page, cols=cols, header_top=y_head,
+                               header_bottom=y_head + h_header * pt, courses=courses)
+            if index == 0:
+                bp.cells = _head_cells(block, cols, y_head, y_head + h_header * pt)
+            page.append(bp)
+        pages.append(page)
+    return mk2.Facts(pages=pages, rules={}, name=name, aligns=list(aligns), unruled=True)
+
+
+def _head_cells(block: Block, cols, top: float, bottom: float) -> list:
+    chunks = [c for r in block.header_rows for c in r.chunks]
+    out, parents = [], []
+    for chunk in chunks:
+        spans = [i for i, (x0, x1) in enumerate(cols) if _overlap(chunk.x0, chunk.x1, x0, x1) > 0.3 * (x1 - x0)]
+        if len(spans) >= 2 and any(o is not chunk and o.top > chunk.bottom - 0.5
+                                   and _overlap(o.x0, o.x1, chunk.x0, chunk.x1) > 0 for o in chunks):
+            parents.append((min(spans), max(spans), chunk))
+    parent_ids = {id(c) for _, _, c in parents}
+    split = None
+    for dari, sampai, chunk in parents:
+        kids = [o for o in chunks if id(o) not in parent_ids and o.top > chunk.bottom - 0.5
+                and _overlap(o.x0, o.x1, chunk.x0, chunk.x1) > 0]
+        low = min((o.top for o in kids), default=chunk.bottom)
+        split = (chunk.bottom + low) / 2
+        out.append(mk2.HeadCell(dari=dari, sampai=sampai, x0=cols[dari][0], x1=cols[sampai][1], top=top,
+                                bottom=split, lines=[_run_line(chunk)], level="induk"))
+    for i, (x0, x1) in enumerate(cols):
+        mine = [c for c in chunks if id(c) not in parent_ids and x0 <= c.xc <= x1]
+        under = next(((d, s_) for d, s_, _ in parents if d <= i <= s_), None)
+        cell_top = split if under is not None and split is not None else top
+        out.append(mk2.HeadCell(dari=i, sampai=i, x0=x0, x1=x1, top=cell_top, bottom=bottom,
+                                lines=[_run_line(c) for c in mine],
+                                level="anak" if under is not None else "penuh"))
+    return out
 
 
 def layout_above(runs: list[dict], top: float) -> list[tuple[float, float]]:
