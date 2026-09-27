@@ -31,6 +31,8 @@ def _all_elements(recipe):
                 yield from walk(element["elemen"])
     yield from walk(recipe["halaman"]["pertama"])
     yield from walk(recipe["halaman"].get("lanjutan", []))
+    for extra in recipe["halaman"].get("tambahan", []):
+        yield from walk(extra["elemen"])
     yield from walk((recipe.get("penutup") or {}).get("elemen", []))
 
 
@@ -51,7 +53,8 @@ def test_a_transcript_becomes_a_recipe_with_its_components(tmp_path):
     assert [e["tipe"] for e in recipe["penutup"]["elemen"]] == ["ttd"]
     assert "bagian_atas" not in recipe["penutup"]
     assert result.stats == {"target": "spec", "pages": 1,
-                            "elements": {"biodata": 1, "tabel_mk": 1, "teks": 1, "ttd": 1}}
+                            "elements": {"biodata": 1, "tabel_mk": 1, "teks": 1, "ttd": 1},
+                            "urutan_halaman": [1]}
     assert len(result.sample["content"]) == 4
     assert validate(_write(tmp_path, result)[0]).stdout == "VALID\n"
 
@@ -71,12 +74,16 @@ def test_landscape_recipe_validates_and_renders_landscape(tmp_path):
 
 
 def test_a_document_without_a_table_keeps_page_one_as_text(tmp_path):
-    """Review Focus 3: no tabel_mk, no penutup, page 2 reported -- and the
-    prose ingest read as a stream table is not dropped as 'inside a table'."""
+    """Review Focus 3: no tabel_mk, no penutup -- and the prose ingest read as
+    a stream table is not dropped as 'inside a table'. F4b amendment B5:
+    page 2 is no longer skipped; it is halaman.tambahan[0] (recipe v2)."""
     result = spec.build(_pack(tmp_path, spec_fixtures.make_text_only_pdf(tmp_path / "t.pdf")))
     assert "tabel_mk" not in result.recipe and "penutup" not in result.recipe
     assert len(result.recipe["halaman"]["pertama"]) == 6
-    assert any("page 2: skipped" in w for w in result.warnings)
+    assert result.recipe["versi"] == 2
+    assert [len(t["elemen"]) for t in result.recipe["halaman"]["tambahan"]] == [6]
+    assert result.stats["urutan_halaman"] == [1, 2]
+    assert not any("page 2: skipped" in w for w in result.warnings)
     assert not any("inside the table band" in w for w in result.warnings)
     assert result.sample == {"content": []}
     assert validate(_write(tmp_path, result)[0]).returncode == 0
@@ -91,12 +98,13 @@ def test_a_multi_page_transcript_validates_renders_and_keeps_its_running_header(
     result = spec.build(_pack(tmp_path, pdf))
     recipe = result.recipe
     assert [e["tipe"] for e in recipe["halaman"]["pertama"]] == ["teks", "biodata"]
-    assert [e["isi"] for e in recipe["halaman"]["lanjutan"]] == ["Transkrip Akademik - lanjutan"]
-    assert all(f"halaman.lanjutan: nomor halaman 'Halaman {n}' dibuang (SKEMA v1 tanpa "
-               "placeholder halaman)" in result.warnings for n in (2, 3))
+    # F4b amendment B1: the page number repeats on pages 2 and 3 as {halaman}
+    assert [e["isi"] for e in recipe["halaman"]["lanjutan"]] == ["Halaman {halaman}",
+                                                                 "Transkrip Akademik - lanjutan"]
+    assert recipe["versi"] == 2
     assert [e["tipe"] for e in recipe["penutup"]["elemen"]] == ["ttd"]
     assert result.stats["pages"] == 3
-    assert result.stats["elements"] == {"biodata": 1, "tabel_mk": 1, "teks": 2, "ttd": 1}
+    assert result.stats["elements"] == {"biodata": 1, "tabel_mk": 1, "teks": 3, "ttd": 1}
     assert len(result.sample["content"]) == 62
     ids = _ids(recipe)
     assert len(ids) == len(set(ids)), ids
@@ -107,15 +115,20 @@ def test_a_multi_page_transcript_validates_renders_and_keeps_its_running_header(
     assert len(PdfReader(str(tmp_path / "out.pdf")).pages) == 3
 
 
-def test_content_after_the_tables_last_page_is_stacked_into_penutup(tmp_path):
+def test_content_after_the_tables_last_page_is_its_penutup_on_a_page_of_its_own(tmp_path):
+    """F4b amendment B4: the page after the table's last page is the penutup
+    the source spilled -- drawn on a new page (jarak keeps it off the table
+    page), rendered as the source's four pages."""
     pdf = spec_fixtures.make_multi_page_transkrip_pdf(tmp_path / "t.pdf", ttd_on_own_page=True)
     result = spec.build(_pack(tmp_path, pdf))
     assert [e["tipe"] for e in result.recipe["penutup"]["elemen"]] == ["ttd"]
-    assert any("page 4: content after the table's last page stacked" in w
-               for w in result.warnings)
+    assert result.recipe["penutup"]["elemen"][0]["y"] == 0.0
+    assert result.stats["urutan_halaman"] == [1, 2, 3, 4]
+    assert "penutup: seluruhnya di halaman berikut sumber; mulai di y_lanjutan (B4)" in result.warnings
     recipe_path, data_path = _write(tmp_path, result)
     assert validate(recipe_path).stdout == "VALID\n"
     assert render(recipe_path, data_path, tmp_path / "out.pdf") == 0
+    assert len(PdfReader(str(tmp_path / "out.pdf")).pages) == 4
 
 
 def test_colliding_ids_are_suffixed_with_a_warning():
@@ -236,14 +249,14 @@ def test_a_repeat_is_matched_without_its_room_width_or_float_noise():
     assert warnings == []
 
 
-def test_page_numbers_never_become_halaman_lanjutan(tmp_path):
-    """Review #4 (ruling) on a two-page transcript: the only continuation
-    page's header is kept (with its warning), its page number is not."""
+def test_page_numbers_become_the_halaman_placeholder_in_halaman_lanjutan(tmp_path):
+    """Review #4 (ruling), F4b amendment B1: on a two-page transcript the only
+    continuation page's header is kept (with its warning), and its page
+    number is now {halaman} (recipe v2), never the literal "Halaman 2"."""
     result = spec.build(_multi(tmp_path, continuation_pages=1))
     assert [e["isi"] for e in result.recipe["halaman"]["lanjutan"]] == [
-        "Transkrip Akademik - lanjutan"]
-    assert ("halaman.lanjutan: nomor halaman 'Halaman 2' dibuang "
-            "(SKEMA v1 tanpa placeholder halaman)") in result.warnings
+        "Halaman {halaman}", "Transkrip Akademik - lanjutan"]
+    assert result.recipe["versi"] == 2
     assert any("taken from the only continuation page" in w for w in result.warnings)
     assert validate(_write(tmp_path, result)[0]).stdout == "VALID\n"
 
@@ -415,17 +428,21 @@ def test_the_paper_pass_walks_grup_children_and_landscape_width():
     assert any("'g'" in w and "empty" in w for w in warnings)
 
 
-def test_pages_after_the_table_stop_stacking_when_a_fresh_page_is_full(tmp_path):
-    """Final review C2: two dense text pages after the table's last page
-    stack past the page height; the one that no longer fits is dropped."""
+def test_pages_after_the_table_are_its_spilled_penutup_and_then_extra_pages(tmp_path):
+    """Final review C2, replaced by F4b amendment B4/B5: nothing after the
+    table's last page is dropped any more -- page 2 is the penutup's spilled
+    part (a grup the engine moves to a new page), page 3 a halaman.tambahan."""
     pdf = spec_fixtures.make_table_then_dense_pages_pdf(tmp_path / "t.pdf")
     result = spec.build(_pack(tmp_path, pdf))
-    assert "penutup: halaman 3+ tidak muat, dibuang" in result.warnings
-    assert any("page 2: content after the table's last page stacked" in w
-               for w in result.warnings)
+    penutup = result.recipe["penutup"]
+    assert [e["tipe"] for e in penutup["elemen"]] == ["ttd", "grup"]
+    assert penutup["bagian_atas"] == 1 and penutup["elemen"][1]["id"] == "penutup_lanjut"
     texts = [e.get("isi", "") for e in _all_elements(result.recipe)]
     assert "Baris isi nomor 40 halaman 2." in texts
-    assert not any(t.endswith("halaman 3.") for t in texts)
+    assert "Baris isi nomor 40 halaman 3." in [e.get("isi") for e in
+                                               result.recipe["halaman"]["tambahan"][0]["elemen"]]
+    assert result.stats["urutan_halaman"] == [1, 2, 3]
+    assert not any("dibuang" in w and "halaman" in w for w in result.warnings)
     assert not any("PdfSpecOverflowException" in w for w in result.warnings)
     recipe_path, data_path = _write(tmp_path, result)
     checked = validate(recipe_path)
@@ -504,6 +521,7 @@ def test_an_unruled_transcript_over_two_pages_validates_and_renders_both(tmp_pat
     assert not any(spec_fixtures.FOOTER_TEXT in (e.get("isi") or "") for e in _all_elements(recipe))
     assert ("page 2: footer/nomor halaman 'Dicetak dari sistem akademik contoh' bukan penutup; "
             "dibuang") in result.warnings
+    assert result.stats["urutan_halaman"] == [1, 2]
     assert len(result.sample["content"]) == 45
     recipe_path, data_path = _write(tmp_path, result)
     assert validate(recipe_path).stdout == "VALID\n"

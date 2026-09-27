@@ -623,7 +623,55 @@ def _gap(value: float, what: str, reason: str, warnings: list[str]) -> float:
     return gap
 
 
-def compose(elements: list[dict], base_mm: float, *, warnings: list[str]) -> dict | None:
+def compose(elements: list[dict], base_mm: float, *, warnings: list[str],
+            spill: list[dict] | None = None, y_lanjutan: float = 25.0,
+            y_maxpage: float | None = None) -> dict | None:
+    """The penutup, with the part the source printed on the next page (`spill`,
+    F4b amendment B4) as a last `grup` the engine moves to a new page.
+
+    `bagian_atas` is then the number of elements on the table's last page; the
+    spilled grup's children keep their y relative to its first one, which the
+    engine draws at `y_lanjutan`. The grup's `alir` is the room the source
+    left under the upper part, less the spilled part's height (at least 1mm
+    more than fits): with the table ending where the source's did, the engine
+    moves the spill to a new page as the source did. Nothing is dropped: a
+    spilled part taller than a fresh page is PENUTUP_TIDAK_LENGKAP."""
+    if not spill:
+        return _compose(elements, base_mm, warnings=warnings)
+    from ...errors import DockitError
+    spill = sorted(spill, key=lambda e: (round(_top(e), 1), e.get("x", e.get("x1", 0))))
+    top = min(_top(e) for e in spill)
+    height = max(_bottom(e) for e in spill) - top
+    room = (y_maxpage if y_maxpage is not None else 322.0) - y_lanjutan
+    if height > room:
+        raise DockitError("PENUTUP_TIDAK_LENGKAP",
+                          f"penutup: {len(spill)} elemen di halaman berikut setinggi {round(height, 1)}mm, "
+                          f"melebihi ruang satu halaman {round(room, 1)}mm; tidak ada yang dibuang",
+                          hint="periksa halaman penutup sumber")
+    if any(e["tipe"] == "tabel_daftar" for e in spill):
+        warnings.append("penutup: tabel_daftar di halaman penutup berikutnya; tidak dipisah ke "
+                        "grup (tabel_daftar hanya di level atas), penutup digambar menurut aturan v1")
+        return _compose(elements + spill, base_mm, warnings=warnings)
+    limit = y_maxpage if y_maxpage is not None else 322.0
+    grup = {"tipe": "grup", "id": "penutup_lanjut", "elemen": [graphics.shift(e, top) for e in spill]}
+    if not elements:
+        block = {"jarak": round(max(limit - base_mm - height, 0.0) + 1.0, 1),
+                 "elemen": [graphics.shift(e, top) for e in spill]}
+        warnings.append("penutup: seluruhnya di halaman berikut sumber; mulai di y_lanjutan (B4)")
+        return block
+    upper = _compose(elements, base_mm, warnings=warnings)
+    upper_bottom = max(_bottom(e) for e in elements)
+    grup["alir"] = round(max(limit - upper_bottom - height, 0.0) + 1.0, 1)
+    upper.pop("bagian_atas", None)
+    n_atas = len(upper["elemen"])
+    upper["elemen"] = upper["elemen"] + [grup]
+    upper["bagian_atas"] = n_atas
+    warnings.append(f"penutup: {len(spill)} elemen dari halaman berikut sumber (B4); "
+                    f"bagian_atas {n_atas}")
+    return upper
+
+
+def _compose(elements: list[dict], base_mm: float, *, warnings: list[str]) -> dict | None:
     """Absolute-mm elements under the table -> the `penutup` object.
 
     `base_mm` is where the table ends on its last page; `jarak` is the

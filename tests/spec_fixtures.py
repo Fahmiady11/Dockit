@@ -766,6 +766,73 @@ def make_mk2_side_by_side_pdf(path, *, right_drop: float = 0.0) -> Path:
     return _finish(pdf, path)
 
 
+def make_page_numbers_pdf(path) -> Path:
+    """B1: a two-page table, "Halaman n dari 2" centred in each page's bottom
+    band and a one-off number ("Nomor 0000000001") in the biodata."""
+    pdf = _pdf("P")
+    pdf.add_page()
+    y = _title_and_biodata(pdf, 12, 15)
+    _mk2_table(pdf, 12, y + 6, 0, 36)
+    _text(pdf, 80, 285, 4, "Halaman 1 dari 2", w=50, align="C")
+    pdf.add_page()
+    bottom = _mk2_table(pdf, 12, 20, 36, 6)
+    _ttd(pdf, 120, bottom + 6)
+    _text(pdf, 80, 285, 4, "Halaman 2 dari 2", w=50, align="C")
+    return _finish(pdf, path)
+
+
+def make_penutup_spill_pdf(path) -> Path:
+    """B2/B4: the table fills page 1; its summary stays under it and the
+    signature went on to page 2 (the penutup spilled, no continuation)."""
+    pdf = _pdf("P")
+    pdf.add_page()
+    y = _title_and_biodata(pdf, 12, 15)
+    bottom = _mk2_table(pdf, 12, y + 6, 0, 36)
+    _rekap(pdf, 12, bottom + 4)
+    pdf.add_page()
+    _text(pdf, 12, 20, 4, "Catatan: dokumen contoh", "", 9)
+    _ttd(pdf, 120, 30)
+    return _finish(pdf, path)
+
+
+def make_no_table_pages_pdf(path, *, course_header: bool = False) -> Path:
+    """B5 / §14.5 E: three pages of certificate-like text, no course table --
+    each page a different synthetic student. With `course_header`, page 1
+    carries a course-table header with no course row under it (a KHS
+    printed without course data)."""
+    pdf = _pdf("P")
+    for page in range(3):
+        pdf.add_page()
+        _text(pdf, 60, 30, 8, "IJAZAH CONTOH", "B", 16)
+        _text(pdf, 40, 50, 5, f"Diberikan kepada MHS-{page + 1:04d}", "", 11)
+        _text(pdf, 40, 60, 5, f"Nomor Induk 000000000{page + 1}", "", 11)
+        _text(pdf, 40, 70, 5, "Program Studi Ilmu Contoh", "", 11)
+        if course_header and page == 0:
+            _grid(pdf, 20, 90, [10, 60, 20, 12, 14], [["No", "Nama Mata Kuliah", "Kode", "SKS", "Nilai"],
+                                                    ["", "Jumlah", "", "0", ""]])
+    return _finish(pdf, path)
+
+
+def make_copy_chain_pdf(path) -> Path:
+    """B6: a one-page transcript closed by its summary and signature, then the
+    same transcript laid out the same way with English headings."""
+    pdf = _pdf("P")
+    pdf.add_page()
+    y = _title_and_biodata(pdf, 12, 15)
+    bottom = _mk2_table(pdf, 12, y + 6, 0, 20)
+    _ttd(pdf, 120, _rekap(pdf, 12, bottom + 4) + 2)
+    pdf.add_page()
+    y = _english_title_and_biodata(pdf, 12, 15)
+    saved = list(MK2_HEADS)
+    MK2_HEADS[:] = [("No", ""), ("Code", ""), ("Course", ""), ("Credit", ""), ("Grade", ""), ("Point", "")]
+    try:
+        bottom = _mk2_table(pdf, 12, y + 6, 0, 20)
+    finally:
+        MK2_HEADS[:] = saved
+    _ttd(pdf, 120, _rekap(pdf, 12, bottom + 4) + 2)
+    return _finish(pdf, path)
+
+
 def make_styled_biodata_pdf(path) -> Path:
     """C1/C2: bold biodata labels (one row regular), red values (one row
     black), under a small course table."""

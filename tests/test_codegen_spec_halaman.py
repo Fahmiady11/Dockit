@@ -1,5 +1,8 @@
-"""F4b amendment 2026-09-27, spec §14.5 B: pages and flow. This task adds
-B3 (two tables on one page as one table); the page tasks add the rest."""
+"""F4b amendment 2026-09-27, spec §14.5 B: pages and flow -- page numbers as
+{halaman}/{jumlah_halaman} (B1), the continuation margins (B2), two tables
+on one page as one table (B3), the penutup the source spilled onto the next
+page (B4), halaman.tambahan (B5), copies per chain and the render order the
+gate pairs by (B6), and KHS without course data staying one page (§14.5 E)."""
 
 import json
 
@@ -7,6 +10,7 @@ from pypdf import PdfReader
 
 from dockit.codegen import spec
 from dockit.docpack import DocPack
+from dockit.errors import DockitError
 from dockit.ingest import ingest
 from tests import spec_fixtures
 from tests.spec_helpers import render, validate
@@ -28,9 +32,99 @@ def _render(tmp_path, result):
     return PdfReader(str(tmp_path / "out.pdf"))
 
 
+def _isi(elements):
+    return [e.get("isi") for e in elements]
+
+
+def test_b1_page_numbers_become_placeholders_on_every_page(tmp_path):
+    result = _build(tmp_path, spec_fixtures.make_page_numbers_pdf)
+    recipe = result.recipe
+    assert recipe["versi"] == 2
+    assert "Halaman {halaman} dari {jumlah_halaman}" in _isi(recipe["halaman"]["pertama"])
+    assert _isi(recipe["halaman"]["lanjutan"]) == ["Halaman {halaman} dari {jumlah_halaman}"]
+    assert recipe["tabel_mk"]["komponen"] == "tabel_mk@2"      # {jumlah_halaman} needs @2
+    reader = _render(tmp_path, result)
+    texts = [page.extract_text() for page in reader.pages]
+    assert len(texts) == 2
+    assert "Halaman 1 dari 2" in texts[0] and "Halaman 2 dari 2" in texts[1]
+
+
+def test_b1_an_identifier_or_a_count_in_the_band_is_never_a_page_number(tmp_path):
+    assert spec._page_placeholder({"tipe": "teks", "isi": "0000000001"}, 1, 2) is None
+    assert spec._page_placeholder({"tipe": "teks", "isi": "138"}, 1, 2) is None
+    assert spec._page_placeholder({"tipe": "teks", "isi": "Hal 2/3"}, 2, 3)["isi"] == (
+        "Hal {halaman}/{jumlah_halaman}")
+    assert spec._page_placeholder({"tipe": "teks", "isi": "2"}, 2, 2)["isi"] == "{halaman}"
+    result = _build(tmp_path, spec_fixtures.make_penutup_spill_pdf)
+    texts = [e.get("isi") for e in spec._recipe_elements(result.recipe)]
+    assert "138" in texts                                    # the summary's value stays
+    assert not any("'138'" in w for w in result.warnings)
+
+
+def test_b2_b4_a_penutup_the_source_spilled_keeps_its_page(tmp_path):
+    result = _build(tmp_path, spec_fixtures.make_penutup_spill_pdf)
+    penutup = result.recipe["penutup"]
+    assert [e["tipe"] for e in penutup["elemen"]][-1] == "grup"
+    assert penutup["elemen"][-1]["id"] == "penutup_lanjut"
+    assert penutup["bagian_atas"] == len(penutup["elemen"]) - 1
+    assert [e["tipe"] for e in penutup["elemen"][-1]["elemen"]] == ["teks", "ttd"]
+    assert result.recipe["tabel_mk"]["y_lanjutan"] == 20.1    # B2: the spill page's own top
+    assert result.stats["urutan_halaman"] == [1, 2]
+    reader = _render(tmp_path, result)
+    assert len(reader.pages) == 2
+    assert "Ketua Program Studi" in reader.pages[1].extract_text()
+
+
+def test_b4_a_spilled_part_taller_than_a_page_fails_instead_of_dropping():
+    try:
+        spec.penutup.compose([], 250.0, warnings=[], spill=[
+            {"tipe": "kotak", "x": 10.0, "y": 20.0, "w": 10.0, "h": 280.0}], y_lanjutan=25.0, y_maxpage=289.0)
+    except DockitError as err:
+        assert err.code == "PENUTUP_TIDAK_LENGKAP" and "tidak ada yang dibuang" in str(err)
+    else:
+        raise AssertionError("expected PENUTUP_TIDAK_LENGKAP")
+
+
+def test_b5_a_document_without_a_course_table_keeps_every_page(tmp_path):
+    result = _build(tmp_path, spec_fixtures.make_no_table_pages_pdf, jenis="ijazah")
+    halaman = result.recipe["halaman"]
+    assert result.recipe["versi"] == 2 and "tabel_mk" not in result.recipe
+    assert [e["isi"] for e in halaman["tambahan"][1]["elemen"]][:2] == [
+        "IJAZAH CONTOH", "Diberikan kepada MHS-0003"]
+    assert result.stats["urutan_halaman"] == [1, 2, 3]
+    assert len(_render(tmp_path, result).pages) == 3
+
+
+def test_b5_more_than_ten_extra_pages_is_too_many_elements(tmp_path, monkeypatch):
+    monkeypatch.setattr(spec, "MAX_TAMBAHAN", 1)
+    try:
+        _build(tmp_path, spec_fixtures.make_no_table_pages_pdf, jenis="ijazah")
+    except DockitError as err:
+        assert err.code == "TOO_MANY_ELEMENTS" and "halaman.tambahan: 2 halaman" in str(err)
+    else:
+        raise AssertionError("expected TOO_MANY_ELEMENTS")
+
+
+def test_e_a_khs_without_course_rows_stays_one_page(tmp_path):
+    """§14.5 E: the vocabulary sees a course-table header with no course row --
+    no halaman.tambahan, so the gate still fails on the pages left out."""
+    result = _build(tmp_path, spec_fixtures.make_no_table_pages_pdf, jenis="khs", course_header=True)
+    assert "tambahan" not in result.recipe["halaman"] and "tabel_mk" not in result.recipe
+    assert result.stats["urutan_halaman"] == [1]
+    assert any("header tabel MK tanpa baris MK" in w for w in result.warnings)
+
+
+def test_b6_a_later_chain_repeating_the_table_is_a_copy(tmp_path):
+    result = _build(tmp_path, spec_fixtures.make_copy_chain_pdf)
+    assert result.stats["halaman_diabaikan"] == [{"halaman": 2, "alasan": "salinan"}]
+    assert result.stats["urutan_halaman"] == [1]
+    assert len(result.sample["content"]) == 20
+    assert len(_render(tmp_path, result).pages) == 1
+
 
 def test_b3_two_tables_side_by_side_are_one_table_on_one_page(tmp_path):
     result = _build(tmp_path, spec_fixtures.make_mk2_side_by_side_pdf)
     assert len(result.recipe["tabel_mk"]["blok"]) == 2
     assert any("dibaca sebagai blok kanan (B3)" in w for w in result.warnings)
+    assert result.stats["urutan_halaman"] == [1]
     assert len(_render(tmp_path, result).pages) == 1
