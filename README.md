@@ -673,11 +673,60 @@ before F4b.
   own separator), the rows it printed go to the sample under the source
   name (`--sample-data` → `{"content": [...], "skala_nilai": [...]}`), a
   `duplicate_header` grid or side-by-side halves of one source become
-  `bagi` 2–3. The recipe is `"versi": 2` with `"jenis": "transkrip"` **only**
-  when it holds a `tabel_daftar`; otherwise it stays `"versi": 1`. A legend
+  `bagi` 2–3. The recipe is `"versi": 2` with `"jenis"` **only** when it
+  uses a v2 feature (`versi.fitur_v2`, the twin of SIAKAD's
+  `PdfSpecValidator::fiturV2()`); otherwise it stays `"versi": 1`. A legend
   with a column that maps to nothing keeps the old path (`tabel_keterangan`
   or primitives). A `tabel_daftar` in the penutup is never put in a `grup`
   (SKEMA-v2), so that penutup has no `bagian_atas`.
+
+- **Source fidelity (F4b amendment of 2026-09-27, spec §14).** What the
+  source shows and recipe v1 cannot, the recipe now carries (recipe v2):
+  - *Table lines and cells (A)*: the course table becomes `tabel_mk@2`
+    (`codegen/spec/mk2.py`) when the source needs a field `@1` cannot show
+    — `garis` (a `garis_tabel` object: header and body rule sides, read
+    from the first block's own rules and stroked boxes, mapped to the
+    nearest enum value that draws less when the source has no exact
+    match), `align_header` (a header-cell alignment that is not centred)
+    and `valign_isi` (one vote for the whole body's vertical placement);
+    body column `align` is a v1 field too, so an alignment-only difference
+    is written in without forcing `@2` (§14.2 item 6). Also: `header_induk`
+    (a parent heading spanning >= 2 columns — one spanning fewer,
+    overlapping another, or beyond the validator's `MAKS_INDUK` entries is
+    dropped, with a warning, rather than sent to a validator that would
+    reject it), the header's source line breaks, `h_baris` as the
+    wrapped-line pitch, `header_lanjutan: false` when a continuation page
+    draws no header, `sejajar` for level side-by-side blocks or
+    `geser_y` on whichever block's header sits lower (dropped, with a
+    warning, when the shift would push that header past `batas_y`), and
+    `warna_kolom` for a coloured value column; otherwise it stays
+    `tabel_mk@1`. Font sizes are fitted by codegen so 90% of the source's
+    own lines keep their own width (never enlarged); the engine never
+    shrinks a font.
+  - *Pages (B)*: page numbers in the top/bottom band become
+    `{halaman}` / `{jumlah_halaman}` (an identifier, a count or prose never
+    does); the page after the table's last page is the penutup's spilled
+    part, drawn as a `grup` the engine moves to a new page (`bagian_atas`)
+    — unless the spill holds a `tabel_daftar`, which is never put in a
+    `grup` (as above) and is instead stacked in source order under the
+    table page's own part (or, when that part is empty, positioned to
+    open its own page), drawn by the ordinary v1 rules. Either way,
+    nothing is dropped: a spilled part taller than one fresh page is an
+    error (`PENUTUP_TIDAK_LENGKAP`), never truncated. Every later page,
+    and every page of a document without a course table, is a
+    `halaman.tambahan` (at most 10, else `TOO_MANY_ELEMENTS`); two tables
+    side by side on one page are one table of two blocks; a later chain
+    repeating the table page by page is a copy (`halaman_diabaikan`,
+    `salinan`). `stats.urutan_halaman` lists the source page each rendered
+    page stands for, in render order — the similarity gate pairs pages by
+    it.
+  - *Text style (C) and legends (D)*: biodata `gaya_label` and `warna_isi`
+    (per row when one row differs), a label never glued to its value,
+    a legend's own lines as a `garis_tabel` object (`garis`) on
+    `tabel_daftar`.
+  - *Vocabularies (E)*: `ijazah`, `krs`, `khs`, `kartu_ujian` (alias
+    `kartuujian`) — dockit-only, no `daftar` for them. A KHS whose course
+    header has no course rows stays one page (no `halaman.tambahan`).
 
 `tests/test_codegen_targets_unchanged.py` checks that every other target
 (`fpdf`/`tcpdf --mode template`, `convert --to docx-layout`/`html`) still
