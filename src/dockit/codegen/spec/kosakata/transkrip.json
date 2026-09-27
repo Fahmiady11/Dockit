@@ -1,0 +1,214 @@
+{
+ "jenis": "transkrip",
+ "kolom_mk": {
+  "nomor": [
+   "no",
+   "nomor",
+   "no urut",
+   "number",
+   "nr"
+  ],
+  "kode": [
+   "kode",
+   "kode mk",
+   "kode mata kuliah",
+   "kode matakuliah",
+   "kd mk",
+   "kode mtk",
+   "code",
+   "course code",
+   "subject code"
+  ],
+  "nama": [
+   "mata kuliah",
+   "matakuliah",
+   "nama mata kuliah",
+   "nama matakuliah",
+   "nama mk",
+   "course",
+   "courses",
+   "course title",
+   "subject",
+   "subjects",
+   "course name"
+  ],
+  "sks": [
+   "sks",
+   "k",
+   "kredit",
+   "credit",
+   "credits",
+   "sks credit",
+   "jumlah sks",
+   "bobot sks"
+  ],
+  "huruf": [
+   "huruf",
+   "nilai huruf",
+   "huruf mutu",
+   "grade",
+   "letter grade",
+   "nilai",
+   "hm",
+   "nh"
+  ],
+  "angka": [
+   "angka",
+   "nilai angka",
+   "angka mutu",
+   "bobot",
+   "grade point",
+   "point",
+   "points",
+   "am",
+   "na",
+   "n"
+  ],
+  "bobot": [
+   "mutu",
+   "bobot x sks",
+   "sks x bobot",
+   "k x n",
+   "kxn",
+   "n x k",
+   "nxk",
+   "mutu x sks",
+   "sks x mutu",
+   "jumlah mutu",
+   "nm",
+   "k n",
+   "total",
+   "credit x point"
+  ],
+  "semester": [
+   "smt",
+   "sem",
+   "semester"
+  ]
+ },
+ "pola_isi": {
+  "nomor": "^[0-9]{1,3}\\.?$",
+  "kode": "^(?=.*[0-9])[A-Za-z0-9][A-Za-z0-9./ -]{1,15}$",
+  "nama": "[A-Za-z]{2,}",
+  "sks": "^[0-9]{1,2}(?:[.,]0{1,2})?$",
+  "huruf": "^(?:[A-E][+−-]?|AB|BC|CD|DE|T|K)$",
+  "angka": "^[0-9]{1,3}(?:[.,][0-9]{1,2})?$",
+  "bobot": "^[0-9]{1,3}(?:[.,][0-9]{1,2})?$",
+  "semester": "^(?:[0-9]{1,2}|[IVX]{1,4})$"
+ },
+ "daftar": {
+  "skala_nilai": {
+   "kunci": [
+    "nhuruf",
+    "nangka",
+    "batasbawah",
+    "batasatas",
+    "keterangan"
+   ],
+   "kolom": [
+    {
+     "sinonim": [
+      "huruf",
+      "nilai huruf",
+      "huruf mutu",
+      "grade",
+      "letter grade",
+      "letter"
+     ],
+     "isi": "{nhuruf}"
+    },
+    {
+     "sinonim": [
+      "angka",
+      "nilai angka",
+      "angka mutu",
+      "bobot",
+      "mutu",
+      "nilai mutu",
+      "grade point",
+      "point",
+      "points"
+     ],
+     "isi": "{nangka}"
+    },
+    {
+     "sinonim": [
+      "rentang",
+      "rentang nilai",
+      "nilai angka",
+      "skor",
+      "score",
+      "range",
+      "nilai",
+      "interval"
+     ],
+     "isi": "{batasbawah}{pisah}{batasatas}",
+     "rentang": true
+    },
+    {
+     "sinonim": [
+      "keterangan",
+      "sebutan",
+      "arti",
+      "kategori",
+      "description",
+      "remark",
+      "remarks"
+     ],
+     "isi": "{keterangan}"
+    }
+   ]
+  },
+  "predikat_kelulusan": {
+   "kunci": [
+    "namapredikat",
+    "namapredikaten",
+    "ipbawah",
+    "ipatas",
+    "bataswaktu"
+   ],
+   "kolom": [
+    {
+     "sinonim": [
+      "ipk",
+      "indeks prestasi kumulatif",
+      "rentang ipk",
+      "gpa",
+      "ip kumulatif"
+     ],
+     "isi": "{ipbawah}{pisah}{ipatas}",
+     "rentang": true
+    },
+    {
+     "sinonim": [
+      "predikat",
+      "predikat kelulusan",
+      "yudisium",
+      "sebutan kelulusan"
+     ],
+     "isi": "{namapredikat}"
+    },
+    {
+     "sinonim": [
+      "predicate",
+      "graduation predicate",
+      "honours",
+      "honors",
+      "predikat en"
+     ],
+     "isi": "{namapredikaten}"
+    },
+    {
+     "sinonim": [
+      "masa studi",
+      "lama studi",
+      "batas waktu",
+      "study period",
+      "masa studi maksimum"
+     ],
+     "isi": "{bataswaktu}"
+    }
+   ]
+  }
+ }
+}
