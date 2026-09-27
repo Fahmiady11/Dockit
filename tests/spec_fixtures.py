@@ -923,11 +923,13 @@ def make_pre_table_page_pdf(path, *, blank: bool = False) -> Path:
 # -- F4b fix-wave G (D1/D2, 2026-09-28) ---------------------------------------
 
 
-def make_two_block_uneven_footer_pdf(path, n: int = 5) -> Path:
+def make_two_block_uneven_footer_pdf(path, n: int = 5, *, left_total: bool = False) -> Path:
     """G-D1 (TP-3): one lattice table, two blocks under a twin header. The left
     block holds n+2 courses; the right block n courses, then two rows of merged
     cells ("label | value", each spanning two columns) beside the left block's
-    last two courses; a full-width note row closes the table."""
+    last two courses; a full-width note row closes the table. With
+    `left_total`, the left block's last row is no course but its own total,
+    drawn in unmerged cells ("| Jumlah SKS | 12 | |", no code)."""
     pdf = _pdf("P")
     pdf.add_page()
     y = _title_and_biodata(pdf, 12, 15)
@@ -941,8 +943,12 @@ def make_two_block_uneven_footer_pdf(path, n: int = 5) -> Path:
             _text(pdf, x, top + 3.8, 3.2, head_en, "I", 8, BLUE, w=w, align="C")
             x += w
     header_bottom = top + 7.3
-    courses = _mk_courses(2 * n + 2)
-    blocks = [courses[:n + 2], courses[n + 2:]]
+    courses = _mk_courses(2 * n + 2 - left_total)
+    blocks = [courses[:n + 2 - left_total], courses[n + 2 - left_total:]]
+    if left_total:
+        ym = header_bottom + (n + 1) * row_h + 2.3
+        _text(pdf, left + widths[0], ym, 3.6, "Jumlah SKS", "B", 9, w=widths[1])
+        _text(pdf, left + widths[0] + widths[1], ym, 3.6, "12", "B", 9, w=widths[2], align="C")
     for b, chunk in enumerate(blocks):
         x0 = left + b * block_w
         for k, (code, name, name_en, sks, grade) in enumerate(chunk):
@@ -998,5 +1004,50 @@ def make_repeated_header_continuation_pdf(path, *, restart: bool = False,
     pdf.add_page()
     y = _title_and_biodata(pdf, 12, 15)
     bottom = _mk2_table(pdf, 12, y + 6, 0 if restart else 36, 6)
+    _ttd(pdf, 120, bottom + 6)
+    return _finish(pdf, path)
+
+
+def _code_table(pdf, left: float, top: float, codes: list[str], row_h: float = 7.0) -> float:
+    """A ruled course table with no numbering column (KODE first), a line under
+    every course; returns its bottom (mm)."""
+    widths = [16, 60, 12, 14]
+    x = left
+    for w, (head, head_en) in zip(widths, TWO_BLOCK_HEADS):
+        _text(pdf, x, top + 0.3, 3.6, head, "B", 9, w=w, align="C")
+        _text(pdf, x, top + 3.8, 3.2, head_en, "I", 8, BLUE, w=w, align="C")
+        x += w
+    right = left + sum(widths)
+    y = top + 7.3
+    pdf.line(left, top, right, top)
+    pdf.line(left, y, right, y)
+    for i, code in enumerate(codes):
+        _text(pdf, left, y + 1.5, 4, code, w=widths[0], align="C")
+        _text(pdf, left + widths[0], y + 1.5, 4, f"Mata kuliah {code}", w=widths[1])
+        _text(pdf, left + widths[0] + widths[1], y + 1.5, 4, "2", w=widths[2], align="C")
+        _text(pdf, left + sum(widths[:3]), y + 1.5, 4, "AB"[i % 2], w=widths[3], align="C")
+        y += row_h
+        pdf.line(left, y, right, y)
+    x = left
+    for w in [0] + widths:
+        x += w
+        pdf.line(x, top, x, y)
+    return y
+
+
+def make_code_table_two_pages_pdf(path, *, copy: bool = False, ttd_first: bool = False) -> Path:
+    """G-D2 review: a code-first course table (no numbering column) over two
+    pages, the title and biodata repeated above page 2's table. Page 2's codes
+    are new ones -- or, with `copy`, page 1's again. With `ttd_first`, page 1
+    is closed by its own signature (one document per page)."""
+    pdf = _pdf("P")
+    pdf.add_page()
+    y = _title_and_biodata(pdf, 12, 15)
+    bottom = _code_table(pdf, 12, y + 6, [f"MK{100 + i}" for i in range(22)])
+    if ttd_first:
+        _ttd(pdf, 120, bottom + 6)
+    pdf.add_page()
+    y = _title_and_biodata(pdf, 12, 15)
+    bottom = _code_table(pdf, 12, y + 6, [f"MK{(100 if copy else 200) + i}" for i in range(6)])
     _ttd(pdf, 120, bottom + 6)
     return _finish(pdf, path)

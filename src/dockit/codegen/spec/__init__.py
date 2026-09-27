@@ -687,15 +687,24 @@ def build(pack, *, pages: list[int] | None = None, jenis: str | None = None) -> 
     whole = common.build_ir(pack, mode="template") if pages else ir
     eligible = {op["id"] for page in whole["pages"] for op in page["ops"]
                 if op["op"] == "table" and op.get("id")}
+    def is_footer(run) -> bool:
+        return id(run) in footer_ids or (
+            float(run["y"]) >= (1 - FOOTER_BAND) * height_pt and _page_number(run["text"]))
+
+    def closed(n: int, y_pt: float) -> bool:
+        """G-D2 review: text under a table on its page (a penutup, a signature),
+        running footers and page numbers aside -- that page's table is closed."""
+        return n in parts and any(float(run["y"]) > y_pt and not is_footer(run)
+                                  for run in parts[n][0])
+
     mk = tabel.detect(pack, page_rules=rules, page_height_mm=height_mm,
-                      eligible=eligible, warnings=warnings, kosakata=kosakata)
+                      eligible=eligible, warnings=warnings, kosakata=kosakata, closed=closed)
     if mk is None and kosakata is not None:
         # F4b §3.2: no ruled course table -- read an unruled one from the runs
         mk = tabel_runs.detect(
             {n: runs for n, (runs, _) in parts.items() if n not in ignored},
             kosakata=kosakata, page_height_mm=height_mm, warnings=warnings,
-            is_footer=lambda run: id(run) in footer_ids or (
-                float(run["y"]) >= (1 - FOOTER_BAND) * height_pt and _page_number(run["text"])))
+            is_footer=is_footer)
     if mk is not None and mk.consumed_runs:
         head_runs = parts[mk.first_page][0]
         for n in sorted(parts):
@@ -1149,9 +1158,19 @@ def build(pack, *, pages: list[int] | None = None, jenis: str | None = None) -> 
             table_part = [e for kind, _n, e in closing if kind == "table"]
             if mk.consumed_runs:
                 base = _run_table_base(mk, table_part)
+            before = len(warnings)
             block = penutup.compose(table_part, base, warnings=warnings, spill=spill_part,
                                     y_lanjutan=recipe["tabel_mk"]["y_lanjutan"],
                                     y_maxpage=height_mm - Y_MAXPAGE_MM)
+            if mk.last.col_rows and any(units.mm(float(c["bbox"][1])) < base - EDGE_MM
+                                        for c in mk.footer_cells):
+                # G-D1: the footer cells of a block sat beside the longer block's
+                # last courses; the penutup cannot, so they open it under the table
+                warnings[before:] = [
+                    w + "; sel footer satu blok di samping baris MK blok lain yang lebih "
+                        "panjang, digambar di bawah tabel"
+                    if w.startswith("penutup: jarak") and "clamped" in w else w
+                    for w in warnings[before:]]
             if block:
                 _cap_tree(block["elemen"], "penutup.elemen")
                 recipe["penutup"] = block
