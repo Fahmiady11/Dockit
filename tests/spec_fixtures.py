@@ -918,3 +918,85 @@ def make_pre_table_page_pdf(path, *, blank: bool = False) -> Path:
     if not blank:
         _text(pdf, 80, 285, 4, "Halaman 2 dari 2", w=50, align="C")
     return _finish(pdf, path)
+
+
+# -- F4b fix-wave G (D1/D2, 2026-09-28) ---------------------------------------
+
+
+def make_two_block_uneven_footer_pdf(path, n: int = 5) -> Path:
+    """G-D1 (TP-3): one lattice table, two blocks under a twin header. The left
+    block holds n+2 courses; the right block n courses, then two rows of merged
+    cells ("label | value", each spanning two columns) beside the left block's
+    last two courses; a full-width note row closes the table."""
+    pdf = _pdf("P")
+    pdf.add_page()
+    y = _title_and_biodata(pdf, 12, 15)
+    left, top, widths, row_h = 12, y + 4, TWO_BLOCK_WIDTHS, 8.2
+    block_w = sum(widths)
+    right = left + 2 * block_w
+    for b in range(2):
+        x = left + b * block_w
+        for w, (head, head_en) in zip(widths, TWO_BLOCK_HEADS):
+            _text(pdf, x, top + 0.3, 3.6, head, "B", 9, w=w, align="C")
+            _text(pdf, x, top + 3.8, 3.2, head_en, "I", 8, BLUE, w=w, align="C")
+            x += w
+    header_bottom = top + 7.3
+    courses = _mk_courses(2 * n + 2)
+    blocks = [courses[:n + 2], courses[n + 2:]]
+    for b, chunk in enumerate(blocks):
+        x0 = left + b * block_w
+        for k, (code, name, name_en, sks, grade) in enumerate(chunk):
+            ym = header_bottom + k * row_h + 0.5
+            _text(pdf, x0, ym, 3.6, code, w=widths[0], align="C")
+            _text(pdf, x0 + widths[0], ym, 3.6, name, w=widths[1])
+            _text(pdf, x0 + widths[0], ym + 3.6, 3.6, name_en, "I", 8, BLUE, w=widths[1])
+            _text(pdf, x0 + widths[0] + widths[1], ym, 3.6, sks, w=widths[2], align="C")
+            _text(pdf, x0 + sum(widths[:3]), ym, 3.6, grade, w=widths[3], align="C")
+    x0 = left + block_w
+    for k, (label, value) in enumerate((("Jumlah SKS", "24"), ("IPK", "3.25"))):
+        ym = header_bottom + (n + k) * row_h + 2.3
+        _text(pdf, x0, ym, 3.6, label, "B", 9, w=widths[0] + widths[1])
+        _text(pdf, x0 + widths[0] + widths[1], ym, 3.6, value, "B", 9,
+              w=widths[2] + widths[3], align="C")
+    body_bottom = header_bottom + (n + 2) * row_h
+    bottom = body_bottom + 6
+    _text(pdf, left, body_bottom + 1.2, 3.6, "Keterangan: dokumen contoh", "", 8)
+    pdf.set_draw_color(0, 0, 0)
+    pdf.set_line_width(0.2)
+    for yy in [top, header_bottom] + [header_bottom + k * row_h for k in range(1, n + 3)] + [bottom]:
+        pdf.line(left, yy, right, yy)
+    xs = [left]
+    for w in widths * 2:
+        xs.append(xs[-1] + w)
+    for c, x in enumerate(xs):
+        if c in (0, 8):
+            pdf.line(x, top, x, bottom)               # outer sides
+        elif c <= 4 or c == 6:
+            pdf.line(x, top, x, body_bottom)          # left block, the right block's label | value
+        else:
+            pdf.line(x, top, x, header_bottom + n * row_h)   # right block inner, over its courses
+    return _finish(pdf, path)
+
+
+def make_repeated_header_continuation_pdf(path, *, restart: bool = False,
+                                          footer: bool = False) -> Path:
+    """G-D2 (TP-4): a numbered course table over two pages; page 2 repeats the
+    title and biodata above the table (its top then lies under 15 % of the page,
+    so ingest does not chain it) and repeats the header. The numbers go on
+    (37..42) -- or, with `restart`, start again at 1 (a copy). With `footer`,
+    page 1's table is closed by a merged total row."""
+    pdf = _pdf("P")
+    pdf.add_page()
+    y = _title_and_biodata(pdf, 12, 15)
+    bottom = _mk2_table(pdf, 12, y + 6, 0, 36)
+    if footer:
+        right = 12 + sum(MK2_WIDTHS)
+        _text(pdf, 13, bottom + 0.5, 4, "Jumlah SKS : 108", "", 9)
+        pdf.line(12, bottom, 12, bottom + 5)
+        pdf.line(right, bottom, right, bottom + 5)
+        pdf.line(12, bottom + 5, right, bottom + 5)
+    pdf.add_page()
+    y = _title_and_biodata(pdf, 12, 15)
+    bottom = _mk2_table(pdf, 12, y + 6, 0 if restart else 36, 6)
+    _ttd(pdf, 120, bottom + 6)
+    return _finish(pdf, path)

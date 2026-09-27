@@ -4,7 +4,8 @@ The table is the docpack's own (`manifest.tables`, `tables/<id>.bbox.json`):
 cell geometry and fonts are read from the bbox sidecar, rule ownership
 from `ops.table_owned_rules`, cell alignment from `ops._cell_aligns` --
 the measurements codegen already makes. A table continued on later pages
-(`continues`) is folded into the same component.
+(`continues`) is folded into the same component -- as is one ingest left
+unchained because a repeated page head pushed it down the page (`_link`).
 
 The recipe's `isi` wants data keys, which only F3 can know, so each
 column gets the slug of its header text (`KODE` -> `kode`) and F3's
@@ -25,6 +26,7 @@ Known limitations:
   table win).
 """
 
+import re
 import statistics
 from collections import Counter
 from dataclasses import dataclass, field
@@ -63,6 +65,10 @@ class Member:
     bottom: float
     x0: float = 0.0     # the table's left and right edges (pt): what classify()
     x1: float = 0.0     # tells "beside the table" by (F4b)
+    # G-D1: per column, the body rows of its block when that block runs on into
+    # rows the other block closes with merged cells (`_extend_blocks`); a column
+    # not in it has `body_rows`
+    col_rows: dict[int, list[int]] = field(default_factory=dict)
 
 
 @dataclass
@@ -127,6 +133,55 @@ def _split_rows(cells) -> tuple[list[int], list[int], list[int]] | None:
         body.append(r)
     footer = [r for r in rest if r not in body]
     return (header, body, footer) if body else None
+
+
+def body_of(member: Member, columns: list[int]) -> list[int]:
+    """The body rows of the block holding `columns` (G-D1)."""
+    if columns and member.col_rows:
+        return member.col_rows.get(columns[0], member.body_rows)
+    return member.body_rows
+
+
+def _extend_blocks(member: Member, blocks: list[list[int]]) -> None:
+    """G-D1 (TP-3): in a table of two blocks, a footer row is still a body row
+    of block k when every column of block k has its own cell there (or one
+    reaching down from the row above, as in `_split_rows`), none of them
+    reaching past the block, and one holds text -- a left block that runs on
+    beside the right block's merged total cells. `_split_rows` judges a row
+    across the whole table; this judges it per block, from the first footer
+    row on, stopping at the first row the block does not own."""
+    if len(blocks) < 2 or not member.footer_rows or not member.body_rows:
+        return
+    cells, edges = member.cells, _edges(member)
+    for block in blocks:
+        end = edges[block[-1] + 1]
+        reach = {c: 0.0 for c in block}
+        for r in member.header_rows + member.body_rows:
+            for c in block:
+                cell = cells[r][c] if c < len(cells[r]) else None
+                if cell:
+                    reach[c] = max(reach[c], float(cell["bbox"][3]))
+        rows = list(member.body_rows)
+        for r in member.footer_rows:
+            row = cells[r]
+            own = [row[c] for c in block if c < len(row) and row[c]]
+            if not own:
+                break
+            top = min(float(cell["bbox"][1]) for cell in own)
+            if not all((c < len(row) and row[c]) or reach[c] > top + EDGE_TOL_PT for c in block):
+                break
+            if float(own[-1]["bbox"][2]) > end + EDGE_TOL_PT or not any(_lines(cell) for cell in own):
+                break
+            for c in block:
+                if c < len(row) and row[c]:
+                    reach[c] = max(reach[c], float(row[c]["bbox"][3]))
+            rows.append(r)
+        if len(rows) > len(member.body_rows):
+            for c in block:
+                member.col_rows[c] = rows
+            member.body_bottom = max(member.body_bottom, max(
+                float(row[c]["bbox"][3]) for row in (cells[r] for r in rows)
+                for c in block if c < len(row) and row[c]))
 
 
 def _header_row_texts(cells, header_rows: list[int]) -> list[str]:
@@ -285,12 +340,12 @@ def _name_column(member: Member, columns: list[int]) -> int | None:
     """The column whose cells stack ID lines over italic EN lines."""
     best, best_count = None, 0
     for c in columns:
-        count = sum(1 for r in member.body_rows
+        count = sum(1 for r in body_of(member, columns)
                     if any(_italic(x) for x in _lines(member.cells[r][c]))
                     and any(not _italic(x) for x in _lines(member.cells[r][c])))
         if count > best_count:
             best, best_count = c, count
-    return best if best_count * 2 >= len(member.body_rows) else None
+    return best if best_count * 2 >= len(body_of(member, columns)) else None
 
 
 def _wrap_name_column(member: Member, columns: list[int],
@@ -303,12 +358,13 @@ def _wrap_name_column(member: Member, columns: list[int],
     Returns `(column, ambiguous)`; `ambiguous` is true when more than
     one column qualifies and the widest was picked."""
     candidates = []
-    if not member.body_rows:
+    body = body_of(member, columns)
+    if not body:
         return None, False
     for c in columns:
-        counts = [len(_lines(member.cells[r][c])) for r in member.body_rows]
+        counts = [len(_lines(member.cells[r][c])) for r in body]
         wrapped = sum(1 for n in counts if n >= 2)
-        if wrapped > 0 and wrapped * 2 >= len(member.body_rows):
+        if wrapped > 0 and wrapped * 2 >= len(body):
             candidates.append((edges[c + 1] - edges[c], c))
     if not candidates:
         return None, False
@@ -330,7 +386,8 @@ def _segments(member: Member, columns: list[int], name: int | None) -> list[dict
     anchor = name if name is not None else columns[0]
     starts: list[float] = []
     previous_en = True
-    for r in member.body_rows:
+    body = body_of(member, columns)
+    for r in body:
         new_row = True
         for record in _lines(member.cells[r][anchor]):
             italic = _italic(record)
@@ -344,7 +401,7 @@ def _segments(member: Member, columns: list[int], name: int | None) -> list[dict
                 for top in starts]
     bounds = [top - EDGE_TOL_PT for top in starts[1:]] + [float("inf")]
     for c in columns:
-        for r in member.body_rows:
+        for r in body:
             for record in _lines(member.cells[r][c]):
                 centre = (float(record["bbox"][1]) + float(record["bbox"][3])) / 2
                 index = next(i for i, bound in enumerate(bounds) if centre < bound)
@@ -368,18 +425,19 @@ def rows_are_courses(member: Member, columns: list[int]) -> bool:
     """F4b amendment: is every lattice body row one course? It is when the
     leftmost short-value column (a course number or code) never holds more
     than one line in a row -- a row holding several courses stacks them there."""
-    if member.entry.get("strategy", "lattice") != "lattice" or not member.body_rows:
+    body = body_of(member, columns)
+    if member.entry.get("strategy", "lattice") != "lattice" or not body:
         return False
     short = []
     for c in columns:
-        lines = [_text(x) for r in member.body_rows if c < len(member.cells[r])
+        lines = [_text(x) for r in body if c < len(member.cells[r])
                  for x in _lines(member.cells[r][c])]
         if lines and statistics.median(len(t) for t in lines) <= SHORT_CELL:
             short.append(c)
     if not short:
         return False
     first = short[0]      # the leftmost one: a course number or code
-    return all(len(_lines(member.cells[r][first])) <= 1 for r in member.body_rows
+    return all(len(_lines(member.cells[r][first])) <= 1 for r in body
                if first < len(member.cells[r]))
 
 
@@ -389,7 +447,7 @@ def course_rows(member: Member, columns: list[int]) -> list[list[int]]:
     course's, however the source centred them -- except a row whose only
     text is in the block's main text column (a name the source wrapped onto
     a row of its own, tes3), which continues the course above."""
-    rows = [r for r in member.body_rows
+    rows = [r for r in body_of(member, columns)
             if any(_lines(member.cells[r][c]) for c in columns if c < len(member.cells[r]))]
     lengths = {c: sum(len(_cell_text(member.cells[r][c])) for r in rows if c < len(member.cells[r]))
                for c in columns}
@@ -427,7 +485,7 @@ def _row_segments(member: Member, columns: list[int], name: int | None) -> list[
 
 def _column_align(member: Member, c: int) -> str:
     aligns = ops._cell_aligns(member.cells, len(member.cells[0]))
-    votes = Counter(aligns[r][c] for r in member.body_rows if _lines(member.cells[r][c]))
+    votes = Counter(aligns[r][c] for r in body_of(member, [c]) if _lines(member.cells[r][c]))
     return units.ALIGN.get(votes.most_common(1)[0][0] if votes else "center", "C")
 
 
@@ -533,6 +591,8 @@ def _evaluate(members: list[Member], kosakata, notes: list[str]) -> _Candidate |
     head = members[0]
     edges = _edges(head)
     blocks = _blocks(head, edges, notes)
+    for member in members:
+        _extend_blocks(member, blocks)
     if any(len(block) > MAX_KOLOM for block in blocks):
         n = max(len(block) for block in blocks)
         notes.append(f"tabel_mk: {n} kolom melebihi {MAX_KOLOM}, tabel dilewati")
@@ -545,9 +605,9 @@ def _evaluate(members: list[Member], kosakata, notes: list[str]) -> _Candidate |
         role = kosakata.role_of(lines) if kosakata is not None else None
         legend = legend or (kosakata is not None and kosakata.is_legend(lines))
         header_roles.append(role)
-        texts = [_cell_text(row[block[position]]) for member in members
-                 for row in (member.cells[r] for r in member.body_rows)
-                 for block in blocks if block[position] < len(row)]
+        texts = [_cell_text(row[block[position]]) for member in members for block in blocks
+                 for row in (member.cells[r] for r in body_of(member, block))
+                 if block[position] < len(row)]
         columns.append(column_role(role, texts, patterns))
     rows = sum(len(member.body_rows) for member in members)
     value = score(header_roles, columns, rows, kosakata, legend,
@@ -581,7 +641,7 @@ def detect(pack, *, page_rules: dict[int, list[dict]], page_height_mm: float,
     """
     manifest = pack.manifest()
     candidates = []
-    for chain in chains(manifest):
+    for chain in _link(pack, chains(manifest), eligible, kosakata, warnings):
         if any(entry["id"] not in eligible for entry in chain):
             continue
         head_member = _member(pack, chain[0])
@@ -629,6 +689,96 @@ def detect(pack, *, page_rules: dict[int, list[dict]], page_height_mm: float,
 
 COPY_TOL_MM = 2.5        # B6: a copy chain's header top and column starts, this close
 COPY_ROWS = 0.10         # B6: ... and as many body rows, within this share
+NOMOR = re.compile(r"(\d{1,4})\.?")
+
+
+def _numbers(member: Member) -> dict[int, list[int]]:
+    """Per column, the course numbers of a member's body rows, when every
+    text of that column is a number and they run on by one (1, 2, 3 ...) --
+    a numbering column, never SKS or a grade."""
+    out = {}
+    ncols = max((len(member.cells[r]) for r in member.body_rows), default=0)
+    for c in range(ncols):
+        texts = [_cell_text(member.cells[r][c]) for r in body_of(member, [c])
+                 if c < len(member.cells[r])]
+        texts = [t for t in texts if t]
+        found = [NOMOR.fullmatch(t) for t in texts]
+        if len(found) < 2 or not all(found):
+            continue
+        values = [int(m.group(1)) for m in found]
+        if all(b == a + 1 for a, b in zip(values, values[1:])):
+            out[c] = values
+    return out
+
+
+def _link(pack, chain_list: list[list[dict]], eligible: set[str], kosakata,
+          warnings: list[str]) -> list[list[dict]]:
+    """G-D2 (TP-4): ingest chains a page's table only when it starts near the
+    page top (`ingest.tables.PAGE_TOP_RATIO`); a continuation page that repeats
+    the page head (title, biodata) above the table is missed. Chain B goes on
+    chain A when B starts on the page after A ends, repeats A's header row,
+    has A's column edges (within COPY_TOL_MM), A's last page is not closed by
+    footer rows, and B is no copy: its numbering goes on from A's (or, with no
+    numbering column, its course codes are none of A's)."""
+    heads: dict[str, Member | None] = {}
+
+    def member(entry):
+        if entry["id"] not in heads:
+            heads[entry["id"]] = _member(pack, entry)
+        return heads[entry["id"]]
+
+    out = [list(chain) for chain in chain_list]
+    k = 0
+    while k < len(out):
+        a = out[k]
+        linked = None
+        if all(entry["id"] in eligible for entry in a):
+            for b in out:
+                if b is a or b[0]["page"] != a[-1]["page"] + 1:
+                    continue
+                if any(entry["id"] not in eligible for entry in b):
+                    continue
+                if _continues(member(a[0]), member(a[-1]), member(b[0]),
+                              [member(e) for e in a], kosakata):
+                    linked = b
+                    break
+        if linked is None:
+            k += 1
+            continue
+        warnings.append(f"tabel_mk: tabel {linked[0]['id']} halaman {linked[0]['page']} "
+                        f"menyambung tabel {a[-1]['id']} (header berulang, kolom sama, "
+                        "nomor bersambung)")
+        a.extend(linked)
+        out.remove(linked)
+        k = out.index(a)      # a again: the next page may go on too
+    return out
+
+
+def _continues(head: Member | None, tail: Member | None, nxt: Member | None,
+               members: list, kosakata) -> bool:
+    if head is None or tail is None or nxt is None or None in members:
+        return False
+    if not head.header_rows or not nxt.header_rows or tail.footer_rows:
+        return False
+    if _header_row_texts(nxt.cells, nxt.header_rows) != _header_row_texts(head.cells, head.header_rows):
+        return False
+    ea, eb = _edges(tail), _edges(nxt)
+    if len(ea) != len(eb) or any(abs(units.mm(x - y)) > COPY_TOL_MM for x, y in zip(ea, eb)):
+        return False
+    before, after = _numbers(tail), _numbers(nxt)
+    common = sorted(set(before) & set(after))
+    if common:
+        return min(v for c in common for v in after[c]) == max(v for c in common for v in before[c]) + 1
+    if kosakata is None:
+        return False
+    codes = [c for c in range(len(ea) - 1) if _roles(head, [c], kosakata) == ["kode"]]
+    if not codes:
+        return False
+    seen = {_cell_text(m.cells[r][c]) for m in members for r in m.body_rows for c in codes
+            if c < len(m.cells[r])} - {""}
+    new = {_cell_text(nxt.cells[r][c]) for r in nxt.body_rows for c in codes
+           if c < len(nxt.cells[r])} - {""}
+    return bool(new) and not (new & seen)
 
 
 def _copies(best, partner, candidates: list, kosakata, warnings: list[str]) -> list[int]:
@@ -749,7 +899,7 @@ def _build(best, page_rules, page_height_mm, warnings) -> MkTable:
 
     body_faces, en_faces = [], []
     for member in members:
-        for r in member.body_rows:
+        for r in body_of(member, columns):
             for c in columns:
                 for record in _lines(member.cells[r][c]):
                     (en_faces if (c == name and _italic(record)) else body_faces).append(_face(record))
@@ -831,17 +981,20 @@ def _build(best, page_rules, page_height_mm, warnings) -> MkTable:
         rules = page_rules.get(member.page, [])
         owned = set(ops.table_owned_rules(member.cells, rules)) | set(underline[member.page])
         taken_ids = set()
+        footer_top = (max(_row_span(member.cells[r])[1] for r in member.body_rows)
+                      if member.col_rows else member.body_bottom)
         for index in owned:
             rule = rules[index]
             if member is table.last and member.footer_rows:
-                clipped = _clip(rule, member.body_bottom, member.bottom)
+                clipped = _clip(rule, footer_top, member.bottom)
                 if clipped is not None:
-                    table.footer_rules.append(clipped)
+                    table.footer_rules += _outside_blocks(clipped, member, blocks, footer_top)
             taken_ids.add(id(rule))
         table.consumed[member.page] = taken_ids
     last = table.last
     for r in last.footer_rows:
-        table.footer_cells += [cell for cell in last.cells[r] if cell]
+        table.footer_cells += [cell for c, cell in enumerate(last.cells[r])
+                               if cell and r not in body_of(last, [c])]
     for member in members[:-1]:
         if member.footer_rows:
             warnings.append(f"table {member.entry['id']}: merged rows on a "
@@ -1016,7 +1169,7 @@ def _merge(left: MkTable, right: MkTable, warnings: list[str]) -> MkTable:
         members.append(Member(m.entry, m.page, m.cells, m.header_rows, m.body_rows, m.footer_rows,
                               min(m.top, o.top), max(m.header_bottom, o.header_bottom),
                               max(m.body_bottom, o.body_bottom), max(m.bottom, o.bottom),
-                              min(m.x0, o.x0), max(m.x1, o.x1)))
+                              min(m.x0, o.x0), max(m.x1, o.x1), m.col_rows))
     table = MkTable(element=element, members=members, sample=sample,
                     consumed={n: left.consumed.get(n, set()) | right.consumed.get(n, set())
                               for n in set(left.consumed) | set(right.consumed)},
@@ -1036,6 +1189,50 @@ def _merge(left: MkTable, right: MkTable, warnings: list[str]) -> MkTable:
     warnings.append(f"tabel_mk: tabel {right.members[0].entry['id']} di samping tabel "
                     f"{left.members[0].entry['id']} dibaca sebagai blok kanan (B3)")
     return table
+
+
+def _outside_blocks(rule: dict, member: Member, blocks: list[list[int]],
+                    footer_top: float) -> list[dict]:
+    """G-D1: a footer rule less its part inside a block that runs on as body
+    rows (`_extend_blocks`) -- that block's own row lines, which tabel_mk
+    draws. A vertical line stays whole where a footer cell of the other block
+    ends on it (the boundary between the blocks)."""
+    pieces = [rule]
+    edges = _edges(member)
+    for block in blocks:
+        if block[0] not in member.col_rows:
+            continue
+        x0, x1 = edges[block[0]], edges[block[-1] + 1]
+        low = max(float(member.cells[r][c]["bbox"][3]) for r in member.col_rows[block[0]]
+                  for c in block if c < len(member.cells[r]) and member.cells[r][c])
+        footer = [cell for r in member.footer_rows for c, cell in enumerate(member.cells[r])
+                  if cell and r not in body_of(member, [c]) and float(cell["bbox"][1]) < low - EDGE_TOL_PT]
+        out = []
+        for piece in pieces:
+            if piece.get("dir") == "v":
+                x = piece["x"]
+                inside = x0 - EDGE_TOL_PT <= x <= x1 + EDGE_TOL_PT
+                shared = any(abs(float(cell["bbox"][0]) - x) <= EDGE_TOL_PT
+                             or abs(float(cell["bbox"][2]) - x) <= EDGE_TOL_PT for cell in footer)
+                if inside and not shared and piece["y"] < low - EDGE_TOL_PT:
+                    bottom = piece["y"] + piece["h"]
+                    if bottom - low > EDGE_TOL_PT:
+                        out.append(dict(piece, y=low, h=bottom - low))
+                    continue
+                out.append(piece)
+                continue
+            centre = piece["y"] + piece["h"] / 2
+            if not (footer_top - EDGE_TOL_PT <= centre < low - EDGE_TOL_PT):
+                out.append(piece)
+                continue
+            a, b = piece["x"], piece["x"] + piece["w"]
+            if x0 - a > EDGE_TOL_PT:
+                out.append(dict(piece, w=min(b, x0) - a))
+            if b - x1 > EDGE_TOL_PT:
+                start = max(a, x1)
+                out.append(dict(piece, x=start, w=b - start))
+        pieces = out
+    return pieces
 
 
 def _clip(rule: dict, top: float, bottom: float) -> dict | None:
