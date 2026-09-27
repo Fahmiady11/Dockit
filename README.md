@@ -543,6 +543,7 @@ dockit codegen DOCPACK --target {tcpdf,fpdf,spec}
 | `--fields SCHEMA` | No | None | Field schema JSON used to bind placeholders. Valid only with `--mode template`. |
 | `-o`, `--out OUT` | Yes for tcpdf/fpdf | `resep.json` for spec | Generated `.php` file, or the recipe. |
 | `--sample-data DATA` | No | None | `spec` only: the source's table rows as recipe data, keyed by the column slugs. |
+| `--jenis JENIS` | No | None | `spec` only: report type code (`transkrip`); turns on its vocabulary (`codegen/spec/kosakata/<jenis>.json`) for the course table and legends. A code with no vocabulary file behaves as without `--jenis`; a malformed code is `BAD_INPUT`. |
 | `--pages PAGES` | No | All pages | One-based page selection such as `1-3,7`. |
 | `--lib-path PATH` | No | Auto-discovery | Local TCPDF or FPDF installation used by generated code and verification. |
 | `--verify` | No | Off | Execute the generated PHP and compare its render with the source PDF. Requires PHP and the matching PHP PDF library. |
@@ -620,6 +621,53 @@ dockit codegen transcript.docpack --target spec -o resep.json --sample-data data
 php devtools/rep-harness/spec-validate.php resep.json          # in the SIAKAD checkout
 php devtools/rep-harness/spec-render.php resep.json data.json > out.pdf
 ```
+
+#### `--jenis`: course tables without rules, ignored pages, limits (F4b)
+
+With `--jenis transkrip`, `--target spec` reads the report kind's vocabulary
+(`src/dockit/codegen/spec/kosakata/transkrip.json`: column roles such as
+`kode`, `nama`, `sks`, `nilai`, `bobot` with their Indonesian/English
+synonyms, and cell patterns). Without `--jenis` everything below except the
+page rules and the element limit is off, and the recipe is what it was
+before F4b.
+
+- **Choosing the course table.** Every ruled table is scored by how many of
+  its header columns map to a vocabulary role and how many cells match that
+  role's pattern. A table under 3 columns or 3 body rows, one whose header
+  is a legend (grade scale, predicates) or one with neither a code nor a
+  numeric column is never `tabel_mk`; the reason is a warning
+  (`table p0001_t01: header legenda (skala/predikat), bukan tabel_mk`).
+  Scores within 0.05 of the best are a tie, won by the earliest page, then
+  the most rows.
+- **Tables without rules.** When no ruled table qualifies, the course table
+  is read from the text runs: a header row with at least two roles, column
+  regions from the header and the white rivers between columns, one row per
+  course (continuation lines join the course above), two side-by-side blocks
+  as two `tabel_mk` blocks, and the table continuing on the next pages. The
+  runs it takes are not repeated as `teks`. Warning:
+  `tabel_mk (run teks, halaman N): tabel tanpa garis dibaca dari run teks, X halaman, Y baris`.
+- **Pages left out.** A page with no graphics and under 20 characters of
+  text is `kosong`; a page after the table that repeats its head page's
+  header row and signature at the same place is `salinan`; a cover before
+  the table's first page is `sebelum_tabel`. Each is a warning
+  (`page 3: diabaikan (salinan; tidak masuk resep)`) and a row of the
+  receipt's `stats.halaman_diabaikan` (`[{"halaman": 3, "alasan": "salinan"}]`).
+  If every page reads blank, none is ignored.
+- **The penutup.** A running footer (the same text at the same y, bottom
+  15% of the page, on two or more pages) and a page number in the page's top
+  or bottom band are dropped, never penutup. Content beside the table on its
+  last page (inside its rows' band, outside its x range) opens the penutup,
+  its order and x kept, with a `(di_samping_tabel)` warning.
+- **Limits.** A recipe list over the validator's 200 elements is an error,
+  never a cut: exit code 1, receipt `{"ok": false, "error": {"code":
+  "TOO_MANY_ELEMENTS", ...}}`, no recipe written. When no course table was
+  found the hint says so (`tabel mata kuliah tidak terdeteksi — elemen
+  halaman 1 melebihi batas resep 200`).
+
+`tests/test_codegen_targets_unchanged.py` checks that every other target
+(`fpdf`/`tcpdf --mode template`, `convert --to docx-layout`/`html`) still
+writes what the base revision wrote, over all synthetic fixtures; set
+`DOCKIT_TARGETS_BASE` to compare against another commit.
 
 Fidelity gate (`tests/test_codegen_spec_fidelity.py`, threshold 0.93 per
 page): a real transcript (untracked, not in this repo) at 0.9550/0.9511
