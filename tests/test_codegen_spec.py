@@ -276,14 +276,20 @@ def test_halaman_pertama_reaching_under_the_table_top_is_warned():
     assert warnings == []
 
 
-def test_grup_children_are_capped_too():
-    """Review #8: the validator's 200-item limit holds for every list."""
-    warnings = []
+def test_a_grup_over_the_list_limit_fails_instead_of_being_cut():
+    """Review #8, F4b §3.6: the validator's 200-item limit holds for every
+    list, grup children included -- and going over it is an error, never
+    a silent cut (this test replaced "grup children are capped too")."""
     child = {"tipe": "teks", "x": 0.0, "isi": "x"}
     penutup = {"elemen": [{"tipe": "grup", "elemen": [dict(child) for _ in range(250)]}]}
-    spec._cap_tree(penutup["elemen"], "penutup.elemen", warnings)
-    assert len(penutup["elemen"][0]["elemen"]) == 200
-    assert any("penutup.elemen[0].elemen: 250 elements, cut to 200" in w for w in warnings)
+    try:
+        spec._cap_tree(penutup["elemen"], "penutup.elemen")
+    except spec.DockitError as err:
+        assert err.code == "TOO_MANY_ELEMENTS"
+        assert err.message == "penutup.elemen[0].elemen: 250 elemen, melebihi batas resep 200"
+    else:
+        raise AssertionError("no DockitError")
+    assert len(penutup["elemen"][0]["elemen"]) == 250
 
 
 def test_lanjutan_warnings_say_where_the_repeat_is_missing():
@@ -467,7 +473,7 @@ def test_cli_writes_unencodable_text_replaced_with_a_warning(tmp_path, capsys, m
         recipe={"versi": 1, "halaman": {"pertama": [_probe(x=1.0, isi="a\ud800b")]}},
         sample={"content": [{"nama": "\udcff"}]}, warnings=["teks 'a\ud800b' odd"],
         stats={"target": "spec"})
-    monkeypatch.setattr(spec, "build", lambda pack, pages=None: bad)
+    monkeypatch.setattr(spec, "build", lambda pack, pages=None, jenis=None: bad)
     out, data = tmp_path / "resep.json", tmp_path / "data.json"
     code = main(["codegen", str(tmp_path / "dp"), "--target", "spec", "-o", str(out),
                  "--sample-data", str(data)])
@@ -477,3 +483,143 @@ def test_cli_writes_unencodable_text_replaced_with_a_warning(tmp_path, capsys, m
     assert json.loads(data.read_text(encoding="utf-8")) == {"content": [{"nama": "?"}]}
     assert sum("not encodable" in w for w in receipt["warnings"]) == 2
     assert "teks 'a?b' odd" in receipt["warnings"]
+
+
+# ---------- F4b: unruled tables, pages, penutup, limits ----------
+
+def _f4b(tmp_path, maker, **kwargs):
+    return spec.build(_pack(tmp_path, maker(tmp_path / "t.pdf")), jenis="transkrip", **kwargs)
+
+
+def test_an_unruled_transcript_over_two_pages_validates_and_renders_both(tmp_path):
+    """Shape A end to end: page 1 is halaman.pertama (never skipped for a
+    page-2 legend), the chain continues on page 2, the signature beside the
+    legend reaches the penutup, the running footer does not."""
+    result = _f4b(tmp_path, spec_fixtures.make_unruled_two_page_transkrip_pdf)
+    recipe = result.recipe
+    assert [e["tipe"] for e in recipe["halaman"]["pertama"]] == ["teks", "biodata"]
+    assert recipe["tabel_mk"]["y_lanjutan"] == 24.9
+    tipes = [e["tipe"] for e in recipe["penutup"]["elemen"]]
+    assert "ttd" in tipes
+    assert not any(spec_fixtures.FOOTER_TEXT in (e.get("isi") or "") for e in _all_elements(recipe))
+    assert ("page 2: footer/nomor halaman 'Dicetak dari sistem akademik contoh' bukan penutup; "
+            "dibuang") in result.warnings
+    assert len(result.sample["content"]) == 45
+    recipe_path, data_path = _write(tmp_path, result)
+    assert validate(recipe_path).stdout == "VALID\n"
+    assert render(recipe_path, data_path, tmp_path / "out.pdf") == 0
+    assert len(PdfReader(str(tmp_path / "out.pdf")).pages) == 2
+
+
+def test_without_jenis_an_unruled_table_is_not_read(tmp_path):
+    """F4b §3.1: no --jenis, no run detector -- page 1 as loose teks, which
+    for shape B is over the 200 limit: an error that says why, not a cut."""
+    try:
+        spec.build(_pack(tmp_path, spec_fixtures.make_unruled_two_block_pdf(tmp_path / "t.pdf")))
+    except spec.DockitError as err:
+        assert (err.code, err.hint) == ("TOO_MANY_ELEMENTS", spec.NO_TABLE_HINT)
+    else:
+        raise AssertionError("no DockitError")
+
+
+def test_a_small_ruled_legend_never_becomes_tabel_mk(tmp_path):
+    result = _f4b(tmp_path, spec_fixtures.make_ruled_legend_with_unruled_table_pdf)
+    assert result.recipe["tabel_mk"]["isi"][1] == "kode"
+    assert "table p0001_t01: header legenda (skala/predikat), bukan tabel_mk" in result.warnings
+    assert len(result.sample["content"]) == 20
+
+
+def test_two_unruled_blocks_become_two_tabel_mk_blocks(tmp_path):
+    result = _f4b(tmp_path, spec_fixtures.make_unruled_two_block_pdf)
+    assert len(result.recipe["tabel_mk"]["blok"]) == 2
+    recipe_path, data_path = _write(tmp_path, result)
+    assert validate(recipe_path).stdout == "VALID\n"
+    assert render(recipe_path, data_path, tmp_path / "out.pdf") == 0
+
+
+def test_run_text_inside_the_table_is_not_repeated_as_teks(tmp_path):
+    result = _f4b(tmp_path, spec_fixtures.make_unruled_two_block_pdf)
+    texts = [e.get("isi") for e in _all_elements(result.recipe)]
+    assert "MK101" not in texts and "Mata Kuliah 01" not in texts
+
+
+def test_content_beside_the_table_on_its_last_page_opens_the_penutup():
+    """F4b §3.4 / §13.12: inside the table's y band but wholly outside its x
+    range, on the last table page -- moved to the top of penutup, x kept."""
+    warnings = []
+    element = {"tipe": "teks", "id": "samping", "x": 150.0, "y": 60.0, "w": 30.0, "h": 3.7, "isi": "Catatan"}
+    lifted = spec.graphics.shift(element, 60.0 - 50.0)
+    assert (lifted["x"], lifted["y"]) == (150.0, 50.0)
+    assert spec._x_range(element) == (150.0, 180.0)
+    assert spec._x_range({"tipe": "garis", "x1": 30.0, "y1": 1, "x2": 10.0, "y2": 1}) == (10.0, 30.0)
+    assert warnings == []
+
+
+def test_a_cover_before_the_table_is_reported_as_sebelum_tabel(tmp_path):
+    result = spec.build(_multi(tmp_path, cover=True))
+    assert result.stats["halaman_diabaikan"] == [{"halaman": 1, "alasan": "sebelum_tabel"}]
+    assert any("(halaman_sebelum_tabel)" in w for w in result.warnings)
+
+
+def test_blank_and_copy_pages_are_left_out_and_named(tmp_path):
+    """F4b §3.5 (shape B pages 2-4): the recipe is page 1 only."""
+    result = _f4b(tmp_path, spec_fixtures.make_blank_and_copy_pages_pdf)
+    assert result.stats["halaman_diabaikan"] == [
+        {"halaman": 2, "alasan": "kosong"}, {"halaman": 3, "alasan": "salinan"},
+        {"halaman": 4, "alasan": "kosong"}]
+    assert "page 3: diabaikan (salinan; tidak masuk resep)" in result.warnings
+    texts = [e.get("isi") or "" for e in _all_elements(result.recipe)]
+    assert not any("ACADEMIC TRANSCRIPT" in t for t in texts)
+    assert [e["tipe"] for e in result.recipe["penutup"]["elemen"]][-1] == "ttd"
+    recipe_path, data_path = _write(tmp_path, result)
+    assert validate(recipe_path).stdout == "VALID\n"
+    assert render(recipe_path, data_path, tmp_path / "out.pdf") == 0
+    assert len(PdfReader(str(tmp_path / "out.pdf")).pages) == 1
+
+
+def test_a_document_that_reads_blank_everywhere_keeps_its_pages(tmp_path):
+    """Nothing to ignore into: every page blank keeps F2's behaviour."""
+    from fpdf import FPDF
+    from tests.fixtures import _finish
+    pdf = FPDF()
+    for _ in range(2):
+        pdf.add_page()
+    result = spec.build(_pack(tmp_path, _finish(pdf, tmp_path / "t.pdf")), jenis="transkrip")
+    assert "halaman_diabaikan" not in result.stats
+    assert "every selected page reads as blank; none ignored" in result.warnings
+
+
+def test_over_200_elements_is_an_error_never_a_cut(tmp_path):
+    """F4b §3.6 / D5, fixture 5: no table, 210 teks on page 1."""
+    pack = _pack(tmp_path, spec_fixtures.make_dense_text_page_pdf(tmp_path / "t.pdf"))
+    try:
+        spec.build(pack, jenis="transkrip")
+    except spec.DockitError as err:
+        assert err.code == "TOO_MANY_ELEMENTS"
+        assert err.message == "halaman.pertama: 210 elemen, melebihi batas resep 200"
+        assert err.hint == spec.NO_TABLE_HINT
+    else:
+        raise AssertionError("no DockitError")
+
+
+def test_the_cli_fails_with_the_error_receipt_and_writes_no_recipe(tmp_path, capsys):
+    ingest(spec_fixtures.make_dense_text_page_pdf(tmp_path / "t.pdf"), tmp_path / "dp")
+    out = tmp_path / "resep.json"
+    code = main(["codegen", str(tmp_path / "dp"), "--target", "spec", "--jenis", "transkrip",
+                 "-o", str(out)])
+    receipt = json.loads(capsys.readouterr().out)
+    assert code == 1 and receipt["ok"] is False
+    assert receipt["error"]["code"] == "TOO_MANY_ELEMENTS"
+    assert receipt["hint"].startswith("tabel mata kuliah tidak terdeteksi")
+    assert not out.exists()
+
+
+def test_the_cli_checks_jenis_and_keeps_it_to_spec(tmp_path, capsys):
+    ingest(spec_fixtures.make_text_only_pdf(tmp_path / "t.pdf"), tmp_path / "dp")
+    assert main(["codegen", str(tmp_path / "dp"), "--target", "spec", "--jenis", "../x"]) != 0
+    assert json.loads(capsys.readouterr().out)["error"]["code"] == "BAD_INPUT"
+    assert main(["codegen", str(tmp_path / "dp"), "--target", "fpdf", "-o", str(tmp_path / "o.php"),
+                 "--jenis", "transkrip"]) != 0
+    assert "--jenis" in json.loads(capsys.readouterr().out)["error"]["message"]
+    assert main(["codegen", str(tmp_path / "dp"), "--target", "spec", "--jenis", "khs",
+                 "-o", str(tmp_path / "r.json")]) == 0   # a kind with no vocabulary yet: as before

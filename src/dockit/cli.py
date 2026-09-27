@@ -312,7 +312,7 @@ def _cmd_codegen_spec(args) -> int:
                           hint="give --sample-data its own path, e.g. data.json")
     pack = DocPack.open(args.docpack)
     pages = parse_pages(args.pages, pack.page_count()) if args.pages else None
-    result = spec.build(pack, pages=pages)
+    result = spec.build(pack, pages=pages, jenis=args.jenis)
     # A receipt is printed as UTF-8 too: a lone surrogate quoted in a
     # warning must not turn a written recipe into a failed run.
     warnings = [w.encode("utf-8", "replace").decode("utf-8") for w in result.warnings]
@@ -355,6 +355,9 @@ def _cmd_codegen(args) -> int:
     if args.sample_data:
         raise DockitError("BAD_INPUT", "--sample-data applies to --target spec only",
                           hint="drop --sample-data")
+    if args.jenis:
+        raise DockitError("BAD_INPUT", "--jenis applies to --target spec only",
+                          hint="drop --jenis")
 
     if args.target == "tcpdf":
         from .codegen.tcpdf import generate as gen
@@ -604,6 +607,9 @@ def build_parser() -> argparse.ArgumentParser:
     codegen_parser.add_argument("--sample-data", default=None,
                                 help="spec only: also write the source's table "
                                      "rows as recipe data JSON")
+    codegen_parser.add_argument("--jenis", default=None,
+                                help="spec only: report type code (e.g. transkrip); "
+                                     "turns on its vocabulary for tables and legends")
     codegen_parser.add_argument("--pages", default=None)
     codegen_parser.add_argument("--lib-path", default=None)
     codegen_parser.add_argument("--verify", action="store_true",

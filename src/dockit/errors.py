@@ -9,6 +9,7 @@ CODES = frozenset({
     "MISSING_BACKEND", # a required library or binary is absent
     "UNSUPPORTED",     # a valid request this build cannot serve
     "VERIFY_FAILED",   # generated output did not match the source
+    "TOO_MANY_ELEMENTS",  # a recipe list over the SIAKAD validator's 200 (codegen --target spec)
 })
 
 
