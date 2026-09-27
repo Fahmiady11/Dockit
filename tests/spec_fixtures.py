@@ -1051,3 +1051,98 @@ def make_code_table_two_pages_pdf(path, *, copy: bool = False, ttd_first: bool =
     bottom = _code_table(pdf, 12, y + 6, [f"MK{(100 if copy else 200) + i}" for i in range(6)])
     _ttd(pdf, 120, bottom + 6)
     return _finish(pdf, path)
+
+
+# -- F4b fix-wave G (D3/D4, 2026-09-28) ---------------------------------------
+
+FIXED_WIDTHS = [10, 16, 40, 10, 10]
+FIXED_HEADS = ["No", "Kode", "Mata Kuliah", "SKS", "Nilai"]
+
+
+def make_fixed_rows_two_block_pdf(path, *, per_block: int = 25, p2_left: int = 1,
+                                  double_row: bool = False, cut_last: bool = False) -> Path:
+    """G-D3/D4 (TP-6/TP-7/item 10): one fully ruled lattice table, two blocks
+    under a twin header, every row 8.4mm high whether its name takes one line
+    or two (line pitch 4.2mm; text at the row top). Page 1 holds `per_block`
+    rows per block; page 2 `p2_left` courses in the left block beside framed
+    empty cells of the right block, ruled down to the left block's bottom.
+    With `double_row`, one right-block row of page 1 holds two courses (its
+    rows no longer one course each) beside a left course of two lines. With
+    `cut_last`, page 1's last row is cut short by the page (its frame 4.4mm)."""
+    row_h, pitch, head_h = 8.4, 4.2, 8.0
+    block_w = sum(FIXED_WIDTHS)
+    pdf = _pdf("P")
+    number = [0]
+
+    def course(x0, y, lines2=False):
+        number[0] += 1
+        n = number[0]
+        values = [str(n), f"MK{100 + n}", f"Mata Kuliah {n:02d}", "3", GRADES[n % len(GRADES)][0]]
+        x = x0
+        for c, (w, value) in enumerate(zip(FIXED_WIDTHS, values)):
+            _text(pdf, x, y, pitch, value, "", 8, w=w, align="L" if c == 2 else "C")
+            x += w
+        if lines2:
+            _text(pdf, x0 + sum(FIXED_WIDTHS[:2]), y + pitch, pitch, "Lanjutan Nama", "", 8,
+                  w=FIXED_WIDTHS[2])
+
+    def table(top, rows_left, rows_right, frame_rows, cut=0.0):
+        left = 12
+        right = left + 2 * block_w
+        for b in range(2):
+            x = left + b * block_w
+            for w, head in zip(FIXED_WIDTHS, FIXED_HEADS):
+                _text(pdf, x, top + 2, 4, head, "B", 8, w=w, align="C")
+                x += w
+        body = top + head_h
+        for b, rows in enumerate((rows_left, rows_right)):
+            x0 = left + b * block_w
+            for k, spec in enumerate(rows):
+                y = body + k * row_h
+                if spec == "two":
+                    course(x0, y)
+                    course(x0, y + pitch)
+                else:
+                    course(x0, y, lines2=spec == "wrap")
+        bottom = body + frame_rows * row_h - cut
+        for yy in [top, body] + [body + k * row_h for k in range(1, frame_rows)] + [bottom]:
+            pdf.line(left, yy, right, yy)
+        x = left
+        for w in [0] + FIXED_WIDTHS * 2:
+            x += w
+            pdf.line(x, top, x, bottom)
+        return bottom
+
+    pdf.add_page()
+    y = _title_and_biodata(pdf, 12, 15)
+    left_rows = ["wrap" if k % 5 == 2 else "one" for k in range(per_block)]
+    right_rows = ["wrap" if k % 5 == 4 else "one" for k in range(per_block)]
+    if double_row:
+        left_rows[3] = "wrap"
+        right_rows[3] = "two"
+    table(y + 4, left_rows, right_rows, per_block, cut=4.0 if cut_last else 0.0)
+    pdf.add_page()
+    bottom = table(20, ["one"] * p2_left, [], p2_left)
+    _ttd(pdf, 120, bottom + 6)
+    return _finish(pdf, path)
+
+
+def make_side_by_side_stretched_pdf(path) -> Path:
+    """G-D4 (item 10, example7 shape): two ruled tables side by side, 10 courses
+    left and 9 right; the right table's last row is drawn on down to the left
+    table's bottom (both frames end level), its text at the row top."""
+    pdf = _pdf("P")
+    pdf.add_page()
+    y = _title_and_biodata(pdf, 12, 15)
+    widths = [8, 14, 40, 8, 10, 10]
+    bottom = _mk2_table(pdf, 8, y + 6, 0, 10, widths=widths)
+    right_bottom = _mk2_table(pdf, 106, y + 6, 10, 9, widths=widths, body_outer="samping")
+    x1 = 106 + sum(widths)
+    pdf.line(106, right_bottom, 106, bottom)
+    pdf.line(x1, right_bottom, x1, bottom)
+    x = 106
+    for w in widths[:-1]:
+        x += w
+        pdf.line(x, right_bottom, x, bottom)
+    pdf.line(106, bottom, x1, bottom)
+    return _finish(pdf, path)

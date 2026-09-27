@@ -143,3 +143,73 @@ def test_d2_page_closed_by_signature_is_not_chained(tmp_path):
     assert not any("menyambung" in w for w in result.warnings)
     assert not any("non-final" in w and "dropped" in w for w in result.warnings)
     assert "Ketua Program Studi" in json.dumps(result.recipe, ensure_ascii=False)
+
+
+# ---------- D3/D4 (G0 items 5, 9, 10): rows per block, h_baris_min, susunan.bawah ----------
+
+def _render_pages(tmp_path, result):
+    from pypdf import PdfReader
+
+    from tests.spec_helpers import render
+    _valid(tmp_path, result)
+    data = tmp_path / "data.json"
+    data.write_text(json.dumps(result.sample, ensure_ascii=False), encoding="utf-8")
+    assert render(tmp_path / "resep.json", data, tmp_path / "out.pdf") == 0
+    return PdfReader(str(tmp_path / "out.pdf")).pages
+
+
+def test_d3_empty_block_is_vacuous_and_fixed_row_height_is_h_baris_min(tmp_path):
+    """tes3 shape: rows 8.4mm for one line or two (pitch 4.2), page 2 with one
+    course beside the right block's framed empty cells."""
+    result = _build(tmp_path, F.make_fixed_rows_two_block_pdf)
+    tm = result.recipe["tabel_mk"]
+    assert tm["komponen"] == "tabel_mk@2"
+    assert abs(tm["h_baris"] - 4.2) <= 0.1
+    assert abs(tm["h_baris_min"] - 8.4) <= 0.1
+    assert tm["h_pad"] <= 0.1
+    assert tm["susunan"].get("baris") == "sejajar"
+    assert tm["susunan"].get("bawah") == "rata"
+    assert tm.get("valign_isi", "T") == "T"      # the text sits at the row top
+    pages = _render_pages(tmp_path, result)
+    assert len(pages) == 2
+    first = pages[0].extract_text()
+    # 25 rows per block fit page 1 again, as in the source
+    assert sum(1 for n in range(1, 51) if f"MK{100 + n}" in first) == 50
+    assert "MK151" not in first
+
+
+def test_d3_a_row_holding_two_courses_is_mandiri(tmp_path):
+    result = _build(tmp_path, F.make_fixed_rows_two_block_pdf, double_row=True)
+    tm = result.recipe["tabel_mk"]
+    assert tm.get("susunan", {}).get("baris") != "sejajar"
+    assert len(result.sample["content"]) == 52
+
+
+def test_d4_level_frames_of_uneven_blocks_are_rata(tmp_path):
+    """example7 shape: the right table's last row runs on to the left's bottom."""
+    result = _build(tmp_path, F.make_side_by_side_stretched_pdf)
+    tm = result.recipe["tabel_mk"]
+    assert tm["susunan"].get("bawah") == "rata"
+    assert tm.get("valign_isi", "T") == "T"
+    _render_pages(tmp_path, result)
+
+
+def test_d4_stepped_frames_write_no_bawah(tmp_path):
+    """tes2 shape: each block closed at its own last row."""
+    result = _build(tmp_path, F.make_mk2_side_by_side_pdf)
+    assert "bawah" not in result.recipe["tabel_mk"].get("susunan", {})
+
+
+def test_d4_no_h_baris_min_when_rows_grow_with_their_lines(tmp_path):
+    result = _build(tmp_path, F.make_mk2_en_colour_pdf)
+    assert "h_baris_min" not in result.recipe["tabel_mk"]
+
+
+def test_d4_a_last_row_cut_by_the_page_keeps_the_page_capacity(tmp_path):
+    """tes3: the source's last row on a full page is cut short by the page; with
+    h_baris_min the break is where that row would end, so the page holds as
+    many rows as the source's."""
+    result = _build(tmp_path, F.make_fixed_rows_two_block_pdf, cut_last=True)
+    assert abs(result.recipe["tabel_mk"]["h_baris_min"] - 8.4) <= 0.1
+    first = _render_pages(tmp_path, result)[0].extract_text()
+    assert sum(1 for n in range(1, 51) if f"MK{100 + n}" in first) == 50

@@ -61,6 +61,9 @@ EN_SMALLER_PT = 0.5      # A3d: a line this much smaller than the ID line is its
 SEJAJAR_TOL_MM = 0.6     # A7: left/right rows level within this ...
 SEJAJAR_SHARE = 0.9      # ... on this share of pairs
 GESER_MM = 1.0           # A7: a block's header this much lower gets geser_y
+BREAK_SLACK_MM = 1.0     # batas_y above a measured break, so rounding keeps it (tabel.BREAK_SLACK_MM)
+EDGE_TOL_PT = 1.5        # a cell edge this close is the same edge (tabel.EDGE_TOL_PT); item 10:
+                         # two blocks' frames ending this close end level (susunan.bawah rata)
 BLACK_MAX = 24           # C/§14.10 38: every channel <= 24/255 is black
 V1_ID_DY_MM = 0.3        # @1 header: ID line at y + 0.3 ...
 V1_EN_DY_MM = 3.8        # ... EN line at y + 3.8
@@ -126,6 +129,13 @@ class BlockPage:
     header_bottom: float | None
     courses: list[Course]
     cells: list[HeadCell] = field(default_factory=list)   # head page only
+    exact: bool = True        # G-D3: every lattice row of this block on this page is one course
+    frame_bottom: float | None = None   # G-D4: where the block's own cells end (framed empty
+                                        # cells included); None: at its last course
+
+    @property
+    def frame_end(self) -> float:
+        return self.frame_bottom if self.frame_bottom is not None else self.body_bottom
 
     @property
     def x0(self) -> float:
@@ -155,6 +165,7 @@ class Facts:
     aligns: list[str] | None = None         # unruled: column alignment from the text spreads
     unruled: bool = False                   # column edges are the recipe's, not the source's
     exact_rows: bool = True                 # every Course is one course (not a block of rows)
+    page_limit_mm: float | None = None      # the lowest batas_y the paper allows (tabel_mk@1's)
 
 
 def _mm(pt: float) -> float:
@@ -667,7 +678,14 @@ def upgrade(element: dict, facts: Facts, *, warnings: list[str], force: bool = F
                            cell.top, cell.bottom, height, HEADER_PAD_MM * pt))
     valign_header = valign_of(stacks) or "M"
     h_baris, h_pad = _row_metrics(facts, element)
-    body_stacks = []
+    h_baris_min = None
+    floor = _row_floor(facts, h_baris)
+    if floor is not None:
+        h_baris_min, h_pad = floor
+        reasons.append("h_baris_min")
+    bawah = _bawah(facts) if blocks == 2 else None
+    stretched = _stretched(facts) if bawah == "rata" else None
+    body_stacks, stretched_stacks = [], []
     for page in facts.pages:
         for bp in page:
             for course in bp.courses:
@@ -675,9 +693,22 @@ def upgrade(element: dict, facts: Facts, *, warnings: list[str], force: bool = F
                     ls = course.cells[c] + (course.en if c == name else [])
                     if ls:
                         n = len({round(ln.top) for ln in ls})
-                        body_stacks.append((min(ln.top for ln in ls), max(ln.bottom for ln in ls),
-                                            course.top, course.bottom, n * h_baris * pt, h_pad / 2 * pt))
-    valign_isi = valign_of(body_stacks) if len(body_stacks) >= 3 and facts.exact_rows else None
+                        (stretched_stacks if course is stretched else body_stacks).append(
+                            (min(ln.top for ln in ls), max(ln.bottom for ln in ls),
+                             course.top, course.bottom, n * h_baris * pt, h_pad / 2 * pt))
+    if not stretched_stacks:
+        valign_isi = valign_of(body_stacks) if len(body_stacks) >= 3 and facts.exact_rows else None
+    else:
+        # review-GS12 #1: with `rata` the engine stretches the shorter block's last row
+        # to the common bottom and places its text by valign_isi -- the stretched row
+        # of the source tells where that text sits; the other rows decide when they can
+        rest = valign_of(body_stacks) if len(body_stacks) >= 3 and facts.exact_rows else None
+        own = valign_of(stretched_stacks) if facts.exact_rows else None
+        valign_isi = rest or own
+        if rest and own and (rest or "T") != (own or "T"):
+            notes.append(f"tabel_mk@2: susunan.bawah rata: baris terakhir blok pendek teksnya di "
+                         f"{own}, baris lain {rest}; valign_isi {rest} -- teks baris yang "
+                         "diregangkan berbeda dari sumber")
     # the @1 header draws ID at y + 0.3 and EN at y + 3.8: a source header line (ID or EN)
     # elsewhere -- beyond a further HEADER_POS_SLACK_MM of slack -- needs @2
     for cell in cells0:
@@ -737,7 +768,10 @@ def upgrade(element: dict, facts: Facts, *, warnings: list[str], force: bool = F
             for a, b in zip(page[0].courses, page[1].courses):
                 pairs += 1
                 level += abs(a.top - b.top) <= SEJAJAR_TOL_MM * units.PT_PER_MM
-        if pairs and level >= SEJAJAR_SHARE * pairs:
+        # G-D3 (item 5): level rows say sejajar only when every block's lattice row is one
+        # course -- a row holding two courses in one block is independent row bounds
+        exact = facts.exact_rows and all(bp.exact for page in facts.pages for bp in page if bp.courses)
+        if pairs and exact and level >= SEJAJAR_SHARE * pairs:
             susunan_baris = "sejajar"
             reasons.append("sejajar")
         else:
@@ -772,6 +806,8 @@ def upgrade(element: dict, facts: Facts, *, warnings: list[str], force: bool = F
                         reasons.append("bungkus")
     if valign_isi not in (None, "T"):
         reasons.append("valign_isi")
+    if bawah:
+        reasons.append("susunan.bawah")
     if force:
         reasons.append("jumlah_halaman")
 
@@ -786,6 +822,8 @@ def upgrade(element: dict, facts: Facts, *, warnings: list[str], force: bool = F
     out["y_pertama"] = element["y_pertama"]
     out["y_lanjutan"] = element["y_lanjutan"]
     out["batas_y"] = dict(element["batas_y"])
+    if h_baris_min is not None:
+        _cut_breaks(out["batas_y"], facts, h_baris_min)
     h_header = element["h_header"]
     if zone is not None:
         # unruled: the header zone the source's own rules draw
@@ -842,10 +880,14 @@ def upgrade(element: dict, facts: Facts, *, warnings: list[str], force: bool = F
     if has_header_en and head_en_colour != head_colour:
         out["warna_header_en"] = head_en_colour or "#000000"
     out["h_baris"], out["h_pad"] = h_baris, h_pad
+    if h_baris_min is not None:
+        out["h_baris_min"] = h_baris_min
     out["h_header"] = h_header
     susunan = dict(element.get("susunan") or {})
     if susunan_baris:
         susunan["baris"] = susunan_baris
+    if bawah:
+        susunan["bawah"] = bawah
     if susunan:
         out["susunan"] = susunan
     warnings.append(f"tabel_mk: tabel_mk@2 ({', '.join(dict.fromkeys(reasons))})")
@@ -879,6 +921,76 @@ def _row_metrics(facts: Facts, element: dict) -> tuple[float, float]:
                 pads.append(_mm(course.bottom - course.top) - n * h_baris)
     h_pad = round(min(20.0, max(0.0, statistics.median(pads))), 2) if pads else element["h_pad"]
     return h_baris, h_pad
+
+
+def _course_lines(facts: Facts, course: Course) -> int:
+    n = max([len({round(ln.top) for ln in cell}) for cell in course.cells] + [1])
+    return max(n, len({round(ln.top) for ln in course.en}) + (1 if facts.name is not None else 0))
+
+
+def _row_floor(facts: Facts, h_baris: float) -> tuple[float, float] | None:
+    """G-D4 (item 9): `(h_baris_min, h_pad)` when the source's rows do not grow
+    with their lines -- rows of the fewest lines as tall (within LINE_TOL_MM,
+    rule-to-rule) as rows of more lines: the direct evidence the linear model
+    `n x h_baris + h_pad` cannot show. `h_baris_min` is that height (median),
+    `h_pad` what the rows of the most lines are taller than their lines. None
+    without that evidence (the linear model stays, no field). Rows as in
+    `_row_metrics`: exact rows only, a ruled block's last row left out (it may
+    be stretched)."""
+    if not facts.exact_rows:
+        return None
+    heights: dict[int, list[float]] = {}
+    for page in facts.pages:
+        for bp in page:
+            for course in bp.courses[:-1] if not facts.unruled else bp.courses:
+                heights.setdefault(_course_lines(facts, course), []).append(_mm(course.bottom - course.top))
+    if len(heights) < 2:
+        return None
+    fewest, most = min(heights), max(heights)
+    base = statistics.median(heights[fewest])
+    if not any(abs(statistics.median(v) - base) <= LINE_TOL_MM for n, v in heights.items() if n != fewest):
+        return None
+    pad = statistics.median(h - most * h_baris for h in heights[most])
+    return round(base, 2), round(min(20.0, max(0.0, pad)), 2)
+
+
+def _cut_breaks(batas: dict, facts: Facts, h_baris_min: float) -> None:
+    """G-D4: a full page whose last row is cut short by the page (shorter than
+    h_baris_min, beyond LINE_TOL_MM) breaks where that row would end -- the
+    engine never draws a row under h_baris_min, and batas_y at the cut row's
+    bottom would hold one row fewer than the source. Only raised, never past
+    the paper's own limit."""
+    for jenis, index in (("pertama", 0), ("lanjutan", 1)):
+        if index + 1 >= len(facts.pages) or jenis not in batas:
+            continue      # not a full page: the chain's last page ends where the rows run out
+        lasts = [bp.courses[-1] for bp in facts.pages[index] if bp.courses]
+        if not lasts or not any(_mm(c.bottom - c.top) < h_baris_min - LINE_TOL_MM for c in lasts):
+            continue
+        y = round(_mm(max(c.top for c in lasts)) + h_baris_min + BREAK_SLACK_MM, 1)
+        if facts.page_limit_mm is not None:
+            y = min(y, facts.page_limit_mm)
+        batas[jenis] = max(batas[jenis], y)
+
+
+def _bawah(facts: Facts) -> str | None:
+    """G-D4 (item 10): `rata` when, on the chain's last page, the two blocks hold
+    a different number of courses and their frames end level (within
+    EDGE_TOL_PT) -- the shorter block drawn on down to the other's bottom;
+    stepped frames or equal counts say nothing (the engine's `sendiri`)."""
+    page = facts.pages[-1] if facts.pages else []
+    if len(page) != 2 or len(page[0].courses) == len(page[1].courses):
+        return None
+    if not any(bp.courses for bp in page):
+        return None
+    return "rata" if abs(page[0].frame_end - page[1].frame_end) <= EDGE_TOL_PT else None
+
+
+def _stretched(facts: Facts) -> Course | None:
+    """The shorter block's last course on the chain's last page (the row `rata`
+    stretches), when that block has one."""
+    page = facts.pages[-1]
+    short = min(page, key=lambda bp: len(bp.courses))
+    return short.courses[-1] if short.courses else None
 
 
 ZONE_REACH_MM = 6.0      # unruled: a full-width rule this close above/below the header bounds it

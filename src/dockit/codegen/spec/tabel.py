@@ -38,8 +38,8 @@ from . import mk2, units
 
 H_PAD_MM = 1.0          # extra height per course, as in the reference recipe
 DEFAULT_Y_LANJUTAN = 25.0
-BREAK_SLACK_MM = 1.0    # batas_y above a measured break, so rounding keeps it
-EDGE_TOL_PT = 1.5
+BREAK_SLACK_MM = mk2.BREAK_SLACK_MM    # batas_y above a measured break, so rounding keeps it
+EDGE_TOL_PT = mk2.EDGE_TOL_PT
 MAX_KOLOM = 12          # PdfSpecValidator::MAKS_KOLOM -- over this, the whole recipe is rejected
 PAGE_DRIFT_TOL_MM = 0.5  # a continuation page's own top/body_bottom vs. page 2's
 MIN_KOLOM = 3           # F4b minimum per block: columns ...
@@ -456,6 +456,8 @@ def rows_are_courses(member: Member, columns: list[int]) -> bool:
     body = body_of(member, columns)
     if member.entry.get("strategy", "lattice") != "lattice" or not body:
         return False
+    if not any(_lines(member.cells[r][c]) for r in body for c in columns if c < len(member.cells[r])):
+        return True     # G-D3 (item 9): a block with no text on this page says nothing -- vacuous
     short = []
     for c in columns:
         lines = [_text(x) for r in body if c < len(member.cells[r])
@@ -1059,6 +1061,7 @@ def _build(best, page_rules, page_height_mm, warnings) -> MkTable:
             warnings.append(f"table {member.entry['id']}: merged rows on a "
                             "non-final page dropped (tabel_mk repeats only its header)")
     table.facts = _facts(members, blocks, name, page_rules)
+    table.facts.page_limit_mm = last_limit
     return table
 
 
@@ -1102,15 +1105,18 @@ def _facts(members: list[Member], blocks: list[list[int]], name: int | None,
                 courses.append(mk2.Course(top=min(float(x[1]) for x in boxes),
                                           bottom=max(float(x[3]) for x in boxes), cells=cells, en=en))
             has_header = bool(member.header_rows)
+            frame = [float(row[c]["bbox"][3]) for row in (member.cells[r] for r in body_of(member, block))
+                     for c in block if c < len(row) and row[c]]
             bp = mk2.BlockPage(page=member.page, cols=cols,
                                header_top=member.top if has_header else None,
                                header_bottom=member.header_bottom if has_header else None,
-                               courses=courses)
+                               courses=courses, exact=rows_are_courses(member, block),
+                               frame_bottom=max(frame) if frame else None)
             if index == 0 and has_header:
                 bp.cells = _head_cells(member, block, edges)
             page.append(bp)
         pages.append(page)
-    exact = all(rows_are_courses(m, block) for m in members for block in blocks)
+    exact = all(bp.exact for page in pages for bp in page)
     return mk2.Facts(pages=pages, rules={m.page: page_rules.get(m.page, []) for m in members},
                      name=name, exact_rows=exact)
 
@@ -1244,7 +1250,8 @@ def _merge(left: MkTable, right: MkTable, warnings: list[str]) -> MkTable:
         table.facts = mk2.Facts(pages=pages_f, rules=left.facts.rules, name=left.facts.name,
                                 notes=left.facts.notes + right.facts.notes,
                                 aligns=left.facts.aligns or right.facts.aligns,
-                                exact_rows=left.facts.exact_rows and right.facts.exact_rows)
+                                exact_rows=left.facts.exact_rows and right.facts.exact_rows,
+                                page_limit_mm=left.facts.page_limit_mm)
     warnings.append(f"tabel_mk: tabel {right.members[0].entry['id']} di samping tabel "
                     f"{left.members[0].entry['id']} dibaca sebagai blok kanan (B3)")
     return table
