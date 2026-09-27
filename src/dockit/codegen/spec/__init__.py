@@ -20,7 +20,8 @@ reads it. What this package adds is the choice of recipe element.
 | any table page            | inside the table band | dropped, with a warning          |
 | a document with no table  | page 1                | `halaman.pertama`; others skipped|
 
-A page number is never `halaman.lanjutan` (v1 has no page placeholder).
+A page number in the top or bottom band becomes `{halaman}` /
+`{jumlah_halaman}` (B1); one whose numbers are not this page's is dropped.
 With `--pages`, the table is still found on the whole document; a
 penutup is only built when the table's real last page is selected.
 
@@ -61,6 +62,11 @@ MAX_TAMBAHAN = 10        # PdfSpecValidator::MAKS_TAMBAHAN (F4b amendment B5)
 MAX_AWAL = 10            # PdfSpecValidator::MAKS_AWAL (owner decision 2026-09-27: pages before the table)
 HEAD_REPEAT_MM = 1.0     # B4: a page opening with page 1's first lines at the same y (this close) ...
 HEAD_REPEAT_LINES = 3    # ... (its first this many lines, 2 of them matching) is a new document
+BORDER_REACH_MM = 6.0    # a vertical this close outside the table's text is one of its borders
+EDGE_MM = 0.5            # ... on the table's outer edge when this close to (or outside) its extent
+NUMBER = re.compile(r"\d+")
+PAGE_DIGITS = 3          # B1: a page number has at most this many digits, no leading zero
+PAGE_TEXT = 25           # B1: ... and its text at most this many characters (longer is prose)
 
 # Template-mode warnings about the PHP it would write, not about the recipe.
 PHP_ONLY = ("owned by flowing table", "derived left margin", "sit side-by-side",
@@ -365,9 +371,9 @@ def _page_number(value: str) -> bool:
 def _page_like(value: str) -> bool:
     """A page number by shape, short, whose numbers could be page numbers
     (B1: an identifier such as a student number never is)."""
-    groups = re.findall(r"\d+", value or "")
-    return (_page_number(value) and len(value.strip()) <= 25
-            and all(len(g) <= 3 and not (len(g) > 1 and g[0] == "0") for g in groups))
+    groups = NUMBER.findall(value or "")
+    return (_page_number(value) and len(value.strip()) <= PAGE_TEXT
+            and all(len(g) <= PAGE_DIGITS and not (len(g) > 1 and g[0] == "0") for g in groups))
 
 
 def _lanjutan(items: list[tuple[int, dict]], pages: list[int],
@@ -375,14 +381,15 @@ def _lanjutan(items: list[tuple[int, dict]], pages: list[int],
     """Continuation-page content above the table: it is a page header only
     when it repeats on the continuation pages (or there is only one such
     page, which cannot tell a header from one-off content). A page number
-    never is: recipe v1 has no page placeholder, so it would print the
-    same number on every page."""
+    left here is one B1 could not turn into {halaman}/{jumlah_halaman}
+    (its numbers are not this page's): printed as is, it would show the
+    same number on every page, so it is dropped."""
     kept_items = []
     for n, element in items:
         value = _plain(element)
         if value and _page_like(value):
-            warnings.append(f"halaman.lanjutan: nomor halaman {value[:40]!r} dibuang "
-                            "(SKEMA v1 tanpa placeholder halaman)")
+            warnings.append(f"halaman.lanjutan: nomor halaman {value[:40]!r} dibuang (angkanya "
+                            "bukan halaman/jumlah halaman sumber; tidak dapat menjadi {halaman})")
         else:
             kept_items.append((n, element))
     items = kept_items
@@ -546,7 +553,7 @@ def _running_footer(parts: dict, height_pt: float) -> set[int]:
 def _blank(runs: list[dict], graphic: list[dict], images: int, low_conf: bool) -> bool:
     """F4b §3.5: no graphics and under BLANK_CHARS characters of text -- or
     an OCR page of low confidence with no more text than that."""
-    chars = len(" ".join(run["text"].strip() for run in runs))
+    chars = sum(len(run["text"].strip()) for run in runs)
     if chars >= BLANK_CHARS:
         return False
     # F4b amendment: only graphics the recipe can draw count (a rule, a stroked
@@ -580,45 +587,38 @@ def _repeats_head(parts: dict, n: int, head: int) -> bool:
     return hits >= 2
 
 
-NUMBER = re.compile(r"\d+")
-PAGE_DIGITS = 3          # B1: a page number has at most this many digits, no leading zero
-PAGE_TEXT = 25           # B1: ... and its text at most this many characters (longer is prose)
 
-
-def _page_placeholder(element: dict, n: int, total: int) -> dict | None:
+def _page_placeholder(element: dict, n: int, total: int, *,
+                      pack_total: int | None = None) -> dict | None:
     """B1: a page-number element with the source page number as {halaman} and
-    the source page count as {jumlah_halaman}; None when some number in it is
-    neither (then it is not this page's number)."""
-    def swap(value: str) -> str | None:
-        groups = [m.group() for m in NUMBER.finditer(value)]
-        if any(len(g) > PAGE_DIGITS or (len(g) > 1 and g[0] == "0") for g in groups):
-            return None     # "0000000001", a year: an identifier, not a page number
-        numbers = [int(g) for g in groups]
-        if not numbers or n not in numbers or any(x not in (n, total) for x in numbers):
-            return None
-        first = [True]
+    the source page count (`total` pages drawn, or `pack_total`, the whole
+    document's, as printed) as {jumlah_halaman}; None when some number in it
+    is neither (then it is not this page's number). A `teks_ganda` is read
+    as the text its pieces print together -- "Halaman **2** dari 2" on the
+    last page is {halaman} then {jumlah_halaman}, as its `teks` twin."""
+    counts = {total} | ({pack_total} if pack_total is not None else set())
+    pieces = ([p["isi"] for p in element["potongan"]] if element["tipe"] == "teks_ganda"
+              else [element.get("isi", "")])
+    groups = [g for piece in pieces for g in NUMBER.findall(piece)]
+    if any(len(g) > PAGE_DIGITS or (len(g) > 1 and g[0] == "0") for g in groups):
+        return None     # "0000000001", a year: an identifier, not a page number
+    numbers = [int(g) for g in groups]
+    if not numbers or n not in numbers or any(x != n and x not in counts for x in numbers):
+        return None
+    first = [True]      # shared by every piece: the first n is the page, any later one the count
 
-        def one(m):
-            x = int(m.group())
-            if x == n and (first[0] or n != total):
-                first[0] = False
-                return "{halaman}"
-            return "{jumlah_halaman}"
-        return NUMBER.sub(one, value)
+    def one(m):
+        x = int(m.group())
+        if x == n and (first[0] or n not in counts):
+            first[0] = False
+            return "{halaman}"
+        return "{jumlah_halaman}"
 
     out = dict(element)
     if element["tipe"] == "teks_ganda":
-        whole = "".join(p["isi"] for p in element["potongan"])
-        if swap(whole) is None:
-            return None
-        out["potongan"] = [dict(p, isi=NUMBER.sub(lambda m: "{halaman}" if int(m.group()) == n else
-                                                  "{jumlah_halaman}", p["isi"]))
-                           for p in element["potongan"]]
-        return out
-    value = swap(element.get("isi", ""))
-    if value is None:
-        return None
-    out["isi"] = value
+        out["potongan"] = [dict(p, isi=NUMBER.sub(one, p["isi"])) for p in element["potongan"]]
+    else:
+        out["isi"] = NUMBER.sub(one, element.get("isi", ""))
     return out
 
 
@@ -753,6 +753,13 @@ def build(pack, *, pages: list[int] | None = None, jenis: str | None = None) -> 
                           f"halaman.awal: {len(awal_pages)} halaman, melebihi batas resep "
                           f"{MAX_AWAL}", hint="pakai --pages untuk memilih halaman")
     source_total = len(wanted)
+    pack_total = len(whole["pages"])      # review-25 #4: the count the source prints
+    # review-23 #1: which table lines the recipe's tabel_mk draws -- read now, from
+    # the same facts `mk2.upgrade` reads later, so a line it does not draw is kept
+    drawn = dict(mk2.V1_GARIS)
+    if mk is not None and mk.facts is not None:
+        mk.facts.rules = {n: mk2.strokes(parts[n][1]) for n in parts}
+        drawn = mk2.drawn_lines(mk.facts)
 
     pertama: list[dict] = []
     lanjutan: list[tuple[int, dict]] = []
@@ -906,29 +913,34 @@ def build(pack, *, pages: list[int] | None = None, jenis: str | None = None) -> 
         # F4b amendment B1: a page number in the page's top or bottom band is kept,
         # its numbers as {halaman}/{jumlah_halaman} (halaman.* only; in the penutup
         # it is dropped -- the last page is numbered by halaman.lanjutan)
+        # -- read per chunk of a band line, so a number set in its own face
+        # ("Halaman **2** dari 2") is one teks_ganda, not three stray runs
         consumed_runs: set[int] = set()
-        for run in runs:
-            in_band = not (FOOTER_BAND * height_pt < float(run["y"]) < (1 - FOOTER_BAND) * height_pt)
-            if not in_band or not _page_number(run["text"]) or len(run["text"].strip()) > PAGE_TEXT:
+        band_runs = [run for run in runs
+                     if not (FOOTER_BAND * height_pt < float(run["y"]) < (1 - FOOTER_BAND) * height_pt)]
+        for chunk in (c for line in text.lines_of(band_runs) for c in text.chunks(line)):
+            value = "".join(piece for piece, _ in text._joined(chunk)).strip()
+            if not _page_number(value) or len(value) > PAGE_TEXT:
                 continue
-            where = run_where(run)
+            where = classify(units.mm(min(float(r["y"]) for r in chunk)), units.mm(chunk[0]["x"]),
+                             units.mm(float(chunk[-1]["x"]) + text.ink(chunk[-1])))
             target = {"pertama": "pertama", "lanjutan": "lanjutan", "tambahan": "tambahan",
                       "awal": "awal", "spill": "lanjutan"}.get(where)
             if section == "table" and where in ("closing", "below", "band", "beside"):
                 target = "pertama" if n == mk.first_page else "lanjutan"
             numbered = None
             if target is not None:
-                for element in text.elements([run], page=n, align_of=_align_lookup(page),
-                                             warnings=warnings):
-                    numbered = _page_placeholder(element, n, source_total)
+                found = text.elements(chunk, page=n, align_of=_align_lookup(page), warnings=warnings)
+                if len(found) == 1:
+                    numbered = _page_placeholder(found[0], n, source_total, pack_total=pack_total)
             if numbered is None:
-                if where in ("closing", "spill") and not NUMBER.fullmatch(run["text"].strip().strip(".-()")):
+                if where in ("closing", "spill") and not NUMBER.fullmatch(value.strip(".-()")):
                     # §3.4: a number in the penutup's band is never penutup
-                    consumed_runs.add(id(run))
-                    warnings.append(f"page {n}: footer/nomor halaman {run['text'].strip()[:40]!r} "
+                    consumed_runs |= {id(r) for r in chunk}
+                    warnings.append(f"page {n}: footer/nomor halaman {value[:40]!r} "
                                     "bukan penutup; dibuang")
                 continue      # not this page's number: ordinary text
-            consumed_runs.add(id(run))
+            consumed_runs |= {id(r) for r in chunk}
             numbered["id"] = f"halaman_p{n}"
             if target in ("pertama", "tambahan", "awal"):
                 placed.append((target, numbered))
@@ -942,7 +954,7 @@ def build(pack, *, pages: list[int] | None = None, jenis: str | None = None) -> 
                          and classify(units.mm(r["y"])) in ("pertama", "tambahan", "awal")]
             found, bio_runs = biodata.detect(head_runs, warnings=warnings, taken=taken)
             consumed_runs |= bio_runs
-            placed += [(classify(0.0) if section in ("tambahan", "awal") else "pertama", e)
+            placed += [(section if section in ("tambahan", "awal") else "pertama", e)
                        for e in found]
         # F4b §3.4: a running footer is never penutup
         for run in [r for r in runs if id(r) not in consumed_runs]:
@@ -954,7 +966,13 @@ def build(pack, *, pages: list[int] | None = None, jenis: str | None = None) -> 
                         and run_where(r) in ("closing", "beside", "spill")]
         signatures, signed = penutup.ttd_blocks(closing_runs, warnings=warnings)
         consumed_runs |= signed
-        placed += [(where_of(e), e) for e in signatures]
+        for element in signatures:
+            where = where_of(element)
+            if where == "band" and n == last_table_page and _bottom_mm(element) > bottom_limit:
+                # review-4 #4: a signature that starts beside the table (a date line)
+                # and goes on under it is never band -- it opens the penutup instead
+                where = "beside"
+            placed.append((where, element))
 
         rest_runs = [r for r in runs if id(r) not in consumed_runs]
         for element in text.elements(rest_runs, page=n, align_of=_align_lookup(page),
@@ -967,21 +985,33 @@ def build(pack, *, pages: list[int] | None = None, jenis: str | None = None) -> 
             for bp in next((p for p in mk.facts.pages if p and p[0].page == n), []):
                 block_bottoms.append((units.mm(bp.x0), units.mm(bp.x1), units.mm(bp.body_bottom)))
         for element in graphics.elements(free, warnings=warnings):
-            if element["tipe"] == "garis" and element["y1"] == element["y2"] and any(
+            if (element["tipe"] == "garis" and element["y1"] == element["y2"]
+                    and drawn["isi_luar"] in ("kotak", "bawah") and any(
                     x0 - 1.0 <= min(element["x1"], element["x2"]) and max(element["x1"], element["x2"]) <= x1 + 1.0
-                    and abs(element["y1"] - bottom) <= 1.0 for x0, x1, bottom in block_bottoms):
+                    and abs(element["y1"] - bottom) <= 1.0 for x0, x1, bottom in block_bottoms)):
                 continue    # a block's own bottom line: tabel_mk@2 draws it (garis_tabel)
+            y_top, y_low = min(element.get("y1", 0.0), element.get("y2", 0.0)), \
+                max(element.get("y1", 0.0), element.get("y2", 0.0))
             if (member is not None and n == last_table_page and element["tipe"] == "garis"
                     and element["x1"] == element["x2"]
-                    and left_limit - 1.0 <= element["x1"] <= right_limit + 1.0
-                    and min(element["y1"], element["y2"]) < bottom_limit
-                    and max(element["y1"], element["y2"]) > units.mm(member.body_bottom) + 1.0):
-                # a table border drawn on down past the course rows (footer rows,
-                # a summary box): its part under the rows is penutup, the rest the table's
-                element = dict(element, y1=round(max(bottom_limit, units.mm(member.body_bottom)), 1),
-                               y2=max(element["y1"], element["y2"]))
-                placed.append(("closing", element))
-                continue
+                    and left_limit - BORDER_REACH_MM <= element["x1"] <= right_limit + BORDER_REACH_MM
+                    and y_top < bottom_limit and y_low > top_limit):
+                outer = (element["x1"] <= units.mm(member.x0) + EDGE_MM
+                         or element["x1"] >= units.mm(member.x1) - EDGE_MM)
+                if not (drawn["isi_luar"] in ("kotak", "samping") if outer else drawn["isi_vertikal"]):
+                    # review-23 #1: a table line the recipe's tabel_mk does not draw
+                    # (garis_tabel) is kept whole, where the source drew it
+                    warnings.append(f"page {n}: garis tabel x {element['x1']}mm tidak digambar "
+                                    "tabel_mk (garis_tabel); digambar statis")
+                    placed.append(("pertama" if n == mk.first_page else "lanjutan", element))
+                    continue
+                if y_low > units.mm(member.body_bottom) + 1.0:
+                    # a table border drawn on down past the course rows (footer rows,
+                    # a summary box): its part under the rows is penutup, the rest the table's
+                    element = dict(element, y1=round(max(bottom_limit, units.mm(member.body_bottom)), 1),
+                                   y2=y_low)
+                    placed.append(("closing", element))
+                    continue
             placed.append((where_of(element), element))
 
         beside = [element for where, element in placed if where == "beside"]
@@ -995,7 +1025,22 @@ def build(pack, *, pages: list[int] | None = None, jenis: str | None = None) -> 
                 warnings.append(f"page {n}: {element['tipe']} {_label(element)} beside the "
                                 "table (di_samping_tabel); moved to the top of penutup")
             placed = [(where, element) for where, element in placed if where != "beside"]
-            placed += [("closing", graphics.shift(element, lift)) for element in beside]
+            lifted = [graphics.shift(element, lift) for element in beside]
+            # review-4 #1: what sits under the table where the lifted block now
+            # lies (x) moves down under it, together, keeping its own spacing
+            spans = [_x_range(e) for e in lifted]
+            under = [i for i, (where, e) in enumerate(placed) if where == "closing" and any(
+                min(x1, s1) - max(x0, s0) > 0 for x0, x1 in [_x_range(e)] for s0, s1 in spans)]
+            if under:
+                push = (max(_bottom_mm(e) for e in lifted) + STACK_GAP_MM
+                        - min(_top_mm(placed[i][1]) for i in under))
+                if push > 0:
+                    for i in under:
+                        placed[i] = ("closing", graphics.shift(placed[i][1], -push))
+                    warnings.append(f"page {n}: {len(under)} penutup element(s) under the table "
+                                    f"moved down {round(push, 1)}mm, under the content beside it "
+                                    "(di_samping_tabel)")
+            placed += [("closing", element) for element in lifted]
 
         for where, element in placed:
             if where in ("band", "below"):
@@ -1042,7 +1087,7 @@ def build(pack, *, pages: list[int] | None = None, jenis: str | None = None) -> 
             warnings.append(f"page {n}: halaman.tambahan[{i}] (B5)")
     urutan = []
     if mk is not None:
-        urutan = awal_pages + [m.page for m in selected] + ([spill_page] if spill_page is not None else [])
+        urutan = awal_pages + [m.page for m in selected]
         spill_part = [e for kind, _n, e in closing if kind == "spill"]
         if spill_page is not None and not selected[1:]:
             # B2: no continuation page -- the penutup's page is the real lanjutan page
@@ -1052,15 +1097,17 @@ def build(pack, *, pages: list[int] | None = None, jenis: str | None = None) -> 
         recipe["tabel_mk"] = mk.element
         if mk.facts is not None:
             # F4b amendment §14.5 A: tabel_mk@2 when the source needs it (lowest component otherwise)
-            mk.facts.rules = {n: mk2.strokes(parts[n][1]) for n in parts}
             recipe["tabel_mk"] = mk2.upgrade(mk.element, mk.facts, warnings=warnings,
                                              force=_uses_page_count(recipe))
-        _check_overlap(recipe["halaman"]["pertama"], mk.element["y_pertama"],
+        # Task 23: the element as the recipe has it -- the upgrade may move the
+        # unruled header zone (y_pertama/y_lanjutan)
+        drawn_mk = recipe["tabel_mk"]
+        _check_overlap(recipe["halaman"]["pertama"], drawn_mk["y_pertama"],
                        "halaman.pertama", "tabel_mk.y_pertama", warnings,
-                       below_mm=mk.element["batas_y"]["pertama"])
-        _check_overlap(recipe["halaman"]["lanjutan"], mk.element["y_lanjutan"],
+                       below_mm=drawn_mk["batas_y"]["pertama"])
+        _check_overlap(recipe["halaman"]["lanjutan"], drawn_mk["y_lanjutan"],
                        "halaman.lanjutan", "tabel_mk.y_lanjutan", warnings,
-                       below_mm=mk.element["batas_y"]["lanjutan"])
+                       below_mm=drawn_mk["batas_y"]["lanjutan"])
         if last_table_page not in wanted:
             warnings.append(f"penutup: the table's last page ({last_table_page}) is not "
                             f"selected; no penutup ({len(closing)} element(s) after the "
@@ -1076,6 +1123,14 @@ def build(pack, *, pages: list[int] | None = None, jenis: str | None = None) -> 
                 recipe["penutup"] = block
                 for part in (table_part, spill_part):   # each is its own page's part
                     _check_penutup_fits(part, height_mm, recipe["tabel_mk"]["y_lanjutan"], warnings)
+            if spill_page is not None:
+                if block and spill_part:
+                    urutan.append(spill_page)       # the penutup's spilled part: a page of its own
+                elif not spill_part:
+                    # review-25 #3: nothing but a footer or a page number on it -- no page is drawn
+                    warnings.append(f"page {spill_page}: diabaikan (kosong; hanya footer/nomor "
+                                    "halaman, tidak ada penutup yang tumpah)")
+                    skipped.append({"halaman": spill_page, "alasan": "kosong"})
     else:
         urutan = [head_page]
     urutan += tambahan_pages

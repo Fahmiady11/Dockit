@@ -449,6 +449,19 @@ def _joined(parts: list[str], width_mm: float, face: list) -> str:
 
 # ---------- the upgrade ----------
 
+def drawn_lines(facts: Facts) -> dict:
+    """The body and header line sides the recipe's `tabel_mk` draws for these
+    facts, whether or not `upgrade()` makes it `@2`: `garis()` over the same
+    geometry `upgrade()` reads (the unruled header zone applied), `@1`'s
+    V1_GARIS for every side it says nothing about. Equal to the recipe's own
+    because a `garis` side off V1_GARIS is itself a reason for `@2`."""
+    if facts.unruled:
+        facts = copy.deepcopy(facts)
+        _zone(facts)
+    g = garis(facts, [])
+    return {**V1_GARIS, **{k: v for k, v in g.items() if k in V1_GARIS}}
+
+
 def upgrade(element: dict, facts: Facts, *, warnings: list[str], force: bool = False) -> dict:
     """The `tabel_mk@1` element as `tabel_mk@2` when the source needs a field
     `@1` cannot show (or `force`: the recipe prints {jumlah_halaman}); else

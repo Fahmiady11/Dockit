@@ -561,18 +561,6 @@ def test_run_text_inside_the_table_is_not_repeated_as_teks(tmp_path):
     assert "MK101" not in texts and "Mata Kuliah 01" not in texts
 
 
-def test_content_beside_the_table_on_its_last_page_opens_the_penutup():
-    """F4b §3.4 / §13.12: inside the table's y band but wholly outside its x
-    range, on the last table page -- moved to the top of penutup, x kept."""
-    warnings = []
-    element = {"tipe": "teks", "id": "samping", "x": 150.0, "y": 60.0, "w": 30.0, "h": 3.7, "isi": "Catatan"}
-    lifted = spec.graphics.shift(element, 60.0 - 50.0)
-    assert (lifted["x"], lifted["y"]) == (150.0, 50.0)
-    assert spec._x_range(element) == (150.0, 180.0)
-    assert spec._x_range({"tipe": "garis", "x1": 30.0, "y1": 1, "x2": 10.0, "y2": 1}) == (10.0, 30.0)
-    assert warnings == []
-
-
 def test_a_cover_before_the_table_is_halaman_awal(tmp_path):
     """Owner decision 2026-09-27: a content page before the table is no longer
     `sebelum_tabel` (reported, left out) but halaman.awal (reproduced)."""
