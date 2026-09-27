@@ -407,3 +407,207 @@ def make_small_paper_pdf(path) -> Path:
     pdf.add_page()
     _text(pdf, 5, 5, 4, "Kecil")
     return _finish(pdf, path)
+
+
+# -- F4b fixtures: unruled course tables, legends, blank/copy pages ----------
+#
+# Synthetic like everything above (fpdf2 at test time, never committed):
+# students are "MHS-0001", courses "Mata Kuliah 01", codes "MK101".
+
+UNRULED_COLS = [(12, 8, "No", "", "C"), (20, 20, "Kode", "", "L"),
+                (40, 70, "Mata Kuliah", "", "L"), (110, 10, "SKS", "", "C"),
+                (120, 14, "Nilai", "Huruf", "C"), (134, 14, "Nilai", "Angka", "C"),
+                (148, 14, "Mutu", "", "C")]
+GRADES = [("A", "4.00"), ("B+", "3.50"), ("A-", "3.75"), ("B", "3.00"), ("C", "2.00")]
+FOOTER_TEXT = "Dicetak dari sistem akademik contoh"
+
+
+def _unruled_course(n: int) -> list[str]:
+    grade, point = GRADES[n % len(GRADES)]
+    return [str(n + 1), f"MK{101 + n}", f"Mata Kuliah {n + 1:02d}", "3", grade, point,
+            f"{3 * float(point):.2f}"]
+
+
+def _unruled_table(pdf, top: float, first: int, count: int, *, cols=UNRULED_COLS,
+                   pitch: float = 4.4) -> float:
+    """An unruled course table: a two-line header ("Nilai" over "Huruf" /
+    "Angka"), then `count` one-line rows from course `first`, no rule
+    anywhere. Returns the y under the last row (mm)."""
+    for x, w, head, sub, _ in cols:
+        _text(pdf, x, top, 4, head, "B", 9, w=w, align="C")
+        if sub:
+            _text(pdf, x, top + 4, 4, sub, "B", 9, w=w, align="C")
+    y = top + 9
+    for n in range(first, first + count):
+        for (x, w, _, _, align), value in zip(cols, _unruled_course(n)):
+            _text(pdf, x, y, 4, value, "", 9, w=w, align=align)
+        y += pitch
+    return y
+
+
+def _footer(pdf, page_h: float = 297.0) -> None:
+    _text(pdf, 12, page_h - 10, 3, FOOTER_TEXT, "", 7)
+
+
+def _grid(pdf, x: float, y: float, widths: list[float], rows: list[list[str]],
+          row_h: float = 4.6, bold_first: bool = True) -> float:
+    """A fully ruled small table (a lattice to ingest); returns its bottom."""
+    for r, values in enumerate(rows):
+        cx = x
+        for w, value in zip(widths, values):
+            if value:
+                _text(pdf, cx, y + r * row_h + 0.5, row_h - 1, value,
+                      "B" if (bold_first and r == 0) else "", 8, w=w, align="C")
+            cx += w
+    bottom = y + len(rows) * row_h
+    for r in range(len(rows) + 1):
+        pdf.line(x, y + r * row_h, x + sum(widths), y + r * row_h)
+    cx = x
+    for w in [0] + widths:
+        cx += w
+        pdf.line(cx, y, cx, bottom)
+    return bottom
+
+
+def _rekap(pdf, x: float, y: float) -> float:
+    for label, value in (("Jumlah SKS", "138"), ("Jumlah Mutu", "450.00"), ("IPK", "3.26")):
+        _text(pdf, x, y, 4, label, "B", 9)
+        _text(pdf, x + 40, y, 4, ":", "B", 9)
+        _text(pdf, x + 44, y, 4, value, "B", 9)
+        y += 5
+    return y
+
+
+def _scale_legend(pdf, x: float, y: float) -> float:
+    """Shape A's legend: one heading over two ruled halves with the same
+    header, the right one ending in empty cells."""
+    _text(pdf, x, y, 4, "I. SISTEM PENILAIAN", "B", 9)
+    left = [["Huruf", "Angka"], ["A", "4.00"], ["A-", "3.75"], ["B+", "3.50"], ["B", "3.00"]]
+    right = [["Huruf", "Angka"], ["B-", "2.75"], ["C", "2.00"], ["D", "1.00"], ["", ""]]
+    bottom = _grid(pdf, x, y + 5, [16, 16], left)
+    _grid(pdf, x + 36, y + 5, [16, 16], right)
+    return bottom
+
+
+def make_unruled_two_page_transkrip_pdf(path) -> Path:
+    """F4b fixture 1 (shape A): an unruled single-block course table over
+    two pages -- header repeated on page 2, three rows left there -- then
+    a summary, a ruled grade-scale legend and, beside the legend, a
+    signature block; a running footer on both pages."""
+    pdf = _pdf("P")
+    pdf.add_page()
+    y = _title_and_biodata(pdf, 12, 15)
+    _unruled_table(pdf, y + 4, 0, 42)
+    _footer(pdf)
+    pdf.add_page()
+    _text(pdf, 12, 15, 6, "TRANSKRIP AKADEMIK", "B", 12)
+    bottom = _unruled_table(pdf, 25, 42, 3)
+    y = _rekap(pdf, 12, bottom + 4)
+    _scale_legend(pdf, 12, y + 4)
+    _ttd(pdf, 110, y + 4)
+    _footer(pdf)
+    return _finish(pdf, path)
+
+
+TWO_BLOCK_UNRULED = [(0, 7, "No", "C"), (7, 15, "Kode", "L"), (22, 52, "Mata Kuliah", "L"),
+                     (74, 8, "SKS", "C"), (82, 10, "Nilai", "C")]
+
+
+def _block_rows(n0: int, count: int, *, wrap_every: int) -> list[tuple[list[str], str | None, float]]:
+    """(cells, second name line or None, font size) per course."""
+    rows = []
+    for n in range(n0, n0 + count):
+        grade = GRADES[n % len(GRADES)][0]
+        second = "Lanjutan Nama" if wrap_every and n % wrap_every == 0 else None
+        rows.append(([str(n + 1), f"MK{101 + n}", f"Mata Kuliah {n + 1:02d}", "2", grade],
+                     second, (9, 10, 11)[n % 3]))
+    return rows
+
+
+def make_unruled_two_block_pdf(path) -> Path:
+    """F4b fixture 2 (shape B): two unruled blocks side by side under one
+    header line; the left block's rows 4.2mm apart, the right's 5.0mm,
+    some names wrapped onto a second line, sizes 9/10/11 by row; then a
+    summary and a signature."""
+    pdf = _pdf("P")
+    pdf.add_page()
+    y = _title_and_biodata(pdf, 12, 15)
+    top = y + 4
+    bottoms = []
+    for left, pitch, n0, wrap in ((10, 4.2, 0, 7), (108, 5.0, 24, 5)):
+        for dx, w, head, _ in TWO_BLOCK_UNRULED:
+            _text(pdf, left + dx, top, 4, head, "B", 9, w=w, align="C")
+        yy = top + 6
+        for cells, second, size in _block_rows(n0, 24, wrap_every=wrap):
+            for (dx, w, _, align), value in zip(TWO_BLOCK_UNRULED, cells):
+                _text(pdf, left + dx, yy, 4, value, "", size, w=w, align=align)
+            if second:
+                yy += 3.8
+                _text(pdf, left + 22, yy, 4, second, "", size, w=52)
+            yy += pitch
+        bottoms.append(yy)
+    y = _rekap(pdf, 12, max(bottoms) + 3)
+    _ttd(pdf, 120, y + 2)
+    return _finish(pdf, path)
+
+
+def make_ruled_legend_with_unruled_table_pdf(path) -> Path:
+    """F4b fixture 3: a small ruled legend (Huruf | Angka | Keterangan, five
+    rows) above an unruled course table: the legend is the only ruled
+    table, and it must never become tabel_mk."""
+    pdf = _pdf("P")
+    pdf.add_page()
+    y = _title_and_biodata(pdf, 12, 15)
+    y = _grid(pdf, 120, 15, [14, 14, 30], [["Huruf", "Angka", "Keterangan"],
+                                          ["A", "4.00", "Sangat Baik"], ["B", "3.00", "Baik"],
+                                          ["C", "2.00", "Cukup"], ["D", "1.00", "Kurang"],
+                                          ["E", "0.00", "Gagal"]])
+    _unruled_table(pdf, max(y, 60) + 6, 0, 20)
+    return _finish(pdf, path)
+
+
+def _english_title_and_biodata(pdf: FPDF, left: float, top: float) -> float:
+    """`_title_and_biodata` laid out the same, in English (a translated copy)."""
+    _text(pdf, left, top, 6, "ACADEMIC TRANSCRIPT", "B", 12)
+    y = top + 10
+    for label, value in (("Name", "Contoh Mahasiswa"), ("Study Program", "Example Science"),
+                         ("Student Number", "0000000001")):
+        _text(pdf, left, y, 3.6, label)
+        _text(pdf, left + 40, y, 3.6, ":", "B")
+        _text(pdf, left + 44, y, 3.6, value)
+        _text(pdf, left, y + 4.2, 3.2, "-", "I", 8, BLUE)
+        y += 9
+    return y
+
+
+def make_blank_and_copy_pages_pdf(path) -> Path:
+    """F4b fixture 4 (shape B, pages 2-4): a one-page transcript closed by
+    a summary and a signature; page 2 blank; page 3 the same transcript
+    laid out the same way in English; page 4 blank but for one dot."""
+    pdf = _pdf("P")
+    pdf.add_page()
+    y = _title_and_biodata(pdf, 12, 15)
+    bottom = _unruled_table(pdf, y + 4, 0, 30)
+    _ttd(pdf, 120, _rekap(pdf, 12, bottom + 4) + 2)
+    pdf.add_page()
+    pdf.add_page()
+    y = _english_title_and_biodata(pdf, 12, 15)
+    cols = [(x, w, {"Kode": "Code", "Mata Kuliah": "Course", "Nilai": "Grade", "Mutu": "Total"}
+             .get(head, head), {"Huruf": "Letter", "Angka": "Point"}.get(sub, sub), align)
+            for x, w, head, sub, align in UNRULED_COLS]
+    bottom = _unruled_table(pdf, y + 4, 0, 30, cols=cols)
+    _ttd(pdf, 120, _rekap(pdf, 12, bottom + 4) + 2)
+    pdf.add_page()
+    _text(pdf, 100, 150, 4, ".")
+    return _finish(pdf, path)
+
+
+def make_dense_text_page_pdf(path, *, lines: int = 70, columns: int = 3) -> Path:
+    """F4b fixture 5: one page of `lines` x `columns` short separate texts
+    (over 200 teks) and no table at all."""
+    pdf = _pdf("P")
+    pdf.add_page()
+    for line in range(lines):
+        for column in range(columns):
+            _text(pdf, 12 + column * 65, 10 + line * 3.9, 3.4, f"Isi {line + 1}.{column + 1}", size=8)
+    return _finish(pdf, path)
