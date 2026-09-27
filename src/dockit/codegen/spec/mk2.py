@@ -451,6 +451,8 @@ def _joined(parts: list[str], width_mm: float, face: list) -> str:
 
 SNAP_GAP_MM = 2.5        # unruled: an inner edge moves onto a source vertical this close, in its text gap
 SNAP_OUTER_MM = 6.0      # ... an outer edge onto one this far outside the text (__init__.BORDER_REACH_MM)
+SNAP_FLOAT_MM = 0.02     # ... and never closer to the text than the engine's cell padding
+                         # (PdfSpecTabelMk2 wraps at kolom - 2: units.CMARGIN_MM a side), less float noise
 
 
 def _text_span(bp: BlockPage, c: int, name: int | None) -> tuple[float, float] | None:
@@ -472,7 +474,8 @@ def _snap_edges(facts: Facts) -> list[list[float]] | None:
     Each edge moves onto the nearest source vertical that lies in its gap
     (between the neighbouring columns' text, within SNAP_GAP_MM; an outer
     edge up to SNAP_OUTER_MM outside the text) and covers COVER_SHARE of the
-    body or of the header -- never into a column's text. Every BlockPage is
+    body or of the header -- never closer to a column's text than the
+    engine's cell padding (units.CMARGIN_MM), so no column wraps for it. Every BlockPage is
     snapped on its own page's rules, in place; the head page's new edges
     (pt, one list per block) are returned, or None when nothing moved."""
     pt = units.PT_PER_MM
@@ -489,16 +492,17 @@ def _snap_edges(facts: Facts) -> list[list[float]] | None:
             if bp.header_top is not None:
                 zones.append((bp.header_top, bp.header_bottom))
             new = list(edges)
+            pad = (units.CMARGIN_MM - SNAP_FLOAT_MM) * pt   # the engine's cell padding (w - 2)
             for i, x in enumerate(edges):
                 if i == 0:
-                    hi = spans[0][0] if spans[0] else x + SNAP_GAP_MM * pt
+                    hi = spans[0][0] - pad if spans[0] else x + SNAP_GAP_MM * pt
                     lo = min(x, hi) - SNAP_OUTER_MM * pt
                 elif i == len(edges) - 1:
-                    lo = spans[-1][1] if spans[-1] else x - SNAP_GAP_MM * pt
+                    lo = spans[-1][1] + pad if spans[-1] else x - SNAP_GAP_MM * pt
                     hi = max(x, lo) + SNAP_OUTER_MM * pt
                 else:
-                    lo = spans[i - 1][1] if spans[i - 1] else x - SNAP_GAP_MM * pt
-                    hi = spans[i][0] if spans[i] else x + SNAP_GAP_MM * pt
+                    lo = spans[i - 1][1] + pad if spans[i - 1] else x - SNAP_GAP_MM * pt
+                    hi = spans[i][0] - pad if spans[i] else x + SNAP_GAP_MM * pt
                     lo, hi = max(lo, x - SNAP_GAP_MM * pt), min(hi, x + SNAP_GAP_MM * pt)
                 found = [r["x"] + r["w"] / 2 for r in rules if lo <= r["x"] + r["w"] / 2 <= hi]
                 found = [c for c in found if any(_covered(rules, False, c, a, b) >= COVER_SHARE

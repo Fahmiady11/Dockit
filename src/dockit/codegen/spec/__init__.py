@@ -623,6 +623,24 @@ def _page_placeholder(element: dict, n: int, total: int, *,
     return out
 
 
+def _run_table_base(mk, table_part: list[dict]) -> float:
+    """Task 29b-F: where a run table ends on its last page, for the penutup's
+    `jarak` (mm) -- the source's own bottom rule when one spans the table
+    within a row box under the text (so a penutup line meets the engine's
+    verticals at the corners), else the last course's row box, not its text."""
+    text_bottom = units.mm(mk.last.body_bottom)
+    slack = mk.element["h_baris"] + mk.element["h_pad"]
+    x0, x1 = units.mm(mk.last.x0), units.mm(mk.last.x1)
+    rules = [e["y1"] for e in table_part
+             if e["tipe"] == "garis" and e["y1"] == e["y2"]
+             and text_bottom - EDGE_MM <= e["y1"] <= text_bottom + slack
+             and min(max(e["x1"], e["x2"]), x1) - max(min(e["x1"], e["x2"]), x0)
+             >= mk2.COVER_SHARE * (x1 - x0)]
+    if rules:
+        return min(rules)
+    return max(text_bottom, units.mm(mk.last.bottom))
+
+
 def _uses_page_count(recipe: dict) -> bool:
     return "{jumlah_halaman" in json.dumps(recipe["halaman"], ensure_ascii=False)
 
@@ -1129,6 +1147,8 @@ def build(pack, *, pages: list[int] | None = None, jenis: str | None = None) -> 
         else:
             base = units.mm(mk.last.body_bottom)
             table_part = [e for kind, _n, e in closing if kind == "table"]
+            if mk.consumed_runs:
+                base = _run_table_base(mk, table_part)
             block = penutup.compose(table_part, base, warnings=warnings, spill=spill_part,
                                     y_lanjutan=recipe["tabel_mk"]["y_lanjutan"],
                                     y_maxpage=height_mm - Y_MAXPAGE_MM)

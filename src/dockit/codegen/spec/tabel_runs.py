@@ -870,9 +870,22 @@ def _table(chain: list[PageTable], kosakata, page_height_mm: float,
         "garis_baris": False,
         "susunan": {"halaman_penuh": "isi_kiri_dulu", "halaman_akhir": halaman_akhir},
     }
+    def box_bottom(table: PageTable) -> float:
+        """Where the last course's row box ends (pt): its first line's cell top
+        (as `tops` solves it) plus its lines x h_baris + h_pad -- the bottom
+        the engine's rows end at, a little under the text (Task 29b-F)."""
+        ends = [table.body_bottom]
+        for block in table.blocks:
+            if block.courses:
+                last = block.courses[-1]
+                base = last.first if last.first is not None else last.baseline
+                top = _cell_top_of(base, h_baris, size_isi, h_pad / 2)
+                ends.append((top + last.lines * h_baris + h_pad) * units.PT_PER_MM)
+        return max(ends)
+
     members = [tabel.Member({"id": f"runs_p{t.page:04d}", "page": t.page}, t.page, [], [],
                             list(range(sum(len(b.courses) for b in t.blocks))), [],
-                            t.top, t.header_bottom, t.body_bottom, t.body_bottom, t.x0, t.x1)
+                            t.top, t.header_bottom, t.body_bottom, box_bottom(t), t.x0, t.x1)
                for t in chain]
     sample = []
     for t in chain:

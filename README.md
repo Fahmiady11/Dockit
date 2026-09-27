@@ -696,7 +696,9 @@ before F4b.
   student's rows run. Only a table line that the recipe's `tabel_mk`
   still does not draw (a source that rules just some columns) stays a
   whole static `garis` where the source drew it (warned), never cut at
-  the rows.
+  the rows. Such a table's penutup `jarak` is measured from its last row
+  box (or from the source's own bottom rule, when one spans the table
+  within a row box of its text), so a bottom line meets the verticals.
 - **Limits.** A recipe list over the validator's 200 elements is an error,
   never a cut: exit code 1, receipt `{"ok": false, "error": {"code":
   "TOO_MANY_ELEMENTS", ...}}`, no recipe written. When no course table was

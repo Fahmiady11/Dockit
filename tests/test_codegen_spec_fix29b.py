@@ -424,18 +424,21 @@ def test_29be_verticals_end_at_the_last_row_on_every_page(tmp_path):
             assert last < low <= last + row + 0.5, (n, number, last, low)
 
 
+def _partial_pdf(path):
+    """The samping table with no inner body lines but one (x 112)."""
+    pdf = F._pdf("P")
+    pdf.add_page()
+    y = F._title_and_biodata(pdf, 12, 15)
+    top = y + 6
+    bottom = F._mk2_table(pdf, 12, top, 0, 12, body_inner=False, body_outer="samping")
+    pdf.line(112, top + 10, 112, bottom)
+    return F._finish(pdf, path)
+
+
 def test_29be_a_line_on_one_column_only_stays_static(tmp_path):
     """A source that rules one inner column and no other cannot be told by any
     garis_tabel value: that line stays a static garis where the source drew it."""
-    def partial(path):
-        pdf = F._pdf("P")
-        pdf.add_page()
-        y = F._title_and_biodata(pdf, 12, 15)
-        top = y + 6
-        bottom = F._mk2_table(pdf, 12, top, 0, 12, body_inner=False, body_outer="samping")
-        pdf.line(112, top + 10, 112, bottom)
-        return F._finish(pdf, path)
-    result = _build(tmp_path, partial)
+    result = _build(tmp_path, _partial_pdf)
     assert result.recipe["tabel_mk"].get("garis", {}).get("isi_vertikal") is False
     static = [e for e in result.recipe["halaman"]["pertama"] if e["tipe"] == "garis" and e["x1"] == e["x2"]
               and e["x1"] == 112.0]
@@ -479,10 +482,12 @@ def test_r23_1_drawn_lines_follow_the_garis_tabel_upgrade_reads(tmp_path, monkey
 # ---------- Task 23 concern: post-upgrade y for the overlap check ----------
 
 def test_t23_overlap_warnings_quote_the_recipe_y(tmp_path):
-    result = _build(tmp_path, F.make_mk2_lines_pdf, body_outer="samping")
+    """The partial-rule source keeps a static line through the table: an overlap
+    warning, quoting the recipe's own y_pertama."""
+    result = _build(tmp_path, _partial_pdf)
     mk = result.recipe["tabel_mk"]
     quoted = [w for w in result.warnings if "under tabel_mk.y_pertama" in w]
-    assert all(f"under tabel_mk.y_pertama {mk['y_pertama']}mm" in w for w in quoted)
+    assert quoted and all(f"under tabel_mk.y_pertama {mk['y_pertama']}mm" in w for w in quoted)
 
 
 def test_t23_the_overlap_check_reads_the_upgraded_element(tmp_path, monkeypatch):
@@ -659,3 +664,64 @@ def test_r24_c5_a_split_label_and_value_print_the_source_line(tmp_path):
     for label, value in (("Jumlah SKS", ": 24"), ("Indeks Prestasi Kumulatif", ": 3.25")):
         assert f"{by_text[label]['isi']} {by_text[value]['isi']}" == f"{label} {value}"
         assert by_text[label]["y"] == by_text[value]["y"]
+
+
+# ---------- Task 29b-F ----------
+
+def test_29bf_a_run_tables_bottom_line_meets_its_verticals(tmp_path):
+    """review-29bE #1: header_lines=tidak -- the source's bottom rule stays a penutup
+    line at y 0; the penutup's jarak is measured from that rule, so, rendered with
+    4 and 45 students, the line lies where the engine's verticals end (+-0.2mm)."""
+    result = _build(tmp_path, F.make_mk2_lines_pdf, header_lines="tidak")
+    penutup = result.recipe["penutup"]
+    assert penutup["jarak"] == 0.0
+    rows = result.sample["content"]
+    for n in (4, 45):
+        sample = dict(result.sample, content=[dict(rows[i % len(rows)], kode=f"MK{500 + i}")
+                                              for i in range(n)])
+        (tmp_path / f"r{n}").mkdir()
+        reader = _render(tmp_path / f"r{n}", result, sample)
+        page = reader.pages[-1]
+        segments = _segments(page)
+        ends = {max(s[1], s[3]) for s in segments if abs(s[0] - s[2]) < 0.05}
+        bottom = [s[1] for s in segments if abs(s[1] - s[3]) < 0.05 and abs(s[2] - s[0]) > 100]
+        assert bottom, n
+        assert abs(max(ends) - max(bottom)) <= 0.2, (n, max(ends), bottom)
+
+
+def test_29bf_a_run_tables_penutup_starts_at_its_row_box():
+    """Without a bottom rule the base is the last row box, not the text."""
+    member = spec.tabel.Member({"id": "r", "page": 1}, 1, [], [], [0], [], 0.0, 10.0,
+                               100.0 * PT, 104.0 * PT, 10.0 * PT, 150.0 * PT)
+    mk = spec.tabel.MkTable(element={"h_baris": 3.7, "h_pad": 0.7}, members=[member], sample=[])
+    assert spec._run_table_base(mk, []) == 104.0
+    line = {"tipe": "garis", "x1": 9.0, "y1": 102.0, "x2": 151.0, "y2": 102.0}
+    assert spec._run_table_base(mk, [line]) == 102.0
+    short = {"tipe": "garis", "x1": 9.0, "y1": 101.0, "x2": 40.0, "y2": 101.0}
+    assert spec._run_table_base(mk, [short]) == 104.0
+
+
+def _near_rule_pdf(path):
+    """The samping table with every inner line but one: the line before the
+    name column sits 0.5mm from the names (42.5), not 1mm (42)."""
+    pdf = F._pdf("P")
+    pdf.add_page()
+    y = F._title_and_biodata(pdf, 12, 15)
+    top = y + 6
+    bottom = F._mk2_table(pdf, 12, top, 0, 12, body_inner=False, header_inner=False,
+                          body_outer="samping")
+    for x in (22, 42.5, 112, 124, 138):
+        pdf.line(x, top, x, bottom)
+    return F._finish(pdf, path)
+
+
+def test_29bf_the_snap_keeps_the_engines_cell_padding(tmp_path):
+    """review-29bE #3: an edge never moves closer to its column's text than the
+    engine's 1mm cell padding -- the name column keeps its start and width."""
+    result = _build(tmp_path, _near_rule_pdf)
+    blok = result.recipe["tabel_mk"]["blok"][0]
+    edges = [round(blok["x"] + sum(blok["kolom"][:i]), 1) for i in range(len(blok["kolom"]) + 1)]
+    assert edges[1] == 22.0 and edges[3] == 112.0                 # the others still snap
+    assert edges[2] == 42.0 and blok["kolom"][2] >= 70.0         # not onto 42.5
+    assert "bungkus" not in " ".join(w for w in result.warnings if w.startswith("tabel_mk: tabel_mk@2"))
+    _render(tmp_path, result)
