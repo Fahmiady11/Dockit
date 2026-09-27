@@ -88,6 +88,36 @@ def test_warna_en_omitted_when_it_matches_the_name_columns_colour():
     assert "warna_en" not in out
 
 
+# ---------- fix round 2: warna_header_en mirrors the warna_en fix ----------
+
+def _header_cell_with_en(id_colour, en_colour):
+    cols = [(10 * PT, 40 * PT), (40 * PT, 70 * PT), (70 * PT, 100 * PT)]
+    return mk2.HeadCell(dari=0, sampai=0, x0=cols[0][0], x1=cols[0][1], top=50 * PT, bottom=60 * PT,
+                        lines=[mk2.Line("Kode", 20 * PT, 30 * PT, 50.3 * PT, 53.3 * PT, 9.0, colour=id_colour),
+                              mk2.Line("Code", 20 * PT, 30 * PT, 53.8 * PT, 56.8 * PT, 8.0, italic=True,
+                                       colour=en_colour)])
+
+
+def test_warna_header_en_is_written_when_it_differs_from_the_header_ids_colour():
+    facts = _v1_facts(PER_MK_RULES)
+    facts.pages[0][0].cells = [_header_cell_with_en("#ff0000", "#000000")]
+    element = _element(3)
+    out = mk2.upgrade(element, facts, warnings=[])
+    assert out["komponen"] == "tabel_mk@2"
+    assert out["warna_header"] == "#ff0000"
+    assert out["warna_header_en"] == "#000000"
+
+
+def test_warna_header_en_omitted_when_it_matches_the_header_ids_colour():
+    facts = _v1_facts(PER_MK_RULES)
+    facts.pages[0][0].cells = [_header_cell_with_en("#ff0000", "#ff0000")]
+    element = _element(3)
+    out = mk2.upgrade(element, facts, warnings=[])
+    assert out["komponen"] == "tabel_mk@2"
+    assert out["warna_header"] == "#ff0000"
+    assert "warna_header_en" not in out
+
+
 # ---------- item 2: upgrade() does not mutate its inputs ----------
 
 def test_upgrade_does_not_mutate_element_or_facts():

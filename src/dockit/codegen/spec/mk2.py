@@ -620,6 +620,7 @@ def upgrade(element: dict, facts: Facts, *, warnings: list[str], force: bool = F
                          if not ln.italic])
     head_en_colour = modal([_norm_colour(ln.colour) for cell in head[0].cells for ln in cell.lines
                             if ln.italic])
+    has_header_en = any(ln.italic for cell in head[0].cells for ln in cell.lines)
     warna_kolom = id_colours
     name_colour = id_colours[name] if name is not None else None
     has_en = en_colour is not None or any(len(h) > 1 for h in header)
@@ -739,8 +740,8 @@ def upgrade(element: dict, facts: Facts, *, warnings: list[str], force: bool = F
         out["warna_en"] = en_colour or "#000000"
     if head_colour:
         out["warna_header"] = head_colour
-    if head_en_colour and head_en_colour != head_colour:
-        out["warna_header_en"] = head_en_colour
+    if has_header_en and head_en_colour != head_colour:
+        out["warna_header_en"] = head_en_colour or "#000000"
     out["h_baris"], out["h_pad"] = h_baris, h_pad
     out["h_header"] = h_header
     susunan = dict(element.get("susunan") or {})
