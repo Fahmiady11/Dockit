@@ -646,6 +646,35 @@ before F4b.
   as two `tabel_mk` blocks, and the table continuing on the next pages. The
   runs it takes are not repeated as `teks`. Warning:
   `tabel_mk (run teks, halaman N): tabel tanpa garis dibaca dari run teks, X halaman, Y baris`.
+  Every header that reads, on every page, is scored; the best wins as for
+  ruled tables. The heuristics and their thresholds
+  (`codegen/spec/tabel_runs.py`, named constants) differ from the spec's
+  first sketch (§3.2 step 2: x-start/x-end clusters repeated in 3 rows at
+  1.0 mm; ">= 70 % of rows within 1 mm" for alignment):
+  - rows: runs within `ROW_TOL` (0.5) x the smaller size of one baseline;
+    a header is 1–`MAX_HEADER_ROWS` (3) rows at most `HEADER_GAP_LINES`
+    (1.8) line heights apart naming >= `MIN_HEADER_ROLES` (3) roles;
+  - columns: the x ranges the most common full rows' chunks cover
+    (`SEED_ROWS` 40), merged where they come within `RIVER_SLACK_MM`
+    (0.3 mm) — white "rivers", not start/end clusters; a chunk wholly more
+    than `OUTER_SLACK_MM` (3 mm) outside the header's x extent is page
+    content, not a cell;
+  - course rows: >= `ROW_MATCH` (60 %) of a row's cells match their
+    column's `pola_isi`; up to `MAX_UNREAD` (2) unreadable rows right
+    under the header are dropped (warned); a name-only line within
+    `CONT_GAP_LINES` (1.6) line heights continues the course above — or
+    opens the course just below it when that row has no name of its own
+    (vertically centred cells); up to `MAX_SKIP` (2) other lines inside
+    the table (a "Semester II" sub-heading) are skipped, with a warning,
+    when course rows resume within `END_GAP_PITCH` (2.5) row pitches; a
+    new header or a larger gap ends the table;
+  - alignment: a column whose value starts (ends, centres) spread at most
+    `ALIGN_TOL_MM` (0.4 mm) is L (R, C); values all of one width are C
+    when centred under their heading within `HEAD_CENTRE_MM` (1.0 mm), R
+    when they end where it ends;
+  - pages: a later page continues the chain when its header has the same
+    roles and relative x within `SIGNATURE_TOL_MM` (2 mm); its columns
+    move with its header (duplex margins).
 - **Pages left out.** A page with no graphics and under 20 characters of
   text is `kosong`; a page after the table that repeats its head page's
   header row and signature at the same place is `salinan`. Each is a warning
@@ -656,7 +685,13 @@ before F4b.
   15% of the page, on two or more pages) and a page number in the page's top
   or bottom band are dropped, never penutup. Content beside the table on its
   last page (inside its rows' band, outside its x range) opens the penutup,
-  its order and x kept, with a `(di_samping_tabel)` warning.
+  its order and x kept, with a `(di_samping_tabel)` warning; what sits
+  under the table at the same x moves down under it (warned), so nothing
+  overlaps, and a signature that starts beside the table and goes on
+  under it is kept the same way. A table line that the recipe's
+  `tabel_mk` does not draw (its `garis_tabel` says so) stays a whole
+  static `garis` where the source drew it (warned), never cut at the
+  rows.
 - **Limits.** A recipe list over the validator's 200 elements is an error,
   never a cut: exit code 1, receipt `{"ok": false, "error": {"code":
   "TOO_MANY_ELEMENTS", ...}}`, no recipe written. When no course table was
@@ -691,7 +726,7 @@ before F4b.
     body column `align` is a v1 field too, so an alignment-only difference
     is written in without forcing `@2` (§14.2 item 6). Also: `header_induk`
     (a parent heading spanning >= 2 columns — one spanning fewer,
-    overlapping another, or beyond the validator's `MAKS_INDUK` entries is
+    overlapping another, or beyond the validator's `MAKS_INDUK` (6) entries is
     dropped, with a warning, rather than sent to a validator that would
     reject it), the header's source line breaks, `h_baris` as the
     wrapped-line pitch, `header_lanjutan: false` when a continuation page
@@ -721,8 +756,15 @@ before F4b.
     side by side on one page are one table of two blocks; a later chain
     repeating the table page by page is a copy (`halaman_diabaikan`,
     `salinan`). `stats.urutan_halaman` lists the source page each rendered
-    page stands for, in render order — the similarity gate pairs pages by
-    it.
+    page stands for, in render order, for a consumer that compares the
+    render with the source page by page (custom-report-ai's gate does); a
+    page after the table holding nothing but a running footer or a page
+    number spills nothing, so it is not a rendered page but `kosong` in
+    `halaman_diabaikan`. Two skips stay warnings only, on purpose, and are
+    in neither list (a consumer that pairs pages sees them as missing):
+    a page between the table's pages that holds no part of it, and, for a
+    KHS whose course header has no course rows, every page after the
+    first.
   - *Text style (C) and legends (D)*: biodata `gaya_label` and `warna_isi`
     (per row when one row differs), a label never glued to its value,
     a legend's own lines as a `garis_tabel` object (`garis`) on
