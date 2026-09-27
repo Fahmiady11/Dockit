@@ -4,7 +4,9 @@ A course table, a grade scale and a graduation-predicate legend look
 alike to geometry: rows of short cells. What tells them apart is the
 words in their header and the shape of their cells, and those words
 belong to the kind of report, not to this code. Each kind that has one
-ships a data file under `kosakata/` (F4b: `transkrip.json` only):
+ships a data file under `kosakata/` (F4b: `transkrip.json`; the amendment
+of 2026-09-27 adds `ijazah`, `krs`, `khs`, `kartu_ujian` -- dockit only, no
+`daftar` for them, and `ijazah` names no course-table column at all):
 
 - `kolom_mk`: course-table column role -> header synonyms;
 - `pola_isi`: role -> the regular expression its cells match;
@@ -26,8 +28,10 @@ from pathlib import Path
 from ...errors import DockitError
 
 CODE = re.compile(r"[a-z0-9_]{1,30}")
-FILES = {"transkrip": "transkrip.json"}
-ROLES = ("nomor", "kode", "nama", "sks", "huruf", "angka", "bobot", "semester")
+FILES = {"transkrip": "transkrip.json", "ijazah": "ijazah.json", "krs": "krs.json",
+         "khs": "khs.json", "kartuujian": "kartu_ujian.json", "kartu_ujian": "kartu_ujian.json"}
+ROLES = ("nomor", "kode", "nama", "sks", "huruf", "angka", "bobot", "semester",
+         "kelas", "ruang", "dosen", "jadwal")
 NUMERIC_ROLES = ("nomor", "sks", "angka", "bobot", "semester")
 
 # Cell shapes used when there is no vocabulary (`--jenis` absent): the

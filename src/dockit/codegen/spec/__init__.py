@@ -42,7 +42,7 @@ from dataclasses import dataclass, field
 
 from ...errors import DockitError
 from .. import common, ops
-from . import biodata, daftar, graphics, penutup, tabel, tabel_runs, text, units
+from . import biodata, daftar, graphics, penutup, tabel, tabel_runs, text, units, versi
 from . import kosakata as vocab
 
 DEFAULT_MARGIN = [10.0, 10.0, 10.0]
@@ -884,15 +884,11 @@ def build(pack, *, pages: list[int] | None = None, jenis: str | None = None) -> 
 
     _fit_paper(recipe, width_mm, height_mm, warnings=warnings)
     _unique_ids(recipe, warnings=warnings)
-    has_daftar = False
     for element in _recipe_elements(recipe):
         element.pop("_tinggi", None)
-        has_daftar = has_daftar or element["tipe"] == "tabel_daftar"
-    if has_daftar:
-        # F4b §4.4: v2 only when the recipe really holds a tabel_daftar
-        recipe = {"versi": 2, "jenis": kosakata.jenis,
-                  **{k: v for k, v in recipe.items() if k != "versi"}}
-    stats ={"target": "spec", "pages": len(ir["pages"]), "elements": _counts(recipe)}
+    # F4b amendment §14.2 item 4: "versi": 2 only when the recipe uses a v2 feature
+    recipe = versi.apply(recipe, kosakata.jenis if kosakata is not None else jenis)
+    stats = {"target": "spec", "pages": len(ir["pages"]), "elements": _counts(recipe)}
     if skipped:
         stats["halaman_diabaikan"] = sorted(skipped, key=lambda item: item["halaman"])
     return SpecResult(recipe=recipe, sample={"content": mk.sample if mk else [], **daftar_sample},

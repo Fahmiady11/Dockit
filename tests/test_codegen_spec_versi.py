@@ -1,0 +1,68 @@
+"""F4b amendment §14.2 items 4-5: `versi.fitur_v2` is the twin of SIAKAD's
+`PdfSpecValidator::fiturV2()` -- the same paths for the same recipes (checked
+against the PHP one when the SIAKAD harness is there), and "versi": 2 only
+when the recipe uses a v2 feature."""
+
+import json
+import shutil
+import subprocess
+
+import pytest
+
+from dockit.codegen.spec import versi
+from tests.spec_helpers import PDFSPEC_ROOT
+
+TEKS = {"tipe": "teks", "x": 10, "y": 10, "isi": "Contoh"}
+MK1 = {"komponen": "tabel_mk@1"}
+CASES = {
+    "v1": {"versi": 1, "halaman": {"pertama": [TEKS], "lanjutan": []}, "tabel_mk": MK1},
+    "mk2": {"halaman": {"pertama": [TEKS]}, "tabel_mk": {"komponen": "tabel_mk@2"}},
+    "nomor": {"halaman": {"pertama": [TEKS], "lanjutan": [
+        {"tipe": "grup", "elemen": [{"tipe": "teks", "x": 1, "y": 1, "isi": "Hal {halaman|angka:0}"}]},
+        {"tipe": "teks_ganda", "x": 1, "potongan": [{"isi": "dari "}, {"isi": "{jumlah_halaman}"}]}]}},
+    "nomor_di_penutup": {"halaman": {"pertama": [TEKS]}, "penutup": {"elemen": [
+        {"tipe": "teks", "x": 1, "y": 0, "isi": "{halaman}"}]}},
+    "tambahan": {"halaman": {"pertama": [TEKS], "tambahan": [{"elemen": [
+        {"tipe": "tabel_daftar", "sumber": "skala_nilai", "garis": {"baris": "per_mk"}}]}]}},
+    "gaya": {"halaman": {"pertama": [{"tipe": "biodata", "gaya_label": "B", "baris": [
+        {"y": 1, "label": "Nama", "isi": "x", "warna_isi": "#cc0000"}]}]},
+             "penutup": {"elemen": [{"tipe": "rekap", "align_isi": "L", "baris": [{"tinggi": 5, "label": "IPK", "isi": "3",
+                                                                                   "warna_isi": "#000000"}]}]}},
+    "daftar": {"halaman": {"pertama": [TEKS]}, "penutup": {"elemen": [
+        {"tipe": "tabel_daftar", "sumber": "skala_nilai", "garis": True}]}},
+}
+EXPECTED = {
+    "v1": [],
+    "mk2": ["tabel_mk"],
+    "nomor": ["halaman.lanjutan[0].elemen[0].isi", "halaman.lanjutan[1].potongan[1].isi"],
+    "nomor_di_penutup": [],
+    "tambahan": ["halaman.tambahan", "halaman.tambahan[0].elemen[0]", "halaman.tambahan[0].elemen[0].garis"],
+    "gaya": ["halaman.pertama[0].gaya_label", "halaman.pertama[0].baris[0].warna_isi",
+             "penutup.elemen[0].align_isi", "penutup.elemen[0].baris[0].warna_isi"],
+    "daftar": ["penutup.elemen[0]"],
+}
+
+
+@pytest.mark.parametrize("name", sorted(CASES))
+def test_fitur_v2_names_every_v2_feature(name):
+    assert versi.fitur_v2(CASES[name]) == EXPECTED[name]
+
+
+def test_the_php_twin_gives_the_same_paths():
+    validator = PDFSPEC_ROOT / "includes/customreport/pdfspec/PdfSpecValidator.php"
+    if shutil.which("php") is None or not validator.is_file():
+        pytest.skip(f"php or {validator} not available (set PDFSPEC_ROOT)")
+    code = ("require $argv[1] . '/PdfSpecFormat.php'; require $argv[1] . '/PdfSpecValidator.php';"
+            "$out = []; foreach (json_decode(stream_get_contents(STDIN), true) as $k => $r)"
+            " $out[$k] = PdfSpecValidator::fiturV2($r); echo json_encode($out);")
+    result = subprocess.run(["php", "-r", code, str(validator.parent)], input=json.dumps(CASES),
+                            capture_output=True, text=True, check=True)
+    assert json.loads(result.stdout) == {name: versi.fitur_v2(recipe) for name, recipe in CASES.items()}
+
+
+def test_apply_writes_version_2_and_jenis_only_for_a_v2_feature():
+    assert versi.apply(CASES["v1"], "transkrip") is CASES["v1"]
+    upgraded = versi.apply({"versi": 1, **CASES["mk2"]}, "transkrip")
+    assert (upgraded["versi"], upgraded["jenis"]) == (2, "transkrip")
+    assert list(upgraded)[:2] == ["versi", "jenis"]
+    assert "jenis" not in versi.apply({"versi": 1, **CASES["mk2"]}, None)

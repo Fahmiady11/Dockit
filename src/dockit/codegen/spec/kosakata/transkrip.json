@@ -78,7 +78,15 @@
    "nm",
    "k n",
    "total",
-   "credit x point"
+   "credit x point",
+   "nilai x sks",
+   "sks x nilai",
+   "point x credits",
+   "points x credits",
+   "grade x credits",
+   "credits x point",
+   "angka x sks",
+   "bobot nilai x sks"
   ],
   "semester": [
    "smt",

@@ -9,8 +9,9 @@ def test_no_jenis_means_no_vocabulary():
 
 
 def test_a_kind_without_a_file_has_no_vocabulary_yet():
-    """F4b §3.1: KHS/KRS keep today's behaviour until F5 adds theirs."""
-    assert kosakata.load("khs") is None
+    """F4b §3.1: a kind with no file keeps today's behaviour (KTM until F5);
+    the amendment (§14.5 E) gave KHS, KRS, ijazah and kartu ujian theirs."""
+    assert kosakata.load("ktm") is None
 
 
 @pytest.mark.parametrize("bad", ["../transkrip", "Transkrip", "transkrip.json", "", "x" * 31, "a b"])
@@ -54,3 +55,20 @@ def test_cell_patterns_with_and_without_a_vocabulary():
 def test_normalise_folds_case_accents_and_punctuation():
     assert kosakata.normalise("  Kode  M.K. ") == "kode m k"
     assert kosakata.normalise("Nilaí/Grade") == "nilai grade"
+
+
+@pytest.mark.parametrize("code", ["ijazah", "krs", "khs", "kartuujian", "kartu_ujian"])
+def test_the_amendment_kinds_have_a_vocabulary_without_daftar(code):
+    """§14.5 E: dockit-only vocabularies; no tabel_daftar source for them."""
+    vocab = kosakata.load(code)
+    assert vocab is not None and vocab.jenis == code and vocab.daftar == {}
+
+
+def test_ijazah_names_no_course_column_and_krs_names_its_schedule():
+    assert kosakata.load("ijazah").kolom_mk == {}
+    krs = kosakata.load("krs")
+    assert krs.role_of(["Dosen Pengajar"]) == "dosen" and krs.role_of(["Ruang"]) == "ruang"
+    assert krs.role_of(["Jadwal"]) == "jadwal" and krs.role_of(["Kelas"]) == "kelas"
+    assert krs.pola_isi["jadwal"].search("Rabu 12:30 - 15:00")
+    assert kosakata.load("kartuujian").role_of(["Paraf Dosen"]) == "dosen"
+    assert kosakata.load("khs").role_of(["HM"]) == "huruf"
