@@ -533,3 +533,56 @@ def test_r23_9_a_static_table_keeps_only_its_own_part_of_a_shared_border():
     assert len(verticals) == 1
     assert (verticals[0]["y1"], verticals[0]["y2"]) == (units.mm(40.0), units.mm(80.0))
     assert id(rules[0]) in owned
+
+
+# ---------- review-24: warnings the style helpers used to swallow ----------
+
+def test_r24_a_label_style_outside_the_set_is_reported(monkeypatch):
+    """No real label reaches this (every style outside units.STYLES is italic,
+    and italic lines are EN lines), so the set is narrowed here to show the
+    warning is no longer thrown away."""
+    from dockit.codegen.spec import biodata
+    from tests.test_codegen_spec_biodata import _column
+    rows = [("Nama", None, "Contoh Mahasiswa", None), ("Program Studi", None, "Ilmu Contoh", None),
+            ("Nomor Induk", None, "0000000001", None)]
+    runs = _column(12, 40, rows)
+    for r in runs:
+        if r["text"] in ("Nama", "Program Studi", "Nomor Induk"):
+            r["style"] = "B"
+    monkeypatch.setattr(units, "STYLES", ("", "I", "BI", "U"))
+    warnings: list[str] = []
+    found, _ = biodata.detect(runs, warnings=warnings, taken=set())
+    assert found and found[0]["gaya_label"] == "B"
+    assert any(w.startswith("biodata: gaya_label: font style B") for w in warnings)
+
+
+def test_r24_a_legend_line_pattern_without_an_enum_value_is_reported():
+    from dockit.codegen.spec import daftar
+
+    def h(y, x0=0.0, x1=100.0):
+        return {"dir": "h", "x": x0, "y": y, "w": x1 - x0, "h": 0.4}
+
+    def v(x, y0, y1):
+        return {"dir": "v", "x": x, "y": y0, "w": 0.4, "h": y1 - y0}
+    # top, left and the header bottom; the right side only half-way: no enum draws that
+    rules = [h(0.0), v(0.0, 0.0, 60.0), h(10.0), h(60.0), v(100.0, 25.0, 60.0)]
+    warnings: list[str] = []
+    out = daftar.garis(rules, 0.0, [50.0, 100.0], 0.0, 10.0, 60.0, [35.0], warnings=warnings)
+    assert isinstance(out, dict)
+    assert any("header daftar" in w and "garis_tidak_persis" in w for w in warnings)
+
+
+def test_r24_c5_a_split_label_and_value_print_the_source_line(tmp_path):
+    from dockit.codegen.spec import text
+    line_record = {"bbox": [100.0, 50.0, 300.0, 60.0],
+                   "runs": [{"text": "Jumlah SKS : 144", "words": [[110.0, 140.0], [142.0, 160.0],
+                                                                  [220.0, 223.0], [225.0, 240.0]],
+                             "font": {"family": "Arial", "size": 9.0}}],
+                   "baseline": 58.0}
+    runs = text.runs_from_line_record(line_record, warnings=[])
+    assert len(runs) == 2 and " ".join(r["text"] for r in runs) == "Jumlah SKS : 144"
+    result = _build(tmp_path, F.make_label_value_gap_pdf)
+    by_text = {e["isi"]: e for e in spec._recipe_elements(result.recipe) if e["tipe"] == "teks"}
+    for label, value in (("Jumlah SKS", ": 24"), ("Indeks Prestasi Kumulatif", ": 3.25")):
+        assert f"{by_text[label]['isi']} {by_text[value]['isi']}" == f"{label} {value}"
+        assert by_text[label]["y"] == by_text[value]["y"]

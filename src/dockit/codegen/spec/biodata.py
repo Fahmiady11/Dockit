@@ -300,7 +300,7 @@ def _element(ident: str, rows: list[dict], cluster: list[dict], runs: list[dict]
     label_face = faces.most_common(1)[0][0]
     # F4b amendment C1: the labels' own style (recipe v2 `gaya_label`), per row
     # where a row differs from the block's modal one
-    gaya = units.font(label_face[0], label_face[1], label_face[2])[0][1]
+    gaya = _gaya(label_face[1], warnings)
     font_label, warning = units.font(label_face[0], "", label_face[2])
     if warning:
         warnings.append(warning)
@@ -379,7 +379,7 @@ def _element(ident: str, rows: list[dict], cluster: list[dict], runs: list[dict]
         if round(size, 1) != font_label[2]:
             item["size_label"] = _clamped(round(size, 1), *SIZE_RANGE,
                                           f"{ident}: size_label", warnings)
-        row_gaya = units.font(label["family"], label["style"], label["size"])[0][1]
+        row_gaya = _gaya(label["style"], warnings)
         if row_gaya != gaya:
             item["gaya_label"] = row_gaya
         row_warna = _tint(values)
@@ -407,7 +407,7 @@ def _element(ident: str, rows: list[dict], cluster: list[dict], runs: list[dict]
     }
     if gaya:
         element["gaya_label"] = gaya
-    if value_tint and not _black(value_tint):
+    if value_tint:      # `_tint` is None for black
         element["warna_isi"] = value_tint
     if en_runs:
         element["font_en"] = font_en
@@ -423,6 +423,17 @@ def _element(ident: str, rows: list[dict], cluster: list[dict], runs: list[dict]
     box = (min(r["x"] for r in owned) - TOL_PT, max(_right(r) for r in owned) + TOL_PT,
            tops[0] - 1.0, tops[-1] + pitch + LABEL_H_MM * units.PT_PER_MM)
     return element, consumed, box
+
+
+def _gaya(style: str, warnings: list[str]) -> str:
+    """A label's style in the recipe's style set (`gaya_label`); a style
+    outside it is normalised with a warning, as every `units.font` call
+    here reports. Only the style is read (the family and size are
+    `font_label`'s, reported there)."""
+    face, warning = units.font("helvetica", style, 9.0)
+    if warning:
+        warnings.append(f"biodata: gaya_label: {warning}")
+    return face[1]
 
 
 def _tint(runs: list[dict]) -> str | None:

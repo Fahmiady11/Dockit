@@ -172,7 +172,8 @@ def build(entry: dict, cells, rules: list[dict], *, kosakata, warnings: list[str
         "font": face(body_records, ["Arial", "", 9.0]),
         "font_header": face(head_records, ["Arial", "B", 9.0]),
         "garis": garis(rules, x0, [float(rows[0][c]["bbox"][2]) for c in first], head_top, head_bottom,
-                       bottom, [float(row[first[0]]["bbox"][3]) for row in rows[1:-1] if row[first[0]]]),
+                       bottom, [float(row[first[0]]["bbox"][3]) for row in rows[1:-1] if row[first[0]]],
+                       warnings=warnings),
     }
     if len(parts) > 1:
         second = float(rows[0][parts[1][0]]["bbox"][0])
@@ -186,9 +187,11 @@ def build(entry: dict, cells, rules: list[dict], *, kosakata, warnings: list[str
 
 
 def garis(rules: list[dict], x0: float, col_x1: list[float], head_top: float, head_bottom: float,
-          bottom: float, row_bottoms: list[float]):
+          bottom: float, row_bottoms: list[float], *, warnings: list[str]):
     """F4b amendment D: `true` when the source rules every cell, `false` when it
-    rules none, else a `garis_tabel` object read like tabel_mk@2's (A1/A2)."""
+    rules none, else a `garis_tabel` object read like tabel_mk@2's (A1/A2) --
+    a side pattern with no exact enum value is reported (`garis_tidak_persis`)
+    into `warnings`, as `mk2.garis` does for tabel_mk@2."""
     from . import mk2
     x1 = col_x1[-1]
     inner = col_x1[:-1]
@@ -207,7 +210,6 @@ def garis(rules: list[dict], x0: float, col_x1: list[float], head_top: float, he
         return True
     if not any(sides.values()) and not any(head_in + body_in + rows):
         return False
-    warnings: list[str] = []
     luar = {k for k in ("atas", "bawah", "kiri", "kanan") if sides[k] and k != "bawah"} | (
         {"bawah"} if sides["tengah"] else set())
     out = {"header_luar": mk2._pick(luar, [("kotak", {"atas", "bawah", "kiri", "kanan"}),
