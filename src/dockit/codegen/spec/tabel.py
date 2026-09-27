@@ -619,7 +619,9 @@ def detect(pack, *, page_rules: dict[int, list[dict]], page_height_mm: float,
     if partner is not None:
         # F4b amendment B3: a second table beside it on the same page(s), same roles and
         # column pattern, is its right block -- never a chain of its own
-        right = _build(partner, page_rules, page_height_mm, [])
+        own: list[str] = []
+        right = _build(partner, page_rules, page_height_mm, own)
+        warnings.extend(w for w in own if w not in warnings)   # the right table's own findings
         table = _merge(table, right, warnings)
     table.copy_pages = _copies(best, partner, candidates, kosakata, warnings)
     return table
@@ -763,9 +765,10 @@ def _build(best, page_rules, page_height_mm, warnings) -> MkTable:
         underline[member.page] = _underlines(member, rules, _edges(member))
     head_style = f_head[1] + ("U" if underline.get(head.page) else "")
 
-    segments = [s for member in members for block in blocks
-                for s in _segments(member, block, name if block is columns else
-                                   (None if name is None else name + len(columns)))]
+    paired = [(member.page, s) for member in members for block in blocks
+              for s in _segments(member, block, name if block is columns else
+                                 (None if name is None else name + len(columns)))]
+    segments = [s for _, s in paired]
     samples = [(units.mm(s["pitch"], 3) - H_PAD_MM) / max(s["lines"], 1)
                for s in segments if s.get("pitch")]
     h_baris = round(min(20.0, max(2.0, statistics.median(samples)
@@ -811,10 +814,7 @@ def _build(best, page_rules, page_height_mm, warnings) -> MkTable:
     element["susunan"] = {"halaman_penuh": "isi_kiri_dulu", "halaman_akhir": "bagi_rata"}
 
     table = MkTable(element=element, members=members, sample=[])
-    seg_pages = [member.page for member in members for block in blocks
-                 for _ in _segments(member, block, name if block is columns else
-                                    (None if name is None else name + len(columns)))]
-    table.sample_pages = seg_pages
+    table.sample_pages = [page for page, _ in paired]
     for s in segments:
         row = {}
         for position, c in enumerate(s["cols"]):
@@ -963,10 +963,18 @@ def _partner(best: _Candidate, candidates: list, kosakata):
                 or any(abs(a - b) > PARTNER_TOL_MM for a, b in zip(widths, o_widths))
                 or _roles(o_head, other.blocks[0], kosakata) != roles
                 or abs(units.mm(o_head.top - head.top)) > PARTNER_TOP_MM
-                or [m.page for m in other.members] != [m.page for m in best.members][:len(other.members)]):
+                or not _same_pages(best, other)):
             continue
         return other
     return None
+
+
+def _same_pages(a: _Candidate, b: _Candidate) -> bool:
+    """The shorter chain's pages are the first pages of the longer one,
+    whichever of the two is picked and whichever side it is on."""
+    pa, pb = [m.page for m in a.members], [m.page for m in b.members]
+    short, long_ = (pa, pb) if len(pa) <= len(pb) else (pb, pa)
+    return long_[:len(short)] == short
 
 
 def _roles(member: Member, block: list[int], kosakata) -> list:
@@ -1022,7 +1030,10 @@ def _merge(left: MkTable, right: MkTable, warnings: list[str]) -> MkTable:
         by_page_f = {page[0].page: page for page in right.facts.pages}
         for page in left.facts.pages:
             pages_f.append(page + by_page_f.get(page[0].page, []))
-        table.facts = mk2.Facts(pages=pages_f, rules=left.facts.rules, name=left.facts.name)
+        table.facts = mk2.Facts(pages=pages_f, rules=left.facts.rules, name=left.facts.name,
+                                notes=left.facts.notes + right.facts.notes,
+                                aligns=left.facts.aligns or right.facts.aligns,
+                                exact_rows=left.facts.exact_rows and right.facts.exact_rows)
     warnings.append(f"tabel_mk: tabel {right.members[0].entry['id']} di samping tabel "
                     f"{left.members[0].entry['id']} dibaca sebagai blok kanan (B3)")
     return table

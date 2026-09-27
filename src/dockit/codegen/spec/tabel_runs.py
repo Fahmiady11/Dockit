@@ -512,17 +512,31 @@ def _spread(values: list[float]) -> float:
     return _mm(max(values) - min(values)) if values else 0.0
 
 
+def _column_chunks(block: Block, i: int) -> list[Chunk]:
+    return [c for row in block.rows for j, c in (place(row, block.regions) or [])
+            if j == i and not c.synthetic]
+
+
+def _same_width_centre(block: Block, i: int) -> float | None:
+    """The median centre (pt) of a column whose values are all the same
+    width (a digit, a grade: A3a) -- None for any other column."""
+    chunks = _column_chunks(block, i)
+    if chunks and _spread([c.x0 for c in chunks]) <= ALIGN_TOL_MM and _spread([c.x1 for c in chunks]) <= ALIGN_TOL_MM:
+        return statistics.median(c.xc for c in chunks)
+    return None
+
+
 def _align(block: Block, i: int) -> str:
-    chunks = [c for row in block.rows for j, c in (place(row, block.regions) or [])
-              if j == i and not c.synthetic]
+    chunks = _column_chunks(block, i)
     x0 = _spread([c.x0 for c in chunks])
     x1 = _spread([c.x1 for c in chunks])
     xc = _spread([c.xc for c in chunks])
-    if chunks and x0 <= ALIGN_TOL_MM and x1 <= ALIGN_TOL_MM:
+    centre = _same_width_centre(block, i)
+    if centre is not None:
         # F4b amendment A3a: every value the same width (a digit, a grade) -- the
         # spreads cannot tell; centred under its heading is centred
         head = header_for_regions(block.header, block.regions)[i]
-        if abs(_mm(statistics.median(c.xc for c in chunks) - head.xc)) <= HEAD_CENTRE_MM:
+        if abs(_mm(centre - head.xc)) <= HEAD_CENTRE_MM:
             return "C"
     if x0 <= ALIGN_TOL_MM or (x0 <= x1 and x0 <= xc):
         return "L"
@@ -534,10 +548,14 @@ def _align(block: Block, i: int) -> str:
 def _edges(block: Block, aligns: list[str]) -> list[float]:
     """Column edges (pt): each left-aligned column starts 1mm (the FPDF
     cell margin) left of its text, each right-aligned one ends 1mm right
-    of it, anything else splits the gap."""
+    of it, anything else splits the gap. A centred column of same-width
+    values (A3a) beside a left- or right-aligned one mirrors its other edge
+    around its values instead: that neighbour's short text says nothing
+    about where the column starts."""
     margin = units.CMARGIN_MM * units.PT_PER_MM
     regions = block.regions
     edges = [regions[0][0] - margin]
+    mirrored: dict[int, tuple[int, float]] = {}   # edge -> (its column's other edge, value centre)
     for i in range(1, len(regions)):
         left, right = regions[i - 1][1], regions[i][0]
         if aligns[i] == "L":
@@ -546,6 +564,19 @@ def _edges(block: Block, aligns: list[str]) -> list[float]:
             edges.append(min(right, left + margin))
         else:
             edges.append((left + right) / 2)
+            if aligns[i] == "C" and aligns[i - 1] == "L":
+                centre = _same_width_centre(block, i)
+                if centre is not None:
+                    mirrored[i] = (i + 1, centre)
+            elif aligns[i - 1] == "C" and aligns[i] == "R":
+                centre = _same_width_centre(block, i - 1)
+                if centre is not None:
+                    mirrored[i] = (i - 1, centre)
+    for i, (other, centre) in mirrored.items():
+        # only against an inner edge fixed by the rules above (not the outer
+        # edge, not one mirrored itself), clamped by the neighbours' text
+        if 0 < other < len(regions) and other not in mirrored:
+            edges[i] = min(max(2 * centre - edges[other], regions[i - 1][1]), regions[i][0])
     # F4b amendment: the outer columns reach as far as their heading does
     heads = header_for_regions(block.header, regions)
     edges[0] = min(edges[0], heads[0].x0 - margin)
@@ -762,7 +793,9 @@ def _facts(chain: list[PageTable], aligns: list[str], name: int | None, y_pertam
             current = None
             for row in block.rows:
                 placed = place(row, block.regions) or []
-                if row.baseline in starts or current is None:
+                if row.baseline not in starts and current is None:
+                    continue      # above the first course (unread rows under the header)
+                if row.baseline in starts:
                     current = mk2.Course(top=row.top, bottom=row.bottom, cells=[[] for _ in cols])
                     courses.append(current)
                 current.bottom = max(current.bottom, row.bottom)
@@ -796,18 +829,18 @@ def _head_cells(block: Block, cols, top: float, bottom: float) -> list:
                                    and _overlap(o.x0, o.x1, chunk.x0, chunk.x1) > 0 for o in chunks):
             parents.append((min(spans), max(spans), chunk))
     parent_ids = {id(c) for _, _, c in parents}
-    split = None
+    splits = {}      # (dari, sampai) -> the line between that parent and its children
     for dari, sampai, chunk in parents:
         kids = [o for o in chunks if id(o) not in parent_ids and o.top > chunk.bottom - 0.5
                 and _overlap(o.x0, o.x1, chunk.x0, chunk.x1) > 0]
         low = min((o.top for o in kids), default=chunk.bottom)
-        split = (chunk.bottom + low) / 2
+        split = splits[(dari, sampai)] = (chunk.bottom + low) / 2
         out.append(mk2.HeadCell(dari=dari, sampai=sampai, x0=cols[dari][0], x1=cols[sampai][1], top=top,
                                 bottom=split, lines=[_run_line(chunk)], level="induk"))
     for i, (x0, x1) in enumerate(cols):
         mine = [c for c in chunks if id(c) not in parent_ids and x0 <= c.xc <= x1]
         under = next(((d, s_) for d, s_, _ in parents if d <= i <= s_), None)
-        cell_top = split if under is not None and split is not None else top
+        cell_top = splits[under] if under is not None else top
         out.append(mk2.HeadCell(dari=i, sampai=i, x0=x0, x1=x1, top=cell_top, bottom=bottom,
                                 lines=[_run_line(c) for c in mine],
                                 level="anak" if under is not None else "penuh"))
