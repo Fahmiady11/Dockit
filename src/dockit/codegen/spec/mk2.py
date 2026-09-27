@@ -12,23 +12,38 @@ rules the amendment names off that geometry:
   body verticals/sides/bottom) is present when rules cover >= 80% of it
   within 0.6mm; the combination maps to the `garis_tabel` enum, or to the
   nearest value that draws LESS, with a `garis_tidak_persis` warning;
-- A3a column/header alignment from where the text sits in its cell;
+- A3a column/header alignment from where the text sits in its cell (a v1
+  field: an alignment-only difference is written into the returned `@1`
+  element instead of forcing `@2`, per §14.2 item 6);
 - A3b header (and body) vertical alignment from where the text stack sits;
 - A3c a header cell spanning >= 2 columns over a lower header row ->
-  `header_induk`; a column with no parent is a rowspan cell;
+  `header_induk`; a column with no parent is a rowspan cell; a parent
+  spanning < 2 columns, overlapping another, or beyond MAKS_INDUK entries
+  is dropped (with a warning) rather than sent to a validator that rejects
+  it, and `h_header_induk` is clamped to what the validator accepts;
 - A3d every header line of a cell is kept (ID, and EN when italic or
   smaller); a source line break stays `\\n` when the joined line would fit;
+  a parent header set entirely in italics is promoted from EN to ID too;
 - A5 a continuation page without the header -> `header_lanjutan: false`;
-- A6 EN colour from the EN runs, never a default blue;
+- A6 EN colour from the EN runs, never a default blue; the field itself is
+  written only when it differs from the name column's own colour, since
+  that is what the engine already falls back to;
 - A7 two blocks: rows level on >= 90% of pairs -> `susunan.baris: sejajar`,
-  else `mandiri` with `geser_y` for a header lower by > 1mm; a column whose
-  text is not black -> `warna_kolom`.
+  else `mandiri` with `geser_y` on whichever block's header sits lower by
+  > 1mm (dropped, with a warning, when it would push the header past
+  `batas_y`); a column whose text is not black -> `warna_kolom`.
 
 The component is the lowest that is enough (§14.2 item 6): the element
 stays `tabel_mk@1` unless the source needs at least one of the above with
 a value `@1` cannot show. Every threshold is a named constant.
+
+`upgrade()` does not mutate `element` or `facts`: the unruled path works on
+its own copy of the geometry (`_zone` moves header bounds in place), and
+the returned dict never aliases `element`'s own nested `batas_y`/`isi`.
 """
 
+import copy
+import re
 import statistics
 from collections import Counter
 from dataclasses import dataclass, field
@@ -50,8 +65,21 @@ BLACK_MAX = 24           # C/§14.10 38: every channel <= 24/255 is black
 V1_ID_DY_MM = 0.3        # @1 header: ID line at y + 0.3 ...
 V1_EN_DY_MM = 3.8        # ... EN line at y + 3.8
 V1_POS_TOL_MM = 0.8      # a source header this far off @1's fixed spots needs @2
+HEADER_POS_SLACK_MM = 1.0  # further slack atop V1_POS_TOL_MM (a font-size-driven fraction of a mm
+                           # of drift in either line should not by itself force @2)
 HEADER_PAD_MM = 0.3      # PdfSpecTabelMk2::INSET_HEADER
 HEADER_LINE = 0.4        # PdfSpecTabelMk2::LINE_FAKTOR (mm per pt)
+TEBAL_SLACK_PT = 2.0     # garis(): a rule this many points outside the table's own box still
+                         # counts toward the sampled line width (float/measurement slack)
+ROW_GROUP_FACTOR = 0.5   # header_texts: header lines whose tops are within this fraction of the
+                         # line's own size sit on the same visual row
+JOIN_INSET_MM = 2.0      # _joined: the cell's own left+right ink inset the joined line must fit in
+SAME_LINE_PT = 0.5       # _zone: a rule within this many points of top/bottom is that same rule
+                         # (float slack, not a real distance)
+H_INDUK_MARGIN_MM = 1.0  # h_header_induk is clamped to [this, h_header - this] -- the validator
+                         # rejects 0 and anything >= h_header
+MAKS_INDUK = 6           # PdfSpecValidator::MAKS_INDUK -- header_induk entries beyond this,
+                         # entries spanning < 2 columns, and overlapping entries are dropped
 BLUE = "#0066ff"
 
 
@@ -133,14 +161,36 @@ def _mm(pt: float) -> float:
     return float(pt) / units.PT_PER_MM
 
 
+def _hex6(colour) -> str | None:
+    """A colour value as a lowercase '#rrggbb' string ('#rgb' expanded);
+    None for anything that is not a parsable hex colour (including that
+    it is not even a string)."""
+    if not isinstance(colour, str):
+        return None
+    text = colour.strip().lower()
+    if re.fullmatch(r"#[0-9a-f]{3}", text):
+        text = "#" + "".join(ch * 2 for ch in text[1:])
+    return text if re.fullmatch(r"#[0-9a-f]{6}", text) else None
+
+
 def is_black(colour: str | None) -> bool:
-    if not colour:
+    """Whether `colour` reads as black: unset, unparsable (nothing to draw
+    with, so treated the same as unset), or every channel <= BLACK_MAX
+    (C/§14.10 38). 3-digit hex is expanded first, so '#fff' (white) is not
+    mistaken for black the way an unparsed compare would."""
+    hexed = _hex6(colour)
+    if hexed is None:
         return True
-    text = colour.strip().lstrip("#")
-    try:
-        return all(int(text[i:i + 2], 16) <= BLACK_MAX for i in (0, 2, 4))
-    except ValueError:
-        return True
+    return all(int(hexed[i:i + 2], 16) <= BLACK_MAX for i in (1, 3, 5))
+
+
+def _norm_colour(colour) -> str | None:
+    """A colour normalised once for every A6/A7 comparison: lowercase
+    '#rrggbb', or None for unset/unparsable/black alike -- the recipe's
+    own "no colour written = black" convention, so two colours can always
+    be compared with plain `==`."""
+    hexed = _hex6(colour)
+    return None if hexed is None or is_black(hexed) else hexed
 
 
 # ---------- A1 / A2: lines ----------
@@ -272,7 +322,8 @@ def garis(facts: Facts, warnings: list[str]) -> dict:
         hits = [b for b in bounds if _covered(rules, True, b, x0, x1) >= COVER_SHARE]
         out["baris"] = "per_mk" if bounds and len(hits) >= PER_MK_SHARE * len(bounds) else "tidak"
     for rule in rules:
-        if (x0 - 2 <= rule["x"] <= x1 + 2 and (block.header_top or body_top) - 2 <= rule["y"] <= body_bottom + 2):
+        if (x0 - TEBAL_SLACK_PT <= rule["x"] <= x1 + TEBAL_SLACK_PT
+                and (block.header_top or body_top) - TEBAL_SLACK_PT <= rule["y"] <= body_bottom + TEBAL_SLACK_PT):
             widths.append(_thickness(rule))
     tebal = round(round(_mm(statistics.median(widths)) / 0.05) * 0.05, 2) if widths else 0.2
     out["tebal"] = min(max(tebal, 0.05), 2.0)
@@ -365,7 +416,7 @@ def header_texts(cell: HeadCell, face_id: list, face_en: list) -> tuple[list[str
     lines = sorted((ln for ln in cell.lines if ln.text.strip()), key=lambda ln: (round(ln.top, 1), ln.x0))
     rows: list[list[Line]] = []
     for ln in lines:
-        if rows and abs(rows[-1][0].top - ln.top) < 0.5 * ln.size:
+        if rows and abs(rows[-1][0].top - ln.top) < ROW_GROUP_FACTOR * ln.size:
             rows[-1].append(ln)
         else:
             rows.append([ln])
@@ -391,7 +442,7 @@ def _joined(parts: list[str], width_mm: float, face: list) -> str:
     if len(parts) <= 1:
         return parts[0] if parts else ""
     one = " ".join(parts)
-    if _text_width_mm(one, face) <= width_mm - 2:
+    if _text_width_mm(one, face) <= width_mm - JOIN_INSET_MM:
         return "\n".join(parts[:3]) if len(parts) <= 3 else one
     return one
 
@@ -401,10 +452,20 @@ def _joined(parts: list[str], width_mm: float, face: list) -> str:
 def upgrade(element: dict, facts: Facts, *, warnings: list[str], force: bool = False) -> dict:
     """The `tabel_mk@1` element as `tabel_mk@2` when the source needs a field
     `@1` cannot show (or `force`: the recipe prints {jumlah_halaman}); else
-    the element unchanged."""
+    the element (a v1-align difference written in, otherwise unchanged).
+
+    Neither `element` nor `facts` is mutated: the unruled path (`_zone`)
+    works on a private copy of the geometry, and every field the returned
+    dict borrows from `element` that a caller could mutate in place
+    (`batas_y`, `isi`) is copied rather than aliased.
+    """
     notes: list[str] = []
     reasons: list[str] = []
-    zone = _zone(facts) if facts.unruled else None
+    if facts.unruled:
+        facts = copy.deepcopy(facts)
+        zone = _zone(facts)
+    else:
+        zone = None
     head = facts.pages[0]
     blocks = len(head)
     ncols = len(element["isi"])
@@ -434,9 +495,11 @@ def upgrade(element: dict, facts: Facts, *, warnings: list[str], force: bool = F
         if not pair[0]:
             pair = element["header"][c]
         header.append(pair)
-    induk = []
+    induk_raw = []
     for cell in parents:
         ids, ens = header_texts(cell, face_id, face_en)
+        if not ids and ens:
+            ids, ens = ens, []      # A3d: a parent set entirely in italics is still the heading
         if not ids:
             continue
         width = _mm(cell.x1 - cell.x0)
@@ -447,18 +510,46 @@ def upgrade(element: dict, facts: Facts, *, warnings: list[str], force: bool = F
         a = align_of([(ln.x0, ln.x1, cell.x0, cell.x1) for ln in cell.lines])
         if a and a != "C":
             item["align"] = a
+        induk_raw.append(item)
+    # A3c/the schema: a parent must span >= 2 columns, not overlap another, stay inside the
+    # table, and there can be at most MAKS_INDUK of them -- drop anything else rather than
+    # build a recipe the validator (and so the engine) would refuse outright.
+    induk: list[dict] = []
+    used: dict[int, int] = {}
+    for item in induk_raw:
+        dari, sampai = item["dari"], item["sampai"]
+        if sampai < dari + 1:
+            notes.append(f"tabel_mk@2: header_induk dari={dari} sampai={sampai}: mencakup kurang "
+                        "dari 2 kolom -- dibuang")
+            continue
+        if sampai > ncols - 1:
+            notes.append(f"tabel_mk@2: header_induk dari={dari} sampai={sampai}: kolom di luar "
+                        f"0-{ncols - 1} -- dibuang")
+            continue
+        overlap = next((c for c in range(dari, sampai + 1) if c in used), None)
+        if overlap is not None:
+            notes.append(f"tabel_mk@2: header_induk dari={dari} sampai={sampai}: tumpang tindih "
+                        f"dengan kolom {overlap} -- dibuang")
+            continue
+        if len(induk) >= MAKS_INDUK:
+            notes.append(f"tabel_mk@2: header_induk: melebihi {MAKS_INDUK} entri -- kelebihan dibuang")
+            continue
+        for c in range(dari, sampai + 1):
+            used[c] = 1
         induk.append(item)
     if induk:
         reasons.append("header_induk")
 
-    # A3a: alignment per column (body) and per header cell
-    aligns = []
-    for c in range(ncols if facts.aligns is None else 0):
-        rows = [(ln.x0, ln.x1, bp.cols[c][0], bp.cols[c][1]) for page in facts.pages for bp in page
-                for course in bp.courses for ln in course.cells[c][:1]]
-        aligns.append(align_of(rows) or element["align"][c])
+    # A3a: alignment per column (body) and per header cell -- a v1 field (§14.2.6): a
+    # difference here is written into the returned element, never a reason to force @2
     if facts.aligns is not None:
         aligns = list(facts.aligns)
+    else:
+        aligns = []
+        for c in range(ncols):
+            rows = [(ln.x0, ln.x1, bp.cols[c][0], bp.cols[c][1]) for page in facts.pages for bp in page
+                    for course in bp.courses for ln in course.cells[c][:1]]
+            aligns.append(align_of(rows) or element["align"][c])
     head_align = []
     for c in range(ncols):
         cell = next((x for x in cells0 if x.dari == c), None)
@@ -490,14 +581,23 @@ def upgrade(element: dict, facts: Facts, *, warnings: list[str], force: bool = F
                         body_stacks.append((min(ln.top for ln in ls), max(ln.bottom for ln in ls),
                                             course.top, course.bottom, n * h_baris * pt, h_pad / 2 * pt))
     valign_isi = valign_of(body_stacks) if len(body_stacks) >= 3 and facts.exact_rows else None
-    # the @1 header draws ID at y + 0.3 and EN at y + 3.8: a source header elsewhere needs @2
+    # the @1 header draws ID at y + 0.3 and EN at y + 3.8: a source header line (ID or EN)
+    # elsewhere -- beyond a further HEADER_POS_SLACK_MM of slack -- needs @2
     for cell in cells0:
+        if head[0].header_top is None:
+            continue
         ids = [ln for ln in cell.lines if not ln.italic]
-        if ids and head[0].header_top is not None:
+        ens = [ln for ln in cell.lines if ln.italic]
+        off = False
+        if ids:
             dy = _mm(min(ln.top for ln in ids) - cell.top)
-            if abs(dy - V1_ID_DY_MM) > V1_POS_TOL_MM + 1.0:
-                reasons.append("posisi header")
-                break
+            off = abs(dy - V1_ID_DY_MM) > V1_POS_TOL_MM + HEADER_POS_SLACK_MM
+        if not off and ens:
+            dy = _mm(min(ln.top for ln in ens) - cell.top)
+            off = abs(dy - V1_EN_DY_MM) > V1_POS_TOL_MM + HEADER_POS_SLACK_MM
+        if off:
+            reasons.append("posisi header")
+            break
 
     # A5: continuation pages without the header
     lanjutan = [page for page in facts.pages[1:]]
@@ -505,24 +605,25 @@ def upgrade(element: dict, facts: Facts, *, warnings: list[str], force: bool = F
     if not header_lanjutan:
         reasons.append("header_lanjutan")
 
-    # A6 / A7 colours
+    # A6 / A7 colours -- normalised once (lowercase '#rrggbb', black/unset/unparsable all None)
+    # so every comparison below is a plain `==`/`!=`
     def modal(colours):
-        colours = [c for c in colours]
+        """The most common colour among `colours` (None counts as black)."""
         return Counter(colours).most_common(1)[0][0] if colours else None
 
-    id_colours = []
-    for c in range(ncols):
-        id_colours.append(modal([ln.colour or "#000000" for page in facts.pages for bp in page
-                                 for course in bp.courses for ln in course.cells[c]]))
-    en_colour = modal([ln.colour or "#000000" for page in facts.pages for bp in page
+    id_colours = [modal([_norm_colour(ln.colour) for page in facts.pages for bp in page
+                         for course in bp.courses for ln in course.cells[c]])
+                  for c in range(ncols)]
+    en_colour = modal([_norm_colour(ln.colour) for page in facts.pages for bp in page
                        for course in bp.courses for ln in course.en])
-    head_colour = modal([ln.colour or "#000000" for cell in head[0].cells for ln in cell.lines if not ln.italic])
-    head_en_colour = modal([ln.colour or "#000000" for cell in head[0].cells for ln in cell.lines if ln.italic])
-    warna_kolom = [None if is_black(col) else col for col in id_colours]
-    has_en = en_colour is not None or any(len(h) > 1 for h in header)
+    head_colour = modal([_norm_colour(ln.colour) for cell in head[0].cells for ln in cell.lines
+                         if not ln.italic])
+    head_en_colour = modal([_norm_colour(ln.colour) for cell in head[0].cells for ln in cell.lines
+                            if ln.italic])
+    warna_kolom = id_colours
     name_colour = id_colours[name] if name is not None else None
-    en_black = en_colour is None or is_black(en_colour) or en_colour == name_colour
-    if has_en and (en_colour is None or en_colour != BLUE):
+    has_en = en_colour is not None or any(len(h) > 1 for h in header)
+    if has_en and en_colour != BLUE:
         reasons.append("warna_en")
     if any(warna_kolom):
         reasons.append("warna_kolom")
@@ -548,8 +649,19 @@ def upgrade(element: dict, facts: Facts, *, warnings: list[str], force: bool = F
                     continue
                 t0 = page[0].header_top if page[0].header_top is not None else page[0].body_top
                 t1 = page[1].header_top if page[1].header_top is not None else page[1].body_top
-                if _mm(t1 - t0) > GESER_MM:
-                    geser[1][jenis] = round(_mm(t1 - t0), 1)
+                dy = _mm(t1 - t0)
+                if abs(dy) > GESER_MM:
+                    lower = 1 if dy > 0 else 0     # the block with the larger top sits lower
+                    geser[lower][jenis] = round(abs(dy), 1)
+            # the header must still fit above batas_y once shifted; drop what would not
+            for k in range(blocks):
+                for jenis in list(geser[k]):
+                    y = element["y_pertama"] if jenis == "pertama" else element["y_lanjutan"]
+                    batas = element.get("batas_y", {}).get(jenis)
+                    if batas is not None and y + geser[k][jenis] + element["h_header"] >= batas:
+                        notes.append(f"tabel_mk@2: blok[{k}].geser_y.{jenis} {geser[k][jenis]}mm "
+                                    f"melebihi batas_y.{jenis} {batas}mm -- geser_y dibuang")
+                        del geser[k][jenis]
             if any(geser):
                 reasons.append("geser_y")
 
@@ -560,19 +672,20 @@ def upgrade(element: dict, facts: Facts, *, warnings: list[str], force: bool = F
                 if any(len(course.cells[c]) > 1 for c in range(ncols) if c != name):
                     if "bungkus" not in reasons:
                         reasons.append("bungkus")
-    if aligns != element["align"]:
-        reasons.append("align")
     if valign_isi not in (None, "T"):
         reasons.append("valign_isi")
     if force:
         reasons.append("jumlah_halaman")
 
     if not reasons:
+        if aligns != element["align"]:
+            return {**element, "align": list(aligns)}
         return element
     warnings.extend(notes)
     out = {"komponen": "tabel_mk@2"}
-    for key in ("y_pertama", "y_lanjutan", "batas_y"):
-        out[key] = element[key]
+    out["y_pertama"] = element["y_pertama"]
+    out["y_lanjutan"] = element["y_lanjutan"]
+    out["batas_y"] = dict(element["batas_y"])
     h_header = element["h_header"]
     if zone is not None:
         # unruled: the header zone the source's own rules draw
@@ -589,13 +702,14 @@ def upgrade(element: dict, facts: Facts, *, warnings: list[str], force: bool = F
     for k, g_k in enumerate(geser):
         if g_k:
             out["blok"][k]["geser_y"] = g_k
-    out["isi"] = element["isi"]
+    out["isi"] = list(element["isi"])
     out["align"] = aligns
     out["header"] = header
     if induk:
         out["header_induk"] = induk
         h_induk = _h_induk(facts, induk)
-        out["h_header_induk"] = min(h_induk, round(h_header - 1.0, 1))
+        out["h_header_induk"] = round(min(max(h_induk, H_INDUK_MARGIN_MM),
+                                          h_header - H_INDUK_MARGIN_MM), 1)
     if head_align != ["C"] * ncols:
         out["align_header"] = head_align
     if valign_header != "M":
@@ -621,12 +735,11 @@ def upgrade(element: dict, facts: Facts, *, warnings: list[str], force: bool = F
         out[key] = fitted_face(element[key], lines)
     if any(warna_kolom):
         out["warna_kolom"] = warna_kolom
-    if en_colour is not None and not en_black:
-        out["warna_en"] = en_colour
-    if head_colour and not is_black(head_colour):
+    if has_en and en_colour != name_colour:
+        out["warna_en"] = en_colour or "#000000"
+    if head_colour:
         out["warna_header"] = head_colour
-    if head_en_colour and head_en_colour != (head_colour or "#000000") and not (
-            is_black(head_en_colour) and is_black(head_colour)):
+    if head_en_colour and head_en_colour != head_colour:
         out["warna_header_en"] = head_en_colour
     out["h_baris"], out["h_pad"] = h_baris, h_pad
     out["h_header"] = h_header
@@ -695,7 +808,8 @@ def _zone(facts: Facts) -> dict | None:
         if not above or not below:
             continue
         top, bottom = max(above), min(below)
-        ends = [r["x"] + r["w"] for r in rules if abs(r["y"] - top) < 0.5 or abs(r["y"] - bottom) < 0.5]
+        ends = [r["x"] + r["w"] for r in rules
+               if abs(r["y"] - top) < SAME_LINE_PT or abs(r["y"] - bottom) < SAME_LINE_PT]
         if jenis == "pertama" and ends:
             out["x1"] = max(ends)
         for bp in page:
@@ -711,18 +825,23 @@ def _zone(facts: Facts) -> dict | None:
 
 
 def _h_induk(facts: Facts, induk: list[dict]) -> float:
-    """h_header_induk: header top to the rule under the parent cell, or to the
-    midpoint between the parent's text and its children's (A3c)."""
+    """h_header_induk: header top to the rule under a parent cell's bottom, or
+    to the midpoint between the parent's text and its children's (A3c), taken
+    as the MAX across every parent -- one h_header_induk sizes every parent's
+    row, so a smaller value would clip whichever parent is tallest."""
     block = facts.pages[0][0]
     rules = facts.rules.get(block.page, [])
-    parent = next(c for c in block.cells if c.level == "induk")
     top = block.header_top
-    if _covered(rules, True, parent.bottom, parent.x0, parent.x1) >= COVER_SHARE:
-        return round(_mm(parent.bottom - top), 1)
-    kids = [c for c in block.cells if c.level == "anak" and parent.dari <= c.dari <= parent.sampai]
-    low = max((ln.bottom for ln in parent.lines), default=parent.bottom)
-    high = min((ln.top for c in kids for ln in c.lines), default=low)
-    return round(_mm((low + high) / 2 - top), 1)
+    heights = []
+    for parent in (c for c in block.cells if c.level == "induk"):
+        if _covered(rules, True, parent.bottom, parent.x0, parent.x1) >= COVER_SHARE:
+            heights.append(_mm(parent.bottom - top))
+            continue
+        kids = [c for c in block.cells if c.level == "anak" and parent.dari <= c.dari <= parent.sampai]
+        low = max((ln.bottom for ln in parent.lines), default=parent.bottom)
+        high = min((ln.top for c in kids for ln in c.lines), default=low)
+        heights.append(_mm((low + high) / 2 - top))
+    return round(max(heights), 1) if heights else 0.0
 
 
 def header_height_mm(header: list, blok: list[dict], face_id: list, face_en: list) -> float:
