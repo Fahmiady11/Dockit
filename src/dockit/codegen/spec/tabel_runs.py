@@ -49,6 +49,17 @@ SMALL_FACE_SHARE = 0.25  # body text mixing sizes is drawn at the smallest one w
 COPY_TOL_MM = 2.5        # a copy page's header row: same y and column starts, this close
 COPY_ABOVE_TOL_MM = 10.0  # the rows above it: as many (+-1), baselines this close (job B: 9.2)
 COPY_ROWS = 0.10         # ... and as many table rows, within this share
+OUTER_SLACK_MM = 3.0     # a chunk wholly this far outside the header's x extent is not the table's
+MAX_SKIP = 2             # non-course lines inside the table (a sub-heading) skipped when rows resume
+SEED_ROWS = 40           # rows the column regions and the cell checks are read from
+SEED_SCAN = (4, 8)       # ... among the first a x columns + b rows under the header
+FIRST_PITCH_LINES = 1.6  # the pitch before two courses are seen, in line heights
+DEFAULT_PITCH_MM = 4.6   # no two one-line courses to measure a pitch from
+H_BARIS_RANGE_MM = (2.0, 20.0)   # PdfSpecValidator: h_baris 2-20mm
+HEADER_CELL_MM = 3.6     # tabel_mk@1 header ID cell: Cell(h 3.6) at y + 0.3 (V1_ID_DY_MM)
+HEADER_CELL_DY_MM = 0.3
+Y_MAXPAGE_MM = 8.0       # SKEMA: y_maxpage = page height - 8 (the last page's batas_y)
+LABEL_TEXT = 40          # characters of a skipped line quoted in its warning
 
 
 @dataclass
@@ -91,7 +102,6 @@ class Column:
     x0: float
     x1: float
     lines: list[str]
-    chunks: list[Chunk] = field(default_factory=list)
     role: str | None = None
 
     @property
@@ -104,6 +114,7 @@ class Course:
     cells: dict[int, list[str]]      # column -> text lines
     baseline: float
     lines: int = 1
+    first: float | None = None       # baseline of its first row, when a name line opens it above
 
 
 @dataclass
@@ -114,6 +125,7 @@ class Block:
     rows: list[Row]
     header_rows: list[Row]
     unread: int = 0
+    skipped: list[str] = field(default_factory=list)   # non-course lines inside the table
 
 
 @dataclass
@@ -122,6 +134,8 @@ class PageTable:
     blocks: list[Block]
     signature: tuple
     consumed: set[int]
+    start: int = 0           # index of its header's first row among the page's rows
+    x_head: float = 0.0      # its first header column's x0 (pt): where a continuation is laid
 
     @property
     def top(self) -> float:
@@ -355,17 +369,33 @@ def _roles_of_regions(header: list[Column], regions) -> list[str | None]:
     return [column.role for column in header_for_regions(header, regions)]
 
 
+def _inside(rows: list[Row], header: list[Column]) -> list[Row]:
+    """The rows with every chunk wholly outside the header's x extent (plus
+    OUTER_SLACK_MM) left out -- a margin note, a stamp beside the table is
+    page content, not a cell of its first or last column (review-3 #2)."""
+    slack = OUTER_SLACK_MM * units.PT_PER_MM
+    lo = min(c.x0 for c in header) - slack
+    hi = max(c.x1 for c in header) + slack
+    out = []
+    for row in rows:
+        chunks = [c for c in row.chunks if c.x1 >= lo and c.x0 <= hi]
+        if chunks:
+            out.append(row if len(chunks) == len(row.chunks) else Row(row.baseline, chunks))
+    return out
+
+
 def read_body(rows: list[Row], header: list[Column], kosakata, *, regions=None,
               min_rows: int = tabel.MIN_BARIS) -> Block | None:
     """The course rows under a header, or None when fewer than `min_rows`.
     `regions` (a continuation page) reuses the head page's columns."""
     patterns = kosakata.pola_isi
     width = len(header)
-    full = [r for r in rows[:4 * width + 8] if len(r.chunks) >= width - 1]
+    rows = _inside(rows, header)
+    full = [r for r in rows[:SEED_SCAN[0] * width + SEED_SCAN[1]] if len(r.chunks) >= width - 1]
     if regions is None:
         seed = [r for r in full if len(r.chunks) == Counter(len(x.chunks) for x in full)
                 .most_common(1)[0][0]] if full else []
-        regions = rivers(seed[:40])
+        regions = rivers(seed[:SEED_ROWS])
     if len(regions) < tabel.MIN_KOLOM:
         return None
     roles = _roles_of_regions(header, regions)
@@ -374,7 +404,7 @@ def read_body(rows: list[Row], header: list[Column], kosakata, *, regions=None,
     # seed rows' cells say otherwise ("Nilai" over numbers, "T | P" under
     # "Jam Pembelajaran")
     seen: dict[int, list[str]] = {}
-    for row in full[:40]:
+    for row in full[:SEED_ROWS]:
         for i, chunk in place(row, regions) or []:
             seen.setdefault(i, []).append(chunk.text)
     checks = []
@@ -383,57 +413,110 @@ def read_body(rows: list[Row], header: list[Column], kosakata, *, regions=None,
         own = tabel.column_role(role, texts, patterns)
         fit = tabel.column_role(None, texts, patterns)
         checks.append(own[0] if own[1] >= tabel.MIN_POLA or fit[1] < tabel.MIN_POLA else fit[0])
+
+    def course_row(placed) -> bool:
+        hits = sum(1 for i, c in placed if checks[i] in patterns and patterns[checks[i]].search(c.text))
+        return len(placed) >= tabel.MIN_KOLOM and hits >= ROW_MATCH * len(placed)
+
+    def name_only(placed) -> bool:
+        return name is not None and bool(placed) and all(i == name for i, _ in placed)
+
     courses: list[Course] = []
     accepted: list[Row] = []
     pitches: list[float] = []
+    pending: list[Row] = []     # name lines above the course they open (valign M)
+    skipped: list[str] = []
     unread = 0
-    for row in rows:
+
+    def pitch_now(last: Row) -> float:
+        return statistics.median(pitches) if pitches else FIRST_PITCH_LINES * last.height
+
+    def resumes(k: int) -> int | None:
+        """review-3 #4: rows[k] is no course row; the index of the course row
+        that resumes the table within MAX_SKIP lines and END_GAP_PITCH of
+        the last course (none of the lines between a new table's header)."""
+        last = accepted[-1]
+        for j in range(k + 1, min(k + 1 + MAX_SKIP, len(rows))):
+            if find_header(rows, j - 1, kosakata) is not None:
+                return None
+            placed = place(rows[j], regions)
+            if placed is None or name_only(placed) or not course_row(placed):
+                continue
+            if rows[j].baseline - last.baseline > END_GAP_PITCH * pitch_now(last):
+                return None
+            return j
+        return None
+
+    k = 0
+    while k < len(rows):
+        row = rows[k]
         placed = place(row, regions)
-        if placed is None:
+        last = accepted[-1] if accepted else None
+        if placed is not None and last is not None and \
+                row.baseline - last.baseline > END_GAP_PITCH * pitch_now(last):
+            break
+        if placed is not None and name_only(placed):
+            nxt = rows[k + 1] if k + 1 < len(rows) else None
+            below = place(nxt, regions) if nxt is not None else None
+            gap_prev = row.baseline - last.baseline if last is not None else float("inf")
+            if (below is not None and not any(i == name for i, _ in below) and course_row(below)
+                    and nxt.baseline - row.baseline <= CONT_GAP_LINES * row.height
+                    and nxt.baseline - row.baseline < gap_prev):
+                # review-3 #3: a name line just above a course row that has no name
+                # of its own opens that course (the other cells centred on it)
+                pending.append(row)
+                accepted.append(row)
+                k += 1
+                continue
+            if courses and row.baseline - last.baseline <= CONT_GAP_LINES * last.height:
+                course = courses[-1]
+                course.cells.setdefault(name, []).extend(c.text for _, c in placed)
+                course.lines += 1
+                accepted.append(row)
+                k += 1
+                continue
+        if placed is None or not course_row(placed):
             if not courses and unread < MAX_UNREAD:
                 unread += 1     # a heading line overprinting the first row (shape B)
+                k += 1
                 continue
-            break
-        last = accepted[-1] if accepted else None
-        if last is not None:
-            gap = row.baseline - last.baseline
-            pitch = statistics.median(pitches) if pitches else 1.6 * last.height
-            if gap > END_GAP_PITCH * pitch:
+            j = resumes(k) if courses else None
+            if j is None:
                 break
-        if (name is not None and courses and all(i == name for i, _ in placed)
-                and row.baseline - last.baseline <= CONT_GAP_LINES * last.height):
-            course = courses[-1]
-            course.cells.setdefault(name, []).extend(c.text for _, c in placed)
-            course.lines += 1
-            accepted.append(row)
+            skipped += [" ".join(c.text for c in r.chunks) for r in rows[k:j]]
+            k = j
             continue
-        hits = sum(1 for i, c in placed if checks[i] in patterns and patterns[checks[i]].search(c.text))
-        if len(placed) < tabel.MIN_KOLOM or hits < ROW_MATCH * len(placed):
-            if not courses and unread < MAX_UNREAD:
-                unread += 1
-                continue
-            break
         if courses:
             pitches.append(row.baseline - courses[-1].baseline)
         cells: dict[int, list[str]] = {}
         for i, chunk in placed:
             cells.setdefault(i, []).append(chunk.text)
-        courses.append(Course(cells=cells, baseline=row.baseline))
+        course = Course(cells=cells, baseline=row.baseline)
+        if pending:
+            lines = [c.text for r in pending for _, c in place(r, regions)]
+            cells[name] = lines + cells.get(name, [])
+            course.lines += len(pending)
+            course.first = pending[0].baseline
+            pending = []
+        courses.append(course)
         accepted.append(row)
+        k += 1
     if len(courses) < min_rows:
         return None
-    for column in header:
-        column.chunks = []
     return Block(header=header, regions=regions, courses=courses, rows=accepted, header_rows=[],
-                 unread=unread)
+                 unread=unread, skipped=skipped)
 
 
 def page_table(runs: list[dict], page: int, kosakata, *, like: tuple | None = None,
-               regions: list | None = None) -> PageTable | None:
-    """The course table on one page: the first header that reads (or, for
-    a continuation page, the first whose signature is `like`)."""
+               regions: list | None = None, x_head: float | None = None,
+               from_row: int = 0) -> PageTable | None:
+    """The course table on one page: the first header at or after row
+    `from_row` that reads (or, for a continuation page, the first whose
+    signature is `like`). A continuation page reuses the head page's
+    `regions`, moved by where its header starts against `x_head` (a duplex
+    margin shifts the whole page: review-3 #8)."""
     rows = rows_of(runs)
-    for start in range(len(rows)):
+    for start in range(from_row, len(rows)):
         found = find_header(rows, start, kosakata)
         if found is None:
             continue
@@ -442,6 +525,10 @@ def page_table(runs: list[dict], page: int, kosakata, *, like: tuple | None = No
         sig = signature(blocks_cols)
         if like is not None and not same_signature(sig, like):
             continue
+        moved = regions
+        if regions is not None and x_head is not None:
+            dx = blocks_cols[0][0].x0 - x_head
+            moved = [[(a + dx, b + dx) for a, b in block] for block in regions]
         header_rows = rows[start:start + k]
         below = rows[start + k:]
         blocks = []
@@ -452,7 +539,7 @@ def page_table(runs: list[dict], page: int, kosakata, *, like: tuple | None = No
                     if r.chunks]
             mine = rows_of([run for r in mine for c in r.chunks for run in c.runs])
             body = read_body(mine, cols, kosakata,
-                             regions=None if regions is None else regions[b],
+                             regions=None if moved is None else moved[b],
                              min_rows=tabel.MIN_BARIS if like is None else 1)
             if body is None:
                 blocks = []
@@ -464,7 +551,8 @@ def page_table(runs: list[dict], page: int, kosakata, *, like: tuple | None = No
             continue
         consumed = {id(run) for b in blocks for r in b.header_rows + b.rows
                     for c in r.chunks for run in c.runs}
-        return PageTable(page=page, blocks=blocks, signature=sig, consumed=consumed)
+        return PageTable(page=page, blocks=blocks, signature=sig, consumed=consumed,
+                         start=start, x_head=blocks_cols[0][0].x0)
     return None
 
 
@@ -492,7 +580,10 @@ def _face(chunks: list[Chunk], fallback: tuple, *, smallest: bool = False) -> tu
         sizes: Counter = Counter()
         for (_, _, size), n in faces.items():
             sizes[size] += n
-        size = min(s for s, n in sizes.items() if n >= SMALL_FACE_SHARE * total)
+        common = [s for s, n in sizes.items() if n >= SMALL_FACE_SHARE * total]
+        # review-3 #1: OCR sizes (bbox heights) can spread so no size holds the
+        # share -- then the most common size, never an empty min()
+        size = min(common) if common else sizes.most_common(1)[0][0]
         family, style, _ = max((f for f in faces if f[2] == size), key=faces.get)
         return family, style, size
     return faces.most_common(1)[0][0]
@@ -538,6 +629,10 @@ def _align(block: Block, i: int) -> str:
         head = header_for_regions(block.header, block.regions)[i]
         if abs(_mm(centre - head.xc)) <= HEAD_CENTRE_MM:
             return "C"
+        # review-3 #7: ... and ending where its heading ends (not starting there) is right-aligned
+        if (abs(_mm(statistics.median(c.x1 for c in chunks) - head.x1)) <= HEAD_CENTRE_MM
+                and abs(_mm(statistics.median(c.x0 for c in chunks) - head.x0)) > HEAD_CENTRE_MM):
+            return "R"
     if x0 <= ALIGN_TOL_MM or (x0 <= x1 and x0 <= xc):
         return "L"
     if x1 <= ALIGN_TOL_MM or x1 < xc:
@@ -554,14 +649,22 @@ def _edges(block: Block, aligns: list[str]) -> list[float]:
     about where the column starts."""
     margin = units.CMARGIN_MM * units.PT_PER_MM
     regions = block.regions
+    heads = header_for_regions(block.header, regions)
     edges = [regions[0][0] - margin]
     mirrored: dict[int, tuple[int, float]] = {}   # edge -> (its column's other edge, value centre)
     for i in range(1, len(regions)):
         left, right = regions[i - 1][1], regions[i][0]
+        own = heads[i - 1] is not heads[i]
         if aligns[i] == "L":
-            edges.append(max(left, right - margin))
+            edge = max(left, right - margin)
+            if own:     # review-3 #6: never through the heading on the left (up to this text)
+                edge = max(edge, min(heads[i - 1].x1, right))
+            edges.append(edge)
         elif aligns[i - 1] == "R":
-            edges.append(min(right, left + margin))
+            edge = min(right, left + margin)
+            if own:     # ... nor through the heading on the right
+                edge = min(edge, max(heads[i].x0, left))
+            edges.append(edge)
         else:
             edges.append((left + right) / 2)
             if aligns[i] == "C" and aligns[i - 1] == "L":
@@ -578,7 +681,6 @@ def _edges(block: Block, aligns: list[str]) -> list[float]:
         if 0 < other < len(regions) and other not in mirrored:
             edges[i] = min(max(2 * centre - edges[other], regions[i - 1][1]), regions[i][0])
     # F4b amendment: the outer columns reach as far as their heading does
-    heads = header_for_regions(block.header, regions)
     edges[0] = min(edges[0], heads[0].x0 - margin)
     edges.append(max(regions[-1][1], heads[-1].x1) + margin)
     return edges
@@ -596,32 +698,58 @@ def _cell_top_of(baseline_pt: float, h_mm: float, size_pt: float, offset: float 
 
 def detect(page_runs: dict[int, list[dict]], *, kosakata, page_height_mm: float,
            warnings: list[str], is_footer=lambda run: False) -> tabel.MkTable | None:
-    """The first unruled course table and its continuation pages, as a
-    `tabel_mk` with `consumed_runs`, or None."""
+    """The best unruled course table and its continuation pages, as a
+    `tabel_mk` with `consumed_runs`, or None.
+
+    Every header that reads, on every page, is a candidate chain; the
+    highest score wins, a tie (`tabel.SKOR_SERI`) going to the earliest
+    page, then the most rows (spec §3.3, review-3 #5) -- a small earlier
+    table with a vocabulary header no longer hides the course table.
+
+    `consumed_runs` holds the `id()`s of the very run dicts in `page_runs`:
+    the caller must look them up in those same objects, never in copies."""
     if kosakata is None:
         return None
     pages = sorted(page_runs)
-    head = None
+    candidates = []
     for n in pages:
-        head = page_table(page_runs[n], n, kosakata)
-        if head is not None:
-            break
-    if head is None:
+        start = 0
+        while True:
+            head = page_table(page_runs[n], n, kosakata, from_row=start)
+            if head is None:
+                break
+            start = head.start + 1
+            chain = [head]
+            regions = [b.regions for b in head.blocks]
+            for m in pages[pages.index(n) + 1:]:
+                if _closed(chain[-1], page_runs[chain[-1].page], is_footer):
+                    break
+                nxt = page_table(page_runs[m], m, kosakata, like=head.signature, regions=regions,
+                                 x_head=head.x_head)
+                if nxt is None:
+                    break
+                chain.append(nxt)
+            notes: list[str] = []
+            found = _table(chain, kosakata, page_height_mm, notes)
+            candidates.append((found, notes, {(t.page, t.start) for t in chain}))
+    best = None
+    accepted = [(found, notes, keys) for found, notes, keys in candidates if found is not None]
+    if accepted:
+        top = max(found[1] for found, _, _ in accepted)
+        tied = [c for c in accepted if c[0][1] >= top - tabel.SKOR_SERI]
+        best = max(tied, key=lambda c: (-c[0][0].first_page, len(c[0][0].sample), c[0][1]))
+    for found, notes, keys in candidates:
+        if found is None and (best is None or not keys & best[2]):
+            warnings.extend(notes)      # a table elsewhere that did not qualify: why
+    if best is None:
         return None
-    chain = [head]
-    regions = [b.regions for b in head.blocks]
-    for n in pages[pages.index(head.page) + 1:]:
-        if _closed(chain[-1], page_runs[chain[-1].page], is_footer):
-            break
-        nxt = page_table(page_runs[n], n, kosakata, like=head.signature, regions=regions)
-        if nxt is None:
-            break
-        chain.append(nxt)
-    return _table(chain, kosakata, page_height_mm, warnings)
+    warnings.extend(best[1])
+    return best[0][0]
 
 
 def _table(chain: list[PageTable], kosakata, page_height_mm: float,
-           warnings: list[str]) -> tabel.MkTable | None:
+           warnings: list[str]) -> tuple[tabel.MkTable, float] | None:
+    """The chain as `tabel_mk` with its score, or None (with a note)."""
     head = chain[0]
     first = head.blocks[0]
     ncols = len(first.regions)
@@ -641,7 +769,8 @@ def _table(chain: list[PageTable], kosakata, page_height_mm: float,
         columns.append(tabel.column_role(role, texts, patterns))
     rows = sum(len(b.courses) for t in chain for b in t.blocks)
     legend = any(kosakata.is_legend(_header_lines(first, i)) for i in range(ncols))
-    if tabel.score(roles, columns, rows, kosakata, legend, label, notes) is None:
+    value = tabel.score(roles, columns, rows, kosakata, legend, label, notes)
+    if value is None:
         warnings.extend(notes)
         return None
 
@@ -663,19 +792,19 @@ def _table(chain: list[PageTable], kosakata, page_height_mm: float,
     pitches = [b.courses[k + 1].baseline - b.courses[k].baseline
                for t in chain for b in t.blocks for k in range(len(b.courses) - 1)
                if b.courses[k].lines == 1]
-    pitch = _mm(statistics.median(pitches)) if pitches else 4.6
+    pitch = _mm(statistics.median(pitches)) if pitches else DEFAULT_PITCH_MM
     size_isi = float(f_isi[2])
     # the engine's row is lines x h_baris + h_pad: keep h_pad only while a
     # line still has the room its text needs, so the rows keep the pitch
-    line = max(2.0, units.text_height(size_isi))
+    line = max(H_BARIS_RANGE_MM[0], units.text_height(size_isi))
     h_pad = H_PAD_RUNS if pitch - H_PAD_RUNS >= line else max(0.0, round(pitch - line, 2))
-    h_baris = round(min(20.0, max(2.0, pitch - h_pad)), 2)
+    h_baris = round(min(H_BARIS_RANGE_MM[1], max(H_BARIS_RANGE_MM[0], pitch - h_pad)), 2)
     size_head = float(f_head[2])
 
     def tops(table: PageTable) -> tuple[float, float]:
         block = table.blocks[0]
         head_base = min(c.baseline for r in block.header_rows for c in r.chunks)
-        y_header = _cell_top_of(head_base, 3.6, size_head, 0.3)
+        y_header = _cell_top_of(head_base, HEADER_CELL_MM, size_head, HEADER_CELL_DY_MM)
         y_body = _cell_top_of(block.courses[0].baseline, h_baris, size_isi, h_pad / 2)
         return round(y_header, 1), round(max(y_body - y_header, 1.0), 1)
 
@@ -684,7 +813,7 @@ def _table(chain: list[PageTable], kosakata, page_height_mm: float,
         return round(y_header + h_header + used + tabel.BREAK_SLACK_MM, 1)
 
     y_pertama, h_header = tops(head)
-    last_limit = round(page_height_mm - 8, 1)
+    last_limit = round(page_height_mm - Y_MAXPAGE_MM, 1)
     if len(chain) > 1:
         y_lanjutan, h_lanj = tops(chain[1])
         if abs(h_lanj - h_header) > tabel.PAGE_DRIFT_TOL_MM:
@@ -755,6 +884,9 @@ def _table(chain: list[PageTable], kosakata, page_height_mm: float,
                 sample.append(row)
     warnings.append(f"{label}: tabel tanpa garis dibaca dari run teks, "
                     f"{len(chain)} halaman, {rows} baris")
+    for text_ in (line for t in chain for b in t.blocks for line in b.skipped):
+        warnings.append(f"{label}: baris {text_[:LABEL_TEXT]!r} di tengah tabel bukan baris MK; "
+                        "dilewati (tetap teks halaman)")
     unread = sum(b.unread for t in chain for b in t.blocks)
     if unread:
         warnings.append(f"{label}: {unread} baris tepat di bawah header tidak terbaca "
@@ -763,7 +895,7 @@ def _table(chain: list[PageTable], kosakata, page_height_mm: float,
     table.consumed_runs = {t.page: t.consumed for t in chain}
     table.sample_pages = [t.page for t in chain for block in t.blocks for _ in block.courses]
     table.facts = _facts(chain, aligns, name, y_pertama, y_lanjutan, element["h_header"])
-    return table
+    return table, value
 
 
 def _run_line(chunk: Chunk) -> mk2.Line:
@@ -789,7 +921,7 @@ def _facts(chain: list[PageTable], aligns: list[str], name: int | None, y_pertam
             edges = _edges(block, aligns)
             cols = [(edges[i], edges[i + 1]) for i in range(len(edges) - 1)]
             courses = []
-            starts = {c.baseline for c in block.courses}
+            starts = {c.first if c.first is not None else c.baseline for c in block.courses}
             current = None
             for row in block.rows:
                 placed = place(row, block.regions) or []
@@ -867,8 +999,7 @@ def _table_rows(rows: list[Row], top: float, bottom: float) -> int:
     return sum(1 for row in rows if top < row.baseline <= bottom)
 
 
-def is_copy(runs: list[dict], page: int, head_runs: list[dict], head_page: int,
-            kosakata) -> bool:
+def is_copy(runs: list[dict], head_runs: list[dict], head_page: int, kosakata) -> bool:
     """F4b §3.5: a page after the chain closed that repeats the head page is
     a copy (a translated transcript) -- structurally, without reading its
     language: a header row at the same place with its columns starting at

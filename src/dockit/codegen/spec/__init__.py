@@ -681,7 +681,7 @@ def build(pack, *, pages: list[int] | None = None, jenis: str | None = None) -> 
         head_runs = parts[mk.first_page][0]
         for n in sorted(parts):
             if n > mk.last.page and n not in ignored and tabel_runs.is_copy(
-                    parts[n][0], n, head_runs, mk.first_page, kosakata):
+                    parts[n][0], head_runs, mk.first_page, kosakata):
                 ignored[n] = "salinan"
         # a copy repeats the head page's signature and numbers at the same
         # y: without it, they are no longer a "running" footer
