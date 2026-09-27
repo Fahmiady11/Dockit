@@ -17,10 +17,12 @@ Known limitations:
   `blok['kolom'][i] - 2` in `font_isi` (Arial), so a given row's actual
   line count at render time can differ from what informed `h_baris`
   here -- recipe v1 has no per-row height.
-- Skipping a whole `continues` chain when one of its members fails to
-  parse (see `detect()`'s "tidak bisa dibaca" warning) can let a
-  smaller, unrelated chain be picked as the main table instead of no
-  table being emitted at all.
+- A chain is chosen by score (`_evaluate`: header words from the
+  `--jenis` vocabulary plus cell shapes), never by size, and only when it
+  passes `_evaluate`'s minimum (>= 3 columns, a code or numeric column,
+  >= 3 body rows): a small legend is never `tabel_mk` because a longer
+  chain was skipped (F4b; before, a chain-skip could let an unrelated
+  table win).
 """
 
 import statistics
@@ -29,6 +31,7 @@ from dataclasses import dataclass, field
 
 from .. import ops
 from ..fonts import map_font
+from . import kosakata as vocab
 from . import units
 
 H_PAD_MM = 1.0          # extra height per course, as in the reference recipe
@@ -37,6 +40,12 @@ BREAK_SLACK_MM = 1.0    # batas_y above a measured break, so rounding keeps it
 EDGE_TOL_PT = 1.5
 MAX_KOLOM = 12          # PdfSpecValidator::MAKS_KOLOM -- over this, the whole recipe is rejected
 PAGE_DRIFT_TOL_MM = 0.5  # a continuation page's own top/body_bottom vs. page 2's
+MIN_KOLOM = 3           # F4b minimum per block: columns ...
+MIN_BARIS = 3           # ... and body rows over the whole chain
+MIN_POLA = 0.6          # a column "is" a role when this share of its cells matches it
+MIN_ISI = 0.6           # the body part of the score a course table must reach
+MIN_HEADER = 0.4        # with a vocabulary, the header part it must reach
+SKOR_SERI = 0.05        # scores this close are a tie: the earliest page wins
 
 
 @dataclass
@@ -52,6 +61,8 @@ class Member:
     header_bottom: float
     body_bottom: float
     bottom: float
+    x0: float = 0.0     # the table's left and right edges (pt): what classify()
+    x1: float = 0.0     # tells "beside the table" by (F4b)
 
 
 @dataclass
@@ -62,6 +73,7 @@ class MkTable:
     consumed: dict[int, set[int]] = field(default_factory=dict)  # page -> id(rule)
     footer_cells: list[dict] = field(default_factory=list)
     footer_rules: list[dict] = field(default_factory=list)
+    consumed_runs: dict[int, set[int]] = field(default_factory=dict)  # page -> id(run), run tables
 
     @property
     def first_page(self) -> int:
@@ -149,8 +161,10 @@ def _member(pack, entry, *, header_texts: list[str] | None = None,
         header_bottom = top
     body_bottom = max(_row_span(cells[r])[1] for r in body)
     bottom = max(_row_span(cells[r])[1] for r in header + body + footer)
+    boxes = [cell["bbox"] for row in cells for cell in row if cell]
     return Member(entry, entry["page"], cells, header, body, footer,
-                  top, header_bottom, body_bottom, bottom)
+                  top, header_bottom, body_bottom, bottom,
+                  min(float(b[0]) for b in boxes), max(float(b[2]) for b in boxes))
 
 
 def chains(manifest: dict) -> list[list[dict]]:
@@ -355,16 +369,136 @@ def _underlines(member: Member, rules: list[dict], edges) -> list[int]:
     return hits
 
 
+@dataclass
+class _Candidate:
+    """One chain that passed `_evaluate`, with what it said about itself."""
+    members: list[Member]
+    blocks: list[list[int]]
+    score: float
+    notes: list[str]
+
+    @property
+    def first_page(self) -> int:
+        return self.members[0].page
+
+
+def _cell_text(cell) -> str:
+    return " ".join(_text(record) for record in _lines(cell)).strip()
+
+
+def _blocks(head: Member, edges: list[float], notes: list[str]) -> list[list[int]]:
+    """Column blocks: one, or two when a `duplicate_header` table repeats
+    its heading exactly on both halves."""
+    ncols = len(edges) - 1
+    if head.entry.get("suspect") == "duplicate_header" and ncols % 2 == 0:
+        half = ncols // 2
+        left = [_header_text(head, c, edges)[:2] for c in range(half)]
+        right = [_header_text(head, c + half, edges)[:2] for c in range(half)]
+        if left == right:
+            return [list(range(half)), list(range(half, ncols))]
+        notes.append(f"table {head.entry['id']}: duplicate_header but halves "
+                     "differ; emitted as one block")
+    return [list(range(ncols))]
+
+
+def column_role(role: str | None, texts: list[str], patterns: dict) -> tuple[str | None, float]:
+    """`(role, share)`: the share of a column's non-empty cells its role's
+    pattern matches -- the header's role when there is one, else the role
+    that fits the cells best (first in vocabulary order on a tie)."""
+    texts = [text for text in texts if text]
+    if not texts:
+        return role, 0.0
+
+    def share(name: str) -> float:
+        return sum(1 for text in texts if patterns[name].search(text)) / len(texts)
+
+    if role is not None and role in patterns:
+        return role, share(role)
+    best = max(patterns, key=share)
+    return best, share(best)
+
+
+def score(header_roles: list[str | None], columns: list[tuple[str | None, float]],
+          rows: int, kosakata, legend: bool, label: str,
+          notes: list[str]) -> float | None:
+    """The course-table score of one block (header share + cell share), or
+    None when it fails the F4b minimum or the threshold -- with a note
+    saying which. Shared by the ruled chains (`_evaluate`) and the run
+    detector (`tabel_runs`)."""
+    if len(columns) < MIN_KOLOM or rows < MIN_BARIS:
+        notes.append(f"{label}: {len(columns)} kolom x {rows} baris isi, di bawah minimum "
+                     f"tabel_mk ({MIN_KOLOM} kolom, {MIN_BARIS} baris); bukan tabel_mk")
+        return None
+    if kosakata is not None and legend and not {"kode", "nama"} & set(header_roles):
+        notes.append(f"{label}: header legenda (skala/predikat), bukan tabel_mk")
+        return None
+    if not any((role == "kode" or role in vocab.NUMERIC_ROLES) and share >= MIN_POLA
+               for role, share in columns):
+        notes.append(f"{label}: tanpa kolom kode atau angka; bukan tabel_mk")
+        return None
+    isi = sum(share for _, share in columns) / len(columns)
+    header = (sum(1 for role in header_roles if role is not None) / len(header_roles)
+              if kosakata is not None else 0.0)
+    if isi < MIN_ISI or (kosakata is not None and header < MIN_HEADER):
+        notes.append(f"{label}: skor tabel_mk {header + isi:.2f} (header {header:.2f}, "
+                     f"isi {isi:.2f}) di bawah ambang; bukan tabel_mk")
+        return None
+    return round(header + isi, 3)
+
+
+def _evaluate(members: list[Member], kosakata, notes: list[str]) -> _Candidate | None:
+    """A ruled chain as a course-table candidate, or None (with a note)."""
+    head = members[0]
+    edges = _edges(head)
+    blocks = _blocks(head, edges, notes)
+    if any(len(block) > MAX_KOLOM for block in blocks):
+        n = max(len(block) for block in blocks)
+        notes.append(f"tabel_mk: {n} kolom melebihi {MAX_KOLOM}, tabel dilewati")
+        return None
+    patterns = vocab.pola(kosakata)
+    header_roles, columns, legend = [], [], False
+    for position, c in enumerate(blocks[0]):
+        ids, ens, _, parents = _header_text(head, c, edges)
+        lines = parents + ids + ens
+        role = kosakata.role_of(lines) if kosakata is not None else None
+        legend = legend or (kosakata is not None and kosakata.is_legend(lines))
+        header_roles.append(role)
+        texts = [_cell_text(row[block[position]]) for member in members
+                 for row in (member.cells[r] for r in member.body_rows)
+                 for block in blocks if block[position] < len(row)]
+        columns.append(column_role(role, texts, patterns))
+    rows = sum(len(member.body_rows) for member in members)
+    value = score(header_roles, columns, rows, kosakata, legend,
+                  f"table {head.entry['id']}", notes)
+    return None if value is None else _Candidate(members, blocks, value, notes)
+
+
+def pick(candidates: list):
+    """The highest score; on a tie (within `SKOR_SERI`) the chain that
+    starts on the earliest page, then the one with more body rows (F4b
+    §3.3). Cell shapes alone rarely separate a course table from a
+    legend by more than a few hundredths (a code column read as words),
+    so "equal" is a band, not float equality."""
+    if not candidates:
+        return None
+    top = max(c.score for c in candidates)
+    tied = [c for c in candidates if c.score >= top - SKOR_SERI]
+    return max(tied, key=lambda c: (-c.first_page, sum(len(m.body_rows) for m in c.members),
+                                    c.score))
+
+
 def detect(pack, *, page_rules: dict[int, list[dict]], page_height_mm: float,
-           eligible: set[str], warnings: list[str]) -> MkTable | None:
-    """The chain with the most body rows as `tabel_mk`, or None.
+           eligible: set[str], warnings: list[str], kosakata=None) -> MkTable | None:
+    """The best-scoring ruled chain as `tabel_mk`, or None.
 
     `eligible` is the ids of the tables codegen's own IR drew: a table
     it skipped (its text is already in the page's text stream, or it is
-    flagged `low_token_reality`) is prose, not a course table.
+    flagged `low_token_reality`) is prose, not a course table. With a
+    vocabulary (`--jenis`) the header words count towards the score and
+    a legend-shaped header never qualifies; without one only the cells do.
     """
     manifest = pack.manifest()
-    best = None
+    candidates = []
     for chain in chains(manifest):
         if any(entry["id"] not in eligible for entry in chain):
             continue
@@ -376,9 +510,10 @@ def detect(pack, *, page_rules: dict[int, list[dict]], page_height_mm: float,
         expected_header = (_header_row_texts(head_member.cells, head_member.header_rows)
                            if head_member.header_rows else None)
         members = [head_member]
+        notes: list[str] = []
         broken = False
         for entry in chain[1:]:
-            m = _member(pack, entry, header_texts=expected_header, warnings=warnings)
+            m = _member(pack, entry, header_texts=expected_header, warnings=notes)
             if m is None:
                 warnings.append(f"tabel_mk: anggota rantai halaman {entry['page']} "
                                 "tidak bisa dibaca, tabel dilewati")
@@ -387,17 +522,19 @@ def detect(pack, *, page_rules: dict[int, list[dict]], page_height_mm: float,
             members.append(m)
         if broken:
             continue
-        if len(members[0].cells[members[0].body_rows[0]]) < 2:
-            continue
-        size = sum(len(m.body_rows) for m in members)
-        if best is None or size > best[0]:
-            best = (size, members)
+        candidate = _evaluate(members, kosakata, notes)
+        if candidate is None:
+            warnings.extend(notes)
+        else:
+            candidates.append(candidate)
+    best = pick(candidates)
     if best is None:
         return None
-    members = best[1]
+    warnings.extend(best.notes)
+    members = best.members
+    blocks = best.blocks
     head = members[0]
     edges = _edges(head)
-    ncols = len(edges) - 1
 
     if len(members) > 2:
         ref = members[1]
@@ -415,22 +552,7 @@ def detect(pack, *, page_rules: dict[int, list[dict]], page_height_mm: float,
                 warnings.append(f"tabel_mk: halaman lanjutan {m.page} berbeda dari "
                                 "halaman 2 (y_lanjutan/batas_y memakai halaman 2)")
 
-    blocks = [list(range(ncols))]
-    if head.entry.get("suspect") == "duplicate_header" and ncols % 2 == 0:
-        half = ncols // 2
-        left = [_header_text(head, c, edges)[:2] for c in range(half)]
-        right = [_header_text(head, c + half, edges)[:2] for c in range(half)]
-        if left == right:
-            blocks = [list(range(half)), list(range(half, ncols))]
-        else:
-            warnings.append(f"table {head.entry['id']}: duplicate_header but halves "
-                            "differ; emitted as one block")
     columns = blocks[0]
-
-    if any(len(block) > MAX_KOLOM for block in blocks):
-        n = max(len(block) for block in blocks)
-        warnings.append(f"tabel_mk: {n} kolom melebihi {MAX_KOLOM}, tabel dilewati")
-        return None
 
     name = _name_column(head, columns)
     wrap_name = False

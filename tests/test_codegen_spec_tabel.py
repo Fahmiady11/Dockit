@@ -52,22 +52,27 @@ def test_prose_read_as_a_stream_table_is_not_a_course_table(tmp_path):
     assert table is None
 
 
-def _two_level_member():
-    """NO | NAMA | NILAI (ABS | MUTU), no EN line anywhere -- the KHS shape."""
+def _two_level_member(courses: int = 1):
+    """NO | NAMA | NILAI (ABS | MUTU), no EN line anywhere -- the KHS shape;
+    `courses` body rows (F4b: detect() needs >= 3, the split tests one)."""
     head = [cell(0, 0, 10, 20, record(1, 5, 9, 14, ("NO", False, False))),
             cell(10, 0, 30, 20, record(11, 5, 29, 14, ("NAMA", False, False))),
             cell(30, 0, 60, 10, record(40, 1, 50, 9, ("NILAI", False, False))), None]
     sub = [None, None, cell(30, 10, 45, 20, record(31, 11, 44, 19, ("ABS", False, False))),
            cell(45, 10, 60, 20, record(46, 11, 59, 19, ("MUTU", False, False)))]
-    body = [cell(0, 20, 10, 30, record(1, 21, 9, 29, ("1", False, False))),
-            cell(10, 20, 30, 30, record(11, 21, 29, 29, ("Basis Data", False, False))),
-            cell(30, 20, 45, 30, record(31, 21, 44, 29, ("85", False, False))),
-            cell(45, 20, 60, 30, record(46, 21, 59, 29, ("3.5", False, False)))]
-    footer = [cell(0, 30, 30, 40, record(1, 31, 29, 39, ("Jumlah", False, False))), None,
-              cell(30, 30, 45, 40), cell(45, 30, 60, 40)]
-    cells = [head, sub, body, footer]
+    body = []
+    for n in range(courses):
+        y = 20 + 10 * n
+        body.append([cell(0, y, 10, y + 10, record(1, y + 1, 9, y + 9, (str(n + 1), False, False))),
+                     cell(10, y, 30, y + 10, record(11, y + 1, 29, y + 9, ("Basis Data", False, False))),
+                     cell(30, y, 45, y + 10, record(31, y + 1, 44, y + 9, ("85", False, False))),
+                     cell(45, y, 60, y + 10, record(46, y + 1, 59, y + 9, ("3.5", False, False)))])
+    y = 20 + 10 * courses
+    footer = [cell(0, y, 30, y + 10, record(1, y + 1, 29, y + 9, ("Jumlah", False, False))), None,
+              cell(30, y, 45, y + 10), cell(45, y, 60, y + 10)]
+    cells = [head, sub, *body, footer]
     header, rows, rest = tabel._split_rows(cells)
-    return tabel.Member({"id": "t"}, 1, cells, header, rows, rest, 0, 20, 30, 40)
+    return tabel.Member({"id": "t"}, 1, cells, header, rows, rest, 0, 20, y, y + 10)
 
 
 def test_a_two_level_header_splits_into_header_body_and_footer():
@@ -103,14 +108,18 @@ class _FakePack:
         return self._cells.get(table_id)
 
 
-def _two_col_table(rows_data, y0: float = 0.0):
-    """A minimal 2-column table's `cells`: `rows_data` is a list of
-    (left, right) text tuples, one row each, 10pt tall, starting at `y0`."""
+def _mk_table(rows_data, y0: float = 0.0):
+    """A minimal KODE | NAMA | SKS table's `cells` (F4b: three columns is
+    the least a course table has): `rows_data` is a list of (kode, nama)
+    text tuples, one row each, 10pt tall, starting at `y0`; the third
+    column reads "SKS" on a "KODE" row and "2" on every other."""
     cells = []
     y = y0
     for left_text, right_text in rows_data:
+        third = "SKS" if left_text == "KODE" else "2"
         cells.append([cell(0, y, 20, y + 10, record(1, y + 1, 19, y + 9, (left_text, False, False))),
-                      cell(20, y, 60, y + 10, record(21, y + 1, 59, y + 9, (right_text, False, False)))])
+                      cell(20, y, 60, y + 10, record(21, y + 1, 59, y + 9, (right_text, False, False))),
+                      cell(60, y, 75, y + 10, record(61, y + 1, 74, y + 9, (third, False, False)))])
         y += 10
     return cells
 
@@ -155,7 +164,7 @@ def test_a_chain_with_an_unreadable_member_is_skipped_entirely():
     """Finding 5: a member that fails to parse must not silently vanish
     from its chain (which would let a later page become `members[0]`)
     -- the whole chain is skipped, with a warning naming the page."""
-    head_cells = _two_col_table([("KODE", "NAMA"), ("MK1", "Basis Data")])
+    head_cells = _mk_table([("KODE", "NAMA"), ("MK1", "Basis Data")])
     entries = [{"id": "a", "page": 1, "continues": None},
                {"id": "b", "page": 2, "continues": "a"}]
     pack = _FakePack(entries, {"a": head_cells, "b": [[None, None]]})
@@ -170,8 +179,8 @@ def test_a_continuation_page_that_skips_its_header_keeps_its_data():
     """Finding 6 (b): a continuation page whose first row is NOT a
     repeated header (an irregular source) must not have that row folded
     into a discarded 'header' -- it is data, with a warning."""
-    head_cells = _two_col_table([("KODE", "NAMA"), ("MK1", "Basis Data"), ("MK2", "Statistika")])
-    cont_cells = _two_col_table([("MK9", "Data Lanjutan"), ("MK10", "Data Lain")])
+    head_cells = _mk_table([("KODE", "NAMA"), ("MK1", "Basis Data"), ("MK2", "Statistika")])
+    cont_cells = _mk_table([("MK9", "Data Lanjutan"), ("MK10", "Data Lain")])
     entries = [{"id": "a", "page": 1, "continues": None},
                {"id": "b", "page": 2, "continues": "a"}]
     pack = _FakePack(entries, {"a": head_cells, "b": cont_cells})
@@ -182,7 +191,7 @@ def test_a_continuation_page_that_skips_its_header_keeps_its_data():
     assert table.members[1].header_rows == []
     assert table.members[1].body_rows == [0, 1]
     assert "tabel_mk: halaman 2 tanpa header berulang" in warnings
-    assert {"kode": "MK9", "nama": "Data Lanjutan"} in table.sample
+    assert {"kode": "MK9", "nama": "Data Lanjutan", "sks": "2"} in table.sample
     assert len(table.sample) == 4
 
 
@@ -193,18 +202,23 @@ def test_a_continuation_header_that_wraps_differently_is_still_recognised():
     normalised (all lines joined, whitespace collapsed, casefolded)
     text on both sides fixes that -- it is still recognised as a
     repeated header, no warning, and the row is not lost as data."""
+    def sks(y, text):
+        return cell(60, y, 75, y + 10, record(61, y + 1, 74, y + 9, (text, False, False)))
+
     head_cells = [
         [cell(0, 0, 20, 10, record(1, 1, 19, 9, ("KODE", False, False))),
-         cell(20, 0, 60, 10, record(21, 1, 59, 9, ("NAMA LENGKAP", False, False)))],
+         cell(20, 0, 60, 10, record(21, 1, 59, 9, ("NAMA LENGKAP", False, False))), sks(0, "SKS")],
         [cell(0, 10, 20, 20, record(1, 11, 19, 19, ("MK1", False, False))),
-         cell(20, 10, 60, 20, record(21, 11, 59, 19, ("Basis Data", False, False)))],
+         cell(20, 10, 60, 20, record(21, 11, 59, 19, ("Basis Data", False, False))), sks(10, "2")],
+        [cell(0, 20, 20, 30, record(1, 21, 19, 29, ("MK3", False, False))),
+         cell(20, 20, 60, 30, record(21, 21, 59, 29, ("Etika", False, False))), sks(20, "2")],
     ]
     cont_cells = [
         [cell(0, 0, 20, 10, record(1, 1, 19, 4, ("KODE", False, False))),
          cell(20, 0, 60, 10, record(21, 1, 59, 4, ("NAMA", False, False)),
-              record(21, 5, 59, 9, ("LENGKAP", False, False)))],
+              record(21, 5, 59, 9, ("LENGKAP", False, False))), sks(0, "SKS")],
         [cell(0, 10, 20, 20, record(1, 11, 19, 19, ("MK2", False, False))),
-         cell(20, 10, 60, 20, record(21, 11, 59, 19, ("Statistika", False, False)))],
+         cell(20, 10, 60, 20, record(21, 11, 59, 19, ("Statistika", False, False))), sks(10, "2")],
     ]
     entries = [{"id": "a", "page": 1, "continues": None},
                {"id": "b", "page": 2, "continues": "a"}]
@@ -216,17 +230,17 @@ def test_a_continuation_header_that_wraps_differently_is_still_recognised():
     assert table.members[1].header_rows == [0]
     assert table.members[1].body_rows == [1]
     assert not any("tanpa header berulang" in w for w in warnings)
-    assert {"kode": "MK2", "nama_lengkap": "Statistika"} in table.sample
-    assert len(table.sample) == 2
+    assert {"kode": "MK2", "nama_lengkap": "Statistika", "sks": "2"} in table.sample
+    assert len(table.sample) == 3
 
 
 def test_a_third_page_whose_top_drifts_from_page_two_warns():
     """Finding 6 (a), fix round 2: `top` must match page 2 on EVERY
     continuation page (they are all drawn at `y_lanjutan`) -- including
     the chain's last page, since a wrong `top` there is still wrong."""
-    head_cells = _two_col_table([("KODE", "NAMA"), ("MK1", "Basis Data")])
-    page2_cells = _two_col_table([("KODE", "NAMA"), ("MK2", "Statistika")])
-    page3_cells = _two_col_table([("KODE", "NAMA"), ("MK3", "Metodologi")], y0=5.0)
+    head_cells = _mk_table([("KODE", "NAMA"), ("MK1", "Basis Data")])
+    page2_cells = _mk_table([("KODE", "NAMA"), ("MK2", "Statistika")])
+    page3_cells = _mk_table([("KODE", "NAMA"), ("MK3", "Metodologi")], y0=5.0)
     entries = [{"id": "a", "page": 1, "continues": None},
                {"id": "b", "page": 2, "continues": "a"},
                {"id": "c", "page": 3, "continues": "b"}]
@@ -244,10 +258,10 @@ def test_a_non_last_page_whose_body_bottom_drifts_from_page_two_warns():
     member EXCEPT the chain's last one (which legitimately ends early).
     Here page 3 is not last (page 4 follows), so its own shorter body
     (matching top, one fewer row than page 2) must still warn."""
-    head_cells = _two_col_table([("KODE", "NAMA"), ("MK1", "Basis Data")])
-    page2_cells = _two_col_table([("KODE", "NAMA"), ("MK2", "Statistika"), ("MK3", "Lainnya")])
-    page3_cells = _two_col_table([("KODE", "NAMA"), ("MK4", "Metodologi")])
-    page4_cells = _two_col_table([("KODE", "NAMA"), ("MK5", "Terakhir")])
+    head_cells = _mk_table([("KODE", "NAMA"), ("MK1", "Basis Data")])
+    page2_cells = _mk_table([("KODE", "NAMA"), ("MK2", "Statistika"), ("MK3", "Lainnya")])
+    page3_cells = _mk_table([("KODE", "NAMA"), ("MK4", "Metodologi")])
+    page4_cells = _mk_table([("KODE", "NAMA"), ("MK5", "Terakhir")])
     entries = [{"id": "a", "page": 1, "continues": None},
                {"id": "b", "page": 2, "continues": "a"},
                {"id": "c", "page": 3, "continues": "b"},
@@ -268,7 +282,7 @@ def test_detect_on_a_two_level_header_warns_about_the_dropped_parent():
     """Finding 3: the two-level-header parent warning is only ever
     exercised through `_header_text` directly -- lock it through
     `detect()` too."""
-    member = _two_level_member()
+    member = _two_level_member(courses=3)
     entries = [{"id": "t", "page": 1, "continues": None}]
     pack = _FakePack(entries, {"t": member.cells})
     warnings = []
@@ -333,3 +347,86 @@ def test_ruled_rows_table_warns_instead_of_claiming_unruled(tmp_path):
     table, warnings = _detect(pdf, tmp_path)
     assert "garis_baris" not in table.element
     assert any("rows are ruled" in w for w in warnings)
+
+
+# -- F4b: score instead of "most body rows", F4b minimum, legends ------------
+
+from dockit.codegen.spec import kosakata  # noqa: E402
+
+
+def _grid_table(rows_data, x0: float = 0.0, y0: float = 0.0, w: float = 30.0):
+    """`rows_data`: text tuples, first the header; one 10pt row each."""
+    cells, y = [], y0
+    for values in rows_data:
+        row, x = [], x0
+        for value in values:
+            row.append(cell(x, y, x + w, y + 10, record(x + 1, y + 1, x + w - 1, y + 9, (value, False, False))))
+            x += w
+        cells.append(row)
+        y += 10
+    return cells
+
+
+LEGEND = [("Huruf", "Angka", "Keterangan"), ("A", "4.00", "Sangat Baik"), ("B", "3.00", "Baik"),
+          ("C", "2.00", "Cukup"), ("D", "1.00", "Kurang"), ("E", "0.00", "Gagal")]
+COURSES = [("KODE", "NAMA", "SKS"), ("MK1", "Basis Data", "3"), ("MK2", "Statistika", "2"),
+           ("MK3", "Etika", "2")]
+
+
+def test_a_legend_is_never_the_course_table_with_a_vocabulary():
+    """F4b D3: header words from `daftar` and neither a code nor a name
+    column -- never tabel_mk, whatever its size."""
+    pack = _FakePack([{"id": "leg", "page": 1, "continues": None}], {"leg": _grid_table(LEGEND)})
+    warnings = []
+    table = tabel.detect(pack, page_rules={1: []}, page_height_mm=297.0, eligible={"leg"},
+                         warnings=warnings, kosakata=kosakata.load("transkrip"))
+    assert table is None
+    assert "table leg: header legenda (skala/predikat), bukan tabel_mk" in warnings
+
+
+def test_without_a_vocabulary_a_two_column_legend_fails_the_minimum():
+    """Shape A: the page-2 legend (2 columns) used to win as "most rows"."""
+    two = [row[:2] for row in LEGEND]
+    pack = _FakePack([{"id": "leg", "page": 2, "continues": None}], {"leg": _grid_table(two)})
+    warnings = []
+    assert tabel.detect(pack, page_rules={2: []}, page_height_mm=297.0, eligible={"leg"},
+                        warnings=warnings) is None
+    assert ("table leg: 2 kolom x 5 baris isi, di bawah minimum tabel_mk (3 kolom, 3 baris); "
+            "bukan tabel_mk") in warnings
+
+
+def test_the_better_score_wins_over_the_longer_table():
+    words = [("Catatan", "Isi", "Ket")] + [(f"kata {i}", "lain", "juga") for i in range(12)]
+    pack = _FakePack([{"id": "prosa", "page": 1, "continues": None},
+                      {"id": "mk", "page": 1, "continues": None}],
+                     {"prosa": _grid_table(words), "mk": _grid_table(COURSES, y0=200)})
+    warnings = []
+    table = tabel.detect(pack, page_rules={1: []}, page_height_mm=297.0, eligible={"prosa", "mk"},
+                         warnings=warnings, kosakata=kosakata.load("transkrip"))
+    assert table is not None and table.members[0].entry["id"] == "mk"
+    assert any(w.startswith("table prosa: ") and "bukan tabel_mk" in w for w in warnings)
+
+
+def test_a_tie_goes_to_the_table_on_the_earliest_page():
+    pack = _FakePack([{"id": "p2", "page": 2, "continues": None},
+                      {"id": "p1", "page": 1, "continues": None}],
+                     {"p2": _grid_table(COURSES), "p1": _grid_table(COURSES)})
+    table = tabel.detect(pack, page_rules={1: [], 2: []}, page_height_mm=297.0,
+                         eligible={"p1", "p2"}, warnings=[], kosakata=kosakata.load("transkrip"))
+    assert table.first_page == 1
+
+
+def test_a_course_table_needs_a_code_or_a_numeric_column():
+    names = [("NAMA", "DOSEN", "RUANG"), ("Basis Data", "Dr Contoh", "Aula"),
+             ("Statistika", "Dr Lain", "Lab"), ("Etika", "Dr Satu", "Kelas")]
+    pack = _FakePack([{"id": "t", "page": 1, "continues": None}], {"t": _grid_table(names)})
+    warnings = []
+    assert tabel.detect(pack, page_rules={1: []}, page_height_mm=297.0, eligible={"t"},
+                        warnings=warnings) is None
+    assert "table t: tanpa kolom kode atau angka; bukan tabel_mk" in warnings
+
+
+def test_member_edges_are_the_tables_own_x_range():
+    pack = _FakePack([{"id": "mk", "page": 1, "continues": None}], {"mk": _grid_table(COURSES, x0=15)})
+    table = tabel.detect(pack, page_rules={1: []}, page_height_mm=297.0, eligible={"mk"}, warnings=[])
+    assert (table.members[0].x0, table.members[0].x1) == (15, 105)
