@@ -13,6 +13,17 @@ from dockit.codegen.spec import versi
 from tests.spec_helpers import PDFSPEC_ROOT
 
 TEKS = {"tipe": "teks", "x": 10, "y": 10, "isi": "Contoh"}
+NOMOR = {"tipe": "teks", "x": 1, "y": 1, "isi": "{halaman}"}
+KETERANGAN = {"tipe": "tabel_keterangan", "x": 110, "kolom": [20, 60],
+              "header": [["Hal {halaman}", "Page"], ["Sebutan", "dari {jumlah_halaman}"]],
+              "grup": [{"baris": [["A"]], "sebutan": "Biasa", "sebutan_en": "Plain"},
+                       {"baris": [["B"], ["{halaman|angka:0}"]], "sebutan": "Hal {halaman}", "sebutan_en": "Page {halaman}"}]}
+
+
+def _grup(element: dict) -> dict:
+    return {"tipe": "grup", "elemen": [element]}
+
+
 MK1 = {"komponen": "tabel_mk@1"}
 CASES = {
     "v1": {"versi": 1, "halaman": {"pertama": [TEKS], "lanjutan": []}, "tabel_mk": MK1},
@@ -30,6 +41,15 @@ CASES = {
                                                                                    "warna_isi": "#000000"}]}]}},
     "daftar": {"halaman": {"pertama": [TEKS]}, "penutup": {"elemen": [
         {"tipe": "tabel_daftar", "sumber": "skala_nilai", "garis": True}]}},
+    # task 29b-S: a page number in tabel_keterangan text is the recipe's only v2 feature
+    "keterangan": {"halaman": {"pertama": [TEKS, KETERANGAN], "lanjutan": [{"tipe": "grup", "elemen": [KETERANGAN]}]},
+                   "penutup": {"elemen": [KETERANGAN]}},
+    # PHP isset(): a present-but-null halaman.tambahan / halaman.awal is not a v2 feature
+    "tambahan_none": {"halaman": {"pertama": [TEKS], "tambahan": None, "awal": None}},
+    "awal": {"halaman": {"pertama": [TEKS], "awal": [{"elemen": [{"tipe": "teks", "x": 1, "y": 1, "isi": "Hal {halaman}"}]}],
+                         "tambahan": [{"elemen": [TEKS]}]}},
+    # fiturV2 does not descend past MAKS_GRUP (3) nested grup, the validator's own limit
+    "grup_dalam": {"halaman": {"pertama": [_grup(_grup(_grup(NOMOR))), _grup(_grup(_grup(_grup(NOMOR))))]}},
 }
 EXPECTED = {
     "v1": [],
@@ -40,6 +60,12 @@ EXPECTED = {
     "gaya": ["halaman.pertama[0].gaya_label", "halaman.pertama[0].baris[0].warna_isi",
              "penutup.elemen[0].align_isi", "penutup.elemen[0].baris[0].warna_isi"],
     "daftar": ["penutup.elemen[0]"],
+    "keterangan": [f"{p}{sub}" for p in ("halaman.pertama[1]", "halaman.lanjutan[0].elemen[0]")
+                   for sub in (".header[0][0]", ".header[1][1]", ".grup[1].sebutan", ".grup[1].sebutan_en",
+                               ".grup[1].baris[1][0]")],
+    "tambahan_none": [],
+    "awal": ["halaman.awal", "halaman.tambahan", "halaman.awal[0].elemen[0].isi"],
+    "grup_dalam": ["halaman.pertama[0].elemen[0].elemen[0].elemen[0].isi"],
 }
 
 
