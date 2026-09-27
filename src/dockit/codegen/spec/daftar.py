@@ -171,7 +171,8 @@ def build(entry: dict, cells, rules: list[dict], *, kosakata, warnings: list[str
         "kolom": kolom, "h_baris": h_baris, "h_header": units.mm(head_bottom - head_top),
         "font": face(body_records, ["Arial", "", 9.0]),
         "font_header": face(head_records, ["Arial", "B", 9.0]),
-        "garis": bool(owned),
+        "garis": garis(rules, x0, [float(rows[0][c]["bbox"][2]) for c in first], head_top, head_bottom,
+                       bottom, [float(row[first[0]]["bbox"][3]) for row in rows[1:-1] if row[first[0]]]),
     }
     if len(parts) > 1:
         second = float(rows[0][parts[1][0]]["bbox"][0])
@@ -182,6 +183,45 @@ def build(entry: dict, cells, rules: list[dict], *, kosakata, warnings: list[str
     warnings.append(f"tabel_daftar {sumber} recognised from table {entry['id']} "
                     f"({len(sample)} baris contoh)")
     return element, sumber, sample, owned
+
+
+def garis(rules: list[dict], x0: float, col_x1: list[float], head_top: float, head_bottom: float,
+          bottom: float, row_bottoms: list[float]):
+    """F4b amendment D: `true` when the source rules every cell, `false` when it
+    rules none, else a `garis_tabel` object read like tabel_mk@2's (A1/A2)."""
+    from . import mk2
+    x1 = col_x1[-1]
+    inner = col_x1[:-1]
+    sides = {
+        "atas": mk2._side(rules, True, head_top, x0, x1),
+        "tengah": mk2._side(rules, True, head_bottom, x0, x1),
+        "bawah": mk2._side(rules, True, bottom, x0, x1),
+        "kiri": mk2._side(rules, False, x0, head_top, bottom),
+        "kanan": mk2._side(rules, False, x1, head_top, bottom),
+    }
+    head_in = [mk2._side(rules, False, x, head_top, head_bottom) for x in inner]
+    body_in = [mk2._side(rules, False, x, head_bottom, bottom) for x in inner]
+    rows = [mk2._side(rules, True, y, x0, x1) for y in row_bottoms]
+    every = all(sides.values()) and all(head_in) and all(body_in) and all(rows)
+    if every:
+        return True
+    if not any(sides.values()) and not any(head_in + body_in + rows):
+        return False
+    warnings: list[str] = []
+    luar = {k for k in ("atas", "bawah", "kiri", "kanan") if sides[k] and k != "bawah"} | (
+        {"bawah"} if sides["tengah"] else set())
+    out = {"header_luar": mk2._pick(luar, [("kotak", {"atas", "bawah", "kiri", "kanan"}),
+                                           ("atas_bawah", {"atas", "bawah"}), ("tidak", set())],
+                                    "header daftar", warnings),
+           "header_dalam": bool(head_in) and all(head_in),
+           "isi_vertikal": bool(body_in) and all(body_in)}
+    isi = {k for k, v in (("atas", sides["tengah"]), ("bawah", sides["bawah"]),
+                          ("kiri", sides["kiri"]), ("kanan", sides["kanan"])) if v}
+    out["isi_luar"] = mk2._pick(isi, [("kotak", {"atas", "bawah", "kiri", "kanan"}),
+                                      ("samping", {"kiri", "kanan"}), ("bawah", {"bawah"}), ("tidak", set())],
+                                "isi daftar", warnings)
+    out["baris"] = "per_mk" if rows and sum(rows) >= mk2.PER_MK_SHARE * len(rows) else "tidak"
+    return out
 
 
 def penutup_ident(base: str, taken: set[str]) -> str:

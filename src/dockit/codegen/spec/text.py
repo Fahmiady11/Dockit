@@ -50,13 +50,35 @@ def runs_from_line_record(record: dict, *, warnings: list[str]) -> list[dict]:
         if warning:
             warnings.append(warning)
         size = float((run.get("font") or {}).get("size") or 9.0)
-        out.append({
-            "op": "run", "x": float(words[0][0]), "y": top,
-            "w": float(words[-1][1]) - float(words[0][0]), "h": bottom - top,
-            "text": text, "family": family, "style": style,
-            "size": size, "color": (run.get("font") or {}).get("color"),
-            "baseline": record.get("baseline") or bottom - 0.2 * size,
-        })
+        for piece, span in _split_at_gaps(text, words, size):
+            out.append({
+                "op": "run", "x": float(span[0]), "y": top,
+                "w": float(span[1]) - float(span[0]), "h": bottom - top,
+                "text": piece, "family": family, "style": style,
+                "size": size, "color": (run.get("font") or {}).get("color"),
+                "baseline": record.get("baseline") or bottom - 0.2 * size,
+            })
+    return out
+
+
+SPLIT_SPACES = 2.0       # C5: a word gap wider than this many spaces parts a label from its value
+SPACE_EM = 0.278         # a space's width in the core faces, per point of size
+
+
+def _split_at_gaps(text: str, words: list, size: float) -> list[tuple[str, tuple[float, float]]]:
+    """F4b amendment C5: one cell line whose words are set apart by more than
+    SPLIT_SPACES spaces ("Jumlah SKS        : 144") is several pieces, each
+    at its own x -- never one `teks` that closes the gap."""
+    tokens = text.split()
+    if len(tokens) != len(words) or len(words) < 2:
+        return [(text, (words[0][0], words[-1][1]))]
+    limit = SPLIT_SPACES * SPACE_EM * size
+    out, start = [], 0
+    for k in range(1, len(words)):
+        if float(words[k][0]) - float(words[k - 1][1]) > limit:
+            out.append((" ".join(tokens[start:k]), (words[start][0], words[k - 1][1])))
+            start = k
+    out.append((" ".join(tokens[start:]), (words[start][0], words[-1][1])))
     return out
 
 

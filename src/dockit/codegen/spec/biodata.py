@@ -298,9 +298,9 @@ def _element(ident: str, rows: list[dict], cluster: list[dict], runs: list[dict]
     pitch = statistics.median(b - a for a, b in itertools.pairwise(tops))
     faces = Counter(_face(row["label"]) for row in rows)
     label_face = faces.most_common(1)[0][0]
-    if label_face[1]:
-        warnings.append(f"{ident}: labels are {label_face[1]!r} in the source; "
-                        "biodata@1 draws labels regular")
+    # F4b amendment C1: the labels' own style (recipe v2 `gaya_label`), per row
+    # where a row differs from the block's modal one
+    gaya = units.font(label_face[0], label_face[1], label_face[2])[0][1]
     font_label, warning = units.font(label_face[0], "", label_face[2])
     if warning:
         warnings.append(warning)
@@ -330,6 +330,9 @@ def _element(ident: str, rows: list[dict], cluster: list[dict], runs: list[dict]
         widths = [_right(row["values"][-1]) - row["values"][0]["x"] for row in parsed]
     w_isi = _ceil_mm(max(widths))
     room = w_isi * units.PT_PER_MM - 2 * fit.PAD
+
+    # F4b amendment C2: the values' colour (recipe v2 `warna_isi`), per row where it differs
+    value_tint = Counter(_tint(row["values"]) for row in parsed).most_common(1)[0][0]
 
     # Pass 3: the rows.
     baris = []
@@ -376,6 +379,12 @@ def _element(ident: str, rows: list[dict], cluster: list[dict], runs: list[dict]
         if round(size, 1) != font_label[2]:
             item["size_label"] = _clamped(round(size, 1), *SIZE_RANGE,
                                           f"{ident}: size_label", warnings)
+        row_gaya = units.font(label["family"], label["style"], label["size"])[0][1]
+        if row_gaya != gaya:
+            item["gaya_label"] = row_gaya
+        row_warna = _tint(values)
+        if row_warna != value_tint:
+            item["warna_isi"] = row_warna or "#000000"
         baris.append(item)
         for run in [label, colon, *values, *label_en, *value_en]:
             consumed.add(id(run))
@@ -396,6 +405,10 @@ def _element(ident: str, rows: list[dict], cluster: list[dict], runs: list[dict]
         "w_isi": w_isi,
         "font_label": font_label,
     }
+    if gaya:
+        element["gaya_label"] = gaya
+    if value_tint and not _black(value_tint):
+        element["warna_isi"] = value_tint
     if en_runs:
         element["font_en"] = font_en
         # The engine's default is blue (#0066ff): a black EN line has to be
@@ -410,6 +423,17 @@ def _element(ident: str, rows: list[dict], cluster: list[dict], runs: list[dict]
     box = (min(r["x"] for r in owned) - TOL_PT, max(_right(r) for r in owned) + TOL_PT,
            tops[0] - 1.0, tops[-1] + pitch + LABEL_H_MM * units.PT_PER_MM)
     return element, consumed, box
+
+
+def _tint(runs: list[dict]) -> str | None:
+    """The modal colour of some runs as `#rrggbb`, None for black (C: every
+    channel <= 24/255 is black)."""
+    tint = Counter(units.colour(r.get("color")) for r in runs).most_common(1)[0][0] if runs else None
+    return None if tint is None or _black(tint) else tint
+
+
+def _black(tint: str) -> bool:
+    return all(int(tint[i:i + 2], 16) <= 24 for i in (1, 3, 5))
 
 
 def _report_unattached(element: dict, box: tuple, runs: list[dict], consumed: set[int],

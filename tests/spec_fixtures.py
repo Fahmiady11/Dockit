@@ -764,3 +764,64 @@ def make_mk2_side_by_side_pdf(path, *, right_drop: float = 0.0) -> Path:
     _mk2_table(pdf, 8, y + 6, 0, 10, widths=widths)
     _mk2_table(pdf, 106, y + 6 + right_drop, 10, 9, widths=widths)
     return _finish(pdf, path)
+
+
+def make_styled_biodata_pdf(path) -> Path:
+    """C1/C2: bold biodata labels (one row regular), red values (one row
+    black), under a small course table."""
+    pdf = _pdf("P")
+    pdf.add_page()
+    _text(pdf, 12, 15, 6, "TRANSKRIP AKADEMIK", "B", 12)
+    y = 28
+    for i, (label, value) in enumerate((("Nama", "Contoh Mahasiswa"), ("Program Studi", "Ilmu Contoh"),
+                                        ("Nomor Induk", "0000000001"), ("Angkatan", "2020"))):
+        _text(pdf, 12, y, 4, label, "" if i == 3 else "B", 9)
+        _text(pdf, 52, y, 4, ":", "B", 9)
+        _text(pdf, 56, y, 4, value, "", 9, (0, 0, 0) if i == 2 else RED)
+        y += 5
+    _mk2_table(pdf, 12, y + 6, 0, 6)
+    return _finish(pdf, path)
+
+
+def make_label_value_gap_pdf(path) -> Path:
+    """C5: a course table whose merged footer rows print "label        : value"
+    with a wide gap between the label and its value."""
+    pdf = _pdf("P")
+    pdf.add_page()
+    y = _title_and_biodata(pdf, 12, 15)
+    bottom = _mk2_table(pdf, 12, y + 6, 0, 8)
+    right = 12 + sum(MK2_WIDTHS)
+    for label, value in (("Jumlah SKS", ": 24"), ("Indeks Prestasi Kumulatif", ": 3.25")):
+        _text(pdf, 13, bottom + 0.5, 4, label, "", 9)
+        _text(pdf, 80, bottom + 0.5, 4, value, "", 9)
+        pdf.line(12, bottom, 12, bottom + 5)
+        pdf.line(right, bottom, right, bottom + 5)
+        bottom += 5
+        pdf.line(12, bottom, right, bottom)
+    return _finish(pdf, path)
+
+
+def make_legend_partial_lines_pdf(path) -> Path:
+    """D: the mini transcript's table, then a grade-scale legend with its
+    column lines, header lines and bottom, but no line between its rows."""
+    pdf = _pdf("P")
+    pdf.add_page()
+    bottom = _body(pdf, 12, 15)
+    top = bottom + 8
+    rows = [["Huruf", "Angka", "Rentang"], ["A", "4.00", "85 - 100"], ["B", "3.00", "70 - 84"],
+            ["C", "2.00", "55 - 69"]]
+    widths = [14, 14, 22]
+    for r, values in enumerate(rows):
+        cx = 12
+        for w, value in zip(widths, values):
+            _text(pdf, cx, top + r * 5 + 0.5, 4, value, "B" if r == 0 else "", 8, w=w, align="C")
+            cx += w
+    right = 12 + sum(widths)
+    pdf.line(12, top, right, top)
+    pdf.line(12, top + 5, right, top + 5)
+    pdf.line(12, top + 20, right, top + 20)
+    cx = 12
+    for w in [0] + widths:
+        cx += w
+        pdf.line(cx, top, cx, top + 20)
+    return _finish(pdf, path)

@@ -223,7 +223,9 @@ def test_a_value_mixing_faces_takes_the_first_face_with_a_warning():
     assert any("mixes faces" in w for w in warnings)
 
 
-def test_bold_labels_are_drawn_regular_with_a_warning():
+def test_bold_labels_keep_their_style_in_gaya_label():
+    """F4b amendment C1 (replaces "drawn regular with a warning"): the labels'
+    own style is `gaya_label` (recipe v2); font_label[1] stays "" (ignored)."""
     runs = _column(10.0, 50.0, TWO_ROWS)
     for r in runs:
         if r["text"] in ("Nama", "Nomor Induk"):
@@ -231,7 +233,8 @@ def test_bold_labels_are_drawn_regular_with_a_warning():
     warnings = []
     element = biodata.detect(runs, warnings=warnings)[0][0]
     assert element["font_label"] == ["Arial", "", 9.0]
-    assert "biodata_1: labels are 'B' in the source; biodata@1 draws labels regular" in warnings
+    assert element["gaya_label"] == "B"
+    assert all("gaya_label" not in row for row in element["baris"])
 
 
 def test_a_wide_source_size_is_clamped_to_the_validator_range():

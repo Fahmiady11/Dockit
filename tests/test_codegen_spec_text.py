@@ -62,7 +62,7 @@ def test_runs_from_line_record_measures_x_and_w_from_word_geometry():
     the run is measured from the words, not the surrounding bbox."""
     line_record = {
         "bbox": [100.0, 50.0, 300.0, 60.0],
-        "runs": [{"text": "Nama Lengkap", "words": [[110.0, 150.0], [160.0, 210.0]],
+        "runs": [{"text": "Nama Lengkap", "words": [[110.0, 150.0], [153.0, 210.0]],
                   "font": {"family": "Arial", "size": 9.0}}],
         "baseline": 58.0,
     }
@@ -70,6 +70,21 @@ def test_runs_from_line_record_measures_x_and_w_from_word_geometry():
     assert len(runs) == 1
     assert runs[0]["x"] == 110.0
     assert runs[0]["w"] == 100.0
+
+
+def test_a_wide_word_gap_parts_a_label_from_its_value():
+    """F4b amendment C5: words more than two spaces apart are separate runs,
+    each at its own x -- "Jumlah SKS        : 144" is never one teks."""
+    line_record = {
+        "bbox": [100.0, 50.0, 300.0, 60.0],
+        "runs": [{"text": "Jumlah SKS : 144", "words": [[110.0, 140.0], [142.0, 160.0],
+                                                         [220.0, 223.0], [225.0, 240.0]],
+                  "font": {"family": "Arial", "size": 9.0}}],
+        "baseline": 58.0,
+    }
+    runs = text.runs_from_line_record(line_record, warnings=[])
+    assert [(r["text"], r["x"], r["w"]) for r in runs] == [("Jumlah SKS", 110.0, 50.0),
+                                                           (": 144", 220.0, 20.0)]
 
 
 def test_runs_from_line_record_uses_the_records_baseline_when_given():
