@@ -25,9 +25,12 @@ import re
 import string
 from collections import Counter, defaultdict
 
+from ...errors import DockitError
 from .. import ops
 from . import graphics, tabel, units
 
+Y_MAXPAGE_DEFAULT_MM = 322.0   # y_maxpage when the caller gives none (F4 height 330 - 8)
+SPILL_STACK_GAP_MM = 3.0      # B4: a spilled part with a tabel_daftar, this far under the table-page part
 TTD_JABATAN_MM = 11.3   # ttd@1: tanggal cell top -> jabatan cell top
 TTD_NAMA_MM = 29.9      # jabatan -> nama
 TTD_NIP_MM = 4.1        # nama -> nip
@@ -638,11 +641,11 @@ def compose(elements: list[dict], base_mm: float, *, warnings: list[str],
     spilled part taller than a fresh page is PENUTUP_TIDAK_LENGKAP."""
     if not spill:
         return _compose(elements, base_mm, warnings=warnings)
-    from ...errors import DockitError
     spill = sorted(spill, key=lambda e: (round(_top(e), 1), e.get("x", e.get("x1", 0))))
     top = min(_top(e) for e in spill)
     height = max(_bottom(e) for e in spill) - top
-    room = (y_maxpage if y_maxpage is not None else 322.0) - y_lanjutan
+    limit = y_maxpage if y_maxpage is not None else Y_MAXPAGE_DEFAULT_MM
+    room = limit - y_lanjutan
     if height > room:
         raise DockitError("PENUTUP_TIDAK_LENGKAP",
                           f"penutup: {len(spill)} elemen di halaman berikut setinggi {round(height, 1)}mm, "
@@ -651,8 +654,22 @@ def compose(elements: list[dict], base_mm: float, *, warnings: list[str],
     if any(e["tipe"] == "tabel_daftar" for e in spill):
         warnings.append("penutup: tabel_daftar di halaman penutup berikutnya; tidak dipisah ke "
                         "grup (tabel_daftar hanya di level atas), penutup digambar menurut aturan v1")
-        return _compose(elements + spill, base_mm, warnings=warnings)
-    limit = y_maxpage if y_maxpage is not None else 322.0
+        # stacked in source order: under the table-page part, or -- with nothing
+        # on the table page -- far enough under the table to start a new page
+        if elements:
+            start = min(_top(e) for e in elements)
+            new_top = max(_bottom(e) for e in elements) + SPILL_STACK_GAP_MM
+        else:
+            new_top = start = base_mm + max(limit - base_mm - height, 0.0) + 1.0
+        if new_top + height - start > room:
+            raise DockitError("PENUTUP_TIDAK_LENGKAP",
+                              f"penutup: {len(elements)} elemen di halaman tabel dan {len(spill)} di "
+                              f"halaman berikut (dengan tabel_daftar) setinggi "
+                              f"{round(new_top + height - start, 1)}mm, melebihi ruang satu halaman "
+                              f"{round(room, 1)}mm; tidak ada yang dibuang",
+                              hint="periksa halaman penutup sumber")
+        stacked = [graphics.shift(e, top - new_top) for e in spill]
+        return _compose(elements + stacked, base_mm, warnings=warnings)
     grup = {"tipe": "grup", "id": "penutup_lanjut", "elemen": [graphics.shift(e, top) for e in spill]}
     if not elements:
         block = {"jarak": round(max(limit - base_mm - height, 0.0) + 1.0, 1),
