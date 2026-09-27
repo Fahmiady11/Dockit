@@ -597,6 +597,10 @@ def _bottom(element) -> float:
         return round(y + height, 2)
     if tipe == "ttd":
         return round(y + TTD_HEIGHT_MM, 2)
+    if tipe == "tabel_daftar":
+        # the height the source printed (daftar.build `_tinggi`, h_header +
+        # ceil(rows / bagi) x h_baris); the engine measures the real data
+        return round(y + element.get("_tinggi", element.get("h_header", 0.0) + element["h_baris"]), 2)
     if tipe == "garis":
         return max(element["y1"], element["y2"])
     if tipe == "grup":
@@ -656,16 +660,23 @@ def compose(elements: list[dict], base_mm: float, *, warnings: list[str]) -> dic
             placed = {"tipe": placed.pop("tipe"), "alir": alir, **placed}
         out.append(placed)
         previous_bottom = max(previous_bottom or 0.0, _bottom(element))
+    # F4b: tabel_daftar may not sit in a grup (SKEMA-v2) -- with one in the
+    # rest, the rest stays top level, y from where the penutup starts, and
+    # there is no bagian_atas (nothing groups the part that would move)
+    flat = any(e["tipe"] == "tabel_daftar" for e in rest)
+    if flat and leading:
+        warnings.append("penutup: tabel_daftar tidak boleh di dalam grup; elemen di bawah "
+                        f"{leading[-1]['tipe']} memakai y dari awal penutup, tanpa bagian_atas")
     if rest:
         rest_top = min(_top(e) for e in rest)
-        if leading:
+        if leading and not flat:
             out.append({"tipe": "grup", "id": "penutup_bawah",
                         "alir": _gap(rest_top - previous_bottom, "penutup_bawah alir",
                                      "overlaps the element above it", warnings),
                         "elemen": [graphics.shift(e, rest_top) for e in rest]})
         else:
             out += [graphics.shift(e, start) for e in rest]
-    if {"judul_ta", "rekap"} <= {e["tipe"] for e in leading}:
+    if {"judul_ta", "rekap"} <= {e["tipe"] for e in leading} and not flat:
         penutup["bagian_atas"] = len(leading)
     penutup["elemen"] = out
     return penutup

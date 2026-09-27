@@ -664,6 +664,21 @@ before F4b.
   found the hint says so (`tabel mata kuliah tidak terdeteksi — elemen
   halaman 1 melebihi batas resep 200`).
 
+- **Legends of SIAKAD data (recipe v2).** With `--jenis transkrip`, a ruled
+  legend whose every column header maps to one vocabulary `daftar` source
+  (`skala_nilai`: huruf, angka, rentang/batas, keterangan;
+  `predikat_kelulusan`: IPK range, predikat) becomes a `tabel_daftar@1`
+  element (`SKEMA-v2.md` in the SIAKAD repo): `isi` is the column's
+  placeholder (`{nhuruf}`, `{batasbawah} - {batasatas}` with the source's
+  own separator), the rows it printed go to the sample under the source
+  name (`--sample-data` → `{"content": [...], "skala_nilai": [...]}`), a
+  `duplicate_header` grid or side-by-side halves of one source become
+  `bagi` 2–3. The recipe is `"versi": 2` with `"jenis": "transkrip"` **only**
+  when it holds a `tabel_daftar`; otherwise it stays `"versi": 1`. A legend
+  with a column that maps to nothing keeps the old path (`tabel_keterangan`
+  or primitives). A `tabel_daftar` in the penutup is never put in a `grup`
+  (SKEMA-v2), so that penutup has no `bagian_atas`.
+
 `tests/test_codegen_targets_unchanged.py` checks that every other target
 (`fpdf`/`tcpdf --mode template`, `convert --to docx-layout`/`html`) still
 writes what the base revision wrote, over all synthetic fixtures; set

@@ -611,3 +611,27 @@ def make_dense_text_page_pdf(path, *, lines: int = 70, columns: int = 3) -> Path
         for column in range(columns):
             _text(pdf, 12 + column * 65, 10 + line * 3.9, 3.4, f"Isi {line + 1}.{column + 1}", size=8)
     return _finish(pdf, path)
+
+
+def make_legends_pdf(path) -> Path:
+    """F4b fixture 6: the mini transcript's ruled course table, then under
+    it one heading over a grade-scale legend in two halves of one ruled
+    grid (the same header repeated; the right half ends in empty cells),
+    a graduation-predicate legend beside it, and a legend whose header
+    names no source (Kategori | Catatan)."""
+    pdf = _pdf("P")
+    pdf.add_page()
+    bottom = _body(pdf, 12, 15)
+    top = bottom + 8
+    _text(pdf, 12, top, 4, "I. SISTEM PENILAIAN", "B", 9)
+    _grid(pdf, 12, top + 5, [12, 12, 20, 12, 12, 20],
+          [["Huruf", "Angka", "Rentang", "Huruf", "Angka", "Rentang"],
+           ["A", "4.00", "85 - 100", "D", "1.00", "40 - 54"],
+           ["B", "3.00", "70 - 84", "E", "0.00", "0 - 39"],
+           ["C", "2.00", "55 - 69", "", "", ""]])
+    _grid(pdf, 110, top + 5, [22, 34], [["IPK", "Predikat"], ["3.51 - 4.00", "Dengan Pujian"],
+                                        ["3.01 - 3.50", "Sangat Memuaskan"],
+                                        ["2.76 - 3.00", "Memuaskan"]])
+    _grid(pdf, 12, top + 30, [30, 40], [["Kategori", "Catatan"], ["K1", "Isi satu"],
+                                        ["K2", "Isi dua"], ["K3", "Isi tiga"]])
+    return _finish(pdf, path)

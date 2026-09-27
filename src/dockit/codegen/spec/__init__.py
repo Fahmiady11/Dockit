@@ -42,7 +42,7 @@ from dataclasses import dataclass, field
 
 from ...errors import DockitError
 from .. import common, ops
-from . import biodata, graphics, penutup, tabel, tabel_runs, text, units
+from . import biodata, daftar, graphics, penutup, tabel, tabel_runs, text, units
 from . import kosakata as vocab
 
 DEFAULT_MARGIN = [10.0, 10.0, 10.0]
@@ -232,7 +232,7 @@ def _on_paper(element: dict, width_mm: float, height_mm: float, *,
     for key in H_KEYS:
         if key in moved:
             moved[key] = _clip(moved[key], MIN_SIZE_MM, height_mm)
-    if "kolom" in moved:
+    if "kolom" in moved and tipe != "tabel_daftar":
         moved["kolom"] = [_clip(w, MIN_SIZE_MM, width_mm) for w in moved["kolom"]]
     if tipe == "biodata":
         rows = [row for row in moved["baris"] if row["y"] <= height_mm - MIN_SIZE_MM]
@@ -646,6 +646,7 @@ def build(pack, *, pages: list[int] | None = None, jenis: str | None = None) -> 
     pertama: list[dict] = []
     lanjutan: list[tuple[int, dict]] = []
     closing: list[tuple[str, int, dict]] = []
+    daftar_sample: dict[str, list[dict]] = {}
 
     for page in ir["pages"]:
         n = page["n"]
@@ -716,6 +717,7 @@ def build(pack, *, pages: list[int] | None = None, jenis: str | None = None) -> 
                                 "table page; dropped (recipe v1 has no page footer)")
 
         placed: list[tuple[str, dict]] = []
+        legends: list[tuple] = []
 
         # static tables: a component under the table, else primitives
         for entry in _static_tables(pack, n, mk_ids, eligible):
@@ -724,6 +726,12 @@ def build(pack, *, pages: list[int] | None = None, jenis: str | None = None) -> 
                              units.mm(entry["bbox"][2]))
             if where in ("band", "below"):
                 dropped(where, f"table {entry['id']}")
+                continue
+            # F4b §4.6: a legend of SIAKAD data (grade scale, predicates) -> tabel_daftar
+            found = daftar.build(entry, cells, page_rules, kosakata=kosakata,
+                                 warnings=warnings, taken=taken)
+            if found is not None:
+                legends.append((where, found))
                 continue
             component = None
             if where in ("closing", "beside"):
@@ -746,6 +754,18 @@ def build(pack, *, pages: list[int] | None = None, jenis: str | None = None) -> 
             prims, owned = _table_primitives(entry, cells, page_rules, warnings)
             consumed_rules |= owned
             placed += [(where, e) for e in prims]
+
+        # legends of one source side by side are one tabel_daftar (bagi 2-3)
+        where_by_id = {found[0]["id"]: where for where, found in legends}
+        for element, sumber, rows, owned in daftar.merge([found for _, found in legends]):
+            where = where_by_id[element["id"]]      # a merged legend keeps its first half's id
+            if sumber in daftar_sample:
+                warnings.append(f"tabel_daftar {sumber}: legenda kedua dengan sumber yang sama; "
+                                "data contoh memakai legenda pertama")
+            else:
+                daftar_sample[sumber] = rows
+            consumed_rules |= owned
+            placed.append((where, element))
 
         # footer rows of the main table (last page): judul_ta, else primitives
         if mk and member is mk.last and mk.footer_cells:
@@ -864,8 +884,16 @@ def build(pack, *, pages: list[int] | None = None, jenis: str | None = None) -> 
 
     _fit_paper(recipe, width_mm, height_mm, warnings=warnings)
     _unique_ids(recipe, warnings=warnings)
+    has_daftar = False
+    for element in _recipe_elements(recipe):
+        element.pop("_tinggi", None)
+        has_daftar = has_daftar or element["tipe"] == "tabel_daftar"
+    if has_daftar:
+        # F4b §4.4: v2 only when the recipe really holds a tabel_daftar
+        recipe = {"versi": 2, "jenis": kosakata.jenis,
+                  **{k: v for k, v in recipe.items() if k != "versi"}}
     stats ={"target": "spec", "pages": len(ir["pages"]), "elements": _counts(recipe)}
     if skipped:
         stats["halaman_diabaikan"] = sorted(skipped, key=lambda item: item["halaman"])
-    return SpecResult(recipe=recipe, sample={"content": mk.sample if mk else []},
+    return SpecResult(recipe=recipe, sample={"content": mk.sample if mk else [], **daftar_sample},
                       warnings=common._dedupe(warnings), stats=stats)

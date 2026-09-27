@@ -613,3 +613,25 @@ def test_a_legend_with_a_zero_width_column_is_not_tabel_keterangan():
     warnings = []
     assert penutup.tabel_keterangan({"id": "t9"}, cells, [], warnings=warnings) is None
     assert any("t9" in w and "lebar" in w for w in warnings)
+
+
+def test_a_tabel_daftar_in_the_penutup_stays_top_level():
+    """F4b: tabel_daftar may not sit in a grup (SKEMA-v2) -- the elements
+    after the leading judul_ta/rekap stay top level, no bagian_atas."""
+    from dockit.codegen.spec import penutup as p
+    warnings = []
+    elements = [
+        {"tipe": "rekap", "id": "rekap_1", "y": 100.0, "x": 10.0, "w": 90.0, "x_nilai": 60.0,
+         "baris": [{"tinggi": 5.0, "label": "IPK", "label_en": "GPA", "isi": "3.5"}]},
+        {"tipe": "judul_ta", "id": "judul_ta", "y": 106.0, "x": 10.0, "w": 180.0, "w_label": 40.0,
+         "x_isi": 52.0, "min_tinggi": 12.0, "label": "Judul", "isi": "X"},
+        {"tipe": "tabel_daftar", "id": "daftar_skala_nilai", "y": 124.0, "x": 10.0, "sumber": "skala_nilai",
+         "h_baris": 4.0, "h_header": 5.0, "kolom": [{"isi": "{nhuruf}", "w": 12.0}], "_tinggi": 17.0},
+        {"tipe": "teks", "y": 124.0, "x": 120.0, "h": 3.7, "isi": "Kota"},
+    ]
+    block = p.compose(elements, 95.0, warnings=warnings)
+    assert [e["tipe"] for e in block["elemen"]] == ["rekap", "judul_ta", "tabel_daftar", "teks"]
+    assert block["elemen"][2]["y"] == 24.0 and block["elemen"][3]["y"] == 24.0
+    assert "bagian_atas" not in block
+    assert any("tabel_daftar tidak boleh di dalam grup" in w for w in warnings)
+    assert p._bottom(elements[2]) == 141.0

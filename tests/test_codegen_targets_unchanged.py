@@ -50,4 +50,4 @@ def test_every_other_target_is_byte_identical_to_the_base_revision(base_src):
     assert sorted(before) == sorted(after)
     changed = sorted(key for key in before if before[key] != after[key])
     assert changed == [], f"{len(changed)} output(s) differ from {BASE}: {changed[:10]}"
-    assert len(before) >= 4 * 18, len(before)   # 18 fixture makers x 4 targets (F4b part 1)
+    assert len(before) >= 4 * 19, len(before)   # 19 fixture makers x 4 targets at F4b
