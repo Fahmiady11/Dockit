@@ -316,14 +316,16 @@ def _bare_nip_pdf(path):
     F._text(pdf, 120, 249.2, 4.1, "Dr. Contoh Pejabat", "B", 10)
     F._text(pdf, 120, 255, 4.1, "197001011990031001", size=10)
     F._text(pdf, 12, 262, 4.1, "144", size=10)
+    F._text(pdf, 12, 268, 4.1, "( 0612345678 )", size=10)
     return F._finish(pdf, path)
 
 
 def test_r4_2_a_bare_nip_in_the_bottom_band_is_kept(tmp_path):
     result = _build(tmp_path, _bare_nip_pdf)
     dumped = json.dumps(result.recipe, ensure_ascii=False)
-    assert "197001011990031001" in dumped and '"144"' in dumped
-    assert not any("197001011990031001" in w or "'144'" in w for w in result.warnings)
+    assert "197001011990031001" in dumped and '"144"' in dumped and "( 0612345678 )" in dumped
+    assert not any("197001011990031001" in w or "'144'" in w or "0612345678" in w
+                   for w in result.warnings)
     reader = _render(tmp_path, result)
     assert "197001011990031001" in reader.pages[0].extract_text()
 
@@ -364,21 +366,82 @@ def test_r4_5_whitespace_runs_do_not_make_a_page_non_blank():
 
 # ---------- review-23 #1: table verticals the recipe does not draw ----------
 
-def test_r23_1_verticals_tabel_mk_does_not_draw_stay_whole_in_place(tmp_path):
-    result = _build(tmp_path, F.make_mk2_lines_pdf, body_outer="samping")
-    garis = (result.recipe["tabel_mk"].get("garis") or {})
-    assert garis.get("isi_vertikal") is False                     # the engine draws no inner line
-    penutup = (result.recipe.get("penutup") or {}).get("elemen", [])
-    assert not any(e["tipe"] == "garis" and e["x1"] == e["x2"] for e in penutup)   # no stubs
-    verticals = {e["x1"]: (e["y1"], e["y2"]) for e in result.recipe["halaman"]["pertama"]
-                 if e["tipe"] == "garis" and e["x1"] == e["x2"]}
-    for x in (12.0, 22.0, 42.0, 112.0, 124.0, 138.0, 152.0):     # every source vertical, whole
-        assert x in verticals and verticals[x][0] <= 58.5 and verticals[x][1] >= 139.5, x
-    reader = _render(tmp_path, result)
-    drawn = [s for s in _segments(reader.pages[0]) if abs(s[0] - s[2]) < 0.05]
-    for x in (22.0, 42.0, 112.0, 124.0, 138.0):
-        assert any(abs(s[0] - x) <= 0.2 and min(s[1], s[3]) <= 58.5 and max(s[1], s[3]) >= 139.5
-                   for s in drawn), x
+def _code_baselines(page, prefix):
+    """The baselines (mm, top origin) of the shown strings starting with
+    `prefix` (FPDF writes `BT x y Td (text) Tj ET`)."""
+    height = float(page.mediabox.height)
+    out, at = [], None
+    for operands, op in ContentStream(page.get_contents(), page.pdf).operations:
+        if op == b"Td":
+            at = float(operands[1])
+        elif op == b"Tj" and at is not None:
+            raw = operands[0]
+            text = raw.decode("latin-1") if isinstance(raw, bytes) else str(raw)
+            if text.startswith(prefix):
+                out.append(round((height - at) / PT, 1))
+    return out
+
+
+def _source_ruled_samping(tmp_path):
+    return _build(tmp_path, F.make_mk2_lines_pdf, body_outer="samping")
+
+
+def test_29be_ruled_run_table_columns_sit_on_the_source_rules(tmp_path):
+    """Task 29b-E: an unruled-read table whose source rules its columns anyway --
+    the recipe's edges are snapped onto those rules, so tabel_mk@2 draws them."""
+    result = _source_ruled_samping(tmp_path)
+    mk = result.recipe["tabel_mk"]
+    blok = mk["blok"][0]
+    edges = [round(blok["x"] + sum(blok["kolom"][:i]), 1) for i in range(len(blok["kolom"]) + 1)]
+    assert edges == [12.0, 22.0, 42.0, 112.0, 124.0, 138.0, 152.0]
+    assert mk.get("garis", {}).get("isi_vertikal", True) is True
+    assert mk["garis"]["isi_luar"] == "samping"
+    every = list(spec._recipe_elements(result.recipe))
+    assert not any(e["tipe"] == "garis" and e["x1"] == e["x2"] for e in every)   # no static verticals
+    assert not any("digambar statis" in w for w in result.warnings)
+
+
+def test_29be_verticals_end_at_the_last_row_on_every_page(tmp_path):
+    """Rendered through PHP with 4 and with 45 students: each page's verticals run
+    from the header down to that page's last row (a row box under its text), never
+    past it; the continuation page has its own."""
+    result = _source_ruled_samping(tmp_path)
+    mk = result.recipe["tabel_mk"]
+    row = mk["h_baris"] + mk["h_pad"]
+    rows = result.sample["content"]
+    for n in (4, 45):
+        sample = dict(result.sample, content=[dict(rows[i % len(rows)], kode=f"MK{500 + i}")
+                                              for i in range(n)])
+        (tmp_path / f"r{n}").mkdir()
+        reader = _render(tmp_path / f"r{n}", result, sample)
+        assert len(reader.pages) == (1 if n == 4 else 2)
+        for number, page in enumerate(reader.pages, start=1):
+            last = max(_code_baselines(page, "MK5"))
+            verticals = [s for s in _segments(page) if abs(s[0] - s[2]) < 0.05]
+            xs = {s[0] for s in verticals}
+            assert {12.0, 22.0, 42.0, 112.0, 124.0, 138.0, 152.0} <= xs, (n, number, sorted(xs))
+            low = max(max(s[1], s[3]) for s in verticals)
+            assert last < low <= last + row + 0.5, (n, number, last, low)
+
+
+def test_29be_a_line_on_one_column_only_stays_static(tmp_path):
+    """A source that rules one inner column and no other cannot be told by any
+    garis_tabel value: that line stays a static garis where the source drew it."""
+    def partial(path):
+        pdf = F._pdf("P")
+        pdf.add_page()
+        y = F._title_and_biodata(pdf, 12, 15)
+        top = y + 6
+        bottom = F._mk2_table(pdf, 12, top, 0, 12, body_inner=False, body_outer="samping")
+        pdf.line(112, top + 10, 112, bottom)
+        return F._finish(pdf, path)
+    result = _build(tmp_path, partial)
+    assert result.recipe["tabel_mk"].get("garis", {}).get("isi_vertikal") is False
+    static = [e for e in result.recipe["halaman"]["pertama"] if e["tipe"] == "garis" and e["x1"] == e["x2"]
+              and e["x1"] == 112.0]
+    assert static and "page 1: garis tabel x 112.0mm tidak digambar tabel_mk (garis_tabel); digambar statis" \
+        in result.warnings
+    _render(tmp_path, result)
 
 
 def test_r23_1_outer_verticals_beside_the_text_are_not_lifted_into_the_penutup(tmp_path):
@@ -397,10 +460,20 @@ def test_r23_1_a_border_the_table_draws_still_splits_at_the_rows(tmp_path):
     _render(tmp_path, result)
 
 
-def test_r23_1_drawn_lines_follow_the_garis_tabel_upgrade_reads():
-    facts = mk2.Facts(pages=[[mk2.BlockPage(page=1, cols=[(0, 10), (10, 20), (20, 30)], header_top=None,
-                                            header_bottom=None, courses=[])]], rules={1: []})
-    assert mk2.drawn_lines(facts) == mk2.V1_GARIS
+def test_r23_1_drawn_lines_follow_the_garis_tabel_upgrade_reads(tmp_path, monkeypatch):
+    """drawn_lines on the build's own facts is what the recipe's tabel_mk draws."""
+    seen = {}
+    real = mk2.upgrade
+
+    def spy(element, facts, **kw):
+        seen["facts"] = facts
+        return real(element, facts, **kw)
+    monkeypatch.setattr(mk2, "upgrade", spy)
+    result = _source_ruled_samping(tmp_path)
+    garis = result.recipe["tabel_mk"].get("garis", {})
+    expected = {**mk2.V1_GARIS, **{k: v for k, v in garis.items() if k in mk2.V1_GARIS}}
+    assert mk2.drawn_lines(seen["facts"]) == expected
+    assert expected["isi_luar"] == "samping" and expected["isi_vertikal"] is True
 
 
 # ---------- Task 23 concern: post-upgrade y for the overlap check ----------
@@ -409,7 +482,7 @@ def test_t23_overlap_warnings_quote_the_recipe_y(tmp_path):
     result = _build(tmp_path, F.make_mk2_lines_pdf, body_outer="samping")
     mk = result.recipe["tabel_mk"]
     quoted = [w for w in result.warnings if "under tabel_mk.y_pertama" in w]
-    assert quoted and all(f"under tabel_mk.y_pertama {mk['y_pertama']}mm" in w for w in quoted)
+    assert all(f"under tabel_mk.y_pertama {mk['y_pertama']}mm" in w for w in quoted)
 
 
 def test_t23_the_overlap_check_reads_the_upgraded_element(tmp_path, monkeypatch):

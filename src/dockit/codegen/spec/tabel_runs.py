@@ -886,7 +886,8 @@ def _table(chain: list[PageTable], kosakata, page_height_mm: float,
                     f"{len(chain)} halaman, {rows} baris")
     for text_ in (line for t in chain for b in t.blocks for line in b.skipped):
         warnings.append(f"{label}: baris {text_[:LABEL_TEXT]!r} di tengah tabel bukan baris MK; "
-                        "dilewati (tetap teks halaman)")
+                        "dilewati -- baris MK sesudahnya tetap dibaca, baris ini tidak masuk "
+                        "tabel_mk (di pita tabel: dibuang)")
     unread = sum(b.unread for t in chain for b in t.blocks)
     if unread:
         warnings.append(f"{label}: {unread} baris tepat di bawah header tidak terbaca "

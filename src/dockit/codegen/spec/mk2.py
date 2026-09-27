@@ -449,6 +449,75 @@ def _joined(parts: list[str], width_mm: float, face: list) -> str:
 
 # ---------- the upgrade ----------
 
+SNAP_GAP_MM = 2.5        # unruled: an inner edge moves onto a source vertical this close, in its text gap
+SNAP_OUTER_MM = 6.0      # ... an outer edge onto one this far outside the text (__init__.BORDER_REACH_MM)
+
+
+def _text_span(bp: BlockPage, c: int, name: int | None) -> tuple[float, float] | None:
+    """Where column `c`'s own text lies (pt): its body lines (the name
+    column's EN lines too) and its own header cell's lines."""
+    lines = [ln for course in bp.courses for ln in course.cells[c]]
+    if c == name:
+        lines += [ln for course in bp.courses for ln in course.en]
+    lines += [ln for cell in bp.cells if cell.dari == cell.sampai == c for ln in cell.lines]
+    if not lines:
+        return None
+    return min(ln.x0 for ln in lines), max(ln.x1 for ln in lines)
+
+
+def _snap_edges(facts: Facts) -> list[list[float]] | None:
+    """Unruled tables (Task 29b-E): the recipe's column edges come from the
+    text (`tabel_runs._edges`); a source that rules its columns anyway draws
+    them a little off those edges, so `garis()` would read no line at all.
+    Each edge moves onto the nearest source vertical that lies in its gap
+    (between the neighbouring columns' text, within SNAP_GAP_MM; an outer
+    edge up to SNAP_OUTER_MM outside the text) and covers COVER_SHARE of the
+    body or of the header -- never into a column's text. Every BlockPage is
+    snapped on its own page's rules, in place; the head page's new edges
+    (pt, one list per block) are returned, or None when nothing moved."""
+    pt = units.PT_PER_MM
+    moved_head = None
+    for index, page in enumerate(facts.pages):
+        edges_of_page = []
+        changed = False
+        for bp in page:
+            rules = [r for r in facts.rules.get(bp.page, [])
+                     if r.get("dir") == "v" or (r["h"] > r["w"] and r.get("dir") != "h")]
+            edges = [bp.cols[0][0]] + [b for _, b in bp.cols]
+            spans = [_text_span(bp, c, facts.name) for c in range(len(bp.cols))]
+            zones = [(bp.body_top, bp.body_bottom)] if bp.courses else []
+            if bp.header_top is not None:
+                zones.append((bp.header_top, bp.header_bottom))
+            new = list(edges)
+            for i, x in enumerate(edges):
+                if i == 0:
+                    hi = spans[0][0] if spans[0] else x + SNAP_GAP_MM * pt
+                    lo = min(x, hi) - SNAP_OUTER_MM * pt
+                elif i == len(edges) - 1:
+                    lo = spans[-1][1] if spans[-1] else x - SNAP_GAP_MM * pt
+                    hi = max(x, lo) + SNAP_OUTER_MM * pt
+                else:
+                    lo = spans[i - 1][1] if spans[i - 1] else x - SNAP_GAP_MM * pt
+                    hi = spans[i][0] if spans[i] else x + SNAP_GAP_MM * pt
+                    lo, hi = max(lo, x - SNAP_GAP_MM * pt), min(hi, x + SNAP_GAP_MM * pt)
+                found = [r["x"] + r["w"] / 2 for r in rules if lo <= r["x"] + r["w"] / 2 <= hi]
+                found = [c for c in found if any(_covered(rules, False, c, a, b) >= COVER_SHARE
+                                                 for a, b in zones if b > a)]
+                if found:
+                    best = min(found, key=lambda c: abs(c - x))
+                    if abs(best - x) > 0.01:
+                        new[i] = best
+                        changed = True
+            if changed:
+                bp.cols = [(new[c], new[c + 1]) for c in range(len(bp.cols))]
+                for cell in bp.cells:
+                    cell.x0, cell.x1 = new[cell.dari], new[cell.sampai + 1]
+            edges_of_page.append(new)
+        if index == 0 and changed:
+            moved_head = edges_of_page
+    return moved_head
+
+
 def drawn_lines(facts: Facts) -> dict:
     """The body and header line sides the recipe's `tabel_mk` draws for these
     facts, whether or not `upgrade()` makes it `@2`: `garis()` over the same
@@ -458,6 +527,7 @@ def drawn_lines(facts: Facts) -> dict:
     if facts.unruled:
         facts = copy.deepcopy(facts)
         _zone(facts)
+        _snap_edges(facts)
     g = garis(facts, [])
     return {**V1_GARIS, **{k: v for k, v in g.items() if k in V1_GARIS}}
 
@@ -474,11 +544,21 @@ def upgrade(element: dict, facts: Facts, *, warnings: list[str], force: bool = F
     """
     notes: list[str] = []
     reasons: list[str] = []
+    snapped = None
     if facts.unruled:
         facts = copy.deepcopy(facts)
         zone = _zone(facts)
+        snapped = _snap_edges(facts)
     else:
         zone = None
+    blok = [dict(b, kolom=list(b["kolom"])) for b in element["blok"]]
+    if snapped is not None:
+        # the recipe's columns on the source's own rules: the engine then draws
+        # every row's lines where the source did (Task 29b-E)
+        for b, edges in zip(blok, snapped):
+            b["x"] = round(_mm(edges[0]), 1)
+            b["kolom"] = [round(round(_mm(edges[c + 1]), 2) - round(_mm(edges[c]), 2), 1)
+                          for c in range(len(edges) - 1)]
     head = facts.pages[0]
     blocks = len(head)
     ncols = len(element["isi"])
@@ -692,6 +772,8 @@ def upgrade(element: dict, facts: Facts, *, warnings: list[str], force: bool = F
         reasons.append("jumlah_halaman")
 
     if not reasons:
+        if snapped is not None:
+            element = {**element, "blok": blok}
         if aligns != element["align"]:
             return {**element, "align": list(aligns)}
         return element
@@ -707,7 +789,7 @@ def upgrade(element: dict, facts: Facts, *, warnings: list[str], force: bool = F
         h_header = zone["pertama"][1]
         if "lanjutan" in zone:
             out["y_lanjutan"] = zone["lanjutan"][0]
-    out["blok"] = [dict(b, kolom=list(b["kolom"])) for b in element["blok"]]
+    out["blok"] = blok
     if zone is not None and "x1" in zone:
         reach = _mm(zone["x1"]) - (out["blok"][-1]["x"] + sum(out["blok"][-1]["kolom"]))
         if 0.0 < reach <= RULE_REACH_MM:

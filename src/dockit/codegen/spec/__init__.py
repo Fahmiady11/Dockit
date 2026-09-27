@@ -64,6 +64,7 @@ HEAD_REPEAT_MM = 1.0     # B4: a page opening with page 1's first lines at the s
 HEAD_REPEAT_LINES = 3    # ... (its first this many lines, 2 of them matching) is a new document
 BORDER_REACH_MM = 6.0    # a vertical this close outside the table's text is one of its borders
 EDGE_MM = 0.5            # ... on the table's outer edge when this close to (or outside) its extent
+TABLE_TOP_REACH_MM = 6.0  # ... starting at most this far above the table's text (mk2.ZONE_REACH_MM)
 NUMBER = re.compile(r"\d+")
 PAGE_DIGITS = 3          # B1: a page number has at most this many digits, no leading zero
 PAGE_TEXT = 25           # B1: ... and its text at most this many characters (longer is prose)
@@ -934,8 +935,9 @@ def build(pack, *, pages: list[int] | None = None, jenis: str | None = None) -> 
                 if len(found) == 1:
                     numbered = _page_placeholder(found[0], n, source_total, pack_total=pack_total)
             if numbered is None:
-                if where in ("closing", "spill") and not NUMBER.fullmatch(value.strip(".-()")):
-                    # §3.4: a number in the penutup's band is never penutup
+                if where in ("closing", "spill") and not NUMBER.fullmatch(re.sub(r"[\s.()-]", "", value)):
+                    # §3.4: a page number in the penutup's band is never penutup (a bare
+                    # number -- a NIP, "( 0612345678 )", a total -- is ordinary text)
                     consumed_runs |= {id(r) for r in chunk}
                     warnings.append(f"page {n}: footer/nomor halaman {value[:40]!r} "
                                     "bukan penutup; dibuang")
@@ -992,26 +994,38 @@ def build(pack, *, pages: list[int] | None = None, jenis: str | None = None) -> 
                 continue    # a block's own bottom line: tabel_mk@2 draws it (garis_tabel)
             y_top, y_low = min(element.get("y1", 0.0), element.get("y2", 0.0)), \
                 max(element.get("y1", 0.0), element.get("y2", 0.0))
-            if (member is not None and n == last_table_page and element["tipe"] == "garis"
+            if (member is not None and element["tipe"] == "garis"
                     and element["x1"] == element["x2"]
                     and left_limit - BORDER_REACH_MM <= element["x1"] <= right_limit + BORDER_REACH_MM
                     and y_top < bottom_limit and y_low > top_limit):
                 outer = (element["x1"] <= units.mm(member.x0) + EDGE_MM
                          or element["x1"] >= units.mm(member.x1) - EDGE_MM)
-                if not (drawn["isi_luar"] in ("kotak", "samping") if outer else drawn["isi_vertikal"]):
-                    # review-23 #1: a table line the recipe's tabel_mk does not draw
-                    # (garis_tabel) is kept whole, where the source drew it
-                    warnings.append(f"page {n}: garis tabel x {element['x1']}mm tidak digambar "
-                                    "tabel_mk (garis_tabel); digambar statis")
-                    placed.append(("pertama" if n == mk.first_page else "lanjutan", element))
-                    continue
-                if y_low > units.mm(member.body_bottom) + 1.0:
-                    # a table border drawn on down past the course rows (footer rows,
-                    # a summary box): its part under the rows is penutup, the rest the table's
-                    element = dict(element, y1=round(max(bottom_limit, units.mm(member.body_bottom)), 1),
-                                   y2=y_low)
-                    placed.append(("closing", element))
-                    continue
+                if y_low <= units.mm(member.header_bottom) + TABLE_TOP_REACH_MM:
+                    is_drawn = drawn["header_luar"] == "kotak" if outer else drawn["header_dalam"]
+                else:
+                    is_drawn = drawn["isi_luar"] in ("kotak", "samping") if outer else drawn["isi_vertikal"]
+                if not is_drawn:
+                    if n == last_table_page:
+                        # review-23 #1: a table line the recipe's tabel_mk does not draw
+                        # (garis_tabel) is kept whole, where the source drew it
+                        warnings.append(f"page {n}: garis tabel x {element['x1']}mm tidak digambar "
+                                        "tabel_mk (garis_tabel); digambar statis")
+                        placed.append(("pertama" if n == mk.first_page else "lanjutan", element))
+                        continue
+                else:
+                    # a run table's rows end a row box under their text, not at it
+                    slack = (mk.element["h_baris"] + mk.element["h_pad"]) if mk.consumed_runs else 1.0
+                    if n == last_table_page and y_low > units.mm(member.body_bottom) + slack:
+                        # a table border drawn on down past the course rows (footer rows,
+                        # a summary box): its part under the rows is penutup, the rest the table's
+                        element = dict(element, y1=round(max(bottom_limit, units.mm(member.body_bottom)), 1),
+                                       y2=y_low)
+                        placed.append(("closing", element))
+                        continue
+                    if y_top >= top_limit - TABLE_TOP_REACH_MM:
+                        # Task 29b-E: tabel_mk draws this line on every row of every page
+                        # (garis_tabel), as long as the rows run -- not page content
+                        continue
             placed.append((where_of(element), element))
 
         beside = [element for where, element in placed if where == "beside"]

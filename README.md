@@ -688,10 +688,15 @@ before F4b.
   its order and x kept, with a `(di_samping_tabel)` warning; what sits
   under the table at the same x moves down under it (warned), so nothing
   overlaps, and a signature that starts beside the table and goes on
-  under it is kept the same way. A table line that the recipe's
-  `tabel_mk` does not draw (its `garis_tabel` says so) stays a whole
-  static `garis` where the source drew it (warned), never cut at the
-  rows.
+  under it is kept the same way. When a table read from the runs is
+  ruled after all, its column edges are moved onto the source's own
+  verticals (within `mk2.SNAP_GAP_MM`, 2.5 mm, in the gap between the
+  columns' text; an outer edge up to `SNAP_OUTER_MM`, 6 mm, outside it)
+  so `tabel_mk@2` draws them on every row of every page, as long as that
+  student's rows run. Only a table line that the recipe's `tabel_mk`
+  still does not draw (a source that rules just some columns) stays a
+  whole static `garis` where the source drew it (warned), never cut at
+  the rows.
 - **Limits.** A recipe list over the validator's 200 elements is an error,
   never a cut: exit code 1, receipt `{"ok": false, "error": {"code":
   "TOO_MANY_ELEMENTS", ...}}`, no recipe written. When no course table was
