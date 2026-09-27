@@ -272,7 +272,7 @@ def test_biodata_is_read_on_the_tables_first_page_after_a_cover(tmp_path):
     """Review #5: a cover page before the table -- biodata still found."""
     result = spec.build(_multi(tmp_path, cover=True))
     assert [e["tipe"] for e in result.recipe["halaman"]["pertama"]] == ["teks", "biodata"]
-    assert any("page 1: before the table's first page; skipped" in w for w in result.warnings)
+    assert any("page 1: halaman.awal[0]" in w for w in result.warnings)
 
 
 def test_halaman_pertama_reaching_under_the_table_top_is_warned():
@@ -573,10 +573,15 @@ def test_content_beside_the_table_on_its_last_page_opens_the_penutup():
     assert warnings == []
 
 
-def test_a_cover_before_the_table_is_reported_as_sebelum_tabel(tmp_path):
+def test_a_cover_before_the_table_is_halaman_awal(tmp_path):
+    """Owner decision 2026-09-27: a content page before the table is no longer
+    `sebelum_tabel` (reported, left out) but halaman.awal (reproduced)."""
     result = spec.build(_multi(tmp_path, cover=True))
-    assert result.stats["halaman_diabaikan"] == [{"halaman": 1, "alasan": "sebelum_tabel"}]
-    assert any("(halaman_sebelum_tabel)" in w for w in result.warnings)
+    assert "halaman_diabaikan" not in result.stats
+    assert [e["isi"] for e in result.recipe["halaman"]["awal"][0]["elemen"]] == ["HALAMAN SAMPUL CONTOH"]
+    assert result.recipe["versi"] == 2
+    assert result.stats["urutan_halaman"] == [1, 2, 3, 4]
+    assert not any("sebelum_tabel" in w for w in result.warnings)
 
 
 def test_blank_and_copy_pages_are_left_out_and_named(tmp_path):

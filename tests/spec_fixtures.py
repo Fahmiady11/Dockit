@@ -892,3 +892,29 @@ def make_legend_partial_lines_pdf(path) -> Path:
         cx += w
         pdf.line(cx, top, cx, top + 20)
     return _finish(pdf, path)
+
+
+def make_pre_table_page_pdf(path, *, blank: bool = False) -> Path:
+    """Owner decision 2026-09-27 (halaman.awal): a description page before the
+    course table -- a title and a few lines of prose, then the table page with
+    title, biodata, table and signature. Without `blank`, each page carries
+    "Halaman n dari 2" in its bottom band; with it, an empty page sits between
+    the description and the table (it stays `kosong`, never halaman.awal)."""
+    pdf = _pdf("P")
+    pdf.add_page()
+    _text(pdf, 40, 30, 8, "DESKRIPSI PROGRAM STUDI CONTOH", "B", 14)
+    for i, line in enumerate(["Program studi contoh menyiapkan lulusan di bidang ilmu contoh.",
+                              "Capaian pembelajaran: memahami konsep dasar dan menerapkannya.",
+                              "Dokumen ini adalah fixture sintetis tanpa data nyata."]):
+        _text(pdf, 20, 50 + 8 * i, 5, line, "", 10)
+    if not blank:
+        _text(pdf, 80, 285, 4, "Halaman 1 dari 2", w=50, align="C")
+    else:
+        pdf.add_page()
+    pdf.add_page()
+    y = _title_and_biodata(pdf, 12, 15)
+    bottom = _mk2_table(pdf, 12, y + 6, 0, 10)
+    _ttd(pdf, 120, bottom + 6)
+    if not blank:
+        _text(pdf, 80, 285, 4, "Halaman 2 dari 2", w=50, align="C")
+    return _finish(pdf, path)

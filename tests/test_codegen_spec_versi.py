@@ -48,6 +48,10 @@ CASES = {
     "tambahan_none": {"halaman": {"pertama": [TEKS], "tambahan": None, "awal": None}},
     "awal": {"halaman": {"pertama": [TEKS], "awal": [{"elemen": [{"tipe": "teks", "x": 1, "y": 1, "isi": "Hal {halaman}"}]}],
                          "tambahan": [{"elemen": [TEKS]}]}},
+    # task 29: halaman.awal page numbers are found inside a grup too
+    "awal_grup": {"halaman": {"pertama": [TEKS], "awal": [{"elemen": [
+        {"tipe": "grup", "elemen": [{"tipe": "teks", "x": 1, "y": 1, "isi": "Hal {halaman}"}]}]}],
+        "tambahan": [{"elemen": [TEKS]}]}},
     # fiturV2 does not descend past MAKS_GRUP (3) nested grup, the validator's own limit
     "grup_dalam": {"halaman": {"pertama": [_grup(_grup(_grup(NOMOR))), _grup(_grup(_grup(_grup(NOMOR))))]}},
 }
@@ -65,6 +69,7 @@ EXPECTED = {
                                ".grup[1].baris[1][0]")],
     "tambahan_none": [],
     "awal": ["halaman.awal", "halaman.tambahan", "halaman.awal[0].elemen[0].isi"],
+    "awal_grup": ["halaman.awal", "halaman.tambahan", "halaman.awal[0].elemen[0].elemen[0].isi"],
     "grup_dalam": ["halaman.pertama[0].elemen[0].elemen[0].elemen[0].isi"],
 }
 

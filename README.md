@@ -648,8 +648,7 @@ before F4b.
   `tabel_mk (run teks, halaman N): tabel tanpa garis dibaca dari run teks, X halaman, Y baris`.
 - **Pages left out.** A page with no graphics and under 20 characters of
   text is `kosong`; a page after the table that repeats its head page's
-  header row and signature at the same place is `salinan`; a cover before
-  the table's first page is `sebelum_tabel`. Each is a warning
+  header row and signature at the same place is `salinan`. Each is a warning
   (`page 3: diabaikan (salinan; tidak masuk resep)`) and a row of the
   receipt's `stats.halaman_diabaikan` (`[{"halaman": 3, "alasan": "salinan"}]`).
   If every page reads blank, none is ignored.
@@ -714,7 +713,11 @@ before F4b.
     nothing is dropped: a spilled part taller than one fresh page is an
     error (`PENUTUP_TIDAK_LENGKAP`), never truncated. Every later page,
     and every page of a document without a course table, is a
-    `halaman.tambahan` (at most 10, else `TOO_MANY_ELEMENTS`); two tables
+    `halaman.tambahan` (at most 10, else `TOO_MANY_ELEMENTS`); every
+    content page before the table's first page (owner decision 2026-09-27;
+    it used to be `sebelum_tabel`, left out) is a `halaman.awal` (at most
+    10, else `TOO_MANY_ELEMENTS`), drawn before `halaman.pertama` and
+    counted in `{jumlah_halaman}`; two tables
     side by side on one page are one table of two blocks; a later chain
     repeating the table page by page is a copy (`halaman_diabaikan`,
     `salinan`). `stats.urutan_halaman` lists the source page each rendered

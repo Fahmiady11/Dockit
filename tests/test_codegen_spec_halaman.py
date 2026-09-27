@@ -105,6 +105,46 @@ def test_b5_more_than_ten_extra_pages_is_too_many_elements(tmp_path, monkeypatch
         raise AssertionError("expected TOO_MANY_ELEMENTS")
 
 
+def test_awal_a_content_page_before_the_table_is_halaman_awal(tmp_path):
+    """Owner decision 2026-09-27 (spec §14.12): a content page before the course
+    table is reproduced as halaman.awal, drawn before halaman.pertama and counted
+    in the engine's page plan; nothing is left out of the gate."""
+    result = _build(tmp_path, spec_fixtures.make_pre_table_page_pdf)
+    recipe = result.recipe
+    assert recipe["versi"] == 2 and recipe["tabel_mk"]["komponen"] == "tabel_mk@2"
+    awal = recipe["halaman"]["awal"]
+    assert len(awal) == 1
+    assert _isi(awal[0]["elemen"])[0] == "DESKRIPSI PROGRAM STUDI CONTOH"
+    assert "Halaman {halaman} dari {jumlah_halaman}" in _isi(awal[0]["elemen"])
+    assert "DESKRIPSI PROGRAM STUDI CONTOH" not in _isi(recipe["halaman"]["pertama"])
+    assert "halaman_diabaikan" not in result.stats
+    assert result.stats["urutan_halaman"] == [1, 2]
+    assert any("page 1: halaman.awal[0]" in w for w in result.warnings)
+    reader = _render(tmp_path, result)
+    texts = [page.extract_text() for page in reader.pages]
+    assert len(texts) == 2
+    assert "DESKRIPSI PROGRAM STUDI CONTOH" in texts[0] and "Halaman 1 dari 2" in texts[0]
+    assert "Halaman 2 dari 2" in texts[1]
+
+
+def test_awal_a_blank_page_before_the_table_stays_ignored(tmp_path):
+    result = _build(tmp_path, spec_fixtures.make_pre_table_page_pdf, blank=True)
+    assert result.stats["halaman_diabaikan"] == [{"halaman": 2, "alasan": "kosong"}]
+    assert len(result.recipe["halaman"]["awal"]) == 1
+    assert result.stats["urutan_halaman"] == [1, 3]
+    assert len(_render(tmp_path, result).pages) == 2
+
+
+def test_awal_more_than_ten_pages_before_the_table_is_too_many_elements(tmp_path, monkeypatch):
+    monkeypatch.setattr(spec, "MAX_AWAL", 0)
+    try:
+        _build(tmp_path, spec_fixtures.make_pre_table_page_pdf)
+    except DockitError as err:
+        assert err.code == "TOO_MANY_ELEMENTS" and "halaman.awal: 1 halaman" in str(err)
+    else:
+        raise AssertionError("expected TOO_MANY_ELEMENTS")
+
+
 def test_e_a_khs_without_course_rows_stays_one_page(tmp_path):
     """§14.5 E: the vocabulary sees a course-table header with no course row --
     no halaman.tambahan, so the gate still fails on the pages left out."""
