@@ -120,6 +120,42 @@ def test_b6_a_later_chain_repeating_the_table_is_a_copy(tmp_path):
     assert result.stats["urutan_halaman"] == [1]
     assert len(result.sample["content"]) == 20
     assert len(_render(tmp_path, result).pages) == 1
+    assert "tabel_mk: rantai halaman [2] mengulang tabel halaman [1]; salinan (B6)" in result.warnings
+
+
+def test_b6_build_skips_exactly_the_pages_tabel_marks_as_copies(tmp_path, monkeypatch):
+    """The ruled path: tabel._copies finds the copy chain, MkTable.copy_pages
+    carries it, and build() ignores those pages -- without it, page 2 is not
+    a copy any more (it is read as the pages after the table)."""
+    seen = []
+    real = spec.tabel._copies
+
+    def spy(*args, **kw):
+        seen.append(real(*args, **kw))
+        return seen[-1]
+    monkeypatch.setattr(spec.tabel, "_copies", spy)
+    _build(tmp_path / "a", spec_fixtures.make_copy_chain_pdf)
+    assert seen == [[2]]
+    monkeypatch.setattr(spec.tabel, "_copies", lambda *a, **k: [])
+    result = _build(tmp_path / "b", spec_fixtures.make_copy_chain_pdf)
+    assert "halaman_diabaikan" not in result.stats
+    assert result.stats["urutan_halaman"] == [1, 2]
+
+
+def test_e_course_header_only_needs_a_vocabulary_header_without_course_rows(tmp_path):
+    from dockit.codegen import common
+
+    def check(name, jenis, **kw):
+        ingest(spec_fixtures.make_no_table_pages_pdf(tmp_path / f"{name}.pdf", **kw), tmp_path / name)
+        pack = DocPack.open(tmp_path / name)
+        eligible = {op["id"] for page in common.build_ir(pack, mode="template")["pages"]
+                    for op in page["ops"] if op["op"] == "table" and op.get("id")}
+        return spec.tabel.course_header_only(pack, spec.vocab.load(jenis) if jenis else None, eligible)
+    assert check("header", "khs", course_header=True) is True
+    assert check("plain", "khs") is False
+    assert check("novocab", None, course_header=True) is False
+    rows = _build(tmp_path / "rows", spec_fixtures.make_copy_chain_pdf, jenis="khs")
+    assert not any("header tabel MK tanpa baris MK" in w for w in rows.warnings)
 
 
 def test_b3_two_tables_side_by_side_are_one_table_on_one_page(tmp_path):

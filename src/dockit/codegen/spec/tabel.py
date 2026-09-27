@@ -637,7 +637,6 @@ def _copies(best, partner, candidates: list, kosakata, warnings: list[str]) -> l
     and column starts within COPY_TOL_MM, as many body rows (COPY_ROWS)."""
     last = max(m.page for m in best.members + (partner.members if partner else []))
     head = best.members[0]
-    edges = _edges(head)
     roles = _roles(head, best.blocks[0], kosakata)
     pages = []
     for other in candidates:
@@ -653,7 +652,7 @@ def _copies(best, partner, candidates: list, kosakata, warnings: list[str]) -> l
                     or abs(len(a.body_rows) - len(b.body_rows)) > COPY_ROWS * max(len(a.body_rows), 1)):
                 ok = False
                 break
-        if ok and _roles(other.members[0], other.blocks[0], kosakata) == roles and edges:
+        if ok and _roles(other.members[0], other.blocks[0], kosakata) == roles:
             pages += [m.page for m in other.members]
             warnings.append(f"tabel_mk: rantai halaman {[m.page for m in other.members]} mengulang "
                             f"tabel halaman {[m.page for m in best.members]}; salinan (B6)")
