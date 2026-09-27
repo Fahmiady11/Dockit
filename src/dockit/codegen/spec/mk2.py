@@ -1,0 +1,739 @@
+"""A course table's source geometry -> `tabel_mk@2` (F4b amendment 2026-09-27, spec §14.5 A).
+
+`tabel.detect` (ruled tables) and `tabel_runs.detect` (unruled ones) both
+build a `tabel_mk@1` element first, exactly as before, and hand this module
+what they measured on the source (`Facts`): the column edges of every
+block, the header cells with their text lines, every course row with its
+cell lines, per page, and the page's vector rules. `upgrade()` reads the
+rules the amendment names off that geometry:
+
+- A1 a rule under >= 60% of the course boundaries -> `garis.baris: per_mk`;
+- A2 every side of every zone (header top/bottom/sides/inner verticals,
+  body verticals/sides/bottom) is present when rules cover >= 80% of it
+  within 0.6mm; the combination maps to the `garis_tabel` enum, or to the
+  nearest value that draws LESS, with a `garis_tidak_persis` warning;
+- A3a column/header alignment from where the text sits in its cell;
+- A3b header (and body) vertical alignment from where the text stack sits;
+- A3c a header cell spanning >= 2 columns over a lower header row ->
+  `header_induk`; a column with no parent is a rowspan cell;
+- A3d every header line of a cell is kept (ID, and EN when italic or
+  smaller); a source line break stays `\\n` when the joined line would fit;
+- A5 a continuation page without the header -> `header_lanjutan: false`;
+- A6 EN colour from the EN runs, never a default blue;
+- A7 two blocks: rows level on >= 90% of pairs -> `susunan.baris: sejajar`,
+  else `mandiri` with `geser_y` for a header lower by > 1mm; a column whose
+  text is not black -> `warna_kolom`.
+
+The component is the lowest that is enough (§14.2 item 6): the element
+stays `tabel_mk@1` unless the source needs at least one of the above with
+a value `@1` cannot show. Every threshold is a named constant.
+"""
+
+import statistics
+from collections import Counter
+from dataclasses import dataclass, field
+
+from . import units
+
+LINE_TOL_MM = 0.6        # A1/A2: a rule this close to a side is on it
+COVER_SHARE = 0.8        # A2: rules covering this share of a side draw it
+PER_MK_SHARE = 0.6       # A1: rules under this share of course boundaries -> per_mk
+ALIGN_EDGE_MM = 1.5      # A3a: text within this of a cell edge sits on it (FPDF's 1mm inset + ink)
+ALIGN_CENTRE_MM = 1.0    # A3a: text centre this close to the cell centre is centred
+ALIGN_SHARE = 0.7        # A3a: share of rows that decide an alignment
+VALIGN_TOL_MM = 0.8      # A3b: stack centre this close to the cell centre -> M
+EN_SMALLER_PT = 0.5      # A3d: a line this much smaller than the ID line is its EN line
+SEJAJAR_TOL_MM = 0.6     # A7: left/right rows level within this ...
+SEJAJAR_SHARE = 0.9      # ... on this share of pairs
+GESER_MM = 1.0           # A7: a block's header this much lower gets geser_y
+BLACK_MAX = 24           # C/§14.10 38: every channel <= 24/255 is black
+V1_ID_DY_MM = 0.3        # @1 header: ID line at y + 0.3 ...
+V1_EN_DY_MM = 3.8        # ... EN line at y + 3.8
+V1_POS_TOL_MM = 0.8      # a source header this far off @1's fixed spots needs @2
+HEADER_PAD_MM = 0.3      # PdfSpecTabelMk2::INSET_HEADER
+HEADER_LINE = 0.4        # PdfSpecTabelMk2::LINE_FAKTOR (mm per pt)
+BLUE = "#0066ff"
+
+
+@dataclass
+class Line:
+    """One text line of a cell, in points (page-top origin)."""
+    text: str
+    x0: float
+    x1: float
+    top: float
+    bottom: float
+    size: float
+    italic: bool = False
+    colour: str | None = None
+
+
+@dataclass
+class HeadCell:
+    """A header cell: columns `dari..sampai` of its block, `level` penuh
+    (rowspan or single-row header), anak (under a parent) or induk."""
+    dari: int
+    sampai: int
+    x0: float
+    x1: float
+    top: float
+    bottom: float
+    lines: list[Line]
+    level: str = "penuh"
+
+
+@dataclass
+class Course:
+    top: float
+    bottom: float
+    cells: list[list[Line]]      # per column: its ID lines (EN lines of the name column too)
+    en: list[Line] = field(default_factory=list)   # the name column's EN lines
+
+
+@dataclass
+class BlockPage:
+    page: int
+    cols: list[tuple[float, float]]           # column (x0, x1) edges, pt
+    header_top: float | None                  # None: no header on this page
+    header_bottom: float | None
+    courses: list[Course]
+    cells: list[HeadCell] = field(default_factory=list)   # head page only
+
+    @property
+    def x0(self) -> float:
+        return self.cols[0][0]
+
+    @property
+    def x1(self) -> float:
+        return self.cols[-1][1]
+
+    @property
+    def body_top(self) -> float:
+        if self.header_bottom is not None:
+            return self.header_bottom
+        return min(c.top for c in self.courses) if self.courses else 0.0
+
+    @property
+    def body_bottom(self) -> float:
+        return max((c.bottom for c in self.courses), default=self.body_top)
+
+
+@dataclass
+class Facts:
+    pages: list[list[BlockPage]]            # per table page, per block
+    rules: dict[int, list[dict]]            # page -> rule ops (pt)
+    name: int | None = None                 # the name column, when there is one
+    notes: list[str] = field(default_factory=list)
+    aligns: list[str] | None = None         # unruled: column alignment from the text spreads
+    unruled: bool = False                   # column edges are the recipe's, not the source's
+    exact_rows: bool = True                 # every Course is one course (not a block of rows)
+
+
+def _mm(pt: float) -> float:
+    return float(pt) / units.PT_PER_MM
+
+
+def is_black(colour: str | None) -> bool:
+    if not colour:
+        return True
+    text = colour.strip().lstrip("#")
+    try:
+        return all(int(text[i:i + 2], 16) <= BLACK_MAX for i in (0, 2, 4))
+    except ValueError:
+        return True
+
+
+# ---------- A1 / A2: lines ----------
+
+def strokes(graphic: list[dict]) -> list[dict]:
+    """A page's rules plus the four edges of every stroked box, as rules:
+    a table drawn cell by cell as rectangles has its lines in the boxes."""
+    out = [op for op in graphic if op["op"] == "rule"]
+    for box in graphic:
+        if box["op"] != "box" or not box.get("stroke"):
+            continue
+        x, y, w, h, width = box["x"], box["y"], box["w"], box["h"], box.get("width") or 0.0
+        out += [{"op": "rule", "x": x, "y": y, "w": w, "h": 0.0, "width": width, "dir": "h"},
+                {"op": "rule", "x": x, "y": y + h, "w": w, "h": 0.0, "width": width, "dir": "h"},
+                {"op": "rule", "x": x, "y": y, "w": 0.0, "h": h, "width": width, "dir": "v"},
+                {"op": "rule", "x": x + w, "y": y, "w": 0.0, "h": h, "width": width, "dir": "v"}]
+    return out
+
+
+def _thickness(rule: dict) -> float:
+    return float(rule.get("width") or min(rule["w"], rule["h"]) or 0.0)
+
+
+def _covered(rules: list[dict], horizontal: bool, at: float, lo: float, hi: float) -> float:
+    """The share of the side [lo, hi] at `at` (pt) the rules draw."""
+    if hi - lo <= 0:
+        return 0.0
+    tol = LINE_TOL_MM * units.PT_PER_MM
+    spans = []
+    for rule in rules:
+        vertical = rule.get("dir") == "v" or (rule["h"] > rule["w"] and rule.get("dir") != "h")
+        if horizontal == vertical:
+            continue
+        if horizontal:
+            centre = rule["y"] + rule["h"] / 2
+            a, b = rule["x"], rule["x"] + rule["w"]
+        else:
+            centre = rule["x"] + rule["w"] / 2
+            a, b = rule["y"], rule["y"] + rule["h"]
+        if abs(centre - at) > tol:
+            continue
+        a, b = max(a, lo), min(b, hi)
+        if b > a:
+            spans.append((a, b))
+    total, end = 0.0, lo
+    for a, b in sorted(spans):
+        a = max(a, end)
+        if b > a:
+            total += b - a
+            end = b
+    return total / (hi - lo)
+
+
+def _side(rules, horizontal, at, lo, hi) -> bool:
+    return _covered(rules, horizontal, at, lo, hi) >= COVER_SHARE
+
+
+def _pick(present: set[str], options: list[tuple[str, set[str]]], what: str,
+          warnings: list[str]) -> str:
+    """The enum value whose sides are exactly `present`, else the largest
+    one drawing only sides that are present (draws less), with a warning."""
+    for value, sides in options:
+        if sides == present:
+            return value
+    fits = [(len(sides), value) for value, sides in options if sides <= present]
+    value = max(fits)[1] if fits else options[-1][0]
+    warnings.append(f"tabel_mk@2: garis {what} sumber {sorted(present)} tanpa padanan enum; "
+                    f"{value} (menggambar lebih sedikit) -- garis_tidak_persis")
+    return value
+
+
+def garis(facts: Facts, warnings: list[str]) -> dict:
+    """`garis_tabel` from the head page's rules (A1, A2), as a full dict."""
+    head = facts.pages[0]
+    rules = facts.rules.get(head[0].page, [])
+    block = head[0]
+    x0, x1 = block.x0, block.x1
+    inner = [block.cols[c][0] for c in range(1, len(block.cols))]
+    induk = [(cell.dari, cell.sampai, cell.bottom) for cell in block.cells if cell.level == "induk"]
+    out: dict = {}
+    widths = []
+    if block.header_top is not None:
+        ht, hb = block.header_top, block.header_bottom
+        sides = set()
+        if _side(rules, True, ht, x0, x1):
+            sides.add("atas")
+        if _side(rules, True, hb, x0, x1):
+            sides.add("bawah")
+        if _side(rules, False, x0, ht, hb):
+            sides.add("kiri")
+        if _side(rules, False, x1, ht, hb):
+            sides.add("kanan")
+        out["header_luar"] = _pick(sides, [("kotak", {"atas", "bawah", "kiri", "kanan"}),
+                                           ("atas_bawah", {"atas", "bawah"}), ("tidak", set())],
+                                   "header", warnings)
+        dalam = []
+        for c, x in enumerate(inner, start=1):
+            top = ht
+            for dari, sampai, bottom in induk:
+                if dari < c <= sampai:
+                    top = bottom
+            dalam.append(_side(rules, False, x, top, hb))
+        if dalam:
+            out["header_dalam"] = all(dalam)
+            if any(dalam) and not all(dalam):
+                warnings.append("tabel_mk@2: sebagian garis dalam header saja; header_dalam false "
+                                "-- garis_tidak_persis")
+    body_top, body_bottom = block.body_top, block.body_bottom
+    if block.courses:
+        vert = [_side(rules, False, x, body_top, body_bottom) for x in inner]
+        if vert:
+            out["isi_vertikal"] = all(vert)
+            if any(vert) and not all(vert):
+                warnings.append("tabel_mk@2: sebagian garis vertikal isi saja; isi_vertikal false "
+                                "-- garis_tidak_persis")
+        sides = set()
+        if _side(rules, True, body_top, x0, x1):
+            sides.add("atas")
+        if _side(rules, True, body_bottom, x0, x1):
+            sides.add("bawah")
+        if _side(rules, False, x0, body_top, body_bottom):
+            sides.add("kiri")
+        if _side(rules, False, x1, body_top, body_bottom):
+            sides.add("kanan")
+        out["isi_luar"] = _pick(sides, [("kotak", {"atas", "bawah", "kiri", "kanan"}),
+                                        ("samping", {"kiri", "kanan"}), ("bawah", {"bawah"}),
+                                        ("tidak", set())], "isi", warnings)
+        bounds = [c.bottom for c in block.courses[:-1]]
+        hits = [b for b in bounds if _covered(rules, True, b, x0, x1) >= COVER_SHARE]
+        out["baris"] = "per_mk" if bounds and len(hits) >= PER_MK_SHARE * len(bounds) else "tidak"
+    for rule in rules:
+        if (x0 - 2 <= rule["x"] <= x1 + 2 and (block.header_top or body_top) - 2 <= rule["y"] <= body_bottom + 2):
+            widths.append(_thickness(rule))
+    tebal = round(round(_mm(statistics.median(widths)) / 0.05) * 0.05, 2) if widths else 0.2
+    out["tebal"] = min(max(tebal, 0.05), 2.0)
+    return out
+
+
+V1_GARIS = {"header_luar": "kotak", "header_dalam": True, "isi_vertikal": True, "isi_luar": "kotak",
+            "baris": "tidak"}
+
+
+# ---------- A3: alignment ----------
+
+def align_of(lines: list[tuple[float, float, float, float]]) -> str | None:
+    """`(text x0, text x1, cell x0, cell x1)` per row -> L/C/R (A3a), None without text."""
+    if not lines:
+        return None
+    edge = ALIGN_EDGE_MM * units.PT_PER_MM
+    centre = ALIGN_CENTRE_MM * units.PT_PER_MM
+    n = len(lines)
+    left = sum(1 for a, b, c0, c1 in lines if a - c0 <= edge)
+    right = sum(1 for a, b, c0, c1 in lines if c1 - b <= edge)
+    mid = sum(1 for a, b, c0, c1 in lines if abs((a + b) / 2 - (c0 + c1) / 2) <= centre)
+    if left >= ALIGN_SHARE * n and not (mid >= ALIGN_SHARE * n and right >= ALIGN_SHARE * n):
+        return "L"
+    if right >= ALIGN_SHARE * n and not mid >= ALIGN_SHARE * n:
+        return "R"
+    if mid >= ALIGN_SHARE * n:
+        return "C"
+    return "L"
+
+
+def valign_of(stacks: list[tuple[float, float, float, float, float, float]]) -> str | None:
+    """A3b: `(stack top, stack bottom, cell top, cell bottom, engine stack height,
+    inset)` per cell (pt) -> the T/M/B whose engine placement puts the stack's
+    centre nearest the source's (M within VALIGN_TOL_MM wins), majority; cells
+    where the three placements differ by < VALIGN_TOL_MM say nothing."""
+    votes: Counter = Counter()
+    tol = VALIGN_TOL_MM * units.PT_PER_MM
+    for top, bottom, c0, c1, height, inset in stacks:
+        if c1 - c0 <= 0:
+            continue
+        centre = (top + bottom) / 2
+        spots = {"T": c0 + inset + height / 2, "M": (c0 + c1) / 2, "B": c1 - inset - height / 2}
+        if spots["B"] - spots["T"] < tol:
+            continue
+        if abs(centre - spots["M"]) <= tol:
+            votes["M"] += 1
+        else:
+            votes[min(spots, key=lambda k: abs(centre - spots[k]))] += 1
+    return votes.most_common(1)[0][0] if votes else None
+
+
+def _text_width_mm(text: str, face: list) -> float:
+    from .. import fit
+    family = {"Arial": "helvetica", "Times": "times", "Courier": "courier"}.get(face[0], "helvetica")
+    if not fit.measurable(text):
+        return len(text) * float(face[2]) * 0.2
+    return fit.width(text, family, face[1], float(face[2])) / units.PT_PER_MM
+
+
+FIT_SHARE = 0.1        # the fitted size lets 90% of the source lines keep their width
+
+
+def fitted_face(face: list, lines: list[Line]) -> list:
+    """`face` at the largest size that draws FIT_SHARE-quantile of the source
+    lines inside their own ink width (codegen `fit.fitted_size`, floored at
+    its MIN_SCALE); the face as is without lines or when it already fits."""
+    from .. import fit
+    family = {"Arial": "helvetica", "Times": "times", "Courier": "courier"}.get(face[0], "helvetica")
+    ratios = []
+    for ln in lines:
+        text = ln.text.strip()
+        if len(text) < 2 or not fit.measurable(text) or ln.x1 - ln.x0 <= 0:
+            continue
+        size = float(face[2])
+        ratios.append(fit.fitted_size(text, family, face[1], size, ln.x1 - ln.x0) / size)
+    if not ratios:
+        return list(face)
+    ratios.sort()
+    ratio = ratios[int(FIT_SHARE * (len(ratios) - 1))]
+    if ratio >= 1.0:
+        return list(face)
+    size = max(units.MIN_FONT, int(float(face[2]) * ratio * 10) / 10)
+    return [face[0], face[1], size]
+
+
+def header_texts(cell: HeadCell, face_id: list, face_en: list) -> tuple[list[str], list[str]]:
+    """(ID lines, EN lines) of a header cell (A3d): italic lines, or lines after
+    the first that are >= EN_SMALLER_PT smaller than it, are EN."""
+    lines = sorted((ln for ln in cell.lines if ln.text.strip()), key=lambda ln: (round(ln.top, 1), ln.x0))
+    rows: list[list[Line]] = []
+    for ln in lines:
+        if rows and abs(rows[-1][0].top - ln.top) < 0.5 * ln.size:
+            rows[-1].append(ln)
+        else:
+            rows.append([ln])
+    ids, ens = [], []
+    first = None
+    for row in rows:
+        text = " ".join(ln.text.strip() for ln in sorted(row, key=lambda ln: ln.x0))
+        italic = all(ln.italic for ln in row)
+        size = max(ln.size for ln in row)
+        if first is None and not italic:
+            first = size
+        if italic or (first is not None and ids and size <= first - EN_SMALLER_PT):
+            ens.append(text)
+        else:
+            ids.append(text)
+    return ids, ens
+
+
+def _joined(parts: list[str], width_mm: float, face: list) -> str:
+    """Source lines of one cell as a header string: `\\n` between them when
+    their one-line join fits the cell (so the engine keeps the break), else
+    a space (the engine re-wraps)."""
+    if len(parts) <= 1:
+        return parts[0] if parts else ""
+    one = " ".join(parts)
+    if _text_width_mm(one, face) <= width_mm - 2:
+        return "\n".join(parts[:3]) if len(parts) <= 3 else one
+    return one
+
+
+# ---------- the upgrade ----------
+
+def upgrade(element: dict, facts: Facts, *, warnings: list[str], force: bool = False) -> dict:
+    """The `tabel_mk@1` element as `tabel_mk@2` when the source needs a field
+    `@1` cannot show (or `force`: the recipe prints {jumlah_halaman}); else
+    the element unchanged."""
+    notes: list[str] = []
+    reasons: list[str] = []
+    zone = _zone(facts) if facts.unruled else None
+    head = facts.pages[0]
+    blocks = len(head)
+    ncols = len(element["isi"])
+    name = facts.name
+
+    g = garis(facts, notes)
+    if any(g.get(k, v) != v for k, v in V1_GARIS.items()):
+        reasons.append("garis")
+
+    # A3c/A3d: header cells of the first block
+    cells0 = [c for c in head[0].cells if c.level != "induk"]
+    parents = [c for c in head[0].cells if c.level == "induk"]
+    face_id, face_en = element["font_header"], element["font_header_en"]
+    header = []
+    for c in range(ncols):
+        cell = next((x for x in cells0 if x.dari == c), None)
+        if cell is None:
+            header.append(element["header"][c])
+            continue
+        ids, ens = header_texts(cell, face_id, face_en)
+        if not ids and ens:
+            ids, ens = ens, []      # a heading set in italics only is still the heading
+        width = _mm(cell.x1 - cell.x0)
+        pair = [units.literal(_joined(ids, width, face_id).replace("{", "(").replace("}", ")"))[0]]
+        if ens:
+            pair.append(units.literal(_joined(ens, width, face_en).replace("{", "(").replace("}", ")"))[0])
+        if not pair[0]:
+            pair = element["header"][c]
+        header.append(pair)
+    induk = []
+    for cell in parents:
+        ids, ens = header_texts(cell, face_id, face_en)
+        if not ids:
+            continue
+        width = _mm(cell.x1 - cell.x0)
+        pair = [units.literal(_joined(ids, width, face_id))[0]]
+        if ens:
+            pair.append(units.literal(_joined(ens, width, face_en))[0])
+        item = {"teks": pair, "dari": cell.dari, "sampai": cell.sampai}
+        a = align_of([(ln.x0, ln.x1, cell.x0, cell.x1) for ln in cell.lines])
+        if a and a != "C":
+            item["align"] = a
+        induk.append(item)
+    if induk:
+        reasons.append("header_induk")
+
+    # A3a: alignment per column (body) and per header cell
+    aligns = []
+    for c in range(ncols if facts.aligns is None else 0):
+        rows = [(ln.x0, ln.x1, bp.cols[c][0], bp.cols[c][1]) for page in facts.pages for bp in page
+                for course in bp.courses for ln in course.cells[c][:1]]
+        aligns.append(align_of(rows) or element["align"][c])
+    if facts.aligns is not None:
+        aligns = list(facts.aligns)
+    head_align = []
+    for c in range(ncols):
+        cell = next((x for x in cells0 if x.dari == c), None)
+        a = align_of([(ln.x0, ln.x1, cell.x0, cell.x1) for ln in cell.lines]) if cell else None
+        head_align.append(a or "C")
+    if head_align != ["C"] * ncols:
+        reasons.append("align_header")
+
+    # A3b: header and body vertical alignment
+    pt = units.PT_PER_MM
+    stacks = []
+    for cell in head[0].cells:
+        if cell.lines:
+            n_id = len({round(ln.top) for ln in cell.lines if not ln.italic})
+            n_en = len({round(ln.top) for ln in cell.lines if ln.italic})
+            height = (n_id * HEADER_LINE * face_id[2] + n_en * HEADER_LINE * face_en[2]) * pt
+            stacks.append((min(ln.top for ln in cell.lines), max(ln.bottom for ln in cell.lines),
+                           cell.top, cell.bottom, height, HEADER_PAD_MM * pt))
+    valign_header = valign_of(stacks) or "M"
+    h_baris, h_pad = _row_metrics(facts, element)
+    body_stacks = []
+    for page in facts.pages:
+        for bp in page:
+            for course in bp.courses:
+                for c in range(ncols):
+                    ls = course.cells[c] + (course.en if c == name else [])
+                    if ls:
+                        n = len({round(ln.top) for ln in ls})
+                        body_stacks.append((min(ln.top for ln in ls), max(ln.bottom for ln in ls),
+                                            course.top, course.bottom, n * h_baris * pt, h_pad / 2 * pt))
+    valign_isi = valign_of(body_stacks) if len(body_stacks) >= 3 and facts.exact_rows else None
+    # the @1 header draws ID at y + 0.3 and EN at y + 3.8: a source header elsewhere needs @2
+    for cell in cells0:
+        ids = [ln for ln in cell.lines if not ln.italic]
+        if ids and head[0].header_top is not None:
+            dy = _mm(min(ln.top for ln in ids) - cell.top)
+            if abs(dy - V1_ID_DY_MM) > V1_POS_TOL_MM + 1.0:
+                reasons.append("posisi header")
+                break
+
+    # A5: continuation pages without the header
+    lanjutan = [page for page in facts.pages[1:]]
+    header_lanjutan = not lanjutan or all(bp.header_top is not None for bp in lanjutan[0])
+    if not header_lanjutan:
+        reasons.append("header_lanjutan")
+
+    # A6 / A7 colours
+    def modal(colours):
+        colours = [c for c in colours]
+        return Counter(colours).most_common(1)[0][0] if colours else None
+
+    id_colours = []
+    for c in range(ncols):
+        id_colours.append(modal([ln.colour or "#000000" for page in facts.pages for bp in page
+                                 for course in bp.courses for ln in course.cells[c]]))
+    en_colour = modal([ln.colour or "#000000" for page in facts.pages for bp in page
+                       for course in bp.courses for ln in course.en])
+    head_colour = modal([ln.colour or "#000000" for cell in head[0].cells for ln in cell.lines if not ln.italic])
+    head_en_colour = modal([ln.colour or "#000000" for cell in head[0].cells for ln in cell.lines if ln.italic])
+    warna_kolom = [None if is_black(col) else col for col in id_colours]
+    has_en = en_colour is not None or any(len(h) > 1 for h in header)
+    name_colour = id_colours[name] if name is not None else None
+    en_black = en_colour is None or is_black(en_colour) or en_colour == name_colour
+    if has_en and (en_colour is None or en_colour != BLUE):
+        reasons.append("warna_en")
+    if any(warna_kolom):
+        reasons.append("warna_kolom")
+
+    # A7: two blocks
+    susunan_baris = None
+    geser = [{} for _ in range(blocks)]
+    if blocks == 2:
+        pairs, level = 0, 0
+        for page in facts.pages:
+            if len(page) < 2:
+                continue
+            for a, b in zip(page[0].courses, page[1].courses):
+                pairs += 1
+                level += abs(a.top - b.top) <= SEJAJAR_TOL_MM * units.PT_PER_MM
+        if pairs and level >= SEJAJAR_SHARE * pairs:
+            susunan_baris = "sejajar"
+            reasons.append("sejajar")
+        else:
+            for jenis, page in (("pertama", facts.pages[0]),
+                                ("lanjutan", facts.pages[1] if len(facts.pages) > 1 else None)):
+                if not page or len(page) < 2:
+                    continue
+                t0 = page[0].header_top if page[0].header_top is not None else page[0].body_top
+                t1 = page[1].header_top if page[1].header_top is not None else page[1].body_top
+                if _mm(t1 - t0) > GESER_MM:
+                    geser[1][jenis] = round(_mm(t1 - t0), 1)
+            if any(geser):
+                reasons.append("geser_y")
+
+    # wrapped non-name cells: @1 cuts them off, @2 wraps
+    for page in facts.pages:
+        for bp in page:
+            for course in bp.courses:
+                if any(len(course.cells[c]) > 1 for c in range(ncols) if c != name):
+                    if "bungkus" not in reasons:
+                        reasons.append("bungkus")
+    if aligns != element["align"]:
+        reasons.append("align")
+    if valign_isi not in (None, "T"):
+        reasons.append("valign_isi")
+    if force:
+        reasons.append("jumlah_halaman")
+
+    if not reasons:
+        return element
+    warnings.extend(notes)
+    out = {"komponen": "tabel_mk@2"}
+    for key in ("y_pertama", "y_lanjutan", "batas_y"):
+        out[key] = element[key]
+    h_header = element["h_header"]
+    if zone is not None:
+        # unruled: the header zone the source's own rules draw
+        out["y_pertama"] = zone["pertama"][0]
+        h_header = zone["pertama"][1]
+        if "lanjutan" in zone:
+            out["y_lanjutan"] = zone["lanjutan"][0]
+    out["blok"] = [dict(b, kolom=list(b["kolom"])) for b in element["blok"]]
+    if zone is not None and "x1" in zone:
+        reach = _mm(zone["x1"]) - (out["blok"][-1]["x"] + sum(out["blok"][-1]["kolom"]))
+        if 0.0 < reach <= RULE_REACH_MM:
+            # the last column runs on to where the header rules end
+            out["blok"][-1]["kolom"][-1] = round(out["blok"][-1]["kolom"][-1] + reach, 1)
+    for k, g_k in enumerate(geser):
+        if g_k:
+            out["blok"][k]["geser_y"] = g_k
+    out["isi"] = element["isi"]
+    out["align"] = aligns
+    out["header"] = header
+    if induk:
+        out["header_induk"] = induk
+        h_induk = _h_induk(facts, induk)
+        out["h_header_induk"] = min(h_induk, round(h_header - 1.0, 1))
+    if head_align != ["C"] * ncols:
+        out["align_header"] = head_align
+    if valign_header != "M":
+        out["valign_header"] = valign_header
+    if valign_isi not in (None, "T"):
+        out["valign_isi"] = valign_isi
+    if not header_lanjutan:
+        out["header_lanjutan"] = False
+    if g != {**V1_GARIS, "tebal": g.get("tebal", 0.2)} or g.get("tebal", 0.2) != 0.2:
+        out["garis"] = {k: v for k, v in g.items() if V1_GARIS.get(k, 0.2 if k == "tebal" else None) != v}
+        if not out["garis"]:
+            del out["garis"]
+    # the core face set at the size that reproduces the source's own line widths
+    # (codegen's fitted size, as every `teks` already gets): with a narrower
+    # source face the same text then wraps where the source wrapped
+    body_lines = [ln for page in facts.pages for bp in page for course in bp.courses
+                  for cell in course.cells for ln in cell]
+    en_lines = [ln for page in facts.pages for bp in page for course in bp.courses for ln in course.en]
+    head_lines = [ln for cell in head[0].cells for ln in cell.lines]
+    for key, lines in (("font_isi", body_lines), ("font_en", en_lines),
+                       ("font_header", [ln for ln in head_lines if not ln.italic]),
+                       ("font_header_en", [ln for ln in head_lines if ln.italic])):
+        out[key] = fitted_face(element[key], lines)
+    if any(warna_kolom):
+        out["warna_kolom"] = warna_kolom
+    if en_colour is not None and not en_black:
+        out["warna_en"] = en_colour
+    if head_colour and not is_black(head_colour):
+        out["warna_header"] = head_colour
+    if head_en_colour and head_en_colour != (head_colour or "#000000") and not (
+            is_black(head_en_colour) and is_black(head_colour)):
+        out["warna_header_en"] = head_en_colour
+    out["h_baris"], out["h_pad"] = h_baris, h_pad
+    out["h_header"] = h_header
+    susunan = dict(element.get("susunan") or {})
+    if susunan_baris:
+        susunan["baris"] = susunan_baris
+    if susunan:
+        out["susunan"] = susunan
+    warnings.append(f"tabel_mk: tabel_mk@2 ({', '.join(dict.fromkeys(reasons))})")
+    return out
+
+
+ROW_LINES_MIN = 3        # A4: wrapped cells needed to read the line pitch from the source
+
+
+def _row_metrics(facts: Facts, element: dict) -> tuple[float, float]:
+    """A4: `h_baris` = the line pitch inside the source's wrapped cells, `h_pad`
+    = what a course is taller than its lines (median); the @1 values when the
+    source wraps too little to tell."""
+    pitches, pads = [], []
+    if not facts.exact_rows:
+        return element["h_baris"], element["h_pad"]
+    for page in facts.pages:
+        for bp in page:
+            for course in bp.courses:
+                for cell in course.cells + [course.en]:
+                    tops = sorted({round(ln.top, 1) for ln in cell})
+                    pitches += [b - a for a, b in zip(tops, tops[1:])]
+    if len(pitches) < ROW_LINES_MIN:
+        return element["h_baris"], element["h_pad"]
+    h_baris = round(min(20.0, max(2.0, _mm(statistics.median(pitches)))), 2)
+    for page in facts.pages:
+        for bp in page:
+            for course in bp.courses[:-1] if not facts.unruled else bp.courses:
+                n = max([len({round(ln.top) for ln in cell}) for cell in course.cells] + [1])
+                n = max(n, len({round(ln.top) for ln in course.en}) + (1 if facts.name is not None else 0))
+                pads.append(_mm(course.bottom - course.top) - n * h_baris)
+    h_pad = round(min(20.0, max(0.0, statistics.median(pads))), 2) if pads else element["h_pad"]
+    return h_baris, h_pad
+
+
+ZONE_REACH_MM = 6.0      # unruled: a full-width rule this close above/below the header bounds it
+RULE_REACH_MM = 20.0     # unruled: the last column reaches the header rules' end when this close
+
+
+def _zone(facts: Facts) -> dict | None:
+    """Unruled tables: the header zone of each page type from full-width rules
+    just above and below the header text, as (y, h) mm; the BlockPages are moved
+    onto it too. None when the head page has no such pair."""
+    out = {}
+    for jenis, page in (("pertama", facts.pages[0]),
+                        ("lanjutan", facts.pages[1] if len(facts.pages) > 1 else None)):
+        if not page or page[0].header_top is None:
+            continue
+        rules = [r for r in facts.rules.get(page[0].page, []) if r.get("dir") == "h" or r["h"] <= r["w"]]
+        x0, x1 = page[0].x0, page[-1].x1
+        texts = [ln for cell in (facts.pages[0][0].cells if jenis == "pertama" else []) for ln in cell.lines]
+        text_top = min((ln.top for ln in texts), default=page[0].header_top)
+        text_bottom = page[0].header_bottom
+        body = min((c.top for bp in page for c in bp.courses), default=text_bottom)
+        reach = ZONE_REACH_MM * units.PT_PER_MM
+        above = [r["y"] for r in rules if text_top - reach <= r["y"] <= text_top
+                 and _covered([r], True, r["y"], x0, x1) >= COVER_SHARE]
+        below = [r["y"] for r in rules if text_top < r["y"] <= body + 1
+                 and _covered([r], True, r["y"], x0, x1) >= COVER_SHARE]
+        if not above or not below:
+            continue
+        top, bottom = max(above), min(below)
+        ends = [r["x"] + r["w"] for r in rules if abs(r["y"] - top) < 0.5 or abs(r["y"] - bottom) < 0.5]
+        if jenis == "pertama" and ends:
+            out["x1"] = max(ends)
+        for bp in page:
+            bp.header_top, bp.header_bottom = top, bottom
+            if jenis == "pertama":
+                for cell in bp.cells:
+                    if cell.level != "anak":
+                        cell.top = top
+                    if cell.level != "induk":
+                        cell.bottom = bottom
+        out[jenis] = (round(_mm(top), 1), round(_mm(bottom - top), 1))
+    return out if "pertama" in out else None
+
+
+def _h_induk(facts: Facts, induk: list[dict]) -> float:
+    """h_header_induk: header top to the rule under the parent cell, or to the
+    midpoint between the parent's text and its children's (A3c)."""
+    block = facts.pages[0][0]
+    rules = facts.rules.get(block.page, [])
+    parent = next(c for c in block.cells if c.level == "induk")
+    top = block.header_top
+    if _covered(rules, True, parent.bottom, parent.x0, parent.x1) >= COVER_SHARE:
+        return round(_mm(parent.bottom - top), 1)
+    kids = [c for c in block.cells if c.level == "anak" and parent.dari <= c.dari <= parent.sampai]
+    low = max((ln.bottom for ln in parent.lines), default=parent.bottom)
+    high = min((ln.top for c in kids for ln in c.lines), default=low)
+    return round(_mm((low + high) / 2 - top), 1)
+
+
+def header_height_mm(header: list, blok: list[dict], face_id: list, face_en: list) -> float:
+    """What PdfSpecTabelMk2 measures a header stack as (for checks and tests)."""
+    tallest = 0.0
+    for b in blok:
+        for c, pair in enumerate(header):
+            w = b["kolom"][c] - 2
+            n_id = sum(max(1, int(_text_width_mm(p, face_id) // max(w, 0.1)) + 1)
+                       for p in pair[0].split("\n")) if pair and pair[0] else 0
+            n_en = (sum(max(1, int(_text_width_mm(p, face_en) // max(w, 0.1)) + 1)
+                        for p in pair[1].split("\n")) if len(pair) > 1 and pair[1] else 0)
+            tallest = max(tallest, n_id * HEADER_LINE * face_id[2] + n_en * HEADER_LINE * face_en[2])
+    return tallest + 2 * HEADER_PAD_MM
