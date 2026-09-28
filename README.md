@@ -780,6 +780,90 @@ before F4b.
     `kartuujian`) — dockit-only, no `daftar` for them. A KHS whose course
     header has no course rows stays one page (no `halaman.tambahan`).
 
+#### F4b-G (2026-09-28): table refinements from the owner's visual review
+
+A fix wave on top of the 2026-09-27 amendment, from the owner's visual checklist
+(diagnosis in the SIAKAD repo's
+`.superpowers/sdd/2026-09-26-resep-pdf-F4b/task-G0-diagnosis.md`). Commits
+`f28bc18`/`b37ebcf` (D1/D2), `27ce0e4`/`28a67f9`/`30aaa19` (D3/D4),
+`a42e3c3`/`671b827`/`fb395d0`/`82b247f` (D5/D6/D7), `32764d6` (D8), `ebdf2dc`
+(D9) on `feat/f4b-spec-tables`. All of it only ever writes `tabel_mk@2`/v2
+fields (no new recipe vocabulary), and `-k spec` (391 passed) plus the full
+suite (baseline-identical failures) are green after every step.
+
+- **Per-block body rows (TP-3).** A two-block table with a footer row no
+  longer assumes both blocks' bodies end on the same source row: `body_of()`
+  reads each block's own body length from its own key column (the column
+  that carries a short value on every body row — the same test
+  `rows_are_courses` uses; the first column when there is none), stopping at
+  the first row that column can't account for. Every per-column reader
+  (name/wrap column, segments, alignment, body font, `course_rows`,
+  `_facts`) reads that block's own rows, not the table's shared row count;
+  `footer_cells`/`footer_rules` drop what became body and re-clip from the
+  shared bottom.
+- **Chaining by a repeated header (TP-4).** A table on page *n+1* whose
+  header text and column edges (within `COPY_TOL_MM`) match a table ending
+  on page *n* is read as one table's continuation — unless page *n*'s member
+  has a footer row already (nothing to continue), or it reads as a copy
+  (page *n+1*'s numbering doesn't pick up where *n* left off, or its `kode`
+  column overlaps *n*'s), or page *n* is closed under its own tail (a
+  non-footer run, or another table, sits below its last row — the `ttd`
+  veto: a signature block closes the page, so nothing after it chains). The
+  continuation keeps its own header, so `y_lanjutan` is that header's top;
+  numbering is read left to right and must also carry across blocks
+  (left block 1..29, right block 30..58) for the numbering veto to count.
+- **`sejajar` only when every level truly pairs one course per side
+  (TP-7/G3).** `Facts.exact_rows` collects, per member × block, whether that
+  block's rows are `rows_are_courses`-exact; two blocks are read `sejajar`
+  only when every level both blocks are exact at is a real one-course-per-
+  side pairing, otherwise `mandiri` (the old shift-`geser_y` path). A
+  `sejajar` row's line count is the tallest line count among every MK level
+  with it (`SEJAJAR_TOL_MM`), not just its own, because the engine sizes a
+  paired row to its taller side.
+- **`h_baris_min`, read per block (TP-6, revised once more in D9).** A block
+  shows a floor when its rows split by line count still share one height:
+  the row(s) with the fewest lines must be as tall (`LINE_TOL_MM`) as the
+  rows with more. `h_baris_min` is written only when every block with
+  evidence agrees on that floor within `LINE_TOL_MM` — one field sizes both
+  blocks, so two blocks whose *fixed* row heights genuinely differ (e.g.
+  8.4mm vs 9.13mm) get no field at all rather than a blended value that
+  would distort one of them. The value written is the median floor (and
+  `h_pad`) across blocks with evidence. A full page whose last row is cut by
+  the page edge still counts capacity correctly (`_cut_breaks`/`content_below`
+  raise `batas_y` to the floor height, never past real content below the
+  table).
+- **`susunan.bawah` from every uneven page in the chain, not just the last
+  (TP-R1, fixed in D8).** A two-block table writes `bawah: rata` when *every*
+  page where the two blocks' course counts differ also closes level (within
+  `EDGE_TOL_PT`) — reading only the chain's last page (the original D3/D4
+  behaviour) missed a `rata` case whose last page happened to be even.
+  Applies to `mandiri` and `sejajar` alike, since the engine applies `rata`
+  the same way to both.
+- **`en_offset_label` (TP-1).** A biodata row whose EN label sits more than
+  `LABEL_EN_TOL_MM` (0.5mm) from the default 4.2mm gets its own
+  `en_offset_label`; `versi.py`'s `BARIS_BIODATA_V2` recognises it as a v2
+  feature.
+- **`tabel_daftar` inside a penutup `grup`, and NIM kept (TP-8).** The old
+  flat-list branches for a spilled legend, and for a legend left over under
+  `judul_ta`/`rekap`, are gone; a spill is now a `grup` (`penutup_lanjut`)
+  with `bagian_atas`, same as any other spilled penutup part, and a legend
+  left under the closing text is `grup` `penutup_bawah` + `bagian_atas`.
+  Separately, a purely numeric string in the penutup band (a NIM, a total)
+  is dropped as a stray page number only when it *also* reads as
+  page-number-shaped (`_page_like`) — a bare run of digits is kept as text
+  either way, so a NIM sitting next to a legend on a spilled page survives.
+- **Rule table wide-gap centring, extended (AA-5, fixed once in review).** A
+  column whose values are always narrower than its own header, whose values'
+  median centre sits within `HEAD_CENTRE_MM` of the header's centre, reads
+  `align`/`align_header` `C` even when the usual left/right-edge spread test
+  would call it `L`/`R` — but only when the values' median x0 is also more
+  than `HEAD_CENTRE_MM` from the header's own x0 (so a column whose values
+  genuinely start under the header's left edge stays `L`). Column edges then
+  split the gap down its middle, so a neighbouring header inherits the same
+  `C`. `mk2.py`'s header-height predictor uses the same whole-word wrap as
+  the SIAKAD engine's `PdfSpecTabelMk2::bungkus()` (a word that fits the
+  column width is never split), so predicted header line counts match.
+
 `tests/test_codegen_targets_unchanged.py` checks that every other target
 (`fpdf`/`tcpdf --mode template`, `convert --to docx-layout`/`html`) still
 writes what the base revision wrote, over all synthetic fixtures; set
