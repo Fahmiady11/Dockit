@@ -701,8 +701,9 @@ def _second_tables(mk, wanted: list[int], tambahan_pages: list[int], warnings: l
                 f"halaman {clash[0]}: tabel MK kedua (halaman {', '.join(map(str, pages))}) selain tabel_mk "
                 f"halaman {', '.join(str(m.page) for m in mk.members)}; resep hanya punya satu tabel_mk dan "
                 "baris MK tidak boleh dicetak statis (akan sama untuk setiap mahasiswa)",
-                hint="pakai sumber dengan satu tabel MK (mis. transkrip tidak per semester), pilih halaman "
-                     "lain dengan --pages, atau --target tcpdf/fpdf untuk replika statis")
+                hint="unggah PDF contoh yang setiap halamannya memuat satu tabel MK (mis. transkrip "
+                     "tidak per semester, atau tabel tambahan dipisah ke halaman sendiri), atau hubungi "
+                     "admin teknis")
 
 
 def _cap_batas(mk: dict, halaman: dict, warnings: list[str]) -> None:

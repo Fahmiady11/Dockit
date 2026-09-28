@@ -515,6 +515,9 @@ def test_fwd_i1_two_ruled_semester_tables_fail_with_tabel_mk_ganda(tmp_path):
         _build(tmp_path, F.make_semester_tables_pdf, ruled=True)
     assert err.value.code == "TABEL_MK_GANDA"
     assert "halaman 1" in str(err.value)
+    # NF-2: the hint is for the admin uploading the PDF in custom-report-ai -- no CLI flags
+    assert "satu tabel MK" in err.value.hint and "admin teknis" in err.value.hint
+    assert "--" not in err.value.hint and "tcpdf" not in err.value.hint
 
 
 def test_fwd_i1_two_unruled_semester_tables_fail_with_tabel_mk_ganda(tmp_path):
