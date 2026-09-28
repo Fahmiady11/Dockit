@@ -304,3 +304,38 @@ def test_d4_rata_valign_from_the_stretched_row_when_the_others_cannot_tell():
     assert out["susunan"]["bawah"] == "rata"
     assert out["valign_isi"] == "B"
     assert not any("diregangkan" in w for w in warnings)
+
+
+# ---------- D5 (G0 item 7): biodata en_offset_label ----------
+
+def _baselines(page) -> dict[str, list[float]]:
+    """Each shown string's baselines (mm from the page top)."""
+    height = float(page.mediabox.height)
+    out: dict[str, list[float]] = {}
+
+    def visit(text, cm, tm, font, size):
+        if text.strip():
+            out.setdefault(text.strip(), []).append((height - (tm[5] * cm[3] + cm[5])) / 2.8346)
+    page.extract_text(visitor_text=visit)
+    return out
+
+
+def test_d5_en_label_offset_is_measured_and_clears_the_next_row(tmp_path):
+    result = _build(tmp_path, F.make_tight_biodata_pdf)
+    bio = next(e for e in result.recipe["halaman"]["pertama"] if e["tipe"] == "biodata")
+    offsets = [row.get("en_offset_label") for row in bio["baris"]]
+    assert all(o is not None and abs(o - 3.2) <= 0.15 for o in offsets)
+    assert result.recipe["versi"] == 2
+    page = _render_pages(tmp_path, result)[0]
+    lines = _baselines(page)
+    pairs = [("Name", "Program Studi"), ("Study Program", "Nomor Induk"), ("Student Number", "Angkatan")]
+    for en, nxt in pairs:
+        en_base, next_base = lines[en][0], lines[nxt][0]
+        cap_top = next_base - 0.72 * 9 / 2.8346       # the next label's glyph top
+        assert en_base < cap_top, (en, en_base, cap_top)
+
+
+def test_d5_default_offset_writes_no_field(tmp_path):
+    result = _build(tmp_path, F.make_tight_biodata_pdf, en_gap=4.2, pitch=9.0)
+    bio = next(e for e in result.recipe["halaman"]["pertama"] if e["tipe"] == "biodata")
+    assert all("en_offset_label" not in row for row in bio["baris"])

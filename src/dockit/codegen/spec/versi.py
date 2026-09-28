@@ -13,7 +13,7 @@
 import re
 
 BIODATA_V2 = ("gaya_label", "warna_label", "warna_isi")
-BARIS_BIODATA_V2 = ("gaya_label", "warna_isi")
+BARIS_BIODATA_V2 = ("gaya_label", "warna_isi", "en_offset_label")
 REKAP_V2 = ("warna_isi", "align_isi")
 BARIS_REKAP_V2 = ("warna_isi",)
 PAGE_VAR = re.compile(r"\{(halaman|jumlah_halaman)(\|[^{}]*)?\}")

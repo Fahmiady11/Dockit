@@ -1154,3 +1154,26 @@ def make_side_by_side_stretched_pdf(path) -> Path:
         pdf.line(x, right_bottom, x, bottom)
     pdf.line(106, bottom, x1, bottom)
     return _finish(pdf, path)
+
+
+# -- F4b fix-wave G (D5-D7, 2026-09-28) ---------------------------------------
+
+
+def make_tight_biodata_pdf(path, *, en_gap: float = 3.2, pitch: float = 6.0) -> Path:
+    """G-D5 (TP-1): biodata rows `pitch` mm apart whose italic EN label sits
+    `en_gap` mm under its row (the engine's default is 4.2), over a small table."""
+    pdf = _pdf("P")
+    pdf.add_page()
+    _text(pdf, 12, 15, 6, "TRANSKRIP AKADEMIK", "B", 12)
+    y = 25
+    for label, label_en, value in [("Nama", "Name", "Contoh Mahasiswa"),
+                                   ("Program Studi", "Study Program", "Ilmu Contoh"),
+                                   ("Nomor Induk", "Student Number", "0000000001"),
+                                   ("Angkatan", "Class Of", "2020")]:
+        _text(pdf, 12, y, 3.6, label)
+        _text(pdf, 52, y, 3.6, ":", "B")
+        _text(pdf, 56, y, 3.6, value)
+        _text(pdf, 12, y + en_gap, 3.2, label_en, "I", 8, BLUE)
+        y += pitch
+    _mk2_table(pdf, 12, y + 6, 0, 6)
+    return _finish(pdf, path)

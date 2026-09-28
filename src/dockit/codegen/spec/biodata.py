@@ -21,7 +21,8 @@ substitution) is a warning.
 
 Geometry follows `PdfSpecEngine::biodata()`: label and value are
 `Cell(3.6)` at the row's `y`, the EN label a `Cell(3.2)` at `y + 4.2`
-(fixed -- a source EN label elsewhere is reported), the EN value a
+(v2 `en_offset_label` when the source's sits elsewhere by more than
+LABEL_EN_TOL_MM -- still reported for v1), the EN value a
 `MultiCell(w_isi, 2.8)` at `y + en_offset` (default 4.2). `bottom()`
 mirrors `ukurBiodata()` for Task 7's pagination.
 
@@ -352,6 +353,9 @@ def _element(ident: str, rows: list[dict], cluster: list[dict], runs: list[dict]
             if abs(offset - LABEL_EN_OFFSET_MM) > LABEL_EN_TOL_MM:
                 warnings.append(f"{ident}: label_en {item['label_en'][:30]!r} sits {offset}mm "
                                 f"under its row; biodata@1 draws it at {LABEL_EN_OFFSET_MM}mm")
+                # G-D5 (G0 item 7): recipe v2 draws it where the source did
+                item["en_offset_label"] = _clamped(offset, *EN_OFFSET_RANGE,
+                                                   f"{ident}: en_offset_label", warnings)
         item["isi"] = _joined(values, warnings)
         if value_en:
             item["isi_en"] = _joined(value_en, warnings)
@@ -487,7 +491,7 @@ def bottom(element: dict) -> float:
     for row in element["baris"]:
         low = max(low, row["y"] + LABEL_H_MM)
         if row.get("label_en"):
-            low = max(low, row["y"] + LABEL_EN_BOTTOM_MM)
+            low = max(low, row["y"] + row.get("en_offset_label", LABEL_EN_OFFSET_MM) + LABEL_EN_H_MM)
         if row.get("isi_en"):
             lines = _en_lines(row["isi_en"], font_en, element["w_isi"])
             low = max(low, row["y"] + row.get("en_offset", EN_OFFSET_DEFAULT)
