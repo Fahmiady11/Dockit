@@ -1004,6 +1004,10 @@ def _build(best, page_rules, page_height_mm, warnings) -> MkTable:
                      if len(members) > 1 else last_limit)
     batas_lanjutan = (min(units.mm(members[1].body_bottom) + BREAK_SLACK_MM, last_limit)
                       if len(members) > 2 else last_limit)
+    if len(members) == 2:
+        # spec B2: the only continuation page is also the last -- its bottom margin is the
+        # first page's (a short last page's own base says nothing about a full one)
+        batas_lanjutan = batas_pertama
     element = {
         "komponen": "tabel_mk@1",
         "y_pertama": units.mm(head.top),

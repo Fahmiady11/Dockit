@@ -1271,3 +1271,15 @@ def make_course_table_on_extra_page_pdf(path) -> Path:
     _text(pdf, 12, 15, 6, "LAMPIRAN MATA KULIAH PILIHAN", "B", 12)
     _mk2_table(pdf, 12, 30, 40, 6)
     return _finish(pdf, path)
+
+
+def make_one_page_numbered_pdf(path) -> Path:
+    """FW-D I-2 (tes6 shape): a one-page transcript -- table, signature -- with
+    "Halaman 1 dari 1" in its bottom band."""
+    pdf = _pdf("P")
+    pdf.add_page()
+    y = _title_and_biodata(pdf, 12, 15)
+    bottom = _mk2_table(pdf, 12, y + 6, 0, 20)
+    _ttd(pdf, 120, bottom + 6)
+    _text(pdf, 80, 285, 4, "Halaman 1 dari 1", w=50, align="C")
+    return _finish(pdf, path)

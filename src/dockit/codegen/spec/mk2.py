@@ -817,6 +817,8 @@ def upgrade(element: dict, facts: Facts, *, warnings: list[str], force: bool = F
     out["batas_y"] = dict(element["batas_y"])
     if h_baris_min is not None:
         _cut_breaks(out["batas_y"], facts, h_baris_min)
+        if len(facts.pages) == 2 and element["batas_y"].get("lanjutan") == element["batas_y"].get("pertama"):
+            out["batas_y"]["lanjutan"] = out["batas_y"]["pertama"]      # spec B2 follows the raise
     h_header = element["h_header"]
     if zone is not None:
         # unruled: the header zone the source's own rules draw

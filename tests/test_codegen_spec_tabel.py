@@ -305,7 +305,7 @@ def test_two_block_table_continuing_to_a_second_page_locks_geometry(tmp_path):
                                {"x": 100.0, "kolom": [14.0, 52.0, 10.0, 12.0]}]
     assert element["y_pertama"] == 40.0
     assert element["y_lanjutan"] == 25.0
-    assert element["batas_y"] == {"pertama": 277.9, "lanjutan": 289.0}
+    assert element["batas_y"] == {"pertama": 277.9, "lanjutan": 277.9}     # spec B2 (FW-D I-2)
     assert len(table.sample) == 76
     assert warnings == []
 

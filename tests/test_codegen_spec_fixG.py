@@ -582,3 +582,33 @@ def test_fwd_b5_a_course_table_on_an_extra_page_is_warned(tmp_path):
     result = _build(tmp_path, F.make_course_table_on_extra_page_pdf)
     assert len(result.sample["content"]) == 20
     assert any(w.startswith("tabel_di_halaman_tambahan") and "halaman 3" in w for w in result.warnings)
+
+
+# ---------- FW-D I-2: batas_y (spec B2) never reaches halaman.* content ----------
+
+def _lowest_top(elements, below):
+    from dockit.codegen import spec as S
+    tops = [S._top_mm(e) for e in elements if S._top_mm(e) > below]
+    return min(tops) if tops else None
+
+
+def test_fwd_i2_two_page_source_b2_and_page_number_cap(tmp_path):
+    """acuan-a shape: two table pages, "Halaman n dari 2" low on each."""
+    result = _build(tmp_path, F.make_page_numbers_pdf)
+    tm = result.recipe["tabel_mk"]
+    lanjutan_top = _lowest_top(result.recipe["halaman"]["lanjutan"], tm["y_lanjutan"] + tm["h_header"])
+    pertama_top = _lowest_top(result.recipe["halaman"]["pertama"], tm["y_pertama"] + tm["h_header"])
+    assert lanjutan_top is not None and pertama_top is not None
+    assert tm["batas_y"]["lanjutan"] <= tm["batas_y"]["pertama"]          # B2
+    assert tm["batas_y"]["lanjutan"] <= round(lanjutan_top - 1.0, 1)
+    assert tm["batas_y"]["pertama"] <= round(pertama_top - 1.0, 1)
+    assert not any("overlap" in w and "halaman." in w for w in result.warnings)
+
+
+def test_fwd_i2_one_page_source_caps_both_at_the_page_number(tmp_path):
+    """tes6 shape: one table page, the page number in halaman.pertama."""
+    result = _build(tmp_path, F.make_one_page_numbered_pdf)
+    tm = result.recipe["tabel_mk"]
+    top = _lowest_top(result.recipe["halaman"]["pertama"], tm["y_pertama"] + tm["h_header"])
+    assert top is not None and top > 280
+    assert tm["batas_y"]["pertama"] == round(top - 1.0, 1)

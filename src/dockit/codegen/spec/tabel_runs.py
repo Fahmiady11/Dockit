@@ -849,6 +849,8 @@ def _table(chain: list[PageTable], kosakata, page_height_mm: float,
     batas_pertama = min(filled(head, y_pertama, h_header), last_limit) if len(chain) > 1 else last_limit
     batas_lanjutan = (min(filled(chain[1], y_lanjutan, h_header), last_limit)
                       if len(chain) > 2 else last_limit)
+    if len(chain) == 2:
+        batas_lanjutan = batas_pertama      # spec B2, as tabel._build
     # the last page of a two-block table: when the source did not split it
     # the way `bagi_rata` would, fill left first up to where the source's
     # left block ends (only while that page's batas is its own)

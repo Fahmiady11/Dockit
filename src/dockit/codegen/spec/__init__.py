@@ -696,6 +696,32 @@ def _second_tables(mk, wanted: list[int], tambahan_pages: list[int], warnings: l
                      "lain dengan --pages, atau --target tcpdf/fpdf untuk replika statis")
 
 
+def _cap_batas(mk: dict, halaman: dict, warnings: list[str]) -> None:
+    """FW-D I-2: rows never run into what `halaman.pertama`/`halaman.lanjutan`
+    print under the table's header (a page number, a running footer -- text; a
+    table line kept static there is the table's own, never a limit): each
+    `batas_y` is capped at the top of that part's highest such element, less
+    BREAK_SLACK_MM. Only lowered; a cap at or above the header is reported and
+    left out (the validator needs room for a row)."""
+    batas = mk["batas_y"]
+    for part in ("pertama", "lanjutan"):
+        floor = mk[f"y_{part}"] + mk["h_header"]
+        tops = [_top_mm(e) for e in halaman.get(part) or []
+                if e.get("tipe") not in ("garis", "kotak") and _top_mm(e) > floor]
+        if not tops:
+            continue
+        cap = round(min(tops) - tabel.BREAK_SLACK_MM, 1)
+        if cap >= batas[part]:
+            continue
+        if cap <= floor:
+            warnings.append(f"tabel_mk: batas_y.{part} tidak dibatasi isi halaman.{part} di {min(tops)}mm "
+                            "(di atas header tabel)")
+            continue
+        warnings.append(f"tabel_mk: batas_y.{part} {batas[part]} -> {cap}mm, di atas isi halaman.{part} "
+                        f"(nomor halaman/kaki) di {round(min(tops), 1)}mm")
+        batas[part] = cap
+
+
 def _uses_page_count(recipe: dict) -> bool:
     return "{jumlah_halaman" in json.dumps(recipe["halaman"], ensure_ascii=False)
 
@@ -1205,6 +1231,7 @@ def build(pack, *, pages: list[int] | None = None, jenis: str | None = None) -> 
         # Task 23: the element as the recipe has it -- the upgrade may move the
         # unruled header zone (y_pertama/y_lanjutan)
         drawn_mk = recipe["tabel_mk"]
+        _cap_batas(drawn_mk, recipe["halaman"], warnings)
         _check_overlap(recipe["halaman"]["pertama"], drawn_mk["y_pertama"],
                        "halaman.pertama", "tabel_mk.y_pertama", warnings,
                        below_mm=drawn_mk["batas_y"]["pertama"])

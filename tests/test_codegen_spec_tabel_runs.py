@@ -34,7 +34,7 @@ def test_an_unruled_table_over_two_pages_is_one_chain(tmp_path):
     assert element["header"] == [["No"], ["Kode"], ["Mata Kuliah"], ["SKS"], ["Nilai", "Huruf"],
                                  ["Nilai", "Angka"], ["Mutu"]]
     assert (element["y_pertama"], element["y_lanjutan"], element["h_header"]) == (55.9, 24.9, 8.9)
-    assert element["batas_y"] == {"pertama": 250.6, "lanjutan": 289.0}
+    assert element["batas_y"] == {"pertama": 250.6, "lanjutan": 250.6}     # spec B2 (FW-D I-2)
     assert (element["h_baris"], element["h_pad"]) == (3.7, 0.7)   # pitch 4.4mm at 9pt
     assert element["garis_baris"] is False and element["warna_en"] == "#000000"
     assert len(table.sample) == 45
