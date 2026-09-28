@@ -519,3 +519,38 @@ def test_d8_mandiri_stepped_bottoms_write_no_bawah(tmp_path):
     tm = result.recipe["tabel_mk"]
     assert tm["susunan"].get("baris") != "sejajar"
     assert "bawah" not in tm["susunan"]
+
+
+# ---------- G-D9 (review-GD8): the row floor is read per block ----------
+
+def test_d9_blocks_with_different_fixed_row_heights_get_no_blended_floor(tmp_path):
+    """Left rows 8.4mm, right rows 9.13mm, each block's own rows fixed (1 or 2
+    lines): one h_baris_min cannot stand for both -- none, never their blend."""
+    result = _build(tmp_path, F.make_fixed_rows_two_block_pdf, p2_right=1, right_rows_p1=23,
+                    right_pitch=25 * 8.4 / 23)
+    assert "h_baris_min" not in result.recipe["tabel_mk"]
+
+
+def test_d9_blocks_agreeing_on_their_floor_keep_it():
+    """Hand-built: both blocks' one- and two-line rows 8.4mm -> 8.4."""
+    from dockit.codegen.spec import mk2, units
+    pt = units.PT_PER_MM
+
+    def line(top):
+        return mk2.Line(text="X", x0=12 * pt, x1=20 * pt, top=top * pt, bottom=(top + 3) * pt, size=8.0)
+
+    def block(x, heights_lines):
+        courses, y = [], 60.0
+        for h, n in heights_lines:
+            courses.append(mk2.Course(top=y * pt, bottom=(y + h) * pt,
+                                      cells=[[line(y + 4.2 * k) for k in range(n)], []]))
+            y += h
+        return mk2.BlockPage(page=1, cols=[(x * pt, (x + 30) * pt), ((x + 30) * pt, (x + 60) * pt)],
+                             header_top=50 * pt, header_bottom=60 * pt, courses=courses)
+
+    rows = [(8.4, 1), (8.4, 2), (8.4, 1), (8.4, 2), (8.4, 1)]
+    facts = mk2.Facts(pages=[[block(10, rows), block(110, rows)]], rules={1: []})
+    assert mk2._row_floor(facts, 4.2) == (8.4, 0.0)
+    other = [(9.2, 1), (9.2, 2), (9.2, 1), (9.2, 2), (9.2, 1)]
+    facts = mk2.Facts(pages=[[block(10, rows), block(110, other)]], rules={1: []})
+    assert mk2._row_floor(facts, 4.2) is None

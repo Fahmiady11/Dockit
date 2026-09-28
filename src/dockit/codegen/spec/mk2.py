@@ -943,31 +943,40 @@ def _row_floor(facts: Facts, h_baris: float, *, level: bool = False) -> tuple[fl
     `n x h_baris + h_pad` cannot show. With `level` (sejajar: a row is as tall as
     its tallest course), a row's line count is the most lines of any course
     level with it (SEJAJAR_TOL_MM) -- a one-line course beside a two-line one is
-    no evidence (review-GD34 #1). `h_baris_min` is that height (median),
-    `h_pad` what the rows of the most lines are taller than their lines. None
-    without that evidence (the linear model stays, no field). Rows as in
-    `_row_metrics`: exact rows only, a ruled block's last row left out (it may
-    be stretched)."""
+    no evidence (review-GD34 #1). Read per block (G-D9, review-GD8: pooling two
+    blocks of different fixed row heights gave a blend neither block has):
+    every block whose rows hold more than one line count must show the floor,
+    and those floors must agree within LINE_TOL_MM -- one field sizes both
+    blocks; else None. `h_baris_min` is the blocks' floor (median rows of the
+    fewest lines, then the median across blocks), `h_pad` what the rows of the
+    most lines are taller than their lines. Rows as in `_row_metrics`: exact
+    rows only, a ruled block's last row left out (it may be stretched)."""
     if not facts.exact_rows:
         return None
-    heights: dict[int, list[float]] = {}
     tol = SEJAJAR_TOL_MM * units.PT_PER_MM
+    per_block: dict[int, dict[int, list[float]]] = {}
     for page in facts.pages:
         every = [c for bp in page for c in bp.courses]
-        for bp in page:
+        for b, bp in enumerate(page):
+            heights = per_block.setdefault(b, {})
             for course in bp.courses[:-1] if not facts.unruled else bp.courses:
                 n = _course_lines(facts, course)
                 if level:
                     n = max([n] + [_course_lines(facts, o) for o in every if abs(o.top - course.top) <= tol])
                 heights.setdefault(n, []).append(_mm(course.bottom - course.top))
-    if len(heights) < 2:
+    floors, pads = [], []
+    for heights in per_block.values():
+        if len(heights) < 2:
+            continue      # one line count only: this block says nothing
+        fewest, most = min(heights), max(heights)
+        base = statistics.median(heights[fewest])
+        if not any(abs(statistics.median(v) - base) <= LINE_TOL_MM for n, v in heights.items() if n != fewest):
+            return None   # this block's rows grow with their lines
+        floors.append(base)
+        pads.append(statistics.median(h - most * h_baris for h in heights[most]))
+    if not floors or max(floors) - min(floors) > LINE_TOL_MM:
         return None
-    fewest, most = min(heights), max(heights)
-    base = statistics.median(heights[fewest])
-    if not any(abs(statistics.median(v) - base) <= LINE_TOL_MM for n, v in heights.items() if n != fewest):
-        return None
-    pad = statistics.median(h - most * h_baris for h in heights[most])
-    return round(base, 2), round(min(20.0, max(0.0, pad)), 2)
+    return round(statistics.median(floors), 2), round(min(20.0, max(0.0, statistics.median(pads))), 2)
 
 
 def _cut_breaks(batas: dict, facts: Facts, h_baris_min: float) -> None:
