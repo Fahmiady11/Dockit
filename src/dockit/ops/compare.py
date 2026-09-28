@@ -96,8 +96,12 @@ def compare(a, b, out_dir, *, mode: str = "text+visual",
             try:
                 left_image = raster.render_page_image(a, n, dpi=100)
                 right_image = raster.render_page_image(b, n, dpi=100)
-            except DockitError:
+            except DockitError as err:
+                # cra final-review I1: a page that could not be rasterised is never
+                # left out of the report (a caller would read it as passed)
                 left_image = right_image = None
+                detail["error"] = err.code
+                page_changed = True
             if left_image is not None:
                 similarity = page_similarity(left_image, right_image)
                 detail["similarity"] = similarity

@@ -75,3 +75,22 @@ def test_unknown_mode_is_rejected(text_pdf, tmp_path):
     with pytest.raises(DockitError) as caught:
         compare.compare(text_pdf, text_pdf, tmp_path / "diff", mode="vibes")
     assert caught.value.code == "BAD_INPUT"
+
+
+def test_a_page_that_cannot_be_rasterised_is_reported_never_left_out(text_pdf, tmp_path, monkeypatch):
+    """cra final-review I1: pdftoppm failing on one page of either PDF gave no
+    detail, and the gate read the missing page as passed. The page now carries
+    an `error` (the DockitError code) and counts as changed."""
+    from dockit.ingest import raster
+    real = raster.render_page_image
+
+    def flaky(path, n, dpi=100):
+        if n == 2:
+            raise DockitError("MISSING_BACKEND", "pdftoppm failed on page 2")
+        return real(path, n, dpi=dpi)
+    monkeypatch.setattr(raster, "render_page_image", flaky)
+    result = compare.compare(text_pdf, text_pdf, tmp_path / "diff", mode="visual")
+    assert 2 in result["changed"]
+    errors = [d for d in result["details"] if d["page"] == 2]
+    assert errors == [{"page": 2, "error": "MISSING_BACKEND"}]
+    assert all("error" not in d for d in result["details"] if d["page"] != 2)
