@@ -641,6 +641,37 @@ def _run_table_base(mk, table_part: list[dict]) -> float:
     return max(text_bottom, units.mm(mk.last.bottom))
 
 
+def _content_below(mk, parts: dict) -> dict[int, float]:
+    """review-GD34 #2/#2b: per table page, the top (mm) of the highest text under
+    the table that is not the table's own -- a run inside one body column of a
+    block and above where the page's last row would end at its tallest row's
+    height is the last row's own line hanging under a frame the page cut short."""
+    out: dict[int, float] = {}
+    by_page = {page[0].page: page for page in (mk.facts.pages or []) if page}
+    for m in mk.members:
+        if m.page not in parts:
+            continue
+        cols, reach = [], m.body_bottom
+        page = by_page.get(m.page, [])
+        courses = [c for bp in page for c in bp.courses]
+        if courses:
+            reach = max(c.top for c in courses) + max(c.bottom - c.top for c in courses)
+        for bp in page:
+            cols += bp.cols
+        tops = []
+        for run in parts[m.page][0]:
+            y = float(run["y"])
+            if y <= m.body_bottom:
+                continue
+            x0, x1 = float(run["x"]), float(run["x"]) + text.ink(run)
+            own = y < reach and any(a - TOL_PT <= x0 and x1 <= b + TOL_PT for a, b in cols)
+            if not own:
+                tops.append(units.mm(y))
+        if tops:
+            out[m.page] = min(tops)
+    return out
+
+
 def _uses_page_count(recipe: dict) -> bool:
     return "{jumlah_halaman" in json.dumps(recipe["halaman"], ensure_ascii=False)
 
@@ -1139,10 +1170,7 @@ def build(pack, *, pages: list[int] | None = None, jenis: str | None = None) -> 
         if mk.facts is not None:
             # review-GD34 #2: what each table page prints under the table (a page line,
             # a footer) -- a raised batas_y never reaches into it
-            mk.facts.content_below = {
-                m.page: min(units.mm(float(r["y"])) for r in parts[m.page][0] if float(r["y"]) > m.body_bottom)
-                for m in mk.members
-                if m.page in parts and any(float(r["y"]) > m.body_bottom for r in parts[m.page][0])}
+            mk.facts.content_below = _content_below(mk, parts)
             # F4b amendment §14.5 A: tabel_mk@2 when the source needs it (lowest component otherwise)
             recipe["tabel_mk"] = mk2.upgrade(mk.element, mk.facts, warnings=warnings,
                                              force=_uses_page_count(recipe))

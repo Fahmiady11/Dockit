@@ -1121,8 +1121,6 @@ def make_fixed_rows_two_block_pdf(path, *, per_block: int = 25, p2_left: int = 1
     y = _title_and_biodata(pdf, 12, 15)
     left_rows = ["wrap" if k % 5 == 2 and not pair_wraps else "one" for k in range(per_block)]
     right_rows = ["wrap" if k % 5 == 4 or pair_wraps else "one" for k in range(per_block)]
-    if cut_last:
-        left_rows[-1] = right_rows[-1] = "one"     # the cut row's one line fits its 4.4mm
     if double_row:
         left_rows[3] = "wrap"
         right_rows[3] = "two"

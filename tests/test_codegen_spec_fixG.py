@@ -212,6 +212,9 @@ def test_d4_a_last_row_cut_by_the_page_keeps_the_page_capacity(tmp_path):
     many rows as the source's."""
     result = _build(tmp_path, F.make_fixed_rows_two_block_pdf, cut_last=True)
     assert abs(result.recipe["tabel_mk"]["h_baris_min"] - 8.4) <= 0.1
+    # review-GD34b: the cut row's own second line, hanging under the cut frame, is
+    # table text, never page content capping the break (64 + 24 x 8.4 + 8.4 + 1)
+    assert result.recipe["tabel_mk"]["batas_y"]["pertama"] == 275.0
     first = _render_pages(tmp_path, result)[0].extract_text()
     assert sum(1 for n in range(1, 51) if f"MK{100 + n}" in first) == 50
 
