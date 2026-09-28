@@ -765,7 +765,11 @@ def detect(page_runs: dict[int, list[dict]], *, kosakata, page_height_mm: float,
     if best is None:
         return None
     warnings.extend(best[1])
-    return best[0][0]
+    table = best[0][0]
+    # FW-D I-1: every other chain that qualified (a second course table), for build()
+    table.rivals = [[m.page for m in found[0].members] for found, _, keys in accepted
+                    if found is not best[0] and not keys & best[2]]
+    return table
 
 
 def _table(chain: list[PageTable], kosakata, page_height_mm: float,

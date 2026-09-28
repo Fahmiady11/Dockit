@@ -11,6 +11,7 @@ import pytest
 from dockit.codegen import spec
 from dockit.codegen.spec import tabel, tabel_runs, units
 from dockit.docpack import DocPack
+from dockit.errors import DockitError
 from dockit.ingest import ingest
 from tests import spec_fixtures as F
 from tests.spec_helpers import validate
@@ -121,17 +122,23 @@ def test_b3_merge_keeps_exact_rows_notes_and_aligns(tmp_path, monkeypatch):
 
 # ---------- #4 / #5 / #6: B3 pairing ----------
 
+def _ganda(tmp_path, **kw):
+    """FW-D I-1: an unpaired second course table on the page fails the build
+    (it used to stay a separate static table)."""
+    try:
+        _build(tmp_path, _pair_pdf, **kw)
+    except DockitError as err:
+        return err.code
+    return None
+
+
 def test_b3_a_different_column_pattern_stays_separate(tmp_path):
-    result = _build(tmp_path, _pair_pdf, right_widths=[8, 20, 34, 8, 10, 10])
-    assert len(result.recipe["tabel_mk"]["blok"]) == 1
-    assert not any(B3_WARNING in w for w in result.warnings)
+    assert _ganda(tmp_path, right_widths=[8, 20, 34, 8, 10, 10]) == "TABEL_MK_GANDA"
 
 
 def test_b3_a_table_further_down_than_partner_top_stays_separate(tmp_path):
     assert tabel.PARTNER_TOP_MM < 20.0
-    result = _build(tmp_path, _pair_pdf, drop=20.0)
-    assert len(result.recipe["tabel_mk"]["blok"]) == 1
-    assert not any(B3_WARNING in w for w in result.warnings)
+    assert _ganda(tmp_path, drop=20.0) == "TABEL_MK_GANDA"
 
 
 def test_b3_column_starts_within_partner_tol_pair_and_beyond_do_not(tmp_path):
@@ -139,8 +146,7 @@ def test_b3_column_starts_within_partner_tol_pair_and_beyond_do_not(tmp_path):
     near = _build(tmp_path / "near", _pair_pdf, right_widths=[8, 14, 41.3, 6.7, 10, 10])   # 1.3mm off
     assert len(near.recipe["tabel_mk"]["blok"]) == 2
     assert any(B3_WARNING in w for w in near.warnings)
-    far = _build(tmp_path / "far", _pair_pdf, right_widths=[8, 14, 42.0, 6.0, 10, 10])      # 2.0mm off
-    assert len(far.recipe["tabel_mk"]["blok"]) == 1
+    assert _ganda(tmp_path / "far", right_widths=[8, 14, 42.0, 6.0, 10, 10]) == "TABEL_MK_GANDA"  # 2.0mm off
 
 
 def test_b3_pairs_a_longer_left_chain_when_the_right_table_was_picked(tmp_path, monkeypatch):

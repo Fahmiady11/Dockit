@@ -672,6 +672,30 @@ def _content_below(mk, parts: dict) -> dict[int, float]:
     return out
 
 
+def _second_tables(mk, wanted: list[int], tambahan_pages: list[int], warnings: list[str]) -> None:
+    """FW-D I-1 (owner ruling): a second course table that qualified -- not the
+    side-by-side partner (B3), not a copy (B6) -- on a page the recipe draws
+    would be printed as static text, the source student's courses on every
+    student's document. The recipe has one tabel_mk: fail with
+    TABEL_MK_GANDA instead. On a halaman.tambahan page it stays primitives
+    with spec B5's `tabel_di_halaman_tambahan` warning."""
+    for pages in mk.rivals:
+        drawn = [n for n in pages if n in wanted]
+        extra = [n for n in drawn if n in tambahan_pages]
+        for n in extra:
+            warnings.append(f"tabel_di_halaman_tambahan: halaman {n} memuat tabel MK kedua; tidak didukung, "
+                            "digambar sebagai primitif halaman.tambahan (B5)")
+        clash = [n for n in drawn if n not in tambahan_pages]
+        if clash:
+            raise DockitError(
+                "TABEL_MK_GANDA",
+                f"halaman {clash[0]}: tabel MK kedua (halaman {', '.join(map(str, pages))}) selain tabel_mk "
+                f"halaman {', '.join(str(m.page) for m in mk.members)}; resep hanya punya satu tabel_mk dan "
+                "baris MK tidak boleh dicetak statis (akan sama untuk setiap mahasiswa)",
+                hint="pakai sumber dengan satu tabel MK (mis. transkrip tidak per semester), pilih halaman "
+                     "lain dengan --pages, atau --target tcpdf/fpdf untuk replika statis")
+
+
 def _uses_page_count(recipe: dict) -> bool:
     return "{jumlah_halaman" in json.dumps(recipe["halaman"], ensure_ascii=False)
 
@@ -799,6 +823,8 @@ def build(pack, *, pages: list[int] | None = None, jenis: str | None = None) -> 
         if after and not _repeats_head(parts, after[0], head_page):
             spill_page = after[0]
         tambahan_pages = [n for n in after if n != spill_page]
+    if mk is not None:
+        _second_tables(mk, wanted, tambahan_pages, warnings)
     if len(tambahan_pages) > MAX_TAMBAHAN:
         raise DockitError("TOO_MANY_ELEMENTS",
                           f"halaman.tambahan: {len(tambahan_pages)} halaman, melebihi batas resep "

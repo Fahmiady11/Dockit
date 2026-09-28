@@ -1230,3 +1230,44 @@ def make_closing_spill_with_legend_pdf(path, *, short_value: bool = False) -> Pa
     legend_bottom = _scale_legend(pdf, 12, 30)
     _ttd(pdf, 110, legend_bottom + 6)
     return _finish(pdf, path)
+
+
+# -- F4b final fix wave (FW-D, 2026-09-28) -------------------------------------
+
+
+def make_semester_tables_pdf(path, *, ruled: bool = True) -> Path:
+    """FW-D I-1: a semester-grouped transcript -- two course tables stacked on
+    one page ("Semester 1" over 6 courses, "Semester 2" over 7 or 8 others),
+    ruled or unruled, then the signature."""
+    pdf = _pdf("P")
+    pdf.add_page()
+    y = _title_and_biodata(pdf, 12, 15)
+    _text(pdf, 12, y + 2, 4, "Semester 1", "B", 10)
+    if ruled:
+        b1 = _ruled_course_table(pdf, 12, y + 8, TWO_BLOCK_HEADS, _mk_courses(6), TWO_BLOCK_WIDTHS)
+        _text(pdf, 12, b1 + 6, 4, "Semester 2", "B", 10)
+        other = [(f"MK2{i:02d}", *rest) for i, (_, *rest) in enumerate(_mk_courses(7))]
+        bottom = _ruled_course_table(pdf, 12, b1 + 12, TWO_BLOCK_HEADS, other, TWO_BLOCK_WIDTHS)
+    else:
+        b1 = _unruled_table(pdf, y + 8, 0, 6)
+        _text(pdf, 12, b1 + 4, 4, "Semester 2", "B", 10)
+        bottom = _unruled_table(pdf, b1 + 10, 6, 8)
+    _ttd(pdf, 110, bottom + 8)
+    return _finish(pdf, path)
+
+
+def make_course_table_on_extra_page_pdf(path) -> Path:
+    """FW-D / spec B5: a one-page transcript closed by its signature, a notes
+    page (the penutup's spill), then an extra page holding another course
+    table (other courses, fewer rows: no copy)."""
+    pdf = _pdf("P")
+    pdf.add_page()
+    y = _title_and_biodata(pdf, 12, 15)
+    bottom = _mk2_table(pdf, 12, y + 6, 0, 20)
+    _ttd(pdf, 120, bottom + 6)
+    pdf.add_page()
+    _text(pdf, 12, 20, 4, "Catatan: dokumen contoh", "", 9)
+    pdf.add_page()
+    _text(pdf, 12, 15, 6, "LAMPIRAN MATA KULIAH PILIHAN", "B", 12)
+    _mk2_table(pdf, 12, 30, 40, 6)
+    return _finish(pdf, path)

@@ -166,7 +166,7 @@ def test_b6_a_later_chain_repeating_the_table_is_a_copy(tmp_path):
 def test_b6_build_skips_exactly_the_pages_tabel_marks_as_copies(tmp_path, monkeypatch):
     """The ruled path: tabel._copies finds the copy chain, MkTable.copy_pages
     carries it, and build() ignores those pages -- without it, page 2 is not
-    a copy any more (it is read as the pages after the table)."""
+    a copy any more: a second course table on a drawn page (FW-D I-1)."""
     seen = []
     real = spec.tabel._copies
 
@@ -177,9 +177,12 @@ def test_b6_build_skips_exactly_the_pages_tabel_marks_as_copies(tmp_path, monkey
     _build(tmp_path / "a", spec_fixtures.make_copy_chain_pdf)
     assert seen == [[2]]
     monkeypatch.setattr(spec.tabel, "_copies", lambda *a, **k: [])
-    result = _build(tmp_path / "b", spec_fixtures.make_copy_chain_pdf)
-    assert "halaman_diabaikan" not in result.stats
-    assert result.stats["urutan_halaman"] == [1, 2]
+    try:
+        _build(tmp_path / "b", spec_fixtures.make_copy_chain_pdf)
+    except DockitError as err:
+        assert err.code == "TABEL_MK_GANDA"
+    else:
+        raise AssertionError("expected TABEL_MK_GANDA")
 
 
 def test_e_course_header_only_needs_a_vocabulary_header_without_course_rows(tmp_path):

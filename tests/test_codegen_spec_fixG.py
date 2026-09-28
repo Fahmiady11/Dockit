@@ -554,3 +554,31 @@ def test_d9_blocks_agreeing_on_their_floor_keep_it():
     other = [(9.2, 1), (9.2, 2), (9.2, 1), (9.2, 2), (9.2, 1)]
     facts = mk2.Facts(pages=[[block(10, rows), block(110, other)]], rules={1: []})
     assert mk2._row_floor(facts, 4.2) is None
+
+
+# ---------- FW-D I-1: a second course table is never static text ----------
+
+def test_fwd_i1_two_ruled_semester_tables_fail_with_tabel_mk_ganda(tmp_path):
+    import pytest
+
+    from dockit.errors import DockitError
+    with pytest.raises(DockitError) as err:
+        _build(tmp_path, F.make_semester_tables_pdf, ruled=True)
+    assert err.value.code == "TABEL_MK_GANDA"
+    assert "halaman 1" in str(err.value)
+
+
+def test_fwd_i1_two_unruled_semester_tables_fail_with_tabel_mk_ganda(tmp_path):
+    import pytest
+
+    from dockit.errors import DockitError
+    with pytest.raises(DockitError) as err:
+        _build(tmp_path, F.make_semester_tables_pdf, ruled=False)
+    assert err.value.code == "TABEL_MK_GANDA"
+    assert "halaman 1" in str(err.value)
+
+
+def test_fwd_b5_a_course_table_on_an_extra_page_is_warned(tmp_path):
+    result = _build(tmp_path, F.make_course_table_on_extra_page_pdf)
+    assert len(result.sample["content"]) == 20
+    assert any(w.startswith("tabel_di_halaman_tambahan") and "halaman 3" in w for w in result.warnings)

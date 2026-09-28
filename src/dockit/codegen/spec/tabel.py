@@ -84,6 +84,8 @@ class MkTable:
     facts: object = None     # mk2.Facts: the source geometry tabel_mk@2 is read from
     extra_ids: set = field(default_factory=set)   # manifest tables merged in as a block (B3)
     copy_pages: list[int] = field(default_factory=list)   # pages of a later chain copying this one (B6)
+    rivals: list[list[int]] = field(default_factory=list)  # FW-D I-1: pages of every other chain that
+                                                           # qualified -- no partner, no copy
 
     @property
     def first_page(self) -> int:
@@ -718,6 +720,12 @@ def detect(pack, *, page_rules: dict[int, list[dict]], page_height_mm: float,
         warnings.extend(w for w in own if w not in warnings)   # the right table's own findings
         table = _merge(table, right, warnings)
     table.copy_pages = _copies(best, partner, candidates, kosakata, warnings)
+    if kosakata is not None:
+        # without a vocabulary a legend's cells alone can pass the score: only with one
+        # is another qualifying chain a second course table
+        table.rivals = [[m.page for m in c.members] for c in candidates
+                        if c is not best and c is not partner
+                        and not {m.page for m in c.members} <= set(table.copy_pages)]
     return table
 
 
