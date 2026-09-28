@@ -1061,7 +1061,9 @@ FIXED_HEADS = ["No", "Kode", "Mata Kuliah", "SKS", "Nilai"]
 
 def make_fixed_rows_two_block_pdf(path, *, per_block: int = 25, p2_left: int = 1,
                                   double_row: bool = False, cut_last: bool = False,
-                                  pair_wraps: bool = False, footer_at: float | None = None) -> Path:
+                                  pair_wraps: bool = False, footer_at: float | None = None,
+                                  p2_right: int = 0, right_rows_p1: int | None = None,
+                                  right_pitch: float | None = None) -> Path:
     """G-D3/D4 (TP-6/TP-7/item 10): one fully ruled lattice table, two blocks
     under a twin header, every row 8.4mm high whether its name takes one line
     or two (line pitch 4.2mm; text at the row top). Page 1 holds `per_block`
@@ -1072,7 +1074,13 @@ def make_fixed_rows_two_block_pdf(path, *, per_block: int = 25, p2_left: int = 1
     `cut_last`, page 1's last row is cut short by the page (its frame 4.4mm).
     With `pair_wraps`, every left course takes one line and every right course
     two: each row's height is its two-line course's (no evidence of a floor).
-    `footer_at`: a page line ("Halaman n dari 2") at that y (mm) on each page."""
+    `footer_at`: a page line ("Halaman n dari 2") at that y (mm) on each page.
+    `p2_right`: courses of the right block on page 2 (framed as the left's).
+    `right_rows_p1`: the right block's rows on page 1 when fewer than
+    `per_block`, its frame closed at its own last row, each block then drawn as
+    its own ruled table on both pages; `right_pitch` (mm): the right block's row
+    height there (independent row bounds -- 25 x 8.4 / 23 ends level with the
+    left block: gelombang3)."""
     row_h, pitch, head_h = 8.4, 4.2, 8.0
     block_w = sum(FIXED_WIDTHS)
     pdf = _pdf("P")
@@ -1090,45 +1098,62 @@ def make_fixed_rows_two_block_pdf(path, *, per_block: int = 25, p2_left: int = 1
             _text(pdf, x0 + sum(FIXED_WIDTHS[:2]), y + pitch, pitch, "Lanjutan Nama", "", 8,
                   w=FIXED_WIDTHS[2])
 
-    def table(top, rows_left, rows_right, frame_rows, cut=0.0):
+    def table(top, rows_left, rows_right, frame_rows, cut=0.0, right_frame=None, pitch_r=row_h):
         left = 12
         right = left + 2 * block_w
+        gap = 4.0 if right_frame is not None else 0.0    # two tables of their own, side by side
         for b in range(2):
-            x = left + b * block_w
+            x = left + b * (block_w + gap)
             for w, head in zip(FIXED_WIDTHS, FIXED_HEADS):
                 _text(pdf, x, top + 2, 4, head, "B", 8, w=w, align="C")
                 x += w
         body = top + head_h
         for b, rows in enumerate((rows_left, rows_right)):
-            x0 = left + b * block_w
+            x0 = left + b * (block_w + gap)
             for k, spec in enumerate(rows):
-                y = body + k * row_h
+                y = body + k * (pitch_r if b == 1 else row_h)
                 if spec == "two":
                     course(x0, y)
                     course(x0, y + pitch)
                 else:
                     course(x0, y, lines2=spec == "wrap")
         bottom = body + frame_rows * row_h - cut
-        for yy in [top, body] + [body + k * row_h for k in range(1, frame_rows)] + [bottom]:
-            pdf.line(left, yy, right, yy)
-        x = left
-        for w in [0] + FIXED_WIDTHS * 2:
-            x += w
-            pdf.line(x, top, x, bottom)
+        if right_frame is None:
+            for yy in [top, body] + [body + k * row_h for k in range(1, frame_rows)] + [bottom]:
+                pdf.line(left, yy, right, yy)
+            x = left
+            for w in [0] + FIXED_WIDTHS * 2:
+                x += w
+                pdf.line(x, top, x, bottom)
+            return bottom
+        for b, rows in enumerate((frame_rows, right_frame)):
+            x0 = left + b * (block_w + gap)
+            h = pitch_r if b == 1 else row_h
+            low = body + rows * h - (cut if b == 0 else 0.0)
+            for yy in [top, body] + [body + k * h for k in range(1, rows)] + [low]:
+                pdf.line(x0, yy, x0 + block_w, yy)
+            x = x0
+            for w in [0] + FIXED_WIDTHS:
+                x += w
+                pdf.line(x, top, x, low)
         return bottom
 
     pdf.add_page()
     y = _title_and_biodata(pdf, 12, 15)
     left_rows = ["wrap" if k % 5 == 2 and not pair_wraps else "one" for k in range(per_block)]
     right_rows = ["wrap" if k % 5 == 4 or pair_wraps else "one" for k in range(per_block)]
+    if right_rows_p1 is not None:
+        right_rows = right_rows[:right_rows_p1]
     if double_row:
         left_rows[3] = "wrap"
         right_rows[3] = "two"
-    table(y + 4, left_rows, right_rows, per_block, cut=4.0 if cut_last else 0.0)
+    table(y + 4, left_rows, right_rows, per_block, cut=4.0 if cut_last else 0.0,
+          right_frame=right_rows_p1, pitch_r=right_pitch or row_h)
     if footer_at is not None:
         _text(pdf, 80, footer_at, 4, "Halaman 1 dari 2", w=50, align="C")
     pdf.add_page()
-    bottom = table(20, ["one"] * p2_left, [], p2_left)
+    bottom = table(20, ["one"] * p2_left, ["one"] * p2_right, p2_left,
+                   right_frame=p2_right if right_rows_p1 is not None else None)
     if footer_at is not None:
         _text(pdf, 80, footer_at, 4, "Halaman 2 dari 2", w=50, align="C")
     _ttd(pdf, 120, bottom + 6)

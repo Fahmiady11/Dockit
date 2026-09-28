@@ -480,3 +480,42 @@ def test_d6_a_short_colon_value_in_the_spill_band_is_kept(tmp_path):
     result = _build(tmp_path, F.make_closing_spill_with_legend_pdf, short_value=True)
     assert ": 144" in json.dumps(result.recipe, ensure_ascii=False)
     assert not any("144" in w and "dibuang" in w for w in result.warnings)
+
+
+
+# ---------- G-D8 (TP-R1): susunan.bawah for mandiri, read on every table page ----------
+
+def _block_bottoms(page, x_ranges):
+    """Per block (x0, x1 mm), the lowest horizontal line drawn across it."""
+    from tests.test_codegen_spec_fix29b import _segments
+    out = []
+    for x0, x1 in x_ranges:
+        ys = [y1 for a, y1, b, y2 in _segments(page)
+              if abs(y1 - y2) < 0.05 and min(a, b) <= x0 + 1 and max(a, b) >= x1 - 1]
+        out.append(max(ys))
+    return out
+
+
+def test_d8_mandiri_level_bottoms_on_a_full_page_are_rata(tmp_path):
+    """gelombang3 shape: blocks with independent rows (mandiri), page 1 uneven
+    counts in frames ending level, page 2 as many courses in each block."""
+    result = _build(tmp_path, F.make_fixed_rows_two_block_pdf, p2_right=1, right_rows_p1=23,
+                    right_pitch=25 * 8.4 / 23)
+    assert result.stats["urutan_halaman"] == [1, 2]
+    assert len(result.sample["content"]) == 25 + 23 + 2
+    tm = result.recipe["tabel_mk"]
+    assert tm["susunan"].get("baris") != "sejajar"
+    assert tm["susunan"].get("bawah") == "rata"
+    page = _render_pages(tmp_path, result)[0]
+    blocks = [(b["x"], b["x"] + sum(b["kolom"])) for b in tm["blok"]]
+    left, right = _block_bottoms(page, blocks)
+    assert abs(left - right) <= 0.2
+
+
+def test_d8_mandiri_stepped_bottoms_write_no_bawah(tmp_path):
+    result = _build(tmp_path, F.make_fixed_rows_two_block_pdf, p2_right=1, right_rows_p1=22,
+                    right_pitch=25 * 8.4 / 23)
+    assert len(result.sample["content"]) == 25 + 22 + 2
+    tm = result.recipe["tabel_mk"]
+    assert tm["susunan"].get("baris") != "sejajar"
+    assert "bawah" not in tm["susunan"]

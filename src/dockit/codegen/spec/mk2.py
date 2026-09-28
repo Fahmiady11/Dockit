@@ -687,7 +687,7 @@ def upgrade(element: dict, facts: Facts, *, warnings: list[str], force: bool = F
         h_baris_min, h_pad = floor
         reasons.append("h_baris_min")
     bawah = _bawah(facts) if blocks == 2 else None
-    stretched = _stretched(facts) if bawah == "rata" else None
+    stretched = _stretched(facts) if bawah == "rata" else set()
     body_stacks, stretched_stacks = [], []
     for page in facts.pages:
         for bp in page:
@@ -696,7 +696,7 @@ def upgrade(element: dict, facts: Facts, *, warnings: list[str], force: bool = F
                     ls = course.cells[c] + (course.en if c == name else [])
                     if ls:
                         n = len({round(ln.top) for ln in ls})
-                        (stretched_stacks if course is stretched else body_stacks).append(
+                        (stretched_stacks if id(course) in stretched else body_stacks).append(
                             (min(ln.top for ln in ls), max(ln.bottom for ln in ls),
                              course.top, course.bottom, n * h_baris * pt, h_pad / 2 * pt))
     if not stretched_stacks:
@@ -992,25 +992,38 @@ def _cut_breaks(batas: dict, facts: Facts, h_baris_min: float) -> None:
         batas[jenis] = max(batas[jenis], y)
 
 
+def _uneven_pages(facts: Facts) -> list[list[BlockPage]]:
+    """The table pages whose two blocks hold a different number of courses (and
+    at least one course): where a shared bottom would show."""
+    return [page for page in facts.pages
+            if len(page) == 2 and len(page[0].courses) != len(page[1].courses)
+            and any(bp.courses for bp in page)]
+
+
 def _bawah(facts: Facts) -> str | None:
-    """G-D4 (item 10): `rata` when, on the chain's last page, the two blocks hold
-    a different number of courses and their frames end level (within
-    EDGE_TOL_PT) -- the shorter block drawn on down to the other's bottom;
-    stepped frames or equal counts say nothing (the engine's `sendiri`)."""
-    page = facts.pages[-1] if facts.pages else []
-    if len(page) != 2 or len(page[0].courses) == len(page[1].courses):
+    """G-D4 (item 10) / G-D8 (TP-R1): `rata` when on every table page whose two
+    blocks hold a different number of courses their frames end level (within
+    EDGE_TOL_PT) -- the shorter block drawn on down to the other's bottom --
+    as the engine applies it on every page, sejajar or mandiri; a stepped page,
+    or no page with uneven counts, says nothing (the engine's `sendiri`). Before
+    G-D8 only the chain's last page was read, so a mandiri source whose full
+    page shows the shared bottom and whose last page is even got none."""
+    pages = _uneven_pages(facts)
+    if not pages:
         return None
-    if not any(bp.courses for bp in page):
-        return None
-    return "rata" if abs(page[0].frame_end - page[1].frame_end) <= EDGE_TOL_PT else None
+    level = all(abs(page[0].frame_end - page[1].frame_end) <= EDGE_TOL_PT for page in pages)
+    return "rata" if level else None
 
 
-def _stretched(facts: Facts) -> Course | None:
-    """The shorter block's last course on the chain's last page (the row `rata`
-    stretches), when that block has one."""
-    page = facts.pages[-1]
-    short = min(page, key=lambda bp: len(bp.courses))
-    return short.courses[-1] if short.courses else None
+def _stretched(facts: Facts) -> set[int]:
+    """ids of the rows `rata` stretches: on each uneven page, the last course of
+    the block holding fewer courses, when it has one."""
+    out = set()
+    for page in _uneven_pages(facts):
+        short = min(page, key=lambda bp: len(bp.courses))
+        if short.courses:
+            out.add(id(short.courses[-1]))
+    return out
 
 
 ZONE_REACH_MM = 6.0      # unruled: a full-width rule this close above/below the header bounds it
