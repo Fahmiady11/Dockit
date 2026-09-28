@@ -1179,10 +1179,11 @@ def make_tight_biodata_pdf(path, *, en_gap: float = 3.2, pitch: float = 6.0) -> 
     return _finish(pdf, path)
 
 
-def make_closing_spill_with_legend_pdf(path) -> Path:
+def make_closing_spill_with_legend_pdf(path, *, short_value: bool = False) -> Path:
     """G-D6 (TP-8, tes6 shape): page 1 holds the table closed by its merged
     total rows; page 2 opens with a "label : 10-digit" line in its top band,
-    then the grade-scale legend and the signature (the penutup's spill)."""
+    then the grade-scale legend and the signature (the penutup's spill).
+    With `short_value`, a "Jumlah SKS : 144" line follows in the top band."""
     pdf = _pdf("P")
     pdf.add_page()
     y = _title_and_biodata(pdf, 12, 15)
@@ -1198,6 +1199,9 @@ def make_closing_spill_with_legend_pdf(path) -> Path:
     pdf.add_page()
     _text(pdf, 12, 18, 4, "Nomor Induk", "", 9)
     _text(pdf, 50, 18, 4, ": 1234567890", "", 9)
+    if short_value:
+        _text(pdf, 12, 23, 4, "Jumlah SKS", "", 9)
+        _text(pdf, 50, 23, 4, ": 144", "", 9)
     legend_bottom = _scale_legend(pdf, 12, 30)
     _ttd(pdf, 110, legend_bottom + 6)
     return _finish(pdf, path)

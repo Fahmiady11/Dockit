@@ -648,8 +648,11 @@ def _align(block: Block, i: int) -> str:
         # G-D7 (G0 item 4, A3a extended): short values set on one x0 whose median
         # centre sits under their wider heading's centre -- from x alone "left" and
         # "centred" cannot be told apart; under the heading's centre is centred
+        # -- but values starting where the heading starts are left aligned
+        # (review-GD567 M1, as review-3 #7's R rule)
         head = header_for_regions(block.header, block.regions)[i]
-        if abs(_mm(narrow - head.xc)) <= HEAD_CENTRE_MM:
+        if (abs(_mm(narrow - head.xc)) <= HEAD_CENTRE_MM
+                and abs(_mm(statistics.median(c.x0 for c in chunks) - head.x0)) > HEAD_CENTRE_MM):
             return "C"
     if x0 <= ALIGN_TOL_MM or (x0 <= x1 and x0 <= xc):
         return "L"

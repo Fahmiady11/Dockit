@@ -325,7 +325,8 @@ def test_d5_en_label_offset_is_measured_and_clears_the_next_row(tmp_path):
     bio = next(e for e in result.recipe["halaman"]["pertama"] if e["tipe"] == "biodata")
     offsets = [row.get("en_offset_label") for row in bio["baris"]]
     assert all(o is not None and abs(o - 3.2) <= 0.15 for o in offsets)
-    assert result.recipe["versi"] == 2
+    from dockit.codegen.spec import versi
+    assert any(p.endswith(".en_offset_label") for p in versi.fitur_v2(result.recipe))
     page = _render_pages(tmp_path, result)[0]
     lines = _baselines(page)
     pairs = [("Name", "Program Studi"), ("Study Program", "Nomor Induk"), ("Student Number", "Angkatan")]
@@ -443,3 +444,39 @@ def test_d7_short_values_under_a_wide_heading_are_centred_and_so_are_the_heading
     out = mk2.upgrade(table.element, table.facts, warnings=[])
     head = out.get("align_header", ["C"] * len(out["align"]))
     assert head[4] == "C" and head[5] == "C"
+
+
+
+# ---------- G-D567 review round 1 ----------
+
+def _left_runs(values):
+    """Values of different widths starting at their heading's own x0 -- left aligned."""
+    from tests.spec_helpers import run
+    head = [(30, "No"), (60, "Kode"), (120, "Mata Kuliah"), (300, "SKS"), (330, "Nilai"),
+            (400, "Angka"), (455, "Mutu")]
+    runs = [run(x, 100, h, style="B") for x, h in head]
+    for i in range(8):
+        y = 115 + 13 * i
+        runs += [run(30, y, str(i + 1)), run(60, y, f"MK{101 + i}AB"), run(120, y, f"Mata Kuliah {i:02d}"),
+                 run(305, y, "3"), run(330, y, values[i % len(values)]), run(402.5, y, "3.50"),
+                 run(452.5, y, "12.00")]
+    return runs
+
+
+def test_d7_values_starting_at_their_headings_x0_stay_left():
+    """Review M1: narrow values set on the heading's own x0 are left aligned even
+    when their median centre falls within HEAD_CENTRE_MM of the heading's."""
+    from dockit.codegen.spec import kosakata, mk2, tabel_runs
+    for values in (["ABCD", "ABC", "ABCD", "ABCD"], ["A", "AB"]):
+        table = tabel_runs.detect({1: _left_runs(values)}, kosakata=kosakata.load("transkrip"),
+                                  page_height_mm=297.0, warnings=[])
+        assert table.element["align"][4] == "L", values
+        out = mk2.upgrade(table.element, table.facts, warnings=[])
+        assert out.get("align_header", ["C"] * 7)[5] == "C", values
+
+
+def test_d6_a_short_colon_value_in_the_spill_band_is_kept(tmp_path):
+    """Review M4: ": 144" in the spill page's top band is a value, not a page number."""
+    result = _build(tmp_path, F.make_closing_spill_with_legend_pdf, short_value=True)
+    assert ": 144" in json.dumps(result.recipe, ensure_ascii=False)
+    assert not any("144" in w and "dibuang" in w for w in result.warnings)

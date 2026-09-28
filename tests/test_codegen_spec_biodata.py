@@ -200,9 +200,10 @@ def test_a_label_en_off_the_engine_offset_is_reported():
     warnings = []
     biodata.detect(_column(10.0, 50.0, TWO_ROWS, label_en_gap=5.0), warnings=warnings)
     assert [w for w in warnings if "label_en" in w] == [
-        "biodata_1: label_en 'Name' sits 5.0mm under its row; biodata@1 draws it at 4.2mm",
-        ("biodata_1: label_en 'Student Number' sits 5.0mm under its row; "
-         "biodata@1 draws it at 4.2mm")]
+        ("biodata_1: label_en 'Name' sits 5.0mm under its row (default 4.2mm); "
+         "recipe v2 draws it there (en_offset_label)"),
+        ("biodata_1: label_en 'Student Number' sits 5.0mm under its row (default 4.2mm); "
+         "recipe v2 draws it there (en_offset_label)")]
     warnings = []
     biodata.detect(_column(10.0, 50.0, TWO_ROWS, label_en_gap=4.6), warnings=warnings)
     assert not any("label_en" in w for w in warnings)

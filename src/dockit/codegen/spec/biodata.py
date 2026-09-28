@@ -48,7 +48,6 @@ EN_CHAIN_FACTOR = 1.5  # a further EN line at most 1.5 x the size of the one abo
 LABEL_H_MM = 3.6
 LABEL_EN_H_MM = 3.2
 LABEL_EN_OFFSET_MM = 4.2     # fixed in the engine
-LABEL_EN_BOTTOM_MM = 7.4     # 4.2 offset + Cell(3.2)
 LABEL_EN_TOL_MM = 0.5
 EN_LINE_MM = 2.8
 EN_OFFSET_DEFAULT = 4.2
@@ -352,7 +351,8 @@ def _element(ident: str, rows: list[dict], cluster: list[dict], runs: list[dict]
             offset = round(units.cell_top(_base(en), LABEL_EN_H_MM, en["size"]) - y, 1)
             if abs(offset - LABEL_EN_OFFSET_MM) > LABEL_EN_TOL_MM:
                 warnings.append(f"{ident}: label_en {item['label_en'][:30]!r} sits {offset}mm "
-                                f"under its row; biodata@1 draws it at {LABEL_EN_OFFSET_MM}mm")
+                                f"under its row (default {LABEL_EN_OFFSET_MM}mm); recipe v2 draws it "
+                                "there (en_offset_label)")
                 # G-D5 (G0 item 7): recipe v2 draws it where the source did
                 item["en_offset_label"] = _clamped(offset, *EN_OFFSET_RANGE,
                                                    f"{ident}: en_offset_label", warnings)
