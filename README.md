@@ -627,9 +627,11 @@ php devtools/rep-harness/spec-render.php resep.json data.json > out.pdf
 With `--jenis transkrip`, `--target spec` reads the report kind's vocabulary
 (`src/dockit/codegen/spec/kosakata/transkrip.json`: column roles such as
 `kode`, `nama`, `sks`, `nilai`, `bobot` with their Indonesian/English
-synonyms, and cell patterns). Without `--jenis` everything below except the
-page rules and the element limit is off, and the recipe is what it was
-before F4b.
+synonyms, and cell patterns). Without `--jenis` the vocabulary-driven parts
+below are off (course-table scoring by header words, legends as
+`tabel_daftar`, run tables, `TABEL_MK_GANDA`), but the geometry rules
+(B1–B6, `tabel_mk@2`, C1/C2, C5) do not depend on it: such a recipe can
+still be `"versi": 2`.
 
 - **Choosing the course table.** Every ruled table is scored by how many of
   its header columns map to a vocabulary role and how many cells match that
@@ -718,8 +720,9 @@ before F4b.
   uses a v2 feature (`versi.fitur_v2`, the twin of SIAKAD's
   `PdfSpecValidator::fiturV2()`); otherwise it stays `"versi": 1`. A legend
   with a column that maps to nothing keeps the old path (`tabel_keterangan`
-  or primitives). A `tabel_daftar` in the penutup is never put in a `grup`
-  (SKEMA-v2), so that penutup has no `bagian_atas`.
+  or primitives). A `tabel_daftar` in the penutup may sit in a `grup` of
+  `penutup.elemen` (SKEMA-v2 since SIAKAD `9062e922f2`, G-D6), so that
+  penutup keeps its `bagian_atas` like any other.
 
 - **Source fidelity (F4b amendment of 2026-09-27, spec §14).** What the
   source shows and recipe v1 cannot, the recipe now carries (recipe v2):
@@ -747,12 +750,9 @@ before F4b.
   - *Pages (B)*: page numbers in the top/bottom band become
     `{halaman}` / `{jumlah_halaman}` (an identifier, a count or prose never
     does); the page after the table's last page is the penutup's spilled
-    part, drawn as a `grup` the engine moves to a new page (`bagian_atas`)
-    — unless the spill holds a `tabel_daftar`, which is never put in a
-    `grup` (as above) and is instead stacked in source order under the
-    table page's own part (or, when that part is empty, positioned to
-    open its own page), drawn by the ordinary v1 rules. Either way,
-    nothing is dropped: a spilled part taller than one fresh page is an
+    part, drawn as a `grup` the engine moves to a new page (`bagian_atas`),
+    a `tabel_daftar` in it included (G-D6). Nothing is dropped: a spilled
+    part taller than one fresh page is an
     error (`PENUTUP_TIDAK_LENGKAP`), never truncated. Every later page,
     and every page of a document without a course table, is a
     `halaman.tambahan` (at most 10, else `TOO_MANY_ELEMENTS`); every
@@ -787,8 +787,10 @@ A fix wave on top of the 2026-09-27 amendment, from the owner's visual checklist
 `.superpowers/sdd/2026-09-26-resep-pdf-F4b/task-G0-diagnosis.md`). Commits
 `f28bc18`/`b37ebcf` (D1/D2), `27ce0e4`/`28a67f9`/`30aaa19` (D3/D4),
 `a42e3c3`/`671b827`/`fb395d0`/`82b247f` (D5/D6/D7), `32764d6` (D8), `ebdf2dc`
-(D9) on `feat/f4b-spec-tables`. All of it only ever writes `tabel_mk@2`/v2
-fields (no new recipe vocabulary), and `-k spec` (391 passed) plus the full
+(D9) on `feat/f4b-spec-tables`. It writes v2 schema extensions the SIAKAD
+side added in the same wave (ledger ruling 149): `tabel_mk@2.h_baris_min`,
+`susunan.bawah`, `baris_biodata[].en_offset_label`, and a `tabel_daftar`
+inside a penutup `grup`; `-k spec` (391 passed) plus the full
 suite (baseline-identical failures) are green after every step.
 
 - **Per-block body rows (TP-3).** A two-block table with a footer row no
@@ -860,9 +862,34 @@ suite (baseline-identical failures) are green after every step.
   than `HEAD_CENTRE_MM` from the header's own x0 (so a column whose values
   genuinely start under the header's left edge stays `L`). Column edges then
   split the gap down its middle, so a neighbouring header inherits the same
-  `C`. `mk2.py`'s header-height predictor uses the same whole-word wrap as
-  the SIAKAD engine's `PdfSpecTabelMk2::bungkus()` (a word that fits the
-  column width is never split), so predicted header line counts match.
+  `C`. The SIAKAD engine wraps header words whole
+  (`PdfSpecTabelMk2::bungkus()`: a word that fits the column width is never
+  split); dockit's only header-wrap decision, `mk2._joined` (keep a source
+  line break when the joined line fits `w − 2`), is the same under that
+  rule, so dockit keeps no header-height predictor of its own.
+
+**Final fix wave (FW-D).**
+
+- **One course table per recipe.** With a vocabulary, a second chain that
+  passes the course-table score, and that is neither the side-by-side
+  partner (B3) nor a copy (B6), fails codegen with `TABEL_MK_GANDA` (the page
+  and what to do) when it lies on a page the recipe draws. Its rows are the
+  source student's own, so they are never printed as static text. On a
+  `halaman.tambahan` page it stays primitives with B5's
+  `tabel_di_halaman_tambahan` warning.
+- **Bottom margin.** Spec B2: a two-page chain's `batas_y.lanjutan` equals
+  `batas_y.pertama`. Every `batas_y` is also capped 1 mm above the highest
+  text of its `halaman.*` part under the table header (page number, running
+  footer), so rows never run into it.
+- **Page numbers in the penutup band.**
+  - A bare number beside other text on its line ("Jumlah Lampiran : 1") is
+    a value, never the page number.
+  - A worded number keeps its leading zero as print format ("Hal. 02" is a
+    page number).
+- **Legends.** A `tabel_daftar` with fixed-`y` siblings under it in its x
+  range gets a warning stating the room left, in rows.
+- **Fitur v2.** `versi.fitur_v2` names a `teks_ganda` with no newline in any
+  piece (SIAKAD FW-S).
 
 `tests/test_codegen_targets_unchanged.py` checks that every other target
 (`fpdf`/`tcpdf --mode template`, `convert --to docx-layout`/`html`) still

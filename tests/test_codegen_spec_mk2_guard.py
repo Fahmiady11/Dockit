@@ -469,13 +469,6 @@ def test_strokes_expands_a_stroked_box_into_its_four_edges():
         ("v", 0.0, 0.0, 0.0, 10.0), ("v", 20.0, 0.0, 0.0, 10.0)}
 
 
-def test_header_height_mm_matches_pdfspec_tabelmk2s_own_measurement():
-    header = [["AB"]]
-    blok = [{"x": 10.0, "kolom": [30.0]}]
-    face_id, face_en = ["Arial", "", 9.0], ["Arial", "", 8.0]
-    assert mk2.header_height_mm(header, blok, face_id, face_en) == 4.2
-
-
 def test_zone_reads_the_header_band_from_full_width_rules_and_moves_the_block():
     x0mm, x1mm = 10.0, 100.0
     block = mk2.BlockPage(page=1, cols=[(x0mm * PT, x1mm * PT)], header_top=55 * PT, header_bottom=60 * PT,

@@ -369,12 +369,20 @@ def _page_number(value: str) -> bool:
     return any(pattern.search(value or "") for pattern in PAGE_NUMBER)
 
 
+def _page_worded(value: str) -> bool:
+    """A page number that says so ("Hal. 02", "2 dari 3"): a leading zero then is
+    only its print format (FW-D / G-D567 M5)."""
+    return any(pattern.search(value or "") for pattern in PAGE_NUMBER[:2])
+
+
 def _page_like(value: str) -> bool:
     """A page number by shape, short, whose numbers could be page numbers
     (B1: an identifier such as a student number never is)."""
     groups = NUMBER.findall(value or "")
+    worded = _page_worded(value)
     return (_page_number(value) and len(value.strip()) <= PAGE_TEXT
-            and all(len(g) <= PAGE_DIGITS and not (len(g) > 1 and g[0] == "0") for g in groups))
+            and all(len(g) <= PAGE_DIGITS and (worded or not (len(g) > 1 and g[0] == "0"))
+                    for g in groups))
 
 
 def _lanjutan(items: list[tuple[int, dict]], pages: list[int],
@@ -601,7 +609,8 @@ def _page_placeholder(element: dict, n: int, total: int, *,
     pieces = ([p["isi"] for p in element["potongan"]] if element["tipe"] == "teks_ganda"
               else [element.get("isi", "")])
     groups = [g for piece in pieces for g in NUMBER.findall(piece)]
-    if any(len(g) > PAGE_DIGITS or (len(g) > 1 and g[0] == "0") for g in groups):
+    worded = _page_worded("".join(pieces))
+    if any(len(g) > PAGE_DIGITS or (len(g) > 1 and g[0] == "0" and not worded) for g in groups):
         return None     # "0000000001", a year: an identifier, not a page number
     numbers = [int(g) for g in groups]
     if not numbers or n not in numbers or any(x != n and x not in counts for x in numbers):
@@ -720,6 +729,37 @@ def _cap_batas(mk: dict, halaman: dict, warnings: list[str]) -> None:
         warnings.append(f"tabel_mk: batas_y.{part} {batas[part]} -> {cap}mm, di atas isi halaman.{part} "
                         f"(nomor halaman/kaki) di {round(min(tops), 1)}mm")
         batas[part] = cap
+
+
+def _legend_room(recipe: dict, warnings: list[str]) -> None:
+    """FW-D M-5: a tabel_daftar's rows are data (the curriculum's scale, the
+    prodi's predicates), so it grows with them; a sibling at a fixed `y` under it
+    in its x range is what a longer legend runs into. Report the room the source
+    left there, in rows (the engine has no "below element k" anchor)."""
+    def lists(elements):
+        yield elements
+        for element in elements:
+            if element.get("tipe") == "grup" and isinstance(element.get("elemen"), list):
+                yield from lists(element["elemen"])
+
+    parts = [recipe["halaman"].get(k) or [] for k in ("pertama", "lanjutan")]
+    parts += [(recipe.get("penutup") or {}).get("elemen") or []]
+    for part in parts:
+        for elements in lists(part):
+            for legend in (e for e in elements if e.get("tipe") == "tabel_daftar" and "y" in e):
+                width = (sum(k["w"] for k in legend["kolom"]) * legend.get("bagi", 1)
+                         + legend.get("jarak_bagi", 0.0) * (legend.get("bagi", 1) - 1))
+                x0, x1 = legend["x"], legend["x"] + width
+                bottom = legend["y"] + legend.get("_tinggi", legend["h_header"])
+                under = [e for e in elements if e is not legend and "y" in e and e["y"] >= bottom - 0.05
+                         and min(_x_range(e)[1], x1) > max(_x_range(e)[0], x0)]
+                if not under:
+                    continue
+                room = round(min(e["y"] for e in under) - bottom, 1)
+                rows = int(max(room, 0.0) // legend["h_baris"]) if legend["h_baris"] > 0 else 0
+                warnings.append(f"tabel_daftar {legend.get('id', legend.get('sumber'))}: {len(under)} elemen "
+                                f"ber-y tetap di bawahnya (rentang x yang sama); ruang {room}mm = {rows} baris "
+                                "data lebih sebelum bertumpuk")
 
 
 def _uses_page_count(recipe: dict) -> bool:
@@ -846,7 +886,7 @@ def build(pack, *, pages: list[int] | None = None, jenis: str | None = None) -> 
             tambahan_pages = rest
     else:
         after = [n for n in wanted if n > last_table_page]
-        if after and not _repeats_head(parts, after[0], head_page):
+        if after and (head_page not in parts or not _repeats_head(parts, after[0], head_page)):
             spill_page = after[0]
         tambahan_pages = [n for n in after if n != spill_page]
     if mk is not None:
@@ -1029,12 +1069,16 @@ def build(pack, *, pages: list[int] | None = None, jenis: str | None = None) -> 
         consumed_runs: set[int] = set()
         band_runs = [run for run in runs
                      if not (FOOTER_BAND * height_pt < float(run["y"]) < (1 - FOOTER_BAND) * height_pt)]
-        for chunk in (c for line in text.lines_of(band_runs) for c in text.chunks(line)):
+        for chunk, alone in ((c, len(cs) == 1) for line in text.lines_of(band_runs)
+                             for cs in [list(text.chunks(line))] for c in cs):
             value = "".join(piece for piece, _ in text._joined(chunk)).strip()
             if not _page_number(value) or len(value) > PAGE_TEXT:
                 continue
             where = classify(units.mm(min(float(r["y"]) for r in chunk)), units.mm(chunk[0]["x"]),
                              units.mm(float(chunk[-1]["x"]) + text.ink(chunk[-1])))
+            if (where in ("closing", "spill") and not alone
+                    and NUMBER.fullmatch(re.sub(r"[\s.():-]", "", value))):
+                continue      # FW-D M-1: a bare number beside other text on its line is a value
             target = {"pertama": "pertama", "lanjutan": "lanjutan", "tambahan": "tambahan",
                       "awal": "awal", "spill": "lanjutan"}.get(where)
             if section == "table" and where in ("closing", "below", "band", "beside"):
@@ -1277,6 +1321,7 @@ def build(pack, *, pages: list[int] | None = None, jenis: str | None = None) -> 
         urutan = [head_page]
     urutan += tambahan_pages
 
+    _legend_room(recipe, warnings)
     _fit_paper(recipe, width_mm, height_mm, warnings=warnings)
     _unique_ids(recipe, warnings=warnings)
     for element in _recipe_elements(recipe):

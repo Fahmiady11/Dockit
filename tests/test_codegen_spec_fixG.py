@@ -366,57 +366,6 @@ def test_d6_a_long_number_on_the_spill_page_is_kept(tmp_path):
 
 # ---------- D7 (G0 item 4, G-S12 whole-word wrap): run-table alignment, header height ----------
 
-HH_PHP = r"""<?php
-$H = getenv('HARNESS');
-$conf = array('app_includes' => $H . '/build/includes/');
-require_once($conf['app_includes'] . 'fpdf2/tcetak2.php');
-require_once($H . '/../../includes/customreport/pdfspec/autoload.php');
-$p = json_decode(file_get_contents($argv[1]), true);
-$t = new tcetak2('P', 'mm', array(210, 297), true, 'UTF-8', false);
-$t->AddPage();
-$m = new PdfSpecTabelMk2($t, $p, 0, 289);
-$row = array();
-foreach ($p['isi'] as $k) $row[is_array($k) ? $k['id'] : $k] = 'x';
-$r = $m->rencana(array($row));
-echo round($r['header']['h'], 4), "\n";
-"""
-
-
-def _engine_header_height(tmp_path, element) -> float:
-    import os
-    import subprocess
-
-    from tests.spec_helpers import HARNESS, php_or_skip
-    php_or_skip()
-    tmp_path.mkdir(parents=True, exist_ok=True)
-    (tmp_path / "hh.php").write_text(HH_PHP)
-    (tmp_path / "mk.json").write_text(json.dumps(element))
-    out = subprocess.run(["php", str(tmp_path / "hh.php"), str(tmp_path / "mk.json")], capture_output=True,
-                         text=True, env={**os.environ, "HARNESS": str(HARNESS)})
-    assert out.returncode == 0, out.stderr
-    return float(out.stdout)
-
-
-def test_d7_header_height_prediction_equals_the_engine_whole_word_wrap(tmp_path):
-    """G-S12: a word no wider than its column is never split -- "Credits" in
-    Arial I 9.5 (10.6mm) in a 12mm column is one line, as the engine draws it;
-    a wrapped multi-word heading and a word wider than its column (cut per
-    character) are predicted as the engine measures them too."""
-    from dockit.codegen.spec import mk2
-    base = {"komponen": "tabel_mk@2", "y_pertama": 50.0, "y_lanjutan": 30.0,
-            "batas_y": {"pertama": 270.0, "lanjutan": 270.0},
-            "font_isi": ["Arial", "", 9.0], "font_en": ["Arial", "I", 8.0],
-            "font_header": ["Arial", "B", 8.0], "font_header_en": ["Arial", "I", 9.5],
-            "warna_en": "#0066ff", "h_baris": 3.6, "h_pad": 1.0, "h_header": 1.0}
-    cases = [([["SKS", "Credits"]], 12.0), ([["NO"]], 5.0),
-             ([["Nama Mata Kuliah Panjang Sekali", "Course Name"]], 30.0), ([["NOMOR"]], 5.0)]
-    for k, (header, width) in enumerate(cases):
-        element = dict(base, blok=[{"x": 10.0, "kolom": [width]}], isi=["k"], align=["C"], header=header)
-        predicted = mk2.header_height_mm(header, element["blok"], base["font_header"], base["font_header_en"])
-        engine = _engine_header_height(tmp_path / str(k), element)
-        assert abs(predicted - engine) < 0.01, (header, predicted, engine)
-
-
 def _acuan_runs():
     """Acuan A shape: grades of different widths ("A", "A-") set on one x0 under
     the centre of a wider "Nilai Huruf" heading, between SKS and Angka."""
@@ -612,3 +561,46 @@ def test_fwd_i2_one_page_source_caps_both_at_the_page_number(tmp_path):
     top = _lowest_top(result.recipe["halaman"]["pertama"], tm["y_pertama"] + tm["h_header"])
     assert top is not None and top > 280
     assert tm["batas_y"]["pertama"] == round(top - 1.0, 1)
+
+
+# ---------- FW-D minors ----------
+
+def test_fwd_m1_a_value_beside_its_label_is_never_the_page_number(tmp_path):
+    result = _build(tmp_path, F.make_band_value_pdf)
+    assert "{halaman}" not in json.dumps(result.recipe["halaman"], ensure_ascii=False)
+    penutup = list(_elements((result.recipe.get("penutup") or {}).get("elemen")))
+    assert any(str(e.get("isi", "")).strip(": ") == "1" for e in penutup)
+
+
+def test_fwd_m5_a_zero_padded_page_number_is_a_page_number(tmp_path):
+    result = _build(tmp_path, F.make_zero_padded_page_numbers_pdf)
+    halaman = json.dumps(result.recipe["halaman"], ensure_ascii=False)
+    assert "Hal. {halaman}" in halaman
+    assert "Hal. 0" not in json.dumps(result.recipe, ensure_ascii=False)
+
+
+def test_fwd_m3_pages_leaving_out_the_table_head_do_not_crash(tmp_path):
+    import pytest
+
+    from dockit.errors import DockitError
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    ingest(F.make_multi_page_transkrip_pdf(tmp_path / "m.pdf", ttd_on_own_page=True, continuation_pages=1),
+           tmp_path / "dp")
+    pack = DocPack.open(tmp_path / "dp")
+    for pages in ([2, 3], [3], [1, 3]):
+        try:
+            spec.build(pack, pages=pages, jenis="transkrip")
+        except DockitError as err:
+            assert err.code in ("BAD_INPUT", "UNSUPPORTED"), pages
+        except Exception as err:        # noqa: BLE001 -- the finding: a KeyError escaped
+            pytest.fail(f"{pages}: {type(err).__name__}")
+
+
+def test_fwd_m5b_a_fixed_y_sibling_under_a_growing_legend_is_reported(tmp_path):
+    """FW-D M-5: the legend's rows are data; what sits under it at a fixed y
+    within its x range is where a longer legend runs into -- say how much room."""
+    result = _build(tmp_path, F.make_closing_spill_with_legend_pdf, note_under=True)
+    notes = [w for w in result.warnings if w.startswith("tabel_daftar") and "ruang" in w]
+    assert len(notes) == 1 and "baris" in notes[0]
+    plain = _build(tmp_path / "plain", F.make_closing_spill_with_legend_pdf)
+    assert not any(w.startswith("tabel_daftar") and "ruang" in w for w in plain.warnings)

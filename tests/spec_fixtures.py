@@ -1204,11 +1204,12 @@ def make_tight_biodata_pdf(path, *, en_gap: float = 3.2, pitch: float = 6.0) -> 
     return _finish(pdf, path)
 
 
-def make_closing_spill_with_legend_pdf(path, *, short_value: bool = False) -> Path:
+def make_closing_spill_with_legend_pdf(path, *, short_value: bool = False, note_under: bool = False) -> Path:
     """G-D6 (TP-8, tes6 shape): page 1 holds the table closed by its merged
     total rows; page 2 opens with a "label : 10-digit" line in its top band,
     then the grade-scale legend and the signature (the penutup's spill).
-    With `short_value`, a "Jumlah SKS : 144" line follows in the top band."""
+    With `short_value`, a "Jumlah SKS : 144" line follows in the top band.
+    With `note_under`, a note line sits 8mm under the legend, in its x range."""
     pdf = _pdf("P")
     pdf.add_page()
     y = _title_and_biodata(pdf, 12, 15)
@@ -1228,6 +1229,8 @@ def make_closing_spill_with_legend_pdf(path, *, short_value: bool = False) -> Pa
         _text(pdf, 12, 23, 4, "Jumlah SKS", "", 9)
         _text(pdf, 50, 23, 4, ": 144", "", 9)
     legend_bottom = _scale_legend(pdf, 12, 30)
+    if note_under:
+        _text(pdf, 12, legend_bottom + 8, 4, "Catatan: nilai sesuai pedoman akademik", "", 9)
     _ttd(pdf, 110, legend_bottom + 6)
     return _finish(pdf, path)
 
@@ -1282,4 +1285,31 @@ def make_one_page_numbered_pdf(path) -> Path:
     bottom = _mk2_table(pdf, 12, y + 6, 0, 20)
     _ttd(pdf, 120, bottom + 6)
     _text(pdf, 80, 285, 4, "Halaman 1 dari 1", w=50, align="C")
+    return _finish(pdf, path)
+
+
+def make_band_value_pdf(path) -> Path:
+    """FW-D M-1: the mini transcript and its signature, then a "Jumlah Lampiran : 1"
+    line in the bottom band -- a value that equals the page number."""
+    pdf = _pdf("P")
+    pdf.add_page()
+    bottom = _body(pdf, 12, 15)
+    _ttd(pdf, 120, bottom + 8)
+    _text(pdf, 12, 262, 3.6, "Jumlah Lampiran")
+    _text(pdf, 60, 262, 3.6, ":")
+    _text(pdf, 64, 262, 3.6, "1")
+    return _finish(pdf, path)
+
+
+def make_zero_padded_page_numbers_pdf(path) -> Path:
+    """FW-D / G-D567 M5: make_page_numbers_pdf's shape with "Hal. 01" / "Hal. 02"."""
+    pdf = _pdf("P")
+    pdf.add_page()
+    y = _title_and_biodata(pdf, 12, 15)
+    _mk2_table(pdf, 12, y + 6, 0, 36)
+    _text(pdf, 80, 285, 4, "Hal. 01", w=50, align="C")
+    pdf.add_page()
+    bottom = _mk2_table(pdf, 12, 20, 36, 6)
+    _ttd(pdf, 120, bottom + 6)
+    _text(pdf, 80, 285, 4, "Hal. 02", w=50, align="C")
     return _finish(pdf, path)
