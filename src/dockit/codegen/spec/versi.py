@@ -4,7 +4,8 @@
 `PdfSpecValidator::fiturV2()`: the paths of every v2 feature a recipe uses
 (`tabel_daftar`, `tabel_mk@2`, `halaman.awal`, `halaman.tambahan`,
 `{halaman}` / `{jumlah_halaman}` in `halaman.*` text -- including
-`tabel_keterangan` headers, `sebutan`/`sebutan_en` and cells -- the new
+`tabel_keterangan` headers, `sebutan`/`sebutan_en` and cells -- a `teks_ganda`
+with no newline in any piece (FW-S I-1, SIAKAD 8b4ebdea6a), the new
 `biodata`/`rekap` style fields, a `tabel_daftar.garis` object). Empty means the recipe can stay
 `"versi": 1` and still print on a SIAKAD with the old engine.
 `tests/test_codegen_spec_versi.py` checks both twins on the same fixtures.
@@ -50,6 +51,15 @@ def _cells(rows) -> list[tuple[str, str]]:
             for j, text in enumerate(row) if isinstance(text, str)]
 
 
+def _has_newline(element: dict) -> bool:
+    """PdfSpecValidator::gandaTanpaPindahBaris, negated: a string `potongan[].isi`
+    holding a literal "\n" (a non-string or missing `isi` never disqualifies)."""
+    pieces = element.get("potongan")
+    return isinstance(pieces, list) and any(
+        isinstance(piece, dict) and isinstance(piece.get("isi"), str) and "\n" in piece["isi"]
+        for piece in pieces)
+
+
 def _walk(elements: list, path: str, in_halaman: bool, out: list[str], grup: int = 0) -> None:
     for i, element in enumerate(elements):
         if not isinstance(element, dict) or not isinstance(element.get("tipe"), str):
@@ -62,6 +72,8 @@ def _walk(elements: list, path: str, in_halaman: bool, out: list[str], grup: int
                 out.append(p + ".garis")
         elif tipe == "grup" and grup < MAKS_GRUP and isinstance(element.get("elemen"), list):
             _walk(element["elemen"], p + ".elemen", in_halaman, out, grup + 1)
+        elif tipe == "teks_ganda" and not _has_newline(element):
+            out.append(p)       # FW-S I-1: only v2 keeps a long piece from wrapping to the page margin
         elif tipe in ("biodata", "rekap"):
             new = BIODATA_V2 if tipe == "biodata" else REKAP_V2
             row_new = BARIS_BIODATA_V2 if tipe == "biodata" else BARIS_REKAP_V2

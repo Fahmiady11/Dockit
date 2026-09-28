@@ -20,6 +20,10 @@ KETERANGAN = {"tipe": "tabel_keterangan", "x": 110, "kolom": [20, 60],
                        {"baris": [["B"], ["{halaman|angka:0}"]], "sebutan": "Hal {halaman}", "sebutan_en": "Page {halaman}"}]}
 
 
+GANDA = {"tipe": "teks_ganda", "x": 10, "potongan": [{"isi": "Nama"}, {"isi": " : x"}]}
+GANDA_NL = {"tipe": "teks_ganda", "x": 10, "potongan": [{"isi": "Nama"}, {"isi": "baris\nkedua"}]}
+
+
 def _grup(element: dict) -> dict:
     return {"tipe": "grup", "elemen": [element]}
 
@@ -57,11 +61,15 @@ CASES = {
         "tambahan": [{"elemen": [TEKS]}]}},
     # fiturV2 does not descend past MAKS_GRUP (3) nested grup, the validator's own limit
     "grup_dalam": {"halaman": {"pertama": [_grup(_grup(_grup(NOMOR))), _grup(_grup(_grup(_grup(NOMOR))))]}},
+    # FW-S I-1 (SIAKAD 8b4ebdea6a): a teks_ganda with no "\n" in any piece is v2, everywhere the walk goes
+    "ganda": {"halaman": {"pertama": [GANDA, GANDA_NL, _grup(GANDA), {**GANDA, "potongan": [{"isi": 3}, {}]}],
+                          "awal": [{"elemen": [GANDA]}], "tambahan": [{"elemen": [GANDA]}]},
+              "penutup": {"elemen": [GANDA, _grup(GANDA), GANDA_NL]}},
 }
 EXPECTED = {
     "v1": [],
     "mk2": ["tabel_mk"],
-    "nomor": ["halaman.lanjutan[0].elemen[0].isi", "halaman.lanjutan[1].potongan[1].isi"],
+    "nomor": ["halaman.lanjutan[0].elemen[0].isi", "halaman.lanjutan[1]", "halaman.lanjutan[1].potongan[1].isi"],
     "nomor_di_penutup": [],
     "tambahan": ["halaman.tambahan", "halaman.tambahan[0].elemen[0]", "halaman.tambahan[0].elemen[0].garis"],
     "gaya": ["halaman.pertama[0].gaya_label", "halaman.pertama[0].baris[0].warna_isi",
@@ -75,6 +83,9 @@ EXPECTED = {
     "awal": ["halaman.awal", "halaman.tambahan", "halaman.awal[0].elemen[0].isi"],
     "awal_grup": ["halaman.awal", "halaman.tambahan", "halaman.awal[0].elemen[0].elemen[0].isi"],
     "grup_dalam": ["halaman.pertama[0].elemen[0].elemen[0].elemen[0].isi"],
+    "ganda": ["halaman.awal", "halaman.tambahan", "halaman.awal[0].elemen[0]", "halaman.pertama[0]",
+              "halaman.pertama[2].elemen[0]", "halaman.pertama[3]", "halaman.tambahan[0].elemen[0]",
+              "penutup.elemen[0]", "penutup.elemen[1].elemen[0]"],
 }
 
 
