@@ -1137,6 +1137,12 @@ def build(pack, *, pages: list[int] | None = None, jenis: str | None = None) -> 
                 mk.element["y_lanjutan"] = round(top, 1)
         recipe["tabel_mk"] = mk.element
         if mk.facts is not None:
+            # review-GD34 #2: what each table page prints under the table (a page line,
+            # a footer) -- a raised batas_y never reaches into it
+            mk.facts.content_below = {
+                m.page: min(units.mm(float(r["y"])) for r in parts[m.page][0] if float(r["y"]) > m.body_bottom)
+                for m in mk.members
+                if m.page in parts and any(float(r["y"]) > m.body_bottom for r in parts[m.page][0])}
             # F4b amendment §14.5 A: tabel_mk@2 when the source needs it (lowest component otherwise)
             recipe["tabel_mk"] = mk2.upgrade(mk.element, mk.facts, warnings=warnings,
                                              force=_uses_page_count(recipe))

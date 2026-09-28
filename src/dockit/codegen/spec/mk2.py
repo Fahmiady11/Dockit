@@ -166,6 +166,8 @@ class Facts:
     unruled: bool = False                   # column edges are the recipe's, not the source's
     exact_rows: bool = True                 # every Course is one course (not a block of rows)
     page_limit_mm: float | None = None      # the lowest batas_y the paper allows (tabel_mk@1's)
+    content_below: dict[int, float] = field(default_factory=dict)   # page -> top (mm) of the
+                                            # page's highest text under the table (page line, footer)
 
 
 def _mm(pt: float) -> float:
@@ -679,7 +681,8 @@ def upgrade(element: dict, facts: Facts, *, warnings: list[str], force: bool = F
     valign_header = valign_of(stacks) or "M"
     h_baris, h_pad = _row_metrics(facts, element)
     h_baris_min = None
-    floor = _row_floor(facts, h_baris)
+    sejajar = blocks == 2 and _sejajar(facts)
+    floor = _row_floor(facts, h_baris, level=sejajar)
     if floor is not None:
         h_baris_min, h_pad = floor
         reasons.append("h_baris_min")
@@ -705,7 +708,7 @@ def upgrade(element: dict, facts: Facts, *, warnings: list[str], force: bool = F
         rest = valign_of(body_stacks) if len(body_stacks) >= 3 and facts.exact_rows else None
         own = valign_of(stretched_stacks) if facts.exact_rows else None
         valign_isi = rest or own
-        if rest and own and (rest or "T") != (own or "T"):
+        if rest and own and rest != own:
             notes.append(f"tabel_mk@2: susunan.bawah rata: baris terakhir blok pendek teksnya di "
                          f"{own}, baris lain {rest}; valign_isi {rest} -- teks baris yang "
                          "diregangkan berbeda dari sumber")
@@ -761,17 +764,7 @@ def upgrade(element: dict, facts: Facts, *, warnings: list[str], force: bool = F
     susunan_baris = None
     geser = [{} for _ in range(blocks)]
     if blocks == 2:
-        pairs, level = 0, 0
-        for page in facts.pages:
-            if len(page) < 2:
-                continue
-            for a, b in zip(page[0].courses, page[1].courses):
-                pairs += 1
-                level += abs(a.top - b.top) <= SEJAJAR_TOL_MM * units.PT_PER_MM
-        # G-D3 (item 5): level rows say sejajar only when every block's lattice row is one
-        # course -- a row holding two courses in one block is independent row bounds
-        exact = facts.exact_rows and all(bp.exact for page in facts.pages for bp in page if bp.courses)
-        if pairs and exact and level >= SEJAJAR_SHARE * pairs:
+        if sejajar:
             susunan_baris = "sejajar"
             reasons.append("sejajar")
         else:
@@ -928,11 +921,29 @@ def _course_lines(facts: Facts, course: Course) -> int:
     return max(n, len({round(ln.top) for ln in course.en}) + (1 if facts.name is not None else 0))
 
 
-def _row_floor(facts: Facts, h_baris: float) -> tuple[float, float] | None:
+def _sejajar(facts: Facts) -> bool:
+    """A7: the two blocks' rows level (within SEJAJAR_TOL_MM) on SEJAJAR_SHARE of
+    the pairs -- and, G-D3 (item 5), every block's lattice row one course: a row
+    holding two courses in one block is independent row bounds."""
+    pairs, level = 0, 0
+    for page in facts.pages:
+        if len(page) < 2:
+            continue
+        for a, b in zip(page[0].courses, page[1].courses):
+            pairs += 1
+            level += abs(a.top - b.top) <= SEJAJAR_TOL_MM * units.PT_PER_MM
+    exact = facts.exact_rows and all(bp.exact for page in facts.pages for bp in page if bp.courses)
+    return bool(pairs) and exact and level >= SEJAJAR_SHARE * pairs
+
+
+def _row_floor(facts: Facts, h_baris: float, *, level: bool = False) -> tuple[float, float] | None:
     """G-D4 (item 9): `(h_baris_min, h_pad)` when the source's rows do not grow
     with their lines -- rows of the fewest lines as tall (within LINE_TOL_MM,
     rule-to-rule) as rows of more lines: the direct evidence the linear model
-    `n x h_baris + h_pad` cannot show. `h_baris_min` is that height (median),
+    `n x h_baris + h_pad` cannot show. With `level` (sejajar: a row is as tall as
+    its tallest course), a row's line count is the most lines of any course
+    level with it (SEJAJAR_TOL_MM) -- a one-line course beside a two-line one is
+    no evidence (review-GD34 #1). `h_baris_min` is that height (median),
     `h_pad` what the rows of the most lines are taller than their lines. None
     without that evidence (the linear model stays, no field). Rows as in
     `_row_metrics`: exact rows only, a ruled block's last row left out (it may
@@ -940,10 +951,15 @@ def _row_floor(facts: Facts, h_baris: float) -> tuple[float, float] | None:
     if not facts.exact_rows:
         return None
     heights: dict[int, list[float]] = {}
+    tol = SEJAJAR_TOL_MM * units.PT_PER_MM
     for page in facts.pages:
+        every = [c for bp in page for c in bp.courses]
         for bp in page:
             for course in bp.courses[:-1] if not facts.unruled else bp.courses:
-                heights.setdefault(_course_lines(facts, course), []).append(_mm(course.bottom - course.top))
+                n = _course_lines(facts, course)
+                if level:
+                    n = max([n] + [_course_lines(facts, o) for o in every if abs(o.top - course.top) <= tol])
+                heights.setdefault(n, []).append(_mm(course.bottom - course.top))
     if len(heights) < 2:
         return None
     fewest, most = min(heights), max(heights)
@@ -959,7 +975,8 @@ def _cut_breaks(batas: dict, facts: Facts, h_baris_min: float) -> None:
     h_baris_min, beyond LINE_TOL_MM) breaks where that row would end -- the
     engine never draws a row under h_baris_min, and batas_y at the cut row's
     bottom would hold one row fewer than the source. Only raised, never past
-    the paper's own limit."""
+    the paper's own limit nor into what the page prints under the table
+    (`content_below`, less BREAK_SLACK_MM; review-GD34 #2)."""
     for jenis, index in (("pertama", 0), ("lanjutan", 1)):
         if index + 1 >= len(facts.pages) or jenis not in batas:
             continue      # not a full page: the chain's last page ends where the rows run out
@@ -969,6 +986,9 @@ def _cut_breaks(batas: dict, facts: Facts, h_baris_min: float) -> None:
         y = round(_mm(max(c.top for c in lasts)) + h_baris_min + BREAK_SLACK_MM, 1)
         if facts.page_limit_mm is not None:
             y = min(y, facts.page_limit_mm)
+        below = facts.content_below.get(facts.pages[index][0].page)
+        if below is not None:
+            y = min(y, round(below - BREAK_SLACK_MM, 1))
         batas[jenis] = max(batas[jenis], y)
 
 

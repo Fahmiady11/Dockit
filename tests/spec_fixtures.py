@@ -1060,7 +1060,8 @@ FIXED_HEADS = ["No", "Kode", "Mata Kuliah", "SKS", "Nilai"]
 
 
 def make_fixed_rows_two_block_pdf(path, *, per_block: int = 25, p2_left: int = 1,
-                                  double_row: bool = False, cut_last: bool = False) -> Path:
+                                  double_row: bool = False, cut_last: bool = False,
+                                  pair_wraps: bool = False, footer_at: float | None = None) -> Path:
     """G-D3/D4 (TP-6/TP-7/item 10): one fully ruled lattice table, two blocks
     under a twin header, every row 8.4mm high whether its name takes one line
     or two (line pitch 4.2mm; text at the row top). Page 1 holds `per_block`
@@ -1068,7 +1069,10 @@ def make_fixed_rows_two_block_pdf(path, *, per_block: int = 25, p2_left: int = 1
     empty cells of the right block, ruled down to the left block's bottom.
     With `double_row`, one right-block row of page 1 holds two courses (its
     rows no longer one course each) beside a left course of two lines. With
-    `cut_last`, page 1's last row is cut short by the page (its frame 4.4mm)."""
+    `cut_last`, page 1's last row is cut short by the page (its frame 4.4mm).
+    With `pair_wraps`, every left course takes one line and every right course
+    two: each row's height is its two-line course's (no evidence of a floor).
+    `footer_at`: a page line ("Halaman n dari 2") at that y (mm) on each page."""
     row_h, pitch, head_h = 8.4, 4.2, 8.0
     block_w = sum(FIXED_WIDTHS)
     pdf = _pdf("P")
@@ -1115,14 +1119,20 @@ def make_fixed_rows_two_block_pdf(path, *, per_block: int = 25, p2_left: int = 1
 
     pdf.add_page()
     y = _title_and_biodata(pdf, 12, 15)
-    left_rows = ["wrap" if k % 5 == 2 else "one" for k in range(per_block)]
-    right_rows = ["wrap" if k % 5 == 4 else "one" for k in range(per_block)]
+    left_rows = ["wrap" if k % 5 == 2 and not pair_wraps else "one" for k in range(per_block)]
+    right_rows = ["wrap" if k % 5 == 4 or pair_wraps else "one" for k in range(per_block)]
+    if cut_last:
+        left_rows[-1] = right_rows[-1] = "one"     # the cut row's one line fits its 4.4mm
     if double_row:
         left_rows[3] = "wrap"
         right_rows[3] = "two"
     table(y + 4, left_rows, right_rows, per_block, cut=4.0 if cut_last else 0.0)
+    if footer_at is not None:
+        _text(pdf, 80, footer_at, 4, "Halaman 1 dari 2", w=50, align="C")
     pdf.add_page()
     bottom = table(20, ["one"] * p2_left, [], p2_left)
+    if footer_at is not None:
+        _text(pdf, 80, footer_at, 4, "Halaman 2 dari 2", w=50, align="C")
     _ttd(pdf, 120, bottom + 6)
     return _finish(pdf, path)
 

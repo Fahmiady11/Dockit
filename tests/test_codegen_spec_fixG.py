@@ -148,6 +148,7 @@ def test_d2_page_closed_by_signature_is_not_chained(tmp_path):
 # ---------- D3/D4 (G0 items 5, 9, 10): rows per block, h_baris_min, susunan.bawah ----------
 
 def _render_pages(tmp_path, result):
+    tmp_path.mkdir(parents=True, exist_ok=True)
     from pypdf import PdfReader
 
     from tests.spec_helpers import render
@@ -213,3 +214,90 @@ def test_d4_a_last_row_cut_by_the_page_keeps_the_page_capacity(tmp_path):
     assert abs(result.recipe["tabel_mk"]["h_baris_min"] - 8.4) <= 0.1
     first = _render_pages(tmp_path, result)[0].extract_text()
     assert sum(1 for n in range(1, 51) if f"MK{100 + n}" in first) == 50
+
+
+# ---------- G-D34 review round 1 ----------
+
+def test_d4_paired_wraps_are_no_row_floor_and_one_line_rows_stay_short(tmp_path):
+    """Review #1: in sejajar a row is as tall as its tallest course; one-line
+    courses always beside two-line ones are no evidence of h_baris_min."""
+    result = _build(tmp_path, F.make_fixed_rows_two_block_pdf, pair_wraps=True)
+    tm = result.recipe["tabel_mk"]
+    assert tm["susunan"].get("baris") == "sejajar"
+    assert "h_baris_min" not in tm
+    # the reviewer's probe: short names only -- as many pages as with no floor at all
+    rows = [dict(row, mata_kuliah=f"MK {i}") for i, row in enumerate(result.sample["content"] * 2)]
+    result.sample["content"] = rows[:49]
+    with_pages = len(_render_pages(tmp_path / "a", result))
+    tm.pop("h_baris_min", None)
+    assert len(_render_pages(tmp_path / "b", result)) == with_pages
+
+
+def test_d4_tes3_floor_kept_with_level_rows(tmp_path):
+    result = _build(tmp_path, F.make_fixed_rows_two_block_pdf)
+    assert abs(result.recipe["tabel_mk"]["h_baris_min"] - 8.4) <= 0.1
+
+
+def test_d4_cut_break_never_passes_the_page_content_under_the_table(tmp_path):
+    """Review #2: the raised batas_y stops above what the page prints under the
+    table (a page line set at 272mm; its ink a little lower): not 275 (the cut
+    row's own end), but 1mm above that line's ink."""
+    result = _build(tmp_path, F.make_fixed_rows_two_block_pdf, cut_last=True, footer_at=272.0)
+    tm = result.recipe["tabel_mk"]
+    assert abs(tm["h_baris_min"] - 8.4) <= 0.1
+    assert 270.0 <= tm["batas_y"]["pertama"] < 272.0
+
+
+def _stretch_facts(row_h: float, normal_dy: float, stretched_dy: float):
+    """Two 2-column blocks: 4 courses left, 3 right, the right block's last row
+    drawn on to the left's bottom (frames level -> rata). Each course is one
+    3.6mm line `normal_dy` mm under its row top; the stretched row's line
+    `stretched_dy` mm under its own top."""
+    from dockit.codegen.spec import mk2, units
+    pt = units.PT_PER_MM
+
+    def course(top, bottom, dy):
+        line = mk2.Line(text="X", x0=12 * pt, x1=20 * pt, top=(top + dy) * pt,
+                        bottom=(top + dy + 3.6) * pt, size=9.0)
+        return mk2.Course(top=top * pt, bottom=bottom * pt, cells=[[line], []])
+
+    def block(x, courses):
+        return mk2.BlockPage(page=1, cols=[(x * pt, (x + 30) * pt), ((x + 30) * pt, (x + 60) * pt)],
+                             header_top=50 * pt, header_bottom=60 * pt, courses=courses)
+
+    left = [course(60 + row_h * i, 60 + row_h * (i + 1), normal_dy) for i in range(4)]
+    right = [course(60 + row_h * i, 60 + row_h * (i + 1), normal_dy) for i in range(2)]
+    right.append(course(60 + row_h * 2, 60 + row_h * 4, stretched_dy))
+    element = {
+        "komponen": "tabel_mk@1", "y_pertama": 50.0, "y_lanjutan": 30.0,
+        "batas_y": {"pertama": 270.0, "lanjutan": 270.0},
+        "blok": [{"x": 10.0, "kolom": [30.0, 30.0]}, {"x": 110.0, "kolom": [30.0, 30.0]}],
+        "isi": ["a", "b"], "align": ["L", "L"], "header": [["A"], ["B"]],
+        "font_isi": ["Arial", "", 9.0], "font_en": ["Arial", "I", 8.0],
+        "font_header": ["Arial", "B", 9.0], "font_header_en": ["Arial", "I", 8.0],
+        "warna_en": "#0066ff", "h_baris": 3.6, "h_pad": 1.0, "h_header": 10.0,
+    }
+    return element, mk2.Facts(pages=[[block(10, left), block(110, right)]], rules={1: []})
+
+
+def test_d4_rata_valign_other_rows_decide_and_a_differing_stretched_row_is_noted():
+    """Review #3: other rows centred (M), the stretched row's text at its top."""
+    from dockit.codegen.spec import mk2
+    element, facts = _stretch_facts(8.0, 2.2, 0.5)
+    warnings: list[str] = []
+    out = mk2.upgrade(element, facts, warnings=warnings)
+    assert out["susunan"]["bawah"] == "rata"
+    assert out["valign_isi"] == "M"
+    assert any("diregangkan" in w for w in warnings)
+
+
+def test_d4_rata_valign_from_the_stretched_row_when_the_others_cannot_tell():
+    """Rows exactly one line tall say nothing; the stretched row's text at its
+    bottom decides."""
+    from dockit.codegen.spec import mk2
+    element, facts = _stretch_facts(4.6, 0.5, 2 * 4.6 - 0.5 - 3.6)
+    warnings: list[str] = []
+    out = mk2.upgrade(element, facts, warnings=warnings)
+    assert out["susunan"]["bawah"] == "rata"
+    assert out["valign_isi"] == "B"
+    assert not any("diregangkan" in w for w in warnings)
