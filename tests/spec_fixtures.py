@@ -1313,3 +1313,17 @@ def make_zero_padded_page_numbers_pdf(path) -> Path:
     _ttd(pdf, 120, bottom + 6)
     _text(pdf, 80, 285, 4, "Hal. 02", w=50, align="C")
     return _finish(pdf, path)
+
+
+def make_unruled_with_side_rules_pdf(path, *, reach: float = 3.0) -> Path:
+    """FW-D parked 29b-E concern 3 (TABLE_TOP_REACH_MM): an unruled course table
+    whose only rules are its two outer verticals, starting `reach` mm above its
+    header text and running down to its last row."""
+    pdf = _pdf("P")
+    pdf.add_page()
+    y = _title_and_biodata(pdf, 12, 15)
+    top = y + 12
+    bottom = _unruled_table(pdf, top, 0, 12)
+    for x in (11.0, 163.0):
+        pdf.line(x, top - reach, x, bottom)
+    return _finish(pdf, path)

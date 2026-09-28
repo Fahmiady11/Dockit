@@ -604,3 +604,21 @@ def test_fwd_m5b_a_fixed_y_sibling_under_a_growing_legend_is_reported(tmp_path):
     assert len(notes) == 1 and "baris" in notes[0]
     plain = _build(tmp_path / "plain", F.make_closing_spill_with_legend_pdf)
     assert not any(w.startswith("tabel_daftar") and "ruang" in w for w in plain.warnings)
+
+
+def test_fwd_table_top_reach_decides_whose_vertical_it_is(tmp_path):
+    """Parked 29b-E concern 3: an unruled table's outer vertical starting within
+    TABLE_TOP_REACH_MM above its header is the table's own (tabel_mk@2 draws it);
+    one starting further up is page content, kept static where the source drew it."""
+    assert spec.TABLE_TOP_REACH_MM == 6.0
+    near = _build(tmp_path / "near", F.make_unruled_with_side_rules_pdf, reach=3.0)
+    far = _build(tmp_path / "far", F.make_unruled_with_side_rules_pdf, reach=10.0)
+    for result in (near, far):
+        assert result.recipe["tabel_mk"]["garis"].get("isi_luar") == "samping"
+
+    def static(result):
+        return [e for e in spec._recipe_elements(result.recipe) if e["tipe"] == "garis" and e["x1"] == e["x2"]]
+    assert static(near) == []
+    top = far.recipe["tabel_mk"]["y_pertama"]
+    assert len(static(far)) == 2 and all(min(e["y1"], e["y2"]) < top - spec.TABLE_TOP_REACH_MM
+                                         for e in static(far))

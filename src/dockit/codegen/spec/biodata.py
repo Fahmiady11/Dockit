@@ -37,7 +37,7 @@ import statistics
 from collections import Counter
 
 from .. import fit
-from . import text, units
+from . import mk2, text, units
 
 TOL_PT = 4.0          # x agreement within a column (pt)
 LINE_TOL_PT = 1.5     # same line: baselines this close (pt)
@@ -448,7 +448,7 @@ def _tint(runs: list[dict]) -> str | None:
 
 
 def _black(tint: str) -> bool:
-    return all(int(tint[i:i + 2], 16) <= 24 for i in (1, 3, 5))
+    return mk2.is_black(tint)
 
 
 def _report_unattached(element: dict, box: tuple, runs: list[dict], consumed: set[int],

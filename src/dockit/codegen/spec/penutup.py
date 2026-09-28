@@ -41,7 +41,7 @@ NIP = re.compile(r"^(NIK|NIP|NIDN|NIY)\b\.?", re.IGNORECASE)
 TTD_LITERAL_WARNING = "ttd: nama/nip literal dari sumber; F3 harus memetakan ke placeholder"
 
 # Validator ranges (PdfSpecValidator::cekNilai): `h_baris` 2-20, `kecil` 0-20.
-H_BARIS_RANGE = (2.0, 20.0)
+H_BARIS_RANGE = units.H_BARIS_RANGE_MM
 KECIL_RANGE = (0.0, 20.0)
 MAX_BARIS = 200         # PdfSpecValidator::MAKS_DAFTAR, for grup and its baris
 IDENT =re.compile(r"[^A-Za-z0-9_-]")

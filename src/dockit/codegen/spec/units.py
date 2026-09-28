@@ -11,6 +11,8 @@ import re
 import unicodedata
 
 PT_PER_MM = 72 / 25.4
+Y_MAXPAGE_MM = 8.0          # SKEMA: y_maxpage = page height - 8 (the last row's floor)
+H_BARIS_RANGE_MM = (2.0, 20.0)   # PdfSpecValidator: h_baris 2-20mm
 
 # FPDF's default cell margin in tcetak2's 'mm' unit: 28.35pt / k / 10.
 # A left-aligned `Cell` starts its ink this far right of its x.
@@ -30,6 +32,11 @@ MIN_TEXT_PT = 2.0
 
 MAX_TEXT_BYTES = 1000
 ALIGN = {"left": "L", "center": "C", "right": "R", "justify": "L"}
+
+
+def mm_exact(pt) -> float:
+    """Points -> millimetres, unrounded (for measuring, never for writing)."""
+    return float(pt) / PT_PER_MM
 
 
 def mm(pt, digits: int = 1) -> float:

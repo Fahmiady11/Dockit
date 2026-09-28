@@ -28,7 +28,7 @@ from . import tabel, units
 
 RANGE = re.compile(r"^\s*(-?\d+(?:[.,]\d+)?)(\s*(?:-|–|—|s\.?\s?d\.?|sampai)\s*)(-?\d+(?:[.,]\d+)?)\s*$",
                    re.IGNORECASE)
-H_BARIS_RANGE = (2.0, 20.0)
+H_BARIS_RANGE = units.H_BARIS_RANGE_MM
 
 
 def _text(cell) -> str:

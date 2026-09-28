@@ -989,7 +989,7 @@ def _build(best, page_rules, page_height_mm, warnings) -> MkTable:
     segments = [s for _, s in paired]
     samples = [(units.mm(s["pitch"], 3) - H_PAD_MM) / max(s["lines"], 1)
                for s in segments if s.get("pitch")]
-    h_baris = round(min(20.0, max(2.0, statistics.median(samples)
+    h_baris = round(min(units.H_BARIS_RANGE_MM[1], max(units.H_BARIS_RANGE_MM[0], statistics.median(samples)
                                   if samples else 3.6)), 2)
 
     def face(values):

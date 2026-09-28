@@ -50,7 +50,7 @@ DEFAULT_MARGIN = [10.0, 10.0, 10.0]
 DEFAULT_FONT = ["Arial", "", 9.0]
 TOL_PT = 1.5
 STACK_GAP_MM = 3.0
-Y_MAXPAGE_MM = 8.0       # SKEMA: y_maxpage = page height - 8
+Y_MAXPAGE_MM = units.Y_MAXPAGE_MM
 MAX_LIST = 200           # PdfSpecValidator: every list <= 200 items
 PAPER_MM = (50.0, 1500.0)  # PdfSpecValidator: kertas.ukuran, each side
 IDENT = re.compile(r"[^A-Za-z0-9_-]")

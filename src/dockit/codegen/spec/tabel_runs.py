@@ -46,19 +46,19 @@ HEAD_CENTRE_MM = 1.0     # A3a: same-width values centred under their heading th
 H_PAD_RUNS = 1.0
 MAX_UNREAD = 2           # rows right under the header that may be unreadable (overprinted)
 SMALL_FACE_SHARE = 0.25  # body text mixing sizes is drawn at the smallest one with this share
-COPY_TOL_MM = 2.5        # a copy page's header row: same y and column starts, this close
+COPY_TOL_MM = tabel.COPY_TOL_MM   # a copy page's header row: same y and column starts, this close
 COPY_ABOVE_TOL_MM = 10.0  # the rows above it: as many (+-1), baselines this close (job B: 9.2)
-COPY_ROWS = 0.10         # ... and as many table rows, within this share
+COPY_ROWS = tabel.COPY_ROWS       # ... and as many table rows, within this share
 OUTER_SLACK_MM = 3.0     # a chunk wholly this far outside the header's x extent is not the table's
 MAX_SKIP = 2             # non-course lines inside the table (a sub-heading) skipped when rows resume
 SEED_ROWS = 40           # rows the column regions and the cell checks are read from
 SEED_SCAN = (4, 8)       # ... among the first a x columns + b rows under the header
 FIRST_PITCH_LINES = 1.6  # the pitch before two courses are seen, in line heights
 DEFAULT_PITCH_MM = 4.6   # no two one-line courses to measure a pitch from
-H_BARIS_RANGE_MM = (2.0, 20.0)   # PdfSpecValidator: h_baris 2-20mm
+H_BARIS_RANGE_MM = units.H_BARIS_RANGE_MM
 HEADER_CELL_MM = 3.6     # tabel_mk@1 header ID cell: Cell(h 3.6) at y + 0.3 (V1_ID_DY_MM)
 HEADER_CELL_DY_MM = 0.3
-Y_MAXPAGE_MM = 8.0       # SKEMA: y_maxpage = page height - 8 (the last page's batas_y)
+Y_MAXPAGE_MM = units.Y_MAXPAGE_MM   # the last page's batas_y floor
 LABEL_TEXT = 40          # characters of a skipped line quoted in its warning
 
 
@@ -158,8 +158,7 @@ class PageTable:
         return max(b.regions[-1][1] for b in self.blocks)
 
 
-def _mm(pt: float) -> float:
-    return float(pt) / units.PT_PER_MM
+_mm = units.mm_exact
 
 
 def rows_of(runs: list[dict]) -> list[Row]:

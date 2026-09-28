@@ -170,8 +170,7 @@ class Facts:
                                             # page's highest text under the table (page line, footer)
 
 
-def _mm(pt: float) -> float:
-    return float(pt) / units.PT_PER_MM
+_mm = units.mm_exact
 
 
 def _hex6(colour) -> str | None:
@@ -907,7 +906,8 @@ def _row_metrics(facts: Facts, element: dict) -> tuple[float, float]:
                     pitches += [b - a for a, b in zip(tops, tops[1:])]
     if len(pitches) < ROW_LINES_MIN:
         return element["h_baris"], element["h_pad"]
-    h_baris = round(min(20.0, max(2.0, _mm(statistics.median(pitches)))), 2)
+    h_baris = round(min(units.H_BARIS_RANGE_MM[1], max(units.H_BARIS_RANGE_MM[0],
+                                                      _mm(statistics.median(pitches)))), 2)
     for page in facts.pages:
         for bp in page:
             for course in bp.courses[:-1] if not facts.unruled else bp.courses:
