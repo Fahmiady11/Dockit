@@ -617,6 +617,16 @@ def _same_width_centre(block: Block, i: int) -> float | None:
     return None
 
 
+def _narrow_centre(block: Block, i: int) -> float | None:
+    """G-D7 (G0 item 4): the median centre (pt) of a column whose every value is
+    narrower than its heading (a grade under "Nilai Huruf") -- None otherwise."""
+    chunks = _column_chunks(block, i)
+    head = header_for_regions(block.header, block.regions)[i]
+    if chunks and all(c.x1 - c.x0 < head.x1 - head.x0 for c in chunks):
+        return statistics.median(c.xc for c in chunks)
+    return None
+
+
 def _align(block: Block, i: int) -> str:
     chunks = _column_chunks(block, i)
     x0 = _spread([c.x0 for c in chunks])
@@ -633,6 +643,14 @@ def _align(block: Block, i: int) -> str:
         if (abs(_mm(statistics.median(c.x1 for c in chunks) - head.x1)) <= HEAD_CENTRE_MM
                 and abs(_mm(statistics.median(c.x0 for c in chunks) - head.x0)) > HEAD_CENTRE_MM):
             return "R"
+    narrow = _narrow_centre(block, i) if centre is None else None
+    if narrow is not None:
+        # G-D7 (G0 item 4, A3a extended): short values set on one x0 whose median
+        # centre sits under their wider heading's centre -- from x alone "left" and
+        # "centred" cannot be told apart; under the heading's centre is centred
+        head = header_for_regions(block.header, block.regions)[i]
+        if abs(_mm(narrow - head.xc)) <= HEAD_CENTRE_MM:
+            return "C"
     if x0 <= ALIGN_TOL_MM or (x0 <= x1 and x0 <= xc):
         return "L"
     if x1 <= ALIGN_TOL_MM or x1 < xc:

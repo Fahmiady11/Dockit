@@ -361,3 +361,85 @@ def test_d6_a_long_number_on_the_spill_page_is_kept(tmp_path):
     result = _build(tmp_path, F.make_closing_spill_with_legend_pdf)
     assert "1234567890" in json.dumps(result.recipe, ensure_ascii=False)
     assert not any("1234567890" in w and "dibuang" in w for w in result.warnings)
+
+
+# ---------- D7 (G0 item 4, G-S12 whole-word wrap): run-table alignment, header height ----------
+
+HH_PHP = r"""<?php
+$H = getenv('HARNESS');
+$conf = array('app_includes' => $H . '/build/includes/');
+require_once($conf['app_includes'] . 'fpdf2/tcetak2.php');
+require_once($H . '/../../includes/customreport/pdfspec/autoload.php');
+$p = json_decode(file_get_contents($argv[1]), true);
+$t = new tcetak2('P', 'mm', array(210, 297), true, 'UTF-8', false);
+$t->AddPage();
+$m = new PdfSpecTabelMk2($t, $p, 0, 289);
+$row = array();
+foreach ($p['isi'] as $k) $row[is_array($k) ? $k['id'] : $k] = 'x';
+$r = $m->rencana(array($row));
+echo round($r['header']['h'], 4), "\n";
+"""
+
+
+def _engine_header_height(tmp_path, element) -> float:
+    import os
+    import subprocess
+
+    from tests.spec_helpers import HARNESS, php_or_skip
+    php_or_skip()
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    (tmp_path / "hh.php").write_text(HH_PHP)
+    (tmp_path / "mk.json").write_text(json.dumps(element))
+    out = subprocess.run(["php", str(tmp_path / "hh.php"), str(tmp_path / "mk.json")], capture_output=True,
+                         text=True, env={**os.environ, "HARNESS": str(HARNESS)})
+    assert out.returncode == 0, out.stderr
+    return float(out.stdout)
+
+
+def test_d7_header_height_prediction_equals_the_engine_whole_word_wrap(tmp_path):
+    """G-S12: a word no wider than its column is never split -- "Credits" in
+    Arial I 9.5 (10.6mm) in a 12mm column is one line, as the engine draws it;
+    a wrapped multi-word heading and a word wider than its column (cut per
+    character) are predicted as the engine measures them too."""
+    from dockit.codegen.spec import mk2
+    base = {"komponen": "tabel_mk@2", "y_pertama": 50.0, "y_lanjutan": 30.0,
+            "batas_y": {"pertama": 270.0, "lanjutan": 270.0},
+            "font_isi": ["Arial", "", 9.0], "font_en": ["Arial", "I", 8.0],
+            "font_header": ["Arial", "B", 8.0], "font_header_en": ["Arial", "I", 9.5],
+            "warna_en": "#0066ff", "h_baris": 3.6, "h_pad": 1.0, "h_header": 1.0}
+    cases = [([["SKS", "Credits"]], 12.0), ([["NO"]], 5.0),
+             ([["Nama Mata Kuliah Panjang Sekali", "Course Name"]], 30.0), ([["NOMOR"]], 5.0)]
+    for k, (header, width) in enumerate(cases):
+        element = dict(base, blok=[{"x": 10.0, "kolom": [width]}], isi=["k"], align=["C"], header=header)
+        predicted = mk2.header_height_mm(header, element["blok"], base["font_header"], base["font_header_en"])
+        engine = _engine_header_height(tmp_path / str(k), element)
+        assert abs(predicted - engine) < 0.01, (header, predicted, engine)
+
+
+def _acuan_runs():
+    """Acuan A shape: grades of different widths ("A", "A-") set on one x0 under
+    the centre of a wider "Nilai Huruf" heading, between SKS and Angka."""
+    from tests.spec_helpers import run
+    head = [(30, "No"), (60, "Kode"), (120, "Mata Kuliah"), (300, "SKS"), (330, "Nilai Huruf"),
+            (400, "Angka"), (455, "Mutu")]
+    runs = [run(x, 100, h, style="B") for x, h in head]
+    grades = [("A", "4.00"), ("A-", "3.75"), ("B+", "3.50"), ("B", "3.00"), ("C", "2.00"), ("AB", "3.50")]
+    for i in range(8):
+        letter, point = grades[i % len(grades)]
+        y = 115 + 13 * i
+        runs += [run(30, y, str(i + 1)), run(60, y, f"MK{101 + i}" + "AB"[: i % 3]),
+                 run(120, y, f"Mata Kuliah {i:02d}"), run(305, y, "3"),
+                 run(352.5, y, letter),          # one x0, under the heading's centre
+                 run(402.5, y, point), run(452.5, y, "12.00")]
+    return runs
+
+
+def test_d7_short_values_under_a_wide_heading_are_centred_and_so_are_the_headings():
+    from dockit.codegen.spec import kosakata, mk2, tabel_runs
+    table = tabel_runs.detect({1: _acuan_runs()}, kosakata=kosakata.load("transkrip"), page_height_mm=297.0,
+                              warnings=[])
+    assert table.element["align"][4] == "C"
+    assert table.element["align"][1] == "L"          # codes, some wider than "Kode", stay left
+    out = mk2.upgrade(table.element, table.facts, warnings=[])
+    head = out.get("align_header", ["C"] * len(out["align"]))
+    assert head[4] == "C" and head[5] == "C"
