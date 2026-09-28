@@ -993,9 +993,11 @@ def build(pack, *, pages: list[int] | None = None, jenis: str | None = None) -> 
                 if len(found) == 1:
                     numbered = _page_placeholder(found[0], n, source_total, pack_total=pack_total)
             if numbered is None:
-                if where in ("closing", "spill") and not NUMBER.fullmatch(re.sub(r"[\s.()-]", "", value)):
+                if (where in ("closing", "spill") and _page_like(value)
+                        and not NUMBER.fullmatch(re.sub(r"[\s.()-]", "", value))):
                     # §3.4: a page number in the penutup's band is never penutup (a bare
-                    # number -- a NIP, "( 0612345678 )", a total -- is ordinary text)
+                    # number -- a NIP, "( 0612345678 )", ": 1234567890", a total -- is
+                    # ordinary text: G-D6, B1's `_page_like`)
                     consumed_runs |= {id(r) for r in chunk}
                     warnings.append(f"page {n}: footer/nomor halaman {value[:40]!r} "
                                     "bukan penutup; dibuang")

@@ -615,9 +615,10 @@ def test_a_legend_with_a_zero_width_column_is_not_tabel_keterangan():
     assert any("t9" in w and "lebar" in w for w in warnings)
 
 
-def test_a_tabel_daftar_in_the_penutup_stays_top_level():
-    """F4b: tabel_daftar may not sit in a grup (SKEMA-v2) -- the elements
-    after the leading judul_ta/rekap stay top level, no bagian_atas."""
+def test_a_tabel_daftar_in_the_penutup_goes_in_the_lower_grup():
+    """G-D6 (G0 item 3a): tabel_daftar may sit in a grup of penutup.elemen
+    (SKEMA-v2 since SIAKAD 9062e922f2) -- the elements after the leading
+    judul_ta/rekap are one grup, with bagian_atas, as for any other."""
     from dockit.codegen.spec import penutup as p
     warnings = []
     elements = [
@@ -630,8 +631,9 @@ def test_a_tabel_daftar_in_the_penutup_stays_top_level():
         {"tipe": "teks", "y": 124.0, "x": 120.0, "h": 3.7, "isi": "Kota"},
     ]
     block = p.compose(elements, 95.0, warnings=warnings)
-    assert [e["tipe"] for e in block["elemen"]] == ["rekap", "judul_ta", "tabel_daftar", "teks"]
-    assert block["elemen"][2]["y"] == 24.0 and block["elemen"][3]["y"] == 24.0
-    assert "bagian_atas" not in block
-    assert any("tabel_daftar tidak boleh di dalam grup" in w for w in warnings)
+    assert [e["tipe"] for e in block["elemen"]] == ["rekap", "judul_ta", "grup"]
+    assert [e["tipe"] for e in block["elemen"][2]["elemen"]] == ["tabel_daftar", "teks"]
+    assert [e["y"] for e in block["elemen"][2]["elemen"]] == [0.0, 0.0]
+    assert block["bagian_atas"] == 2
+    assert not any("tabel_daftar tidak boleh di dalam grup" in w for w in warnings)
     assert p._bottom(elements[2]) == 141.0

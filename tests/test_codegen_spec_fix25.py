@@ -1,7 +1,8 @@
-"""Task 25 review fix round 1: a spilled penutup part holding a tabel_daftar
-(which may not sit in a grup) is stacked under the table-page part in source
-order, and fails with PENUTUP_TIDAK_LENGKAP when the whole cannot fit a page
--- never drawn inverted or past the page (spec §14.5 B4)."""
+"""Task 25 review fix round 1, amended by G-D6 (G0 item 3a): a spilled penutup
+part holding a tabel_daftar is a `grup` like any other spill (SIAKAD allows
+tabel_daftar in a grup of penutup.elemen since 9062e922f2) -- the table-page
+part stays `bagian_atas` -- and a spilled part taller than a fresh page is
+PENUTUP_TIDAK_LENGKAP; never drawn inverted or past the page (spec §14.5 B4)."""
 
 import pytest
 
@@ -18,24 +19,16 @@ def _daftar(y, tinggi):
             "h_baris": 5.0, "_tinggi": tinggi}
 
 
-def _abs(block):
-    """Each element's absolute y: top-level elements are relative to the
-    penutup's start (y) or chain under the one before (alir)."""
-    return [e.get("y") for e in block["elemen"]]
-
-
-def test_a_spilled_tabel_daftar_stays_under_the_table_page_part_in_source_order():
+def test_a_spilled_tabel_daftar_is_a_grup_under_the_table_page_part():
     warnings: list[str] = []
     block = penutup.compose([_teks("catatan", 255.0, "Catatan")], 250.0, warnings=warnings,
                             spill=[_daftar(20.0, 30.0), _teks("ketua", 60.0, "Ketua")],
                             y_lanjutan=25.0, y_maxpage=289.0)
-    assert [e["id"] for e in block["elemen"]] == ["catatan", "daftar", "ketua"]
-    ys = _abs(block)
-    assert ys == sorted(ys) and ys[0] == 0.0
-    assert block["jarak"] == 5.0
-    daftar = block["elemen"][1]
-    assert daftar["y"] >= 4.0                      # under Catatan's bottom (0 + 4mm), not over it
-    assert block["elemen"][2]["y"] - daftar["y"] == 40.0   # the spill keeps its own spacing
+    assert [e["id"] for e in block["elemen"]] == ["catatan", "penutup_lanjut"]
+    assert block["bagian_atas"] == 1 and block["jarak"] == 5.0
+    grup = block["elemen"][1]
+    assert [e["id"] for e in grup["elemen"]] == ["daftar", "ketua"]
+    assert [e["y"] for e in grup["elemen"]] == [0.0, 40.0]   # the spill keeps its own spacing
     assert not any("clamped" in w for w in warnings)
 
 
@@ -51,10 +44,10 @@ def test_a_spilled_tabel_daftar_alone_starts_on_a_new_page():
     assert not any("clamped" in w for w in warnings)
 
 
-def test_a_stacked_penutup_taller_than_a_page_is_penutup_tidak_lengkap():
+def test_a_spilled_part_taller_than_a_page_is_penutup_tidak_lengkap():
     upper = [_teks("a", 40.0, "Atas"), _teks("b", 240.0, "Bawah")]
     with pytest.raises(DockitError) as err:
-        penutup.compose(upper, 35.0, warnings=[], spill=[_daftar(20.0, 60.0)],
+        penutup.compose(upper, 35.0, warnings=[], spill=[_daftar(20.0, 270.0)],
                         y_lanjutan=25.0, y_maxpage=289.0)
     assert err.value.code == "PENUTUP_TIDAK_LENGKAP"
     assert "tidak ada yang dibuang" in str(err.value)

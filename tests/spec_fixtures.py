@@ -1177,3 +1177,27 @@ def make_tight_biodata_pdf(path, *, en_gap: float = 3.2, pitch: float = 6.0) -> 
         y += pitch
     _mk2_table(pdf, 12, y + 6, 0, 6)
     return _finish(pdf, path)
+
+
+def make_closing_spill_with_legend_pdf(path) -> Path:
+    """G-D6 (TP-8, tes6 shape): page 1 holds the table closed by its merged
+    total rows; page 2 opens with a "label : 10-digit" line in its top band,
+    then the grade-scale legend and the signature (the penutup's spill)."""
+    pdf = _pdf("P")
+    pdf.add_page()
+    y = _title_and_biodata(pdf, 12, 15)
+    bottom = _mk2_table(pdf, 12, y + 6, 0, 34)
+    right = 12 + sum(MK2_WIDTHS)
+    for label, value in (("Sub Total SKS", ": 102"), ("Indeks Prestasi Kumulatif", ": 3.25")):
+        _text(pdf, 13, bottom + 0.5, 4, label, "", 9)
+        _text(pdf, 80, bottom + 0.5, 4, value, "", 9)
+        pdf.line(12, bottom, 12, bottom + 5)
+        pdf.line(right, bottom, right, bottom + 5)
+        bottom += 5
+        pdf.line(12, bottom, right, bottom)
+    pdf.add_page()
+    _text(pdf, 12, 18, 4, "Nomor Induk", "", 9)
+    _text(pdf, 50, 18, 4, ": 1234567890", "", 9)
+    legend_bottom = _scale_legend(pdf, 12, 30)
+    _ttd(pdf, 110, legend_bottom + 6)
+    return _finish(pdf, path)

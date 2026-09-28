@@ -339,3 +339,25 @@ def test_d5_default_offset_writes_no_field(tmp_path):
     result = _build(tmp_path, F.make_tight_biodata_pdf, en_gap=4.2, pitch=9.0)
     bio = next(e for e in result.recipe["halaman"]["pertama"] if e["tipe"] == "biodata")
     assert all("en_offset_label" not in row for row in bio["baris"])
+
+
+# ---------- D6 (G0 item 3): penutup spill with tabel_daftar; long numbers are text ----------
+
+def test_d6_legend_spill_is_a_grup_and_the_upper_part_stays_on_the_table_page(tmp_path):
+    result = _build(tmp_path, F.make_closing_spill_with_legend_pdf)
+    penutup = result.recipe["penutup"]
+    grups = [e for e in penutup["elemen"] if e["tipe"] == "grup"]
+    assert grups and any(c["tipe"] == "tabel_daftar" for c in _elements(grups[-1]["elemen"]))
+    assert penutup.get("bagian_atas") == len(penutup["elemen"]) - 1
+    assert not any(e["tipe"] == "tabel_daftar" for e in penutup["elemen"])
+    pages = _render_pages(tmp_path, result)
+    assert len(pages) == 2
+    assert "Indeks Prestasi" in pages[0].extract_text()
+    assert "SISTEM PENILAIAN" in pages[1].extract_text()
+    assert "SISTEM PENILAIAN" not in pages[0].extract_text()
+
+
+def test_d6_a_long_number_on_the_spill_page_is_kept(tmp_path):
+    result = _build(tmp_path, F.make_closing_spill_with_legend_pdf)
+    assert "1234567890" in json.dumps(result.recipe, ensure_ascii=False)
+    assert not any("1234567890" in w and "dibuang" in w for w in result.warnings)

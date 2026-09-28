@@ -651,33 +651,20 @@ def compose(elements: list[dict], base_mm: float, *, warnings: list[str],
                           f"penutup: {len(spill)} elemen di halaman berikut setinggi {round(height, 1)}mm, "
                           f"melebihi ruang satu halaman {round(room, 1)}mm; tidak ada yang dibuang",
                           hint="periksa halaman penutup sumber")
-    if any(e["tipe"] == "tabel_daftar" for e in spill):
-        warnings.append("penutup: tabel_daftar di halaman penutup berikutnya; tidak dipisah ke "
-                        "grup (tabel_daftar hanya di level atas), penutup digambar menurut aturan v1")
-        # stacked in source order: under the table-page part, or -- with nothing
-        # on the table page -- far enough under the table to start a new page
-        if elements:
-            start = min(_top(e) for e in elements)
-            new_top = max(_bottom(e) for e in elements) + SPILL_STACK_GAP_MM
-        else:
-            new_top = start = base_mm + max(limit - base_mm - height, 0.0) + 1.0
-        if new_top + height - start > room:
-            raise DockitError("PENUTUP_TIDAK_LENGKAP",
-                              f"penutup: {len(elements)} elemen di halaman tabel dan {len(spill)} di "
-                              f"halaman berikut (dengan tabel_daftar) setinggi "
-                              f"{round(new_top + height - start, 1)}mm, melebihi ruang satu halaman "
-                              f"{round(room, 1)}mm; tidak ada yang dibuang",
-                              hint="periksa halaman penutup sumber")
-        stacked = [graphics.shift(e, top - new_top) for e in spill]
-        return _compose(elements + stacked, base_mm, warnings=warnings)
     grup = {"tipe": "grup", "id": "penutup_lanjut", "elemen": [graphics.shift(e, top) for e in spill]}
     if not elements:
         block = {"jarak": round(max(limit - base_mm - height, 0.0) + 1.0, 1),
                  "elemen": [graphics.shift(e, top) for e in spill]}
         warnings.append("penutup: seluruhnya di halaman berikut sumber; mulai di y_lanjutan (B4)")
         return block
-    upper = _compose(elements, base_mm, warnings=warnings)
     upper_bottom = max(_bottom(e) for e in elements)
+    if upper_bottom > limit and any(e["tipe"] == "tabel_daftar" for e in spill):
+        # G-D6: the table page's part does not fit its own page as measured -- the
+        # spill cannot wait for a page of its own; stacked in source order (pre-G)
+        warnings.append("penutup: bagian halaman tabel tidak muat (terukur); tabel_daftar di halaman "
+                        "berikut tidak dipisah ke grup, penutup ditumpuk menurut urutan sumber")
+        return _flat_spill(elements, spill, base_mm, top, height, limit, room, warnings)
+    upper = _compose(elements, base_mm, warnings=warnings)
     grup["alir"] = round(max(limit - upper_bottom - height, 0.0) + 1.0, 1)
     upper.pop("bagian_atas", None)
     n_atas = len(upper["elemen"])
@@ -686,6 +673,26 @@ def compose(elements: list[dict], base_mm: float, *, warnings: list[str],
     warnings.append(f"penutup: {len(spill)} elemen dari halaman berikut sumber (B4); "
                     f"bagian_atas {n_atas}")
     return upper
+
+
+def _flat_spill(elements, spill, base_mm, top, height, limit, room, warnings):
+    """The pre-G-D6 shape: the spilled part stacked under the table page's part."""
+    # stacked in source order: under the table-page part, or -- with nothing
+    # on the table page -- far enough under the table to start a new page
+    if elements:
+        start = min(_top(e) for e in elements)
+        new_top = max(_bottom(e) for e in elements) + SPILL_STACK_GAP_MM
+    else:
+        new_top = start = base_mm + max(limit - base_mm - height, 0.0) + 1.0
+    if new_top + height - start > room:
+        raise DockitError("PENUTUP_TIDAK_LENGKAP",
+                          f"penutup: {len(elements)} elemen di halaman tabel dan {len(spill)} di "
+                          f"halaman berikut (dengan tabel_daftar) setinggi "
+                          f"{round(new_top + height - start, 1)}mm, melebihi ruang satu halaman "
+                          f"{round(room, 1)}mm; tidak ada yang dibuang",
+                          hint="periksa halaman penutup sumber")
+    stacked = [graphics.shift(e, top - new_top) for e in spill]
+    return _compose(elements + stacked, base_mm, warnings=warnings)
 
 
 def _compose(elements: list[dict], base_mm: float, *, warnings: list[str]) -> dict | None:
@@ -725,13 +732,9 @@ def _compose(elements: list[dict], base_mm: float, *, warnings: list[str]) -> di
             placed = {"tipe": placed.pop("tipe"), "alir": alir, **placed}
         out.append(placed)
         previous_bottom = max(previous_bottom or 0.0, _bottom(element))
-    # F4b: tabel_daftar may not sit in a grup (SKEMA-v2) -- with one in the
-    # rest, the rest stays top level, y from where the penutup starts, and
-    # there is no bagian_atas (nothing groups the part that would move)
-    flat = any(e["tipe"] == "tabel_daftar" for e in rest)
-    if flat and leading:
-        warnings.append("penutup: tabel_daftar tidak boleh di dalam grup; elemen di bawah "
-                        f"{leading[-1]['tipe']} memakai y dari awal penutup, tanpa bagian_atas")
+    # G-D6 (G0 item 3a): tabel_daftar may sit in a grup of penutup.elemen (SKEMA-v2,
+    # SIAKAD 9062e922f2), so the rest under judul_ta/rekap is one grup as for any other
+    flat = False
     if rest:
         rest_top = min(_top(e) for e in rest)
         if leading and not flat:
