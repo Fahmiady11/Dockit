@@ -74,7 +74,8 @@ def _line_runs(lines, blocks, n) -> tuple[list[dict], list[str]]:
             size = round(float(font.get("size") or DEFAULT_SIZE), 2)
             pieces = _run_pieces(text, words, index, shift,
                                  _space_width(family, style, size),
-                                 _next_run_x(line_runs, index))
+                                 _next_run_x(line_runs, index),
+                                 colors=word_colors(run, words))
             # `room` is the width this piece REALLY had on the page, in
             # the font the page used. `map_font` may have had to
             # substitute a core font for it, and the substitute's advance
@@ -95,10 +96,10 @@ def _line_runs(lines, blocks, n) -> tuple[list[dict], list[str]]:
             # starts (`_next_run_x`, `_capped`) -- so a piece that would
             # overprint its neighbour shrinks instead of colliding with it.
             fitted = min(_run_size(piece, family, style, size, room)
-                         for piece, _x0, _x1, room, _ink in pieces)
+                         for piece, _x0, _x1, room, _ink, _spans in pieces)
             baseline = line.get("baseline")
-            for piece, x0, x1, _room, ink in pieces:
-                built.append({
+            for piece, x0, x1, _room, ink, spans in pieces:
+                op = {
                     "op": "run", "x": round(x0, 2), "y": top,
                     "w": round(x1 - x0, 2), "h": height, "text": piece,
                     # The piece's own type, not its room: `w` runs to the
@@ -114,8 +115,53 @@ def _line_runs(lines, blocks, n) -> tuple[list[dict], list[str]]:
                     # the box its own way -- see `emit.run_lines`.
                     "baseline": (round(float(baseline), 2)
                                  if baseline is not None else None),
-                })
+                }
+                if spans is not None:
+                    # F4c: the piece's own colours, stretch by stretch --
+                    # read by the spec target only (`spec.text.colour_of`,
+                    # `spec.text._joined`); the PHP emitters never read it.
+                    op["piece_color"] = spans
+                built.append(op)
     return built, warnings
+
+
+def word_colors(run, words) -> list | None:
+    """The run's per-word colours (`lines.json` `colors`, F4c), or None.
+
+    None -- the op then carries no `piece_color` and is exactly what it
+    was before F4c -- for a run ingest wrote without them (a run of one
+    colour) and for a list that is not parallel to `words`, which is a
+    docpack written by some other rule: indexing it would colour the
+    wrong words.
+    """
+    colors = run.get("colors")
+    if not isinstance(colors, list) or len(colors) != len(words):
+        return None
+    return colors
+
+
+def colour_spans(tokens, colors) -> list[list]:
+    """``[[text, colour], ...]``: `tokens` cut where their colour changes.
+
+    `colors` is parallel to `tokens`. A word whose colour was not measured
+    (None) joins the stretch before it, or -- at the start -- the one after
+    it, so an unmeasured word never opens a stretch of its own; a piece
+    with no measured word at all is one stretch of colour None. Colours
+    are compared as ingest wrote them: nothing near-equal is merged.
+    """
+    stretches: list[list] = []
+    leading: list[str] = []
+    for token, colour in zip(tokens, colors):
+        if colour is None:
+            (stretches[-1][0] if stretches else leading).append(token)
+        elif stretches and stretches[-1][1] == colour:
+            stretches[-1][0].append(token)
+        else:
+            stretches.append([leading + [token], colour])
+            leading = []
+    if leading:
+        stretches.append([leading, None])
+    return [[" ".join(part), colour] for part, colour in stretches]
 
 
 def _colon_columns(lines) -> list[dict]:
@@ -200,7 +246,7 @@ def _whole(text, words, limit=None):
     x0 = float(words[0][0])
     ink = float(words[-1][1])
     x1 = _capped(x0, ink, limit)
-    return (text, x0, x1, round(x1 - x0, 2), ink)
+    return (text, x0, x1, round(x1 - x0, 2), ink, None)
 
 
 def _capped(x0, edge, limit):
@@ -342,8 +388,14 @@ def _cut_points(tokens, words, index, shift, space):
     return cuts, pinned
 
 
-def _run_pieces(text, words, index, shift, space, limit=None):
-    """``(text, x0, x1, room, ink_x1)`` for each piece the run at `index` is drawn as.
+def _run_pieces(text, words, index, shift, space, limit=None, colors=None):
+    """``(text, x0, x1, room, ink_x1, spans)`` for each piece the run at `index` is drawn as.
+
+    `spans` (F4c) is the piece's text cut where its words' colour changes
+    (`colour_spans`), from `colors` -- the run's per-word colours, parallel
+    to `words` -- and None without them. It changes no piece: the cuts
+    below are the same with or without it, which is what keeps every
+    PHP target byte-identical; only the spec target reads it.
 
     `ink_x1` is where the piece's own type ends (carried by its pin, like
     the last piece's edge): `x1` is the ROOM, which runs to the next
@@ -415,8 +467,10 @@ def _run_pieces(text, words, index, shift, space, limit=None):
             edge = _capped(
                 x0, float(words[stop - 1][1]) + x0 - float(words[start][0]),
                 limit)
+        spans = (colour_spans(tokens[start:stop], colors[start:stop])
+                 if colors is not None else None)
         pieces.append((" ".join(tokens[start:stop]), x0, edge,
-                       round(max(edge - x0, 0.0), 2), ink))
+                       round(max(edge - x0, 0.0), 2), ink, spans))
     return pieces
 
 
@@ -1531,6 +1585,10 @@ def _deal_cell(cell, text, cuts, x1):
         piece_text = " ".join(tokens[start:stop])
         box = [bounds[order], top, bounds[order + 1], bottom]
         piece_run = {**run, "text": piece_text, "words": words[start:stop]}
+        if isinstance(run.get("colors"), list):
+            # F4c: the per-word colours travel with their words, or the
+            # dealt piece would read the whole run's list against its own.
+            piece_run["colors"] = run["colors"][start:stop]
         out.append((bounds[order], {
             **cell, "bbox": box,
             "lines": [[float(words[start][0]), records[0]["bbox"][1],
