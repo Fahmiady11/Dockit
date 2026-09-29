@@ -27,7 +27,7 @@ from collections import Counter, defaultdict
 
 from ...errors import DockitError
 from .. import ops
-from . import graphics, tabel, units
+from . import graphics, mk2, tabel, units
 
 Y_MAXPAGE_DEFAULT_MM = 322.0   # y_maxpage when the caller gives none (F4 height 330 - 8)
 TTD_JABATAN_MM = 11.3   # ttd@1: tanggal cell top -> jabatan cell top
@@ -320,12 +320,14 @@ def rekap(entry: dict, cells, *, warnings: list[str],
     tells a summary block from any other two-column table.
 
     `font`/`font_en`/`warna_en` are not extracted this round: the engine's
-    defaults are used and said so in a warning.
+    defaults are used and said so in a warning. The values' colour is
+    (F4c): recipe v2 `warna_isi`, the rows' modal one, and per row where a
+    row differs (`_record_tint`).
     """
     rows = _grid(cells)
     if not rows or any(len(row) != 2 or not all(row) for row in rows):
         return None
-    baris = []
+    baris, tints = [], []
     for row in rows:
         left, right = tabel._lines(row[0]), tabel._lines(row[1])
         if len(left) != 1 or not right:
@@ -343,15 +345,41 @@ def rekap(entry: dict, cells, *, warnings: list[str],
         if _bold(left[0]):
             item["tebal"] = True
         baris.append(item)
+        tints.append(_record_tint(values))
+    value_tint = Counter(tints).most_common(1)[0][0]
+    for item, tint in zip(baris, tints):
+        if tint != value_tint:
+            item["warna_isi"] = tint or "#000000"
     x0 = float(rows[0][0]["bbox"][0])
     element = {"tipe": "rekap", "komponen": "rekap@1",
                "id": _ident("rekap", entry["id"], warnings, taken),
                "y": units.mm(float(rows[0][0]["bbox"][1])), "x": units.mm(x0),
                "w": units.mm(float(rows[0][1]["bbox"][2]) - x0),
-               "x_nilai": units.mm(float(rows[0][1]["bbox"][0])), "baris": baris}
+               "x_nilai": units.mm(float(rows[0][1]["bbox"][0]))}
+    if value_tint:      # `_record_tint` is None for black
+        element["warna_isi"] = value_tint
+    element["baris"] = baris
     warnings.append(f"penutup: rekap {entry['id']}: {FONT_DEFAULT_WARNING}")
     warnings.append(f"penutup: rekap recognised from table {entry['id']}")
     return element
+
+
+def _record_tint(records) -> str | None:
+    """The modal colour of some line records' words as `#rrggbb`, None for
+    black (`mk2.is_black`, the rule biodata's `_tint` uses): each word in
+    its own measured colour where ingest wrote one (`colors`, F4c), else
+    in its run's."""
+    tints = []
+    for record in records:
+        for run in record.get("runs") or []:
+            if not (run.get("text") or "").strip():
+                continue
+            words = run.get("words") or []
+            colors = (ops.word_colors(run, words)
+                      or [(run.get("font") or {}).get("color")] * max(len(words), 1))
+            tints += [units.colour(colour) for colour in colors]
+    tint = Counter(tints).most_common(1)[0][0] if tints else None
+    return None if tint is None or mk2.is_black(tint) else tint
 
 
 def _clamped(value: float, low: float, high: float, name: str, warnings: list[str]) -> float:

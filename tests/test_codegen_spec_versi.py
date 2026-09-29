@@ -43,6 +43,12 @@ CASES = {
         {"y": 1, "label": "Nama", "isi": "x", "warna_isi": "#cc0000"}]}]},
              "penutup": {"elemen": [{"tipe": "rekap", "align_isi": "L", "baris": [{"tinggi": 5, "label": "IPK", "isi": "3",
                                                                                    "warna_isi": "#000000"}]}]}},
+    # F4c: the colour fields codegen writes from per-word colours -- biodata.warna_label,
+    # rekap.warna_isi on the element and on a row
+    "warna_f4c": {"halaman": {"pertama": [{"tipe": "biodata", "warna_label": "#0000cc", "baris": [
+        {"y": 1, "label": "Nama", "isi": "x"}]}]},
+                  "penutup": {"elemen": [{"tipe": "rekap", "warna_isi": "#cc0000", "baris": [
+                      {"tinggi": 5, "label": "IPK", "isi": "3", "warna_isi": "#000000"}]}]}},
     # G-D5: a biodata row's EN label offset (G-S3 item 7)
     "label_en": {"halaman": {"pertama": [{"tipe": "biodata", "baris": [
         {"y": 1, "label": "Nama", "label_en": "Name", "isi": "x", "en_offset_label": 3.2}]}]}},
@@ -74,6 +80,8 @@ EXPECTED = {
     "tambahan": ["halaman.tambahan", "halaman.tambahan[0].elemen[0]", "halaman.tambahan[0].elemen[0].garis"],
     "gaya": ["halaman.pertama[0].gaya_label", "halaman.pertama[0].baris[0].warna_isi",
              "penutup.elemen[0].align_isi", "penutup.elemen[0].baris[0].warna_isi"],
+    "warna_f4c": ["halaman.pertama[0].warna_label", "penutup.elemen[0].warna_isi",
+                  "penutup.elemen[0].baris[0].warna_isi"],
     "label_en": ["halaman.pertama[0].baris[0].en_offset_label"],
     "daftar": ["penutup.elemen[0]"],
     "keterangan": [f"{p}{sub}" for p in ("halaman.pertama[1]", "halaman.lanjutan[0].elemen[0]")

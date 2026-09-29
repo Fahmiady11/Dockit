@@ -11,11 +11,11 @@ import json
 import pdfplumber
 
 from dockit.codegen import ops, spec
-from dockit.codegen.spec import biodata, text
+from dockit.codegen.spec import biodata, penutup, text, versi
 from dockit.docpack import DocPack
 from dockit.ingest import fonts, ingest
 from tests import spec_fixtures as F
-from tests.spec_helpers import render, run, run_on, validate
+from tests.spec_helpers import cell, record, render, run, run_on, validate
 
 GREY, LINK_BLUE, RED = "#333333", "#4288ca", "#cc0000"
 KOP = "Website: www.contoh.ac.id e-Mail: info@contoh.ac.id Telepon: (021) 000000"
@@ -232,3 +232,52 @@ def test_the_siakad_render_prints_the_source_colours(tmp_path):
     assert colours["0001"] == {RED} and colours["3.51"] == {RED} and colours["Pujian"] == {RED}
     assert colours["Nomor"] == {"#000000"} and colours["Jenjang"] == {"#000000"}
     assert colours["SARJANA"] == {RED}
+
+
+# ---------- spec: rekap ----------
+
+def test_rekap_values_write_warna_isi_and_the_odd_row_its_own(tmp_path):
+    rekap = next(e for e in _elements(_build(tmp_path, F.make_warna_rekap_pdf))
+                 if e["tipe"] == "rekap")
+    assert rekap["warna_isi"] == RED
+    assert [(row["isi"], row.get("warna_isi")) for row in rekap["baris"]] == [
+        ("24", "#000000"), ("3.51", None), ("Pujian", None)]
+
+
+def _rekap_row(value_run):
+    label = record(5, 5, 60, 15, ("IPK /", False, False), ("GPA", False, True, 8.0))
+    value = {"bbox": [105, 5, 150, 15], "runs": [value_run], "baseline": 13.0}
+    return [cell(0, 0, 100, 20, label), cell(100, 0, 200, 20, value)]
+
+
+def test_a_rekap_value_is_coloured_by_its_words_not_its_run():
+    """A value cell whose run is dominantly black but whose words are mostly
+    red (`colors`) is red; a plain black value writes no colour."""
+    value = {"text": "3.51 dari 4.00", "words": [[105, 115], [117, 125], [127, 137]],
+             "font": {"name": "ArialMT", "family": "Arial", "size": 9.0, "bold": False,
+                      "italic": False, "color": "#000000"},
+             "colors": [RED, "#000000", RED]}
+    element = penutup.rekap({"id": "t1"}, [_rekap_row(value)], warnings=[])
+    assert element["warna_isi"] == RED
+    plain = dict(value, colors=None)
+    del plain["colors"]
+    assert "warna_isi" not in penutup.rekap({"id": "t1"}, [_rekap_row(plain)], warnings=[])
+
+
+# ---------- recipe version and validator ----------
+
+def test_the_colours_are_v2_fields_and_the_recipe_validates(tmp_path):
+    for maker in (F.make_warna_kop_biodata_pdf, F.make_warna_rekap_pdf):
+        result = _build(tmp_path / maker.__name__, maker)
+        assert result.recipe["versi"] == 2
+        path = tmp_path / maker.__name__ / "resep.json"
+        path.write_text(json.dumps(result.recipe, ensure_ascii=False), encoding="utf-8")
+        assert validate(path).stdout == "VALID\n"
+    rekap = next(p for p in versi.fitur_v2(result.recipe) if p.endswith(".warna_isi"))
+    assert rekap.startswith("penutup.elemen[")
+
+
+def test_the_siakad_render_prints_the_rekap_colours(tmp_path):
+    colours = _rendered_colours(tmp_path, _build(tmp_path, F.make_warna_rekap_pdf))
+    assert colours["3.51"] == {RED} and colours["Pujian"] == {RED}
+    assert colours["24"] == {"#000000"}
