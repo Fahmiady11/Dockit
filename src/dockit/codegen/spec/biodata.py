@@ -331,8 +331,10 @@ def _element(ident: str, rows: list[dict], cluster: list[dict], runs: list[dict]
     w_isi = _ceil_mm(max(widths))
     room = w_isi * units.PT_PER_MM - 2 * fit.PAD
 
-    # F4b amendment C2: the values' colour (recipe v2 `warna_isi`), per row where it differs
+    # F4b amendment C2: the values' colour (recipe v2 `warna_isi`), per row where it differs;
+    # F4c: the labels' colour (`warna_label`, one per element in SKEMA-v2 -- it also draws ':')
     value_tint = Counter(_tint(row["values"]) for row in parsed).most_common(1)[0][0]
+    label_tint = _tint([row["label"] for row in parsed])
 
     # Pass 3: the rows.
     baris = []
@@ -411,13 +413,15 @@ def _element(ident: str, rows: list[dict], cluster: list[dict], runs: list[dict]
     }
     if gaya:
         element["gaya_label"] = gaya
+    if label_tint:
+        element["warna_label"] = label_tint
     if value_tint:      # `_tint` is None for black
         element["warna_isi"] = value_tint
     if en_runs:
         element["font_en"] = font_en
         # The engine's default is blue (#0066ff): a black EN line has to be
         # said explicitly or it would come out blue.
-        tint = Counter(units.colour(r.get("color")) for r in en_runs).most_common(1)[0][0]
+        tint = Counter(units.colour(text.colour_of(r)) for r in en_runs).most_common(1)[0][0]
         element["warna_en"] = tint or "#000000"
     element["baris"] = baris
     # The element's box in source points: labels to the widest value or EN
@@ -443,7 +447,7 @@ def _gaya(style: str, warnings: list[str]) -> str:
 def _tint(runs: list[dict]) -> str | None:
     """The modal colour of some runs as `#rrggbb`, None for black (C: every
     channel <= 24/255 is black)."""
-    tint = Counter(units.colour(r.get("color")) for r in runs).most_common(1)[0][0] if runs else None
+    tint = Counter(units.colour(text.colour_of(r)) for r in runs).most_common(1)[0][0] if runs else None
     return None if tint is None or _black(tint) else tint
 
 

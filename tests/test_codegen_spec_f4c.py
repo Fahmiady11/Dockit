@@ -6,9 +6,33 @@ black) and E4-5 (IPK/predikat values red). Ingest records it per word
 (`piece_color`, read by the spec target only), and `teks`, `teks_ganda`,
 `biodata` and `rekap` write it. Synthetic fixtures only."""
 
-from dockit.codegen import ops
+import json
+
+import pdfplumber
+
+from dockit.codegen import ops, spec
+from dockit.codegen.spec import biodata, text
+from dockit.docpack import DocPack
+from dockit.ingest import fonts, ingest
+from tests import spec_fixtures as F
+from tests.spec_helpers import render, run, run_on, validate
 
 GREY, LINK_BLUE, RED = "#333333", "#4288ca", "#cc0000"
+KOP = "Website: www.contoh.ac.id e-Mail: info@contoh.ac.id Telepon: (021) 000000"
+
+
+def _build(tmp_path, maker):
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    ingest(maker(tmp_path / "t.pdf"), tmp_path / "dp")
+    return spec.build(DocPack.open(tmp_path / "dp"), jenis="transkrip")
+
+
+def _elements(result):
+    return list(spec._recipe_elements(result.recipe))
+
+
+def _by_isi(result) -> dict:
+    return {e["isi"]: e for e in _elements(result) if e["tipe"] == "teks"}
 
 
 # ---------- ops: colour stretches per piece ----------
@@ -106,3 +130,105 @@ def test_a_run_whose_tokens_are_not_its_words_is_kept_whole_without_colours():
     line["runs"][0]["colors"] = [RED, RED, RED, RED]
     (op,) = _ops([line])
     assert "piece_color" not in op
+
+
+# ---------- spec: teks / teks_ganda ----------
+
+def test_h22_1_letterhead_values_are_blue_pieces_of_a_teks_ganda(tmp_path):
+    result = _build(tmp_path, F.make_warna_kop_biodata_pdf)
+    ganda = next(e for e in _elements(result) if e["tipe"] == "teks_ganda"
+                 and "".join(p["isi"] for p in e["potongan"]) == KOP)
+    assert [(p["isi"], p.get("warna")) for p in ganda["potongan"]] == [
+        ("Website: www.contoh.ac.id e-Mail: ", GREY), ("info@contoh.ac.id ", LINK_BLUE),
+        ("Telepon: ", GREY), ("(021) 000000", LINK_BLUE)]
+    address = _by_isi(result)["Jl. Contoh Raya No. 1, Kota Contoh 00000"]
+    assert address["warna"] == GREY                           # one colour: still one teks
+
+
+def test_a_mixed_line_keeps_its_label_black(tmp_path):
+    """The example4 header line: 13 black + 24 red glyphs in one run used to
+    print all red, label included."""
+    result = _build(tmp_path, F.make_warna_kop_biodata_pdf)
+    ganda = next(e for e in _elements(result) if e["tipe"] == "teks_ganda"
+                 and e["potongan"][0]["isi"].startswith("Jenjang Studi"))
+    assert [(p["isi"], p.get("warna")) for p in ganda["potongan"]] == [
+        ("Jenjang Studi ", None), ("SARJANA ILMU CONTOH TERAPAN", RED)]
+
+
+def test_e4_5_ipk_and_predikat_values_are_red_and_their_labels_black(tmp_path):
+    texts = _by_isi(_build(tmp_path, F.make_warna_kop_biodata_pdf))
+    assert texts["3.51"]["warna"] == RED and texts["Pujian"]["warna"] == RED
+    for label in ("Indeks Prestasi Kumulatif", "Predikat Kelulusan", ":"):
+        assert "warna" not in texts[label]
+
+
+def test_a_centred_line_of_two_colours_is_a_centred_teks_ganda():
+    """A letterhead is usually centred: the stretches of one run are one
+    `teks_ganda` that keeps the width the engine centres it in."""
+    line = run(100.0, 50.0, "e-Mail: info@contoh.ac.id", w=120.0)
+    line["piece_color"] = [["e-Mail:", GREY], ["info@contoh.ac.id", LINK_BLUE]]
+    element = text.chunk_element([line], align="C", ident="kop", warnings=[])
+    assert element["tipe"] == "teks_ganda" and element["align"] == "C" and element["w"] > 0
+    assert [(p["isi"], p.get("warna")) for p in element["potongan"]] == [
+        ("e-Mail: ", GREY), ("info@contoh.ac.id", LINK_BLUE)]
+
+
+def test_a_run_without_piece_colours_is_drawn_as_before():
+    line = run(100.0, 50.0, "Nama", color=RED)
+    assert text.colour_of(line) == RED
+    assert text.chunk_element([line], align="L", ident="t", warnings=[])["warna"] == RED
+    line["piece_color"] = [["Nama", "#000000"]]
+    assert text.colour_of(line) == "#000000"
+    assert "warna" not in text.chunk_element([line], align="L", ident="t", warnings=[])
+
+
+# ---------- spec: biodata ----------
+
+def test_e4_3_every_biodata_value_is_red_and_no_label_is(tmp_path):
+    """Rows 2 and 4 hold more black label glyphs than red value glyphs: their
+    run's dominant colour was black and their value printed black."""
+    element = next(e for e in _elements(_build(tmp_path, F.make_warna_kop_biodata_pdf))
+                   if e["tipe"] == "biodata")
+    assert element["warna_isi"] == RED
+    assert [row["label"] for row in element["baris"]] == [label for label, _ in F.F4C_BIODATA]
+    assert all("warna_isi" not in row for row in element["baris"])
+    assert "warna_label" not in element
+
+
+def test_coloured_labels_are_one_warna_label():
+    runs = []
+    for k, (label, value) in enumerate((("Nama", "Contoh"), ("Program Studi", "Ilmu Contoh"),
+                                        ("Angkatan", "2020"))):
+        top = 30 + 5 * k
+        label_run = run_on(12, top, label, h_mm=3.6, size=9.0)
+        label_run["piece_color"] = [[label, "#0000cc"]]        # measured per word
+        runs += [label_run, run_on(52, top, ":", h_mm=3.6, size=9.0, style="B"),
+                 run_on(56, top, value, h_mm=3.6, size=9.0)]
+    (element,), _ = biodata.detect(runs, warnings=[])
+    assert element["warna_label"] == "#0000cc"
+    assert "warna_isi" not in element
+
+
+# ---------- a real render ----------
+
+def _rendered_colours(tmp_path, result) -> dict[str, set[str]]:
+    """Every word of the SIAKAD render with the colours its glyphs are filled in."""
+    (tmp_path / "resep.json").write_text(json.dumps(result.recipe, ensure_ascii=False), encoding="utf-8")
+    (tmp_path / "data.json").write_text(json.dumps(result.sample, ensure_ascii=False), encoding="utf-8")
+    assert validate(tmp_path / "resep.json").stdout == "VALID\n"
+    assert render(tmp_path / "resep.json", tmp_path / "data.json", tmp_path / "out.pdf") == 0
+    out: dict[str, set[str]] = {}
+    with pdfplumber.open(tmp_path / "out.pdf") as pdf:
+        for word in pdf.pages[0].extract_words(extra_attrs=["non_stroking_color"]):
+            out.setdefault(word["text"], set()).add(fonts.color_to_hex(word["non_stroking_color"]))
+    return out
+
+
+def test_the_siakad_render_prints_the_source_colours(tmp_path):
+    colours = _rendered_colours(tmp_path, _build(tmp_path, F.make_warna_kop_biodata_pdf))
+    assert colours["info@contoh.ac.id"] == {LINK_BLUE}
+    assert colours["000000"] == {LINK_BLUE}
+    assert colours["Website:"] == {GREY} and colours["Telepon:"] == {GREY}
+    assert colours["0001"] == {RED} and colours["3.51"] == {RED} and colours["Pujian"] == {RED}
+    assert colours["Nomor"] == {"#000000"} and colours["Jenjang"] == {"#000000"}
+    assert colours["SARJANA"] == {RED}

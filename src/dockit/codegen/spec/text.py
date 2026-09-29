@@ -117,6 +117,28 @@ def _baseline(run: dict) -> float:
     return run.get("baseline") or run["y"] + 0.8 * run["h"]
 
 
+def colour_of(run: dict):
+    """A run's colour: its own, measured word by word, when every word of
+    it shares one (`piece_color`, F4c -- `ops._run_pieces`), else the run
+    colour ingest measured as the dominant one. A run whose words change
+    colour has no single colour; `_joined` draws it stretch by stretch."""
+    spans = run.get("piece_color")
+    if spans and len(spans) == 1 and spans[0][1] is not None:
+        return spans[0][1]
+    return run.get("color")
+
+
+def _stretches(run: dict) -> list[tuple[str, object]]:
+    """A run's text as ``(text, colour)`` stretches: the `piece_color`
+    stretches when its words change colour, else the whole (stripped) text
+    in `colour_of`. A stretch with no measured colour takes the run's."""
+    spans = run.get("piece_color")
+    if not spans or len(spans) < 2:
+        return [(run["text"].strip(), colour_of(run))]
+    return [(text, colour if colour is not None else run.get("color"))
+            for text, colour in spans]
+
+
 def teks(run: dict, *, align: str = "L", ident: str | None = None,
          warnings: list[str]) -> dict:
     """One run -> `teks`, its Cell box solved from the source baseline."""
@@ -146,7 +168,7 @@ def teks(run: dict, *, align: str = "L", ident: str | None = None,
     })
     if align != "L":
         element["align"] = align
-    tint = units.colour(run.get("color"))
+    tint = units.colour(colour_of(run))
     if tint:
         element["warna"] = tint
     element["isi"] = text
@@ -155,20 +177,26 @@ def teks(run: dict, *, align: str = "L", ident: str | None = None,
 
 def _joined(chunk: list[dict]) -> list[tuple[str, dict]]:
     """A chunk's pieces, each with the space the source left after it,
-    adjacent pieces of one face merged."""
+    adjacent pieces of one face merged. A run whose words change colour
+    (F4c) is cut into its colour stretches first, each stretch followed by
+    the one space the source set between its words; `meta["color"]` is the
+    piece's colour as measured (before `units.colour`)."""
     pieces: list[tuple[str, dict]] = []
     for index, run in enumerate(chunk):
-        text = run["text"].strip()
+        trail = ""
         if index + 1 < len(chunk):
             gap = chunk[index + 1]["x"] - (run["x"] + ink(run))
             if gap > 0.15 * float(run["size"]):
-                text += " "
-        face = (run["family"], run["style"], round(float(run["size"]), 1),
-                units.colour(run.get("color")))
-        if pieces and pieces[-1][1]["face"] == face:
-            pieces[-1] = (pieces[-1][0] + text, pieces[-1][1])
-        else:
-            pieces.append((text, {"face": face, "run": run}))
+                trail = " "
+        stretches = _stretches(run)
+        for k, (text, colour) in enumerate(stretches):
+            text += " " if k + 1 < len(stretches) else trail
+            face = (run["family"], run["style"], round(float(run["size"]), 1),
+                    units.colour(colour))
+            if pieces and pieces[-1][1]["face"] == face:
+                pieces[-1] = (pieces[-1][0] + text, pieces[-1][1])
+            else:
+                pieces.append((text, {"face": face, "run": run, "color": colour}))
     return pieces
 
 
@@ -179,7 +207,8 @@ def chunk_element(chunk: list[dict], *, align: str, ident: str,
     first, last = chunk[0], chunk[-1]
     if len(pieces) == 1:
         extent = last["x"] + ink(last) - first["x"]
-        run = dict(first, w=extent, ink_w=extent, text=pieces[0][0])
+        run = dict(first, w=extent, ink_w=extent, text=pieces[0][0],
+                   color=pieces[0][1]["color"], piece_color=None)
         return teks(run, align=align, ident=ident, warnings=warnings)
 
     size = max(float(run["size"]) for run in chunk)
