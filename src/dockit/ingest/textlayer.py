@@ -505,6 +505,12 @@ def _runs_of_line(line: list[dict], chars: list[dict]) -> list[dict]:
     ink, so every word on a line reports the same pair -- measured spread
     within a line on the reference page is exactly 0.000, which is why the
     predecessor branch's ascender/descender reasoning was refuted.
+
+    `colors` (F4c) is each word's own colour, parallel to `words`, and is
+    written only when the run holds MORE THAN ONE measured colour: the
+    run's `font.color` is the dominant one and says everything about a
+    run of one colour, so such a run -- every run of a one-colour
+    document -- is written exactly as before. See `_word_colors`.
     """
     grouped: list[tuple[tuple[str, float], list[dict]]] = []
     for word in line:
@@ -521,13 +527,44 @@ def _runs_of_line(line: list[dict], chars: list[dict]) -> list[dict]:
                 round(min(w["top"] for w in words), 2),
                 round(max(w["x1"] for w in words), 2),
                 round(max(w["bottom"] for w in words), 2)]
-        runs.append({"text": " ".join(w["text"] for w in words),
-                     "words": [[round(w["x0"], 2), round(w["x1"], 2)]
-                               for w in words],
-                     "font": {"name": name, "size": size,
-                              **fonts.describe(name),
-                              "color": fonts.color_in(chars, bbox)}})
+        run = {"text": " ".join(w["text"] for w in words),
+               "words": [[round(w["x0"], 2), round(w["x1"], 2)]
+                         for w in words],
+               "font": {"name": name, "size": size,
+                        **fonts.describe(name),
+                        "color": fonts.color_in(chars, bbox)}}
+        colors = _word_colors(words, chars)
+        if len({c for c in colors if c is not None}) > 1:
+            run["colors"] = colors
+        runs.append(run)
     return runs
+
+
+def _word_colors(words: list[dict], chars: list[dict]) -> list[str | None]:
+    """Each word's dominant fill colour (`fonts.color_in` over the word's
+    own box), `None` where nothing measurable falls inside it.
+
+    The same rule the run's `font.color` is measured by, one level down:
+    a label and its value set in one face on one line are one run, and
+    the run's single dominant colour is whichever of the two has more
+    characters -- `holdout22`'s letterhead lost its 44 blue characters to
+    57 grey ones that way. A stray glyph inside a word still cannot
+    repaint the word, for the reason `color_in` states.
+
+    `chars` is narrowed to the run's own box once, by the same centre
+    test `color_in` applies, so a page's characters are scanned once per
+    run rather than once per word; every word's box lies inside the
+    run's, so no character a word would count is left out.
+    """
+    x0 = min(w["x0"] for w in words)
+    top = min(w["top"] for w in words)
+    x1 = max(w["x1"] for w in words)
+    bottom = max(w["bottom"] for w in words)
+    near = [char for char in chars
+            if x0 <= (char["x0"] + char["x1"]) / 2 <= x1
+            and top <= (char["top"] + char["bottom"]) / 2 <= bottom]
+    return [fonts.color_in(near, (w["x0"], w["top"], w["x1"], w["bottom"]))
+            for w in words]
 
 
 def _line_record(line: list[dict], block_id: str, chars: list[dict]) -> dict:

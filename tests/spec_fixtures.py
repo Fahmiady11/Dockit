@@ -1327,3 +1327,87 @@ def make_unruled_with_side_rules_pdf(path, *, reach: float = 3.0) -> Path:
     for x in (11.0, 163.0):
         pdf.line(x, top - reach, x, bottom)
     return _finish(pdf, path)
+
+
+# -- F4c fixtures (2026-09-29): per-word text colour ------------------------
+#
+# Words of ONE face whose colour changes inside a line -- the shapes of the
+# owner's notes H22-1 (a grey letterhead line with two blue values), E4-3
+# (biodata: black label, red value, one run per row) and E4-5 (IPK and
+# predikat under the table: black label, short red value). Invented text.
+
+GREY = (51, 51, 51)
+LINK_BLUE = (66, 136, 202)
+
+
+def _segments(pdf, x: float, baseline: float, parts, size: float = 9, style: str = "") -> float:
+    """`parts` = [(text, rgb)] written one after another on one baseline with
+    `FPDF.text` (no cell margin), so the spaces inside the strings are the
+    only word gaps; returns the x after the last part (mm)."""
+    pdf.set_font("helvetica", style, size)
+    for text, colour in parts:
+        pdf.set_text_color(*colour)
+        pdf.text(x, baseline, text)
+        x += pdf.get_string_width(text)
+    pdf.set_text_color(0, 0, 0)
+    return x
+
+
+F4C_BIODATA = [("Nama", "Contoh Mahasiswa Satu"), ("Nomor Induk Mahasiswa", "0001"),
+               ("Program Studi", "Ilmu Contoh"), ("Tempat dan Tanggal Lahir", "Kota, 1-1-2000"),
+               ("Angkatan", "2020")]
+
+
+def make_warna_kop_biodata_pdf(path) -> Path:
+    """H22-1 + E4-3 + E4-5 + the mixed header line: a grey two-line letterhead
+    whose second line holds two blue values, a line with a black label and a
+    red value in one run, five biodata rows (black label and ':', red value;
+    rows 2 and 4 have more label than value), a course table, then IPK and
+    predikat lines (black label, short red value)."""
+    pdf = _pdf("P")
+    pdf.add_page()
+    _segments(pdf, 40, 12, [("Jl. Contoh Raya No. 1, Kota Contoh 00000", GREY)])
+    _segments(pdf, 40, 16.5, [("Website: www.contoh.ac.id e-Mail: ", GREY),
+                              ("info@contoh.ac.id ", LINK_BLUE), ("Telepon: ", GREY),
+                              ("(021) 000000", LINK_BLUE)])
+    _text(pdf, 12, 22, 6, "TRANSKRIP AKADEMIK", "B", 12)
+    _segments(pdf, 12, 33, [("Jenjang Studi ", (0, 0, 0)), ("SARJANA ILMU CONTOH TERAPAN", RED)])
+    y = 40.0
+    for label, value in F4C_BIODATA:
+        _segments(pdf, 12, y, [(label, (0, 0, 0))])
+        _segments(pdf, 60, y, [(":", (0, 0, 0))])
+        _segments(pdf, 63, y, [(value, RED)])
+        y += 5
+    bottom = _mk2_table(pdf, 12, y + 2, 0, 5)
+    for k, (label, value) in enumerate((("Indeks Prestasi Kumulatif", "3.51"),
+                                        ("Predikat Kelulusan", "Pujian"))):
+        base = bottom + 8 + 5 * k
+        _segments(pdf, 12, base, [(label, (0, 0, 0))])
+        _segments(pdf, 60, base, [(":", (0, 0, 0))])
+        _segments(pdf, 63, base, [(value, RED)])
+    _ttd(pdf, 120, bottom + 20)
+    return _finish(pdf, path)
+
+
+def make_warna_rekap_pdf(path) -> Path:
+    """A course table, then a ruled two-column summary of "Label / EN" rows
+    (the rekap shape): the first value black, the other two red."""
+    pdf = _pdf("P")
+    pdf.add_page()
+    _text(pdf, 12, 15, 6, "TRANSKRIP AKADEMIK", "B", 12)
+    bottom = _mk2_table(pdf, 12, 25, 0, 5)
+    top, row_h, widths = bottom + 6, 6.0, (70, 30)
+    rows = (("Jumlah SKS /", "Total Credits", "24", (0, 0, 0)),
+            ("Indeks Prestasi Kumulatif /", "GPA", "3.51", RED),
+            ("Predikat /", "Honours", "Pujian", RED))
+    for r, (label, label_en, value, colour) in enumerate(rows):
+        base = top + r * row_h + 4.2
+        x = _segments(pdf, 13, base, [(label + " ", (0, 0, 0))])
+        _segments(pdf, x, base, [(label_en, (0, 0, 0))], style="I")
+        _segments(pdf, 12 + widths[0] + 8, base, [(value, colour)])
+    for r in range(len(rows) + 1):
+        pdf.line(12, top + r * row_h, 12 + sum(widths), top + r * row_h)
+    for x in (12, 12 + widths[0], 12 + sum(widths)):
+        pdf.line(x, top, x, top + len(rows) * row_h)
+    _ttd(pdf, 120, top + len(rows) * row_h + 8)
+    return _finish(pdf, path)

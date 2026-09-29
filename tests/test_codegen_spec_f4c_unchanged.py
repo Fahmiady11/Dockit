@@ -1,0 +1,53 @@
+"""F4c spec §4 item 1: a document none of whose runs changes colour writes
+the same `lines.json` (and every other page/table sidecar) and the same
+recipe as before F4c, byte for byte. Both sides run `tests.colour_digest`
+over the same one-colour synthetic fixtures: once with this tree's `src`,
+once with the pre-F4c revision's `src` taken from git. Skipped when git or
+the base commit is not available."""
+
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+
+import pytest
+
+from tests.test_codegen_targets_unchanged import REPO
+
+BASE = os.environ.get("DOCKIT_F4C_BASE", "78297f6")   # dockit-implementation before F4c
+
+
+def _digests(src) -> dict:
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(src), str(REPO)]))
+    result = subprocess.run([sys.executable, "-m", "tests.colour_digest"], cwd=REPO, env=env,
+                            capture_output=True, text=True, timeout=900)
+    assert result.returncode == 0, result.stderr[-2000:]
+    return json.loads(result.stdout.strip().splitlines()[-1])
+
+
+@pytest.fixture(scope="module")
+def base_src(tmp_path_factory):
+    if shutil.which("git") is None:
+        pytest.skip("git not available")
+    probe = subprocess.run(["git", "-C", str(REPO), "cat-file", "-e", f"{BASE}^{{commit}}"],
+                           capture_output=True)
+    if probe.returncode != 0:
+        pytest.skip(f"base commit {BASE} not in this checkout")
+    archive = subprocess.run(["git", "-C", str(REPO), "archive", "--format=tar", BASE, "src"],
+                             capture_output=True, check=True).stdout
+    root = tmp_path_factory.mktemp("base_f4c")
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        tar.extractall(root, filter="data")
+    return root / "src"
+
+
+def test_a_one_colour_document_is_byte_identical_to_the_base_revision(base_src):
+    before = _digests(base_src)
+    after = _digests(REPO / "src")
+    assert sorted(before) == sorted(after)
+    changed = sorted(key for key in before if before[key] != after[key])
+    assert changed == [], f"{len(changed)} output(s) differ from {BASE}: {changed[:10]}"
+    assert sum(key.endswith(".lines.json") for key in before) >= 60, len(before)

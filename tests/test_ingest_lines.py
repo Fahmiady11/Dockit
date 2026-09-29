@@ -129,3 +129,63 @@ def test_extract_blocks_signature_is_unchanged(text_pdf):
         blocks = textlayer.extract_blocks(pdf.pages[0], 1)
     assert isinstance(blocks, list)
     assert all(isinstance(b, dict) for b in blocks)
+
+
+# ---------- F4c: per-word colour (`colors`) ----------
+
+GREY, LINK_BLUE, RED = "#333333", "#4288ca", "#cc0000"
+
+
+def _runs_by_text(root):
+    return {run["text"]: run for line in _lines(root) for run in line["runs"]}
+
+
+def test_a_run_whose_words_change_colour_records_each_words_colour(tmp_path):
+    """H22-1: one grey run with two blue values; E4-3/E4-5: black label and
+    ':' with a red value in one run. `font.color` stays the dominant one."""
+    from tests.spec_fixtures import make_warna_kop_biodata_pdf
+    ingest(make_warna_kop_biodata_pdf(tmp_path / "t.pdf"), tmp_path / "dp")
+    runs = _runs_by_text(tmp_path / "dp")
+    kop = runs["Website: www.contoh.ac.id e-Mail: info@contoh.ac.id Telepon: (021) 000000"]
+    assert kop["colors"] == [GREY, GREY, GREY, LINK_BLUE, GREY, LINK_BLUE, LINK_BLUE]
+    assert kop["font"]["color"] == GREY
+    nim = runs["Nomor Induk Mahasiswa : 0001"]
+    assert nim["colors"] == ["#000000"] * 4 + [RED]
+    assert nim["font"]["color"] == "#000000"
+    ipk = runs["Indeks Prestasi Kumulatif : 3.51"]
+    assert ipk["colors"][-1] == RED and set(ipk["colors"][:-1]) == {"#000000"}
+    for run in runs.values():
+        assert "colors" not in run or len(run["colors"]) == len(run["words"])
+
+
+def test_a_run_of_one_colour_carries_no_colors_key(tmp_path, text_pdf):
+    from tests.spec_fixtures import make_warna_kop_biodata_pdf
+    ingest(make_warna_kop_biodata_pdf(tmp_path / "t.pdf"), tmp_path / "dp")
+    runs = _runs_by_text(tmp_path / "dp")
+    assert "colors" not in runs["Jl. Contoh Raya No. 1, Kota Contoh 00000"]
+    assert "colors" not in runs["TRANSKRIP AKADEMIK"]
+    ingest(text_pdf, tmp_path / "plain")
+    assert all("colors" not in run for line in _lines(tmp_path / "plain") for run in line["runs"])
+
+
+def _word(text, x0, x1, top=10.0, bottom=20.0):
+    return {"text": text, "x0": x0, "x1": x1, "top": top, "bottom": bottom,
+            "fontname": "Helvetica", "size": 9.0}
+
+
+def _char(x0, x1, colour, top=10.0, bottom=20.0):
+    return {"x0": x0, "x1": x1, "top": top, "bottom": bottom, "non_stroking_color": colour}
+
+
+def test_one_measured_colour_and_an_unmeasured_word_write_no_colors():
+    """Only a SECOND measured colour makes a run multi-coloured: a word with
+    no measurable glyph is None, and None is not a colour."""
+    from dockit.ingest.textlayer import _runs_of_line
+    words = [_word("Nama", 0, 20), _word("Budi", 25, 45)]
+    chars = [_char(1, 9, (0, 0, 0)), _char(10, 19, (0, 0, 0))]     # nothing under "Budi"
+    (run,) = _runs_of_line(words, chars)
+    assert "colors" not in run
+    chars.append(_char(26, 44, (1, 0, 0)))
+    (run,) = _runs_of_line(words, chars)
+    assert run["colors"] == ["#000000", "#ff0000"]
+    assert run["font"]["color"] == "#000000"       # 2 black glyphs outvote 1 red
