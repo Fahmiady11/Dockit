@@ -14,7 +14,7 @@ different sources will collide.
 """
 
 from ..fonts import map_font
-from . import units
+from . import mk2, units
 
 # Two runs of one source line closer than this (mm) are one stretch of
 # type set in several styles -- "No. Seri Transkrip / Transcript Serial
@@ -119,12 +119,24 @@ def _baseline(run: dict) -> float:
 
 def colour_of(run: dict):
     """A run's colour: its own, measured word by word, when every word of
-    it shares one (`piece_color`, F4c -- `ops._run_pieces`), else the run
-    colour ingest measured as the dominant one. A run whose words change
-    colour has no single colour; `_joined` draws it stretch by stretch."""
+    it shares one (`piece_color`, F4c -- `ops._run_pieces`). A run whose
+    words change colour has no single colour (`_joined` draws it stretch
+    by stretch); a caller that needs one gets the colour of the span with
+    the most characters, the first on a tie. With no measured span colour
+    it is the run colour ingest measured as the dominant one."""
     spans = run.get("piece_color")
-    if spans and len(spans) == 1 and spans[0][1] is not None:
-        return spans[0][1]
+    if spans:
+        weight: dict = {}
+        order: list = []
+        for text, colour in spans:
+            if colour is None:
+                continue
+            if colour not in weight:
+                weight[colour] = 0
+                order.append(colour)
+            weight[colour] += len(text)
+        if order:
+            return max(order, key=lambda c: weight[c])
     return run.get("color")
 
 
@@ -135,8 +147,15 @@ def _stretches(run: dict) -> list[tuple[str, object]]:
     spans = run.get("piece_color")
     if not spans or len(spans) < 2:
         return [(run["text"].strip(), colour_of(run))]
-    return [(text, colour if colour is not None else run.get("color"))
-            for text, colour in spans]
+    merged: list[tuple[str, object]] = []
+    for text, colour in spans:
+        colour = colour if colour is not None else run.get("color")
+        if merged and mk2.is_black(merged[-1][1]) and mk2.is_black(colour):
+            # black and near-black look alike: one stretch, so the line stays one `teks`
+            merged[-1] = (merged[-1][0] + " " + text, merged[-1][1])
+        else:
+            merged.append((text, colour))
+    return merged
 
 
 def teks(run: dict, *, align: str = "L", ident: str | None = None,

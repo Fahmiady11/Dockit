@@ -281,3 +281,66 @@ def test_the_siakad_render_prints_the_rekap_colours(tmp_path):
     colours = _rendered_colours(tmp_path, _build(tmp_path, F.make_warna_rekap_pdf))
     assert colours["3.51"] == {RED} and colours["Pujian"] == {RED}
     assert colours["24"] == {"#000000"}
+
+
+# ---------- final review fixes ----------
+
+def test_biodata_value_mixing_colours_takes_the_majority_span_and_warns():
+    """M-1: the value's own spans decide, not the run's dominant colour
+    (the black label's)."""
+    rows = [("Nama", "Contoh", [["Contoh", RED]]),
+            ("Tempat dan Tanggal Lahir", "Kota, 1-1-2000",
+             [["Kota,", RED], ["1-1-2000", "#0000cc"]]),
+            ("Angkatan", "2020", [["2020", RED]])]
+    runs = []
+    for k, (label, value, spans) in enumerate(rows):
+        top = 30 + 5 * k
+        lr = run_on(12, top, label, h_mm=3.6, size=9.0)
+        lr["piece_color"] = [[label, "#000000"]]
+        vr = run_on(74, top, value, h_mm=3.6, size=9.0, color="#000000")
+        vr["piece_color"] = spans
+        runs += [lr, run_on(70, top, ":", h_mm=3.6, size=9.0), vr]
+    warnings = []
+    (element,), _ = biodata.detect(runs, warnings=warnings)
+    assert element["warna_isi"] == RED
+    row = element["baris"][1]
+    assert row["warna_isi"] == "#0000cc"      # 8 characters beat 5
+    assert any("mixes colours" in w and "#0000cc" in w for w in warnings)
+    assert text.colour_of({"color": "#000000", "piece_color": [["ab", RED], ["cd", "#0000cc"]]}) == RED
+
+
+def test_black_and_near_black_words_stay_one_teks():
+    """A black word and a near-black one (BLACK_MAX 24) look the same: one
+    stretch, so no teks_ganda and no v2 flip."""
+    line = run_on(20, 40, "Nomor 123 abc def", h_mm=3.6, size=9.0)
+    line["piece_color"] = [["Nomor 123", "#000000"], ["abc def", "#010101"]]
+    element = text.chunk_element([line], align="L", ident="t1", warnings=[])
+    assert element["tipe"] == "teks" and element["isi"] == "Nomor 123 abc def"
+    assert "warna" not in element
+    line["piece_color"] = [["Nomor 123", "#000000"], ["abc def", RED]]
+    assert text.chunk_element([line], align="L", ident="t1", warnings=[])["tipe"] == "teks_ganda"
+
+
+def test_a_one_colour_navy_document_gains_label_and_value_colours(tmp_path):
+    """I-1 (owner ruling): one-colour but not black -> the biodata now writes
+    warna_label as well as warna_isi, and the recipe is v2."""
+    NAVY = (0, 0, 128)
+
+    def maker(path):
+        pdf = F._pdf("P")
+        pdf.add_page()
+        F._text(pdf, 12, 15, 6, "TRANSKRIP AKADEMIK", "B", 12)
+        y = 30.0
+        for label, value in F.F4C_BIODATA:
+            F._segments(pdf, 12, y, [(label, NAVY)])
+            F._segments(pdf, 60, y, [(":", NAVY)])
+            F._segments(pdf, 63, y, [(value, NAVY)])
+            y += 5
+        bottom = F._mk2_table(pdf, 12, y + 2, 0, 5)
+        F._ttd(pdf, 120, bottom + 20)
+        return F._finish(pdf, path)
+
+    result = _build(tmp_path, maker)
+    (element,) = [e for e in _elements(result) if e["tipe"] == "biodata"]
+    assert element["warna_label"] == "#000080" and element["warna_isi"] == "#000080"
+    assert result.recipe["versi"] == 2

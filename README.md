@@ -917,11 +917,19 @@ red value came out all black or all red, whichever had more glyphs.
   `biodata.warna_isi` (and per row) comes from the value pieces'
   colours, and `biodata.warna_label` (one per element, SKEMA-v2) from the
   labels'; `rekap.warna_isi` (and per row where a row differs) comes from
-  the value cells' words. Black is never written. All of these are recipe
+  the value cells' words. Black is written only as a row override inside
+  an element of another colour, and for `warna_en` (the engine's default
+  is blue). All of these are recipe
   v2 fields (`versi.fitur_v2`, the twin of SIAKAD's `fiturV2`).
 
-`tests/test_codegen_spec_f4c_unchanged.py` checks that every one-colour
-fixture writes the same page/table sidecars and recipe as the pre-F4c
+Byte-identity, precisely: a document whose runs are each one colour AND
+that colour is black (`mk2.is_black`) writes the same sidecars and a
+byte-identical recipe. A one-colour document in a non-black colour writes
+the same sidecars but now gains `biodata.warna_label` / `rekap.warna_isi`
+(source-faithful; owner ruling), which can make its recipe v2.
+
+`tests/test_codegen_spec_f4c_unchanged.py` checks that every black
+one-colour fixture writes the same page/table sidecars and recipe as the pre-F4c
 revision (`78297f6`; set `DOCKIT_F4C_BASE` to compare against another).
 
 `tests/test_codegen_targets_unchanged.py` checks that every other target

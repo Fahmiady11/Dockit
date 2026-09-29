@@ -708,7 +708,9 @@ def _cell_record(words, chars, bbox) -> dict:
 
     `line_records` is the cell's text in the SAME shape as one entry of
     `pages/*.lines.json` -- ``{"bbox", "runs": [{"text", "words",
-    "font"}]}`` -- and exists because that file deliberately carries no
+    "font"[, "colors"]}]}`` (`colors` optional, as in a
+    prose line: each word's colour, present only when they differ) -- and
+    exists because that file deliberately carries no
     line for a table (see `textlayer.extract_blocks_with_lines`: table
     words are removed before prose lines are built). The CSV keeps one
     space per gap, so a cell laid out by whitespace -- `tes3` page 2's

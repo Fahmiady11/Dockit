@@ -389,6 +389,10 @@ def _element(ident: str, rows: list[dict], cluster: list[dict], runs: list[dict]
         if row_gaya != gaya:
             item["gaya_label"] = row_gaya
         row_warna = _tint(values)
+        mixed = {c for r in values for _t, c in (r.get("piece_color") or ()) if c is not None}
+        if len(mixed) > 1:
+            warnings.append(f"{ident}: value {item['isi'][:30]!r} mixes colours; "
+                            f"{row_warna or '#000000'} used")
         if row_warna != value_tint:
             item["warna_isi"] = row_warna or "#000000"
         baris.append(item)

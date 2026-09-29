@@ -2,8 +2,10 @@
 (`pages/*.json`, `tables/*.json`) and of its `--target spec` recipe and
 sample data, printed as one JSON object. `test_codegen_spec_f4c_unchanged`
 runs it twice -- once with this tree's `src`, once with the pre-F4c
-revision's -- and compares (F4c spec §4 item 1: a document none of whose
-runs changes colour comes out byte-identical).
+revision's -- and compares (F4c spec §4 item 1: a document whose runs are
+each one colour AND that colour black comes out byte-identical; a one-colour
+document in a non-black colour gains `biodata.warna_label` / `rekap.warna_isi`,
+so every fixture digested here must be black-only).
 
 "One-colour" is every maker but the F4c ones (`make_warna_*`), whose whole
 point is a run that does change colour.

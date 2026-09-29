@@ -1,6 +1,10 @@
-"""F4c spec §4 item 1: a document none of whose runs changes colour writes
-the same `lines.json` (and every other page/table sidecar) and the same
-recipe as before F4c, byte for byte. Both sides run `tests.colour_digest`
+"""F4c spec §4 item 1, stated precisely: a document none of whose runs
+changes colour writes the same `lines.json` (and every other page/table
+sidecar) as before F4c. Its recipe is byte-identical when that one colour
+is black (`mk2.is_black`); a one-colour document in a non-black colour now
+gains `biodata.warna_label` / `rekap.warna_isi` (owner ruling, the
+holdout02 case; pinned by `test_codegen_spec_f4c`'s navy test), which can
+flip such a recipe to v2. Both sides run `tests.colour_digest`
 over the same one-colour synthetic fixtures: once with this tree's `src`,
 once with the pre-F4c revision's `src` taken from git. Skipped when git or
 the base commit is not available."""
