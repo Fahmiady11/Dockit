@@ -1585,10 +1585,13 @@ def _deal_cell(cell, text, cuts, x1):
         piece_text = " ".join(tokens[start:stop])
         box = [bounds[order], top, bounds[order + 1], bottom]
         piece_run = {**run, "text": piece_text, "words": words[start:stop]}
-        if isinstance(run.get("colors"), list):
+        if word_colors(run, words) is not None:
             # F4c: the per-word colours travel with their words, or the
             # dealt piece would read the whole run's list against its own.
+            # A list not parallel to the words is dropped from both pieces.
             piece_run["colors"] = run["colors"][start:stop]
+        else:
+            piece_run.pop("colors", None)
         out.append((bounds[order], {
             **cell, "bbox": box,
             "lines": [[float(words[start][0]), records[0]["bbox"][1],
