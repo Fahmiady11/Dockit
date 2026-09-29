@@ -891,6 +891,39 @@ suite (baseline-identical failures) are green after every step.
 - **Fitur v2.** `versi.fitur_v2` names a `teks_ganda` with no newline in any
   piece (SIAKAD FW-S).
 
+#### F4c (2026-09-29): a word's own colour
+
+A label and its value set in one face on one line are one run in
+`pages/NNNN.lines.json`, and a run has one colour — the dominant one — so
+a minority colour inside it was lost: a grey letterhead line whose e-mail
+and telephone values are blue came out all grey, and a black label with a
+red value came out all black or all red, whichever had more glyphs.
+
+- **Ingest.** A run whose words carry more than one measured colour gets
+  an optional `colors` list, parallel to `words`: each word's dominant
+  fill colour (`fonts.color_in` over the word's own box), `null` where
+  nothing is measurable. A run of one colour gets no such key, so a
+  document none of whose runs changes colour writes the same sidecars as
+  before, byte for byte. `font.color` (run and block) is unchanged, and
+  the docpack stays version 4: a reader that does not know `colors`
+  ignores it. OCR pages have no characters and never get it.
+- **Codegen.** `ops._run_pieces` deals a run exactly as before; each
+  piece of a run with `colors` carries `piece_color`, the piece's text as
+  `[text, colour]` stretches. Only `--target spec` reads it: the
+  TCPDF/FPDF emitters and the DOCX/HTML converters see the same ops and
+  write the same bytes.
+- **Recipe.** A `teks` takes its piece's colour; a run whose words change
+  colour becomes a `teks_ganda` with one `potongan` per stretch.
+  `biodata.warna_isi` (and per row) comes from the value pieces'
+  colours, and `biodata.warna_label` (one per element, SKEMA-v2) from the
+  labels'; `rekap.warna_isi` (and per row where a row differs) comes from
+  the value cells' words. Black is never written. All of these are recipe
+  v2 fields (`versi.fitur_v2`, the twin of SIAKAD's `fiturV2`).
+
+`tests/test_codegen_spec_f4c_unchanged.py` checks that every one-colour
+fixture writes the same page/table sidecars and recipe as the pre-F4c
+revision (`78297f6`; set `DOCKIT_F4C_BASE` to compare against another).
+
 `tests/test_codegen_targets_unchanged.py` checks that every other target
 (`fpdf`/`tcpdf --mode template`, `convert --to docx-layout`/`html`) still
 writes what the base revision wrote, over all synthetic fixtures; set
