@@ -207,3 +207,17 @@ def test_b3_two_tables_side_by_side_are_one_table_on_one_page(tmp_path):
     assert any("dibaca sebagai blok kanan (B3)" in w for w in result.warnings)
     assert result.stats["urutan_halaman"] == [1]
     assert len(_render(tmp_path, result).pages) == 1
+
+
+def test_f5a_a_zero_padded_page_number_keeps_its_width():
+    """"Hal. 02" prints {halaman|nol:2}, not a plain {halaman} that would print "Hal. 2"."""
+    ph = spec._page_placeholder
+    assert ph({"tipe": "teks", "isi": "Hal. 02"}, 2, 10)["isi"] == "Hal. {halaman|nol:2}"
+    assert ph({"tipe": "teks", "isi": "Halaman 2 dari 10"}, 2, 10)["isi"] == (
+        "Halaman {halaman} dari {jumlah_halaman}")
+    assert ph({"tipe": "teks", "isi": "Hal. 02 dari 02"}, 2, 2)["isi"] == (
+        "Hal. {halaman|nol:2} dari {jumlah_halaman|nol:2}")
+    assert ph({"tipe": "teks", "isi": "Hal. 002"}, 2, 10)["isi"] == "Hal. {halaman|nol:3}"
+    ganda = {"tipe": "teks_ganda", "potongan": [{"isi": "Hal. "}, {"isi": "02"}]}
+    assert ph(ganda, 2, 10)["potongan"][1]["isi"] == "{halaman|nol:2}"
+    assert ph({"tipe": "teks", "isi": "0000000001"}, 1, 2) is None

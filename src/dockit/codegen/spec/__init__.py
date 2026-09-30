@@ -604,25 +604,29 @@ def _page_placeholder(element: dict, n: int, total: int, *,
     document's, as printed) as {jumlah_halaman}; None when some number in it
     is neither (then it is not this page's number). A `teks_ganda` is read
     as the text its pieces print together -- "Halaman **2** dari 2" on the
-    last page is {halaman} then {jumlah_halaman}, as its `teks` twin."""
+    last page is {halaman} then {jumlah_halaman}, as its `teks` twin. A number
+    printed with leading zeros ("Hal. 02") keeps its width: {halaman|nol:2}."""
     counts = {total} | ({pack_total} if pack_total is not None else set())
     pieces = ([p["isi"] for p in element["potongan"]] if element["tipe"] == "teks_ganda"
               else [element.get("isi", "")])
     groups = [g for piece in pieces for g in NUMBER.findall(piece)]
     worded = _page_worded("".join(pieces))
-    if any(len(g) > PAGE_DIGITS or (len(g) > 1 and g[0] == "0" and not worded) for g in groups):
+    if any(len(g) > min(PAGE_DIGITS, 4) or (len(g) > 1 and g[0] == "0" and not worded) for g in groups):
         return None     # "0000000001", a year: an identifier, not a page number
     numbers = [int(g) for g in groups]
     if not numbers or n not in numbers or any(x != n and x not in counts for x in numbers):
         return None
     first = [True]      # shared by every piece: the first n is the page, any later one the count
 
+    def pad(group):     # "02" keeps its width: |nol:2 (SIAKAD clamps N to 1..4; PAGE_DIGITS <= 4 here)
+        return "|nol:%d" % len(group) if len(group) > 1 and group[0] == "0" else ""
+
     def one(m):
         x = int(m.group())
         if x == n and (first[0] or n not in counts):
             first[0] = False
-            return "{halaman}"
-        return "{jumlah_halaman}"
+            return "{halaman%s}" % pad(m.group())
+        return "{jumlah_halaman%s}" % pad(m.group())
 
     out = dict(element)
     if element["tipe"] == "teks_ganda":

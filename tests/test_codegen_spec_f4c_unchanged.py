@@ -23,6 +23,10 @@ from tests.test_codegen_targets_unchanged import REPO
 
 BASE = os.environ.get("DOCKIT_F4C_BASE", "78297f6")   # dockit-implementation before F4c
 
+# F5a: outputs that legitimately change since BASE. A zero-padded page number now keeps
+# its width ({halaman|nol:2}, not {halaman}), so this fixture's recipe differs by exactly that.
+F5A_CHANGED = {"make_zero_padded_page_numbers_pdf:spec"}
+
 
 def _digests(src) -> dict:
     env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(src), str(REPO)]))
@@ -52,6 +56,6 @@ def test_a_one_colour_document_is_byte_identical_to_the_base_revision(base_src):
     before = _digests(base_src)
     after = _digests(REPO / "src")
     assert sorted(before) == sorted(after)
-    changed = sorted(key for key in before if before[key] != after[key])
+    changed = sorted(key for key in before if before[key] != after[key] and key not in F5A_CHANGED)
     assert changed == [], f"{len(changed)} output(s) differ from {BASE}: {changed[:10]}"
     assert sum(key.endswith(".lines.json") for key in before) >= 60, len(before)

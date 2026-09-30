@@ -578,7 +578,7 @@ def test_fwd_m1_a_value_beside_its_label_is_never_the_page_number(tmp_path):
 def test_fwd_m5_a_zero_padded_page_number_is_a_page_number(tmp_path):
     result = _build(tmp_path, F.make_zero_padded_page_numbers_pdf)
     halaman = json.dumps(result.recipe["halaman"], ensure_ascii=False)
-    assert "Hal. {halaman}" in halaman
+    assert "Hal. {halaman|nol:2}" in halaman     # F5a: the zero-padded width is kept
     assert "Hal. 0" not in json.dumps(result.recipe, ensure_ascii=False)
 
 
