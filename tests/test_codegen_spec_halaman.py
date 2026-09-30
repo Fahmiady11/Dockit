@@ -221,3 +221,17 @@ def test_f5a_a_zero_padded_page_number_keeps_its_width():
     ganda = {"tipe": "teks_ganda", "potongan": [{"isi": "Hal. "}, {"isi": "02"}]}
     assert ph(ganda, 2, 10)["potongan"][1]["isi"] == "{halaman|nol:2}"
     assert ph({"tipe": "teks", "isi": "0000000001"}, 1, 2) is None
+
+
+def test_f5a_padded_pages_crossing_9_to_10_keep_the_padding_in_lanjutan():
+    """"09" and "10" are the same header; the survivor keeps nol:2 whichever page is ref."""
+    assert spec.PAGE_DIGITS <= 4        # |nol:N takes N 1..4
+    warnings: list[str] = []
+    ph = spec._page_placeholder
+    items = [(n, ph({"tipe": "teks", "x": 5, "y": 5, "isi": f"Hal. {n:02d}"}, n, 12)) for n in (9, 10, 11)]
+    assert [e["isi"] for _, e in items] == ["Hal. {halaman|nol:2}", "Hal. {halaman}", "Hal. {halaman}"]
+    out = spec._lanjutan(items, [9, 10, 11], warnings)
+    assert [e["isi"] for e in out] == ["Hal. {halaman|nol:2}"] and not warnings
+    warnings = []
+    out = spec._lanjutan(items[1:] + items[:1], [10, 11, 9], warnings)     # ref is an unpadded page
+    assert [e["isi"] for e in out] == ["Hal. {halaman|nol:2}"] and not warnings

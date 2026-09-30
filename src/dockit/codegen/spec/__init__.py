@@ -339,6 +339,46 @@ def _plain(element) -> str:
     return value if isinstance(value, str) else ""
 
 
+NOL = re.compile(r"\{(halaman|jumlah_halaman)\|nol:(\d)\}")
+PAGE_VARS = re.compile(r"\{(halaman|jumlah_halaman)(?:\|nol:\d)?\}")
+
+
+def _texts_of(element) -> list[str]:
+    return ([p["isi"] for p in element["potongan"]] if element["tipe"] == "teks_ganda"
+            else [_plain(element)])
+
+
+def _padding(elements) -> dict[str, int]:
+    """F5a: the widest `|nol:N` each page variable prints across `elements`."""
+    wide: dict[str, int] = {}
+    for element in elements:
+        if element["tipe"] in ("garis", "kotak"):
+            continue
+        for value in _texts_of(element):
+            for var, digits in NOL.findall(value):
+                wide[var] = max(wide.get(var, 0), int(digits))
+    return wide
+
+
+def _pad_upgrade(element: dict, wide: dict[str, int]) -> dict:
+    """The element with every page variable in `wide` carrying that padding: an
+    unpadded "10" is consistent with nol:2, so padding is never lost because the
+    page that survived into the recipe was 10 or more."""
+    if not wide or element["tipe"] in ("garis", "kotak"):
+        return element
+
+    def up(value):
+        return PAGE_VARS.sub(lambda m: "{%s|nol:%d}" % (m.group(1), wide[m.group(1)])
+                             if m.group(1) in wide else m.group(0), value)
+
+    out = dict(element)
+    if element["tipe"] == "teks_ganda":
+        out["potongan"] = [dict(p, isi=up(p["isi"])) for p in element["potongan"]]
+    elif isinstance(element.get("isi"), str):
+        out["isi"] = up(element["isi"])
+    return out
+
+
 def _signature(element) -> str:
     """What makes two continuation-page elements the same header: kind,
     text, face and position to 0.5mm. Not `w`/`h`: the template IR's run
@@ -348,8 +388,9 @@ def _signature(element) -> str:
     if tipe in ("garis", "kotak"):
         keys = ("x1", "y1", "x2", "y2") if tipe == "garis" else ("x", "y", "w", "h")
         return json.dumps([tipe] + [_half_mm(element[k]) for k in keys])
-    pieces = ([[p["isi"], p.get("font"), p.get("warna")] for p in element["potongan"]]
-              if tipe == "teks_ganda" else [[_plain(element), element.get("font"),
+    bare = lambda v: NOL.sub(r"{\1}", v)       # "|nol:N" is print format, not a difference
+    pieces = ([[bare(p["isi"]), p.get("font"), p.get("warna")] for p in element["potongan"]]
+              if tipe == "teks_ganda" else [[bare(_plain(element)), element.get("font"),
                                              element.get("warna")]])
     return json.dumps([tipe, pieces, element.get("align"),
                        _half_mm(element.get("x", 0.0)), _half_mm(element.get("y", 0.0))],
@@ -410,8 +451,10 @@ def _lanjutan(items: list[tuple[int, dict]], pages: list[int],
                         "page; it cannot be told apart from one-off content")
         return [element for n, element in items if n == ref]
     seen: dict[str, set[int]] = {}
+    group: dict[str, list[dict]] = {}
     for n, element in items:
         seen.setdefault(_signature(element), set()).add(n)
+        group.setdefault(_signature(element), []).append(element)
     out, reported = [], set()
     for n, element in items:
         signature = _signature(element)
@@ -419,7 +462,8 @@ def _lanjutan(items: list[tuple[int, dict]], pages: list[int],
         what = f"page {n}: {element['tipe']} {_label(element)} above the continued table"
         if n == ref:
             if len(on) > 1:
-                out.append(element)
+                # the surviving element (the ref page's) carries the widest padding any page of its group printed
+                out.append(_pad_upgrade(element, _padding(group[signature])))
             else:
                 others = [p for p in pages if p != ref]
                 warnings.append(f"{what} appears only on page {ref}, not on page(s) "
@@ -611,14 +655,14 @@ def _page_placeholder(element: dict, n: int, total: int, *,
               else [element.get("isi", "")])
     groups = [g for piece in pieces for g in NUMBER.findall(piece)]
     worded = _page_worded("".join(pieces))
-    if any(len(g) > min(PAGE_DIGITS, 4) or (len(g) > 1 and g[0] == "0" and not worded) for g in groups):
+    if any(len(g) > PAGE_DIGITS or (len(g) > 1 and g[0] == "0" and not worded) for g in groups):
         return None     # "0000000001", a year: an identifier, not a page number
     numbers = [int(g) for g in groups]
     if not numbers or n not in numbers or any(x != n and x not in counts for x in numbers):
         return None
     first = [True]      # shared by every piece: the first n is the page, any later one the count
 
-    def pad(group):     # "02" keeps its width: |nol:2 (SIAKAD clamps N to 1..4; PAGE_DIGITS <= 4 here)
+    def pad(group):     # "02" keeps its width: |nol:2 (SIAKAD accepts N 1..4; PAGE_DIGITS is 3, so never more)
         return "|nol:%d" % len(group) if len(group) > 1 and group[0] == "0" else ""
 
     def one(m):

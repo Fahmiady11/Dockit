@@ -59,3 +59,16 @@ def test_a_one_colour_document_is_byte_identical_to_the_base_revision(base_src):
     changed = sorted(key for key in before if before[key] != after[key] and key not in F5A_CHANGED)
     assert changed == [], f"{len(changed)} output(s) differ from {BASE}: {changed[:10]}"
     assert sum(key.endswith(".lines.json") for key in before) >= 60, len(before)
+
+
+def test_f5a_the_allowlisted_fixture_differs_only_by_the_padding(tmp_path):
+    """The allowlist must not hide other drift: its recipe now carries |nol:2 and nothing else was lost."""
+    from dockit.codegen import spec
+    from dockit.docpack import DocPack
+    from dockit.ingest import ingest
+    from tests import spec_fixtures
+    pdf = spec_fixtures.make_zero_padded_page_numbers_pdf(tmp_path / "t.pdf")
+    ingest(pdf, tmp_path / "dp")
+    text = json.dumps(spec.build(DocPack.open(tmp_path / "dp"), jenis="transkrip").recipe,
+                      ensure_ascii=False)
+    assert "Hal. {halaman|nol:2}" in text and "Hal. 0" not in text
