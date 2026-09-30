@@ -9,9 +9,12 @@ over the same one-colour synthetic fixtures: once with this tree's `src`,
 once with the pre-F4c revision's `src` taken from git. Skipped when git or
 the base commit is not available."""
 
+import contextlib
+import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -61,14 +64,21 @@ def test_a_one_colour_document_is_byte_identical_to_the_base_revision(base_src):
     assert sum(key.endswith(".lines.json") for key in before) >= 60, len(before)
 
 
-def test_f5a_the_allowlisted_fixture_differs_only_by_the_padding(tmp_path):
-    """The allowlist must not hide other drift: its recipe now carries |nol:2 and nothing else was lost."""
+def test_f5a_the_allowlisted_fixture_differs_only_by_the_padding(base_src, tmp_path):
+    """The allowlist must not hide other drift: strip `|nol:N` from the current recipe+sample payload
+    and its sha256 must equal the BASE revision's digest of the same fixture (same payload
+    construction as `tests.colour_digest`), so the padding is the ONLY difference."""
     from dockit.codegen import spec
     from dockit.docpack import DocPack
     from dockit.ingest import ingest
     from tests import spec_fixtures
     pdf = spec_fixtures.make_zero_padded_page_numbers_pdf(tmp_path / "t.pdf")
-    ingest(pdf, tmp_path / "dp")
-    text = json.dumps(spec.build(DocPack.open(tmp_path / "dp"), jenis="transkrip").recipe,
-                      ensure_ascii=False)
-    assert "Hal. {halaman|nol:2}" in text and "Hal. 0" not in text
+    with contextlib.redirect_stdout(io.StringIO()):
+        ingest(pdf, tmp_path / "dp")
+    result = spec.build(DocPack.open(tmp_path / "dp"), jenis="transkrip")
+    payload = json.dumps([result.recipe, result.sample], ensure_ascii=False, sort_keys=True)
+    assert "Hal. {halaman|nol:2}" in payload and "Hal. 0" not in payload
+    normalised = re.sub(r"\|nol:\d+", "", payload)
+    assert normalised != payload
+    old = _digests(base_src)["make_zero_padded_page_numbers_pdf:spec"]
+    assert hashlib.sha256(normalised.encode("utf-8")).hexdigest() == old
