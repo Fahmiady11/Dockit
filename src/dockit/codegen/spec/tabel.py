@@ -1154,7 +1154,8 @@ def block_footer(mk: MkTable, warnings: list[str]) -> tuple[dict | None, list[di
         round 2: tops within EDGE_TOL_PT group in y order), and why it is no
         footer row: "keluar" (a cell reaches outside the block), "bentuk"
         (one cell, a cell off the column edges, a wrapped cell), "bertumpuk"
-        (cells sharing a column, PdfSpecValidator::footerMk) -- None: it is."""
+        (cells sharing a column, PdfSpecValidator::footerMk), "inden" (a cell's
+        text on no L/C/R rule of its cell, FT-1) -- None: it is."""
         if not all(inside(c) for c in row):
             return [], "keluar"
         row = sorted(row, key=lambda c: float(c["bbox"][0]))
@@ -1164,6 +1165,13 @@ def block_footer(mk: MkTable, warnings: list[str]) -> tuple[dict | None, list[di
             return placed, "bentuk"
         if any(placed[i][0] <= placed[i - 1][1] for i in range(1, len(placed))):
             return placed, "bertumpuk"
+        # FT-1: a cell's text the engine's L/C/R cannot place (a label set at an inner
+        # column edge of its merged cell) -- the row stays penutup, where it keeps its x
+        if any(_lines(c) and mk2.align_measured([(float(r["bbox"][0]), float(r["bbox"][2]),
+                                                  float(c["bbox"][0]), float(c["bbox"][2]))
+                                                 for r in _lines(c)]) is None
+               for c in row):     # an empty cell has no text to place
+            return placed, "inden"
         return placed, None
 
     baris, taken, records = [], [], []

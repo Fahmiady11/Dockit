@@ -1512,3 +1512,43 @@ def make_reportlab_pair_pdf(path) -> Path:
         _text(pdf, 20, y + 9.5, 4, "Isian ini diisi sesuai dokumen kependudukan yang berlaku di daerah asal.",
               size=9)
     return _finish(pdf, path)
+
+
+def make_one_block_indented_footer_pdf(path, n: int = 4, *, indent: bool = True) -> Path:
+    """F5d FT-1 (TP-3): a one-block lattice table whose closing row is
+    "label | SKS | NM": the label cell merges the KODE and MATA KULIAH
+    columns (no rule between them in that row). With `indent` the label is
+    set at the MATA KULIAH column's left edge, inside the merged cell (as a
+    source transcript does); else at the cell's own left edge."""
+    pdf = _pdf("P")
+    pdf.add_page()
+    y = _title_and_biodata(pdf, 20, 15)
+    left, top, widths, row_h = 20, y + 4, TWO_BLOCK_WIDTHS, 6.0
+    x = left
+    for w, (head, _en) in zip(widths, TWO_BLOCK_HEADS):
+        _text(pdf, x, top + 1.2, 3.6, head, "B", 9, w=w, align="C")
+        x += w
+    header_bottom = top + 6.0
+    for k, (code, name, _name_en, sks, grade) in enumerate(_mk_courses(n)):
+        ym = header_bottom + k * row_h + 1.2
+        _text(pdf, left, ym, 3.6, code, w=widths[0], align="C")
+        _text(pdf, left + widths[0], ym, 3.6, name, w=widths[1])
+        _text(pdf, left + widths[0] + widths[1], ym, 3.6, sks, w=widths[2], align="C")
+        _text(pdf, left + sum(widths[:3]), ym, 3.6, grade, w=widths[3], align="C")
+    body_bottom = header_bottom + n * row_h
+    ym = body_bottom + 1.2
+    label_x = left + (widths[0] if indent else 0)
+    _text(pdf, label_x, ym, 3.6, "Jumlah", w=widths[1])
+    _text(pdf, left + widths[0] + widths[1], ym, 3.6, "24", w=widths[2], align="C")
+    _text(pdf, left + sum(widths[:3]), ym, 3.6, "418", w=widths[3], align="C")
+    bottom = body_bottom + row_h
+    pdf.set_draw_color(0, 0, 0)
+    pdf.set_line_width(0.2)
+    for yy in [top, header_bottom] + [header_bottom + k * row_h for k in range(1, n + 1)] + [bottom]:
+        pdf.line(left, yy, left + sum(widths), yy)
+    xs = [left]
+    for w in widths:
+        xs.append(xs[-1] + w)
+    for c, xx in enumerate(xs):
+        pdf.line(xx, top, xx, body_bottom if c == 1 else bottom)   # no KODE | MATA KULIAH rule in the label row
+    return _finish(pdf, path)

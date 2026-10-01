@@ -355,6 +355,15 @@ def align_of(lines: list[tuple[float, float, float, float]]) -> str | None:
     """`(text x0, text x1, cell x0, cell x1)` per row -> L/C/R (A3a), None without text."""
     if not lines:
         return None
+    return align_measured(lines) or "L"
+
+
+def align_measured(lines: list[tuple[float, float, float, float]]) -> str | None:
+    """`align_of` without its fallback: None when the text sits on no rule
+    (not on the cell's left or right edge, not centred) -- an L/C/R cell
+    cannot put it where the source has it (F5d FT-1)."""
+    if not lines:
+        return None
     edge = ALIGN_EDGE_MM * units.PT_PER_MM
     centre = ALIGN_CENTRE_MM * units.PT_PER_MM
     n = len(lines)
@@ -367,7 +376,7 @@ def align_of(lines: list[tuple[float, float, float, float]]) -> str | None:
         return "R"
     if mid >= ALIGN_SHARE * n:
         return "C"
-    return "L"
+    return None
 
 
 def valign_of(stacks: list[tuple[float, float, float, float, float, float]]) -> str | None:

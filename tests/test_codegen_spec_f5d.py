@@ -517,3 +517,35 @@ def test_the_date_line_stands_a_pitch_above_the_next_signature_line(tmp_path):
     assert ketua["y"] - date["y"] == pytest.approx(3.0, abs=0.15)
     assert date["y"] < teks["PREDIKAT : Sangat Memuaskan"]["y"]
     assert date["font"] == ["Arial", "", 10.0]
+
+
+# ---------- FT-1: a footer label indented inside its merged cell ----------
+
+def test_an_indented_footer_label_stays_penutup_at_its_source_x(tmp_path):
+    """FT-1: the label sits at an inner column edge of its merged cell; no
+    L/C/R in the cell draws it there (the engine would print it at the cell's
+    left edge), so the row stays penutup, where the label keeps its x."""
+    import pdfplumber
+    result = _build(tmp_path, F.make_one_block_indented_footer_pdf)
+    assert "footer" not in result.recipe["tabel_mk"]
+    label = [e for e in result.recipe["penutup"]["elemen"] if e.get("isi") == "Jumlah"]
+    with pdfplumber.open(tmp_path / "t.pdf") as pdf:
+        source = [w for w in pdf.pages[0].extract_words() if w["text"] == "Jumlah"][0]
+    assert len(label) == 1 and abs(label[0]["x"] + units.CMARGIN_MM - source["x0"] / PT) < 0.5
+    _render(tmp_path, result)
+
+
+def test_a_footer_row_with_an_empty_cell_is_still_footer():
+    """FT-1 fix: an empty cell (no text to place) does not end the scan."""
+    tabel, mk = _footer_mk([[(100.0, 140.0, "Jumlah"), (140.0, 160.0, "24"), (160.0, 180.0, "")]])
+    mk.footer_cells[-1]["line_records"] = []
+    footer, taken = tabel.block_footer(mk, [])
+    assert footer is not None and [s["isi"] for s in footer["baris"][0]["sel"]] == ["Jumlah", "24", ""]
+
+
+def test_a_footer_label_on_its_cells_edge_is_still_footer(tmp_path):
+    result = _build(tmp_path, F.make_one_block_indented_footer_pdf, indent=False)
+    footer = result.recipe["tabel_mk"]["footer"]
+    assert [(s["isi"], s["dari"], s["sampai"], s.get("align", "L")) for s in footer["baris"][0]["sel"]] == [
+        ("Jumlah", 0, 1, "L"), ("24", 2, 2, "C"), ("418", 3, 3, "C")]
+    _render(tmp_path, result)
