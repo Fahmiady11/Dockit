@@ -12,6 +12,7 @@ CODES = frozenset({
     "TOO_MANY_ELEMENTS",  # a recipe list over the SIAKAD validator's 200 (codegen --target spec)
     "PENUTUP_TIDAK_LENGKAP",  # a penutup part the recipe cannot place (codegen --target spec, F4b B4)
     "TABEL_MK_GANDA",  # a second course table on a page the recipe draws (codegen --target spec, FW-D)
+    "DOKUMEN_GANDA",   # the PDF holds more than one document, e.g. two students' transcripts (codegen --target spec, F5e)
 })
 
 

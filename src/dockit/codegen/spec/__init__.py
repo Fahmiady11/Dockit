@@ -62,6 +62,7 @@ MAX_TAMBAHAN = 10        # PdfSpecValidator::MAKS_TAMBAHAN (F4b amendment B5)
 MAX_AWAL = 10            # PdfSpecValidator::MAKS_AWAL (owner decision 2026-09-27: pages before the table)
 HEAD_REPEAT_MM = 1.0     # B4: a page opening with page 1's first lines at the same y (this close) ...
 HEAD_REPEAT_LINES = 3    # ... (its first this many lines, 2 of them matching) is a new document
+NEW_DOCUMENT_MM = 15.0   # F5e: a second course table on a page repeating the head this close -> DOKUMEN_GANDA
 BORDER_REACH_MM = 6.0    # a vertical this close outside the table's text is one of its borders
 EDGE_MM = 0.5            # ... on the table's outer edge when this close to (or outside) its extent
 TABLE_TOP_REACH_MM = 6.0  # ... starting at most this far above the table's text (mk2.ZONE_REACH_MM)
@@ -630,12 +631,14 @@ def _first_lines(runs: list[dict]) -> list[tuple[str, float]]:
     return [(" ".join(r["text"].strip() for r in line), units.mm(line[0]["y"])) for line in lines]
 
 
-def _repeats_head(parts: dict, n: int, head: int) -> bool:
+def _repeats_head(parts: dict, n: int, head: int, *, tol_mm: float = HEAD_REPEAT_MM) -> bool:
     """B4: does page `n` open with the head page's first lines (same text,
-    same y) -- the letterhead of another document, not a spilled penutup?"""
+    same y within `tol_mm`) -- the letterhead of another document, not a
+    spilled penutup? B4 itself keeps HEAD_REPEAT_MM; F5e's DOKUMEN_GANDA
+    check passes NEW_DOCUMENT_MM."""
     head_lines = _first_lines(parts[head][0])
     page_lines = _first_lines(parts[n][0])
-    hits = sum(1 for t, y in page_lines if any(t == ht and abs(y - hy) <= HEAD_REPEAT_MM
+    hits = sum(1 for t, y in page_lines if any(t == ht and abs(y - hy) <= tol_mm
                                                 for ht, hy in head_lines))
     return hits >= 2
 
@@ -729,13 +732,20 @@ def _content_below(mk, parts: dict) -> dict[int, float]:
     return out
 
 
-def _second_tables(mk, wanted: list[int], tambahan_pages: list[int], warnings: list[str]) -> None:
+def _second_tables(mk, wanted: list[int], tambahan_pages: list[int], warnings: list[str],
+                   parts: dict | None = None) -> None:
     """FW-D I-1 (owner ruling): a second course table that qualified -- not the
     side-by-side partner (B3), not a copy (B6) -- on a page the recipe draws
     would be printed as static text, the source student's courses on every
     student's document. The recipe has one tabel_mk: fail with
     TABEL_MK_GANDA instead. On a halaman.tambahan page it stays primitives
-    with spec B5's `tabel_di_halaman_tambahan` warning."""
+    with spec B5's `tabel_di_halaman_tambahan` warning.
+
+    F5e: when that table opens on a page of its own (not one of tabel_mk's)
+    that repeats the head page's first lines within NEW_DOCUMENT_MM, the PDF
+    is several documents printed back to back (holdout31: two students'
+    transcripts, the second's head 8.5mm lower -- past B4's HEAD_REPEAT_MM),
+    and the failure is DOKUMEN_GANDA."""
     for pages in mk.rivals:
         drawn = [n for n in pages if n in wanted]
         extra = [n for n in drawn if n in tambahan_pages]
@@ -743,6 +753,14 @@ def _second_tables(mk, wanted: list[int], tambahan_pages: list[int], warnings: l
             warnings.append(f"tabel_di_halaman_tambahan: halaman {n} memuat tabel MK kedua; tidak didukung, "
                             "digambar sebagai primitif halaman.tambahan (B5)")
         clash = [n for n in drawn if n not in tambahan_pages]
+        if clash and _new_document(mk, pages[0], parts):
+            raise DockitError(
+                "DOKUMEN_GANDA",
+                f"halaman {pages[0]}: tabel MK kedua (halaman {', '.join(map(str, pages))}) di bawah kepala "
+                f"yang sama dengan halaman {mk.first_page}; PDF ini berisi lebih dari satu dokumen dan resep "
+                "hanya untuk satu",
+                hint="PDF memuat lebih dari satu dokumen (mis. transkrip beberapa mahasiswa); unggah contoh "
+                     "satu mahasiswa saja")
         if clash:
             raise DockitError(
                 "TABEL_MK_GANDA",
@@ -752,6 +770,18 @@ def _second_tables(mk, wanted: list[int], tambahan_pages: list[int], warnings: l
                 hint="unggah PDF contoh yang setiap halamannya memuat satu tabel MK (mis. transkrip "
                      "tidak per semester, atau tabel tambahan dipisah ke halaman sendiri), atau hubungi "
                      "admin teknis")
+
+
+def _new_document(mk, page: int, parts: dict | None) -> bool:
+    """F5e: does a second course table's first `page` -- not a page of
+    tabel_mk's own -- open with the head page's first lines, up to
+    NEW_DOCUMENT_MM off (see `_second_tables`)?"""
+    head = mk.first_page
+    if not parts or head not in parts or page not in parts:
+        return False
+    if page in {m.page for m in mk.members}:
+        return False      # semester tables on one page: the page "repeats" its own head
+    return _repeats_head(parts, page, head, tol_mm=NEW_DOCUMENT_MM)
 
 
 def _cap_batas(mk: dict, halaman: dict, warnings: list[str]) -> None:
@@ -940,7 +970,7 @@ def build(pack, *, pages: list[int] | None = None, jenis: str | None = None,
             spill_page = after[0]
         tambahan_pages = [n for n in after if n != spill_page]
     if mk is not None:
-        _second_tables(mk, wanted, tambahan_pages, warnings)
+        _second_tables(mk, wanted, tambahan_pages, warnings, parts)
     if len(tambahan_pages) > MAX_TAMBAHAN:
         raise DockitError("TOO_MANY_ELEMENTS",
                           f"halaman.tambahan: {len(tambahan_pages)} halaman, melebihi batas resep "
