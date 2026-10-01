@@ -945,12 +945,17 @@ def _column_faces(chain: list[PageTable], name: int | None, f_isi: tuple, face) 
     column's italic EN chunks left out, where it differs from `f_isi`; None
     where it does not, and None when no column differs."""
     ncols = len(chain[0].blocks[0].regions)
+
+    def kept(i):
+        return [c for t in chain for b in t.blocks for c in _column_chunks(b, i)
+                if not (i == name and c.runs and all("I" in (r.get("style") or "") for r in c.runs))]
+
+    # the baseline is measured over the same chunks (the name column's italic EN left out)
+    base = units.font(*_face([c for i in range(ncols) for c in kept(i)], tuple(f_isi), smallest=True)[:3])[0]
     out = []
     for i in range(ncols):
-        chunks = [c for t in chain for b in t.blocks for c in _column_chunks(b, i)
-                  if not (i == name and c.runs and all("I" in (r.get("style") or "") for r in c.runs))]
-        found = _face(chunks, tuple(f_isi), smallest=True)
-        out.append(face(found) if tuple(found[:3]) != tuple(f_isi[:3]) else None)
+        found = _face(kept(i), tuple(f_isi), smallest=True)
+        out.append(face(found) if units.font(*found[:3])[0] != base else None)
     return out if any(out) else None
 
 

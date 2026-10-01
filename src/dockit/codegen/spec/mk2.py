@@ -881,8 +881,19 @@ def upgrade(element: dict, facts: Facts, *, warnings: list[str], force: bool = F
     # F5d items 5-6: a body column the source set in its own face (an italic EN column,
     # a 7pt name column among 6pt ones) -- `font_kolom`, fitted per column below
     faces = list(facts.faces) if facts.faces and len(facts.faces) == ncols else [None] * ncols
+    column_lines = [[ln for page in facts.pages for bp in page for course in bp.courses
+                     for ln in course.cells[c]] for c in range(ncols)]
+    # font_isi is fitted on the columns that print in it (all of them without font_kolom)
+    font_isi = fitted_face(element["font_isi"], [ln for lines in column_lines for ln in lines])
+    font_kolom = [None] * ncols
     if any(faces):
-        reasons.append("font_kolom")
+        rest = fitted_face(element["font_isi"], [ln for c in range(ncols) if faces[c] is None
+                                                 for ln in column_lines[c]])
+        font_kolom = [None if f is None else fitted_face(f, column_lines[c]) for c, f in enumerate(faces)]
+        font_kolom = [None if f == rest else f for f in font_kolom]
+        if any(font_kolom):
+            font_isi = rest
+            reasons.append("font_kolom")
     if bawah:
         reasons.append("susunan.bawah")
     if force:
@@ -942,18 +953,13 @@ def upgrade(element: dict, facts: Facts, *, warnings: list[str], force: bool = F
     # the core face set at the size that reproduces the source's own line widths
     # (codegen's fitted size, as every `teks` already gets): with a narrower
     # source face the same text then wraps where the source wrapped
-    column_lines = [[ln for page in facts.pages for bp in page for course in bp.courses
-                     for ln in course.cells[c]] for c in range(ncols)]
-    # font_isi is fitted on the columns that print in it (all of them without font_kolom)
-    body_lines = [ln for c in range(ncols) if faces[c] is None for ln in column_lines[c]]
     en_lines = [ln for page in facts.pages for bp in page for course in bp.courses for ln in course.en]
     head_lines = [ln for cell in head[0].cells for ln in cell.lines]
-    for key, lines in (("font_isi", body_lines), ("font_en", en_lines),
+    out["font_isi"] = font_isi
+    for key, lines in (("font_en", en_lines),
                        ("font_header", [ln for ln in head_lines if not ln.italic]),
                        ("font_header_en", [ln for ln in head_lines if ln.italic])):
         out[key] = fitted_face(element[key], lines)
-    font_kolom = [None if face is None else fitted_face(face, column_lines[c]) for c, face in enumerate(faces)]
-    font_kolom = [None if face == out["font_isi"] else face for face in font_kolom]
     if any(font_kolom):
         out["font_kolom"] = font_kolom
     if any(warna_kolom):

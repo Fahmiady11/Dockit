@@ -185,3 +185,46 @@ def test_the_italic_column_renders_italic(tmp_path):
     codes = [w for w in words if w["text"].startswith("MK1")]
     assert len(italic) == 12                      # every course name; the heading stays bold
     assert len(codes) == 12 and not any("Oblique" in w["fontname"] for w in codes)
+
+
+def _recipe(tmp_path, **kw):
+    return _build(tmp_path, F.make_mk2_column_faces_pdf, **kw).recipe
+
+
+def test_faces_that_differ_only_below_rounding_write_no_font_kolom(tmp_path):
+    """8.96pt beside 9.0pt is one recipe face: no font_kolom, the version and
+    font_isi as without the column face."""
+    base = _recipe(tmp_path / "a")
+    near = _recipe(tmp_path / "b", faces={2: ("", 8.96)})
+    assert "font_kolom" not in near["tabel_mk"]
+    assert near["tabel_mk"]["font_isi"] == base["tabel_mk"]["font_isi"]
+    assert near["versi"] == base["versi"] if "versi" in base else True
+    assert near["tabel_mk"].get("v") == base["tabel_mk"].get("v")
+    assert near == base
+
+
+def test_a_stacked_en_line_is_not_a_column_face(tmp_path):
+    """The name column's italic EN lines are font_en's: the name column gets no
+    font_kolom entry, font_en is as without the other column's face."""
+    base = _recipe(tmp_path / "a", en_colour=(0, 0, 0), row_h=8.0)
+    tm = _recipe(tmp_path / "b", en_colour=(0, 0, 0), row_h=8.0, faces={4: ("I", 9)})["tabel_mk"]
+    assert tm["font_kolom"][2] is None
+    assert tm["font_kolom"][4] == ["Arial", "I", 9.0]
+    assert tm["font_en"] == base["tabel_mk"]["font_en"]
+
+
+def test_two_source_families_of_one_recipe_family_write_no_font_kolom():
+    """An unruled column set in a family the recipe maps to the same Arial as
+    the rest: no font_kolom, and the element is the one without that column."""
+    from dockit.codegen.spec import kosakata, tabel_runs
+    from tests.test_codegen_spec_fixG import _acuan_runs
+
+    def element(family):
+        runs = [dict(r, family=family) if r["x"] == 352.5 else r for r in _acuan_runs()]
+        table = tabel_runs.detect({1: runs}, kosakata=kosakata.load("transkrip"),
+                                  page_height_mm=297.0, warnings=[])
+        return mk2.upgrade(table.element, table.facts, warnings=[])
+
+    out, base = element("verdana"), element("helvetica")
+    assert "font_kolom" not in out
+    assert out == base

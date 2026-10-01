@@ -776,7 +776,7 @@ def make_mk2_long_names_pdf(path) -> Path:
 LONG_NAME = "Praktik Klinik Keperawatan Medikal Bedah"
 
 
-def make_mk2_column_faces_pdf(path, *, faces=None) -> Path:
+def make_mk2_column_faces_pdf(path, *, faces=None, **table) -> Path:
     """F5d items 5-6: the 12-course table with body columns set in their own
     face -- `faces` maps a column to (style, size): example2's italic EN
     column is `{2: ("I", 9)}`, the Transkrip Akademik's bigger name column
@@ -784,7 +784,7 @@ def make_mk2_column_faces_pdf(path, *, faces=None) -> Path:
     pdf = _pdf("P")
     pdf.add_page()
     y = _title_and_biodata(pdf, 12, 15)
-    _mk2_table(pdf, 12, y + 6, 0, 12, faces=faces)
+    _mk2_table(pdf, 12, y + 6, 0, 12, faces=faces, **table)
     return _finish(pdf, path)
 
 

@@ -1096,10 +1096,11 @@ def _column_faces(members: list[Member], blocks: list[list[int]], name: int | No
                     for record in _lines(member.cells[r][c]):
                         if not (position == name and _italic(record)):
                             per[position].append(_face(record)[:3])
-    out = []
-    for faces in per:
+    base = units.font(f_isi[0], f_isi[1], f_isi[2])[0]       # the mapped faces are compared
+    out = []                                                 # (8.99 vs 9.0, two raw families
+    for faces in per:                                        # of one recipe family: no font_kolom)
         modal = _modal(faces, None)
-        out.append(face(modal) if modal is not None and modal != tuple(f_isi[:3]) else None)
+        out.append(face(modal) if modal is not None and units.font(*modal[:3])[0] != base else None)
     return out if any(out) else None
 
 
