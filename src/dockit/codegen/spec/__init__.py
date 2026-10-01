@@ -761,8 +761,8 @@ def _second_tables(mk, wanted: list[int], tambahan_pages: list[int], warnings: l
                 f"halaman {pages[0]}: tabel MK kedua (halaman {', '.join(map(str, pages))}) di bawah kepala "
                 f"yang sama dengan halaman {mk.first_page}; PDF ini berisi lebih dari satu dokumen dan resep "
                 "hanya untuk satu",
-                hint="PDF memuat lebih dari satu dokumen (mis. transkrip beberapa mahasiswa); unggah contoh "
-                     "satu mahasiswa saja")
+                hint="PDF memuat lebih dari satu dokumen (mis. transkrip beberapa mahasiswa, atau salinan "
+                     "dokumen yang sama); unggah contoh satu dokumen satu mahasiswa saja")
         for n in extra:
             warnings.append(f"tabel_di_halaman_tambahan: halaman {n} memuat tabel MK kedua; tidak didukung, "
                             "digambar sebagai primitif halaman.tambahan (B5)")

@@ -29,8 +29,8 @@ from tests.test_codegen_spec_dokumen_ganda import make_two_documents_pdf
 from tests.test_codegen_spec_f5d import _footer_mk, _two_columns
 
 PT = units.PT_PER_MM
-HINT = ("PDF memuat lebih dari satu dokumen (mis. transkrip beberapa mahasiswa); unggah contoh "
-        "satu mahasiswa saja")
+HINT = ("PDF memuat lebih dari satu dokumen (mis. transkrip beberapa mahasiswa, atau salinan "
+        "dokumen yang sama); unggah contoh satu dokumen satu mahasiswa saja")
 
 
 def _build(tmp_path, maker, **kw):

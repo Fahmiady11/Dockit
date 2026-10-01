@@ -646,7 +646,9 @@ def footer_overflow(element: dict) -> str | None:
     batas_y - y - geser_y - header -- of the first and the continuation
     page), or None when it fits or there is no footer. F5f: that course row
     is max(h_baris_min ?? 0, h_baris + h_pad) -- SKEMA-v2's row height for
-    one line, the validator's own formula (a non-numeric field counts 0)."""
+    one line, the validator's own formula (a non-numeric field counts 0).
+    PHP's elseif order applies this rule only after its header and
+    h_baris_min checks pass on that page (this function checks neither)."""
     def num(value):
         return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 

@@ -68,7 +68,8 @@ def test_two_documents_back_to_back_fail_with_dokumen_ganda(tmp_path):
     assert err.value.code == "DOKUMEN_GANDA"
     assert "halaman 3" in str(err.value)
     assert err.value.hint == ("PDF memuat lebih dari satu dokumen (mis. transkrip beberapa "
-                              "mahasiswa); unggah contoh satu mahasiswa saja")
+                              "mahasiswa, atau salinan dokumen yang sama); unggah contoh satu "
+                              "dokumen satu mahasiswa saja")
 
 
 @pytest.mark.parametrize("kw", [{"head": False}, {"shift": 20.0}])
