@@ -895,6 +895,30 @@ suite (baseline-identical failures) are green after every step.
 - **Fitur v2.** `versi.fitur_v2` names a `teks_ganda` with no newline in any
   piece (SIAKAD FW-S).
 
+#### F5g (2026-10-02): graphics, images and text layout of the spec target
+
+- **Closed paths.** A curve that is one closed axis-aligned rectangle of
+  straight segments -- pdfminer reports `m l l l l l h`, or a path starting
+  half way along a side, as a curve -- is a box in `graphics.json`
+  (`ingest.graphics.closed_box`), for every converter.
+- **Backgrounds and heavy rules.** A box filled with a colour is a `kotak`
+  with `isi_warna` (`tepi: false` when unstroked), drawn first in its list; a
+  rule heavier than 1.2pt carries `garis.tebal` (recipe v2).
+- **Images are asset keys.** Every image is a `gambar` slot naming a SIAKAD
+  asset by its role -- `logo_institusi` (top 8% of the page), `foto_mahasiswa`
+  (square or 3:4), `ttd:<jabatan>` (inside a signature block) -- or is left
+  out with a warning. The recipe never holds an image, a path or a URL;
+  `stats["gambar"]` names the docpack image each slot came from, for a
+  sandboxed preview only. SIAKAD resolves the key when it prints.
+- **Letter spacing.** Ingest writes an optional run `spasi` (pt) when the
+  glyphs of a run stand apart (median >= 0.3pt); the spec target joins the
+  one-glyph words back and writes `teks.spasi_huruf`. Other targets read
+  neither.
+- **Numbered legends.** Items justified to one right edge with a hanging
+  indent become one `teks_multi` (`align: "J"`, `inden_gantung`) when the
+  engine's line breaker gives back the source lines (at up to 1.25x the
+  size); never in the penutup.
+
 #### F5d (2026-09-30): layout accuracy of the spec target
 
 - **Production glibc.** `codegen/spec/penutup.py`'s PURE/TRANSLIT tables come
