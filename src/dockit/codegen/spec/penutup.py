@@ -21,9 +21,11 @@ engine moves to a new page when only `bagian_atas` fits (SKEMA
 engine measures them from the real data.
 """
 
+import json
 import re
 import string
 from collections import Counter, defaultdict
+from pathlib import Path
 
 from ...errors import DockitError
 from .. import ops
@@ -187,33 +189,28 @@ def judul_ta(cell: dict, *, warnings: list[str]) -> dict | None:
 
 
 # The validator checks the literal AFTER `PdfSpecFormat::cp1252()` (iconv
-# //TRANSLIT//IGNORE), so the emitter has to look at what glibc makes of
-# it. Two tables, both measured with iconv on this machine (glibc):
+# //TRANSLIT//IGNORE), so the emitter has to look at what PRODUCTION glibc
+# makes of it -- SIAKAD's container (glibc 2.31, locale C), not whatever
+# glibc runs this module: glibc 2.43 turns U+3008 into '<', production into
+# '?'. `cp1252_tag.json` is SIAKAD's `includes/customreport/pdfspec/
+# cp1252-tag.json` verbatim (`devtools/rep-harness/gen-cp1252-tag.py`: every
+# code point whose production cp1252() output holds '<', '>' or '/', and that
+# output); `tests/test_codegen_spec_penutup.py` checks the two are equal.
 #
-# PURE: single code points that become a bare '<' or '>' (SIAKAD F1 C1's
-# five of each, plus U+29FC/U+29FD). These are normalised in the OUTPUT --
-# they mean '<' and the engine would translit them anyway.
-PURE = {
-    "〈": "<", "〈": "<", "⟨": "<", "﹤": "<", "＜": "<", "⧼": "<",
-    "〉": ">", "〉": ">", "⟩": ">", "﹥": ">", "＞": ">", "⧽": ">",
-}
-# TRANSLIT: every other code point whose translit contains '<', '>' or '/'
-# (`≤` -> '<=', `≪` -> '<<', `≮` -> '!<', U+1F494 -> '</3', `⁄` -> '/',
-# ...). These are NEVER rewritten in the output -- `≤` and `→` must come
-# back byte-identical -- they only shape the VIEW the rule is checked on.
-TRANSLIT = {
-    "←": "<-", "↔": "<->", "↮": "!<->", "⇍": "!<=", "⇎": "!<=>",
-    "⇐": "<=", "⇔": "<=>", "≤": "<=", "≪": "<<", "≮": "!<",
-    "≰": "!<=", "≴": "!<~", "≸": "!<>", "≹": "!><", "⋘": "<<<",
-    "♡": "<3", "♥": "<3", "❤": "<3", "⟪": "<<", "⦉": "<|",
-    "\U0001f493": "<3", "\U0001f494": "</3", "\U0001f496": "<3", "\U0001f497": "<3",
-    "\U0001f499": "<3", "\U0001f49a": "<3", "\U0001f49b": "<3", "\U0001f49c": "<3",
-    "\U0001f5a4": "<3", "\U0001f90d": "<3", "\U0001f90e": "<3", "\U0001f9e1": "<3",
-    "→": "->", "⇏": "!=>", "⇒": "=>", "≥": ">=", "≫": ">>",
-    "≯": "!>", "≱": "!>=", "≵": "!>~", "⋙": ">>>", "⟫": ">>",
-    "⦊": "|>", "\U0001f608": ">:)", "\U0001f620": ">:-(",
-    "⁄": "/", "∕": "/", "╱": "/", "⟋": "/", "⧸": "/", "／": "/",
-}
+# PURE: the code points whose output is a bare '<' or '>'. These are
+# normalised in the OUTPUT -- they mean '<' and the engine translits them
+# anyway.
+# TRANSLIT: every other one (`≤` -> '<=', `≪` -> '<<', `⁄` -> '/', ...).
+# These are NEVER rewritten in the output -- `≤` and `→` must come back
+# byte-identical -- they only shape the VIEW the rule is checked on.
+def _cp1252_tag() -> tuple[dict[str, str], dict[str, str]]:
+    table = json.loads((Path(__file__).parent / "cp1252_tag.json").read_text(encoding="utf-8"))
+    out = {chr(int(key[2:], 16)): value for key, value in table["peta"].items()}
+    pure = {ch: value for ch, value in out.items() if value in ("<", ">")}
+    return pure, {ch: value for ch, value in out.items() if ch not in pure}
+
+
+PURE, TRANSLIT = _cp1252_tag()
 # re.ASCII: PHP's /i without /u folds ASCII only; Python's Unicode folding
 # would let [ib] match 'ı' (U+0131) and 'ſ' (U+017F) and count fake tokens.
 TOKEN = re.compile(r"</?[ib]>", re.IGNORECASE | re.ASCII)

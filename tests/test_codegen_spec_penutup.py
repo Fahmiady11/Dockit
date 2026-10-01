@@ -1,7 +1,9 @@
 import json
 
+import pytest
+
 from dockit.codegen.spec import penutup
-from tests.spec_helpers import cell, record, run_on, validate
+from tests.spec_helpers import PDFSPEC_ROOT, cell, record, run_on, validate, validate_production
 
 TAG = "judul_ta: '<' berbentuk tag diganti '['"
 LOOKALIKE = "judul_ta: lookalike '<'/'>' dinormalkan"
@@ -95,12 +97,8 @@ def test_a_trailing_lt_is_kept():
 
 
 def test_judul_ta_normalises_lookalike_angle_brackets_first():
-    """glibc //TRANSLIT turns these into ASCII before the validator looks, so
-    the emitter must see the same string the validator will."""
-    warnings = []
-    assert penutup.html_literal("〈script>", warnings) == "[script>"
-    assert warnings == [LOOKALIKE, TAG]
-
+    """Production glibc //TRANSLIT turns these into ASCII before the validator
+    looks, so the emitter must see the same string the validator will."""
     warnings = []
     # a lookalike '>' completes an exact token after translit: balanced, kept
     assert penutup.html_literal("＜i＞x</i>", warnings) == "<i>x</i>"
@@ -113,26 +111,60 @@ def test_judul_ta_normalises_lookalike_angle_brackets_first():
     assert warnings == [TAG]
 
 
+def test_a_bracket_production_glibc_prints_as_question_mark_invents_no_italic():
+    """F5d item 8: U+3008/U+3009 (and U+2329/U+232A, U+27E8/U+27E9) are '<'/'>'
+    under glibc 2.43 but '?' under production's 2.31 -- the engine prints
+    `?i?x?/i?`. Normalising them to `<i>x</i>` would print italics the
+    source never had."""
+    for value in ("\u3008i\u3009x\u3008/i\u3009", "\u3008script>", "\u27e8b\u27e9", "\u2329b\u232a"):
+        warnings = []
+        assert penutup.html_literal(value, warnings) == value
+        assert warnings == []
+
+
+def test_the_lookalike_tables_are_production_glibc_s():
+    """PURE/TRANSLIT come from `cp1252_tag.json`, SIAKAD's generated table of
+    production cp1252() output: exactly the four bare '<'/'>' lookalikes, and
+    none of the entries glibc 2.31 turns into '?'."""
+    assert penutup.PURE == {"\ufe64": "<", "\uff1c": "<", "\ufe65": ">", "\uff1e": ">"}
+    for gone in ("\u2329", "\u232a", "\u3008", "\u3009", "\u27e8", "\u27e9", "\u29fc", "\u29fd",
+                 "\u226e", "\u2279", "\u2665", "\u27ea", "\u2571", "\U0001f494"):
+        assert gone not in penutup.PURE and gone not in penutup.TRANSLIT, ascii(gone)
+    assert penutup.TRANSLIT["\u2264"] == "<=" and penutup.TRANSLIT["\u2044"] == "/"
+
+
+def test_the_table_is_siakad_s_generated_file_verbatim():
+    """dockit's copy equals SIAKAD's `includes/customreport/pdfspec/cp1252-tag.json`
+    (made by `devtools/rep-harness/gen-cp1252-tag.py` in the siakadv1-ai
+    container). Skipped without a SIAKAD checkout that has it."""
+    theirs = PDFSPEC_ROOT / "includes" / "customreport" / "pdfspec" / "cp1252-tag.json"
+    if not theirs.is_file():
+        pytest.skip(f"{theirs} not available (set PDFSPEC_ROOT)")
+    ours = penutup.Path(penutup.__file__).parent / "cp1252_tag.json"
+    assert json.loads(ours.read_text(encoding="utf-8"))["peta"] == \
+        json.loads(theirs.read_text(encoding="utf-8"))["peta"]
+
+
 def test_a_source_char_with_several_lt_keeps_the_harmless_ones():
     """'≪' is '<<' to the validator: when the SECOND '<' opens a real token
     only the first may go, or the pair would come apart and the whole
     literal be rejected. A source character none of whose '<' offend stays
-    byte-identical, even when one of them opens a token."""
-    for value, expected in (("≪i>x</i>", "[<i>x</i>"), ("⟪b>z</b>", "[<b>z</b>"),
+    byte-identical, even when one of them opens a token. F5d: U+27EA, U+2279
+    and U+1F494 are '?' under production glibc -- they hold no '<' at all."""
+    for value, expected in (("≪i>x</i>", "[<i>x</i>"), ("⟪b>z</b>", "⟪b>z[/b>"),
                             ("⋘i>x</i>", "<[<i>x</i>"), ("a ≪i>x</i> b", "a [<i>x</i> b"),
-                            ("≹i>\U0001f494⋘b>q</b></i>", "≹i>[/3<[<b>q</b></i>")):
+                            ("≹i>\U0001f494⋘b>q</b></i>", "≹i>\U0001f494<<[b>q[/b>[/i>")):
         warnings = []
         assert penutup.html_literal(value, warnings) == expected, value
         assert warnings == [TAG], value
 
 
 def test_translit_compounds_and_unencodable_followers_are_tag_shaped():
-    """glibc: '≮' -> '!<', '≹' -> '!><', U+1F494 -> '</3'; and a character
-    the engine cannot encode in cp1252 may translit to a letter or '/'
-    (ā -> a, ı -> i, ⁄ -> /) or vanish (//IGNORE), so a '<' before one is
+    """Production glibc: '≪' -> '<<', '⋘' -> '<<<'; and a character the
+    engine cannot encode in cp1252 may translit to a letter or '/' (ā -> a,
+    ı -> i, ⁄ -> /) or vanish (//IGNORE), so a '<' before one is
     tag-shaped whatever Python can see of it."""
-    for value, expected in (("a ≮b", "a ![b"), ("a ≹b", "a !>[b"),
-                            ("cinta \U0001f494 x", "cinta [/3 x"),
+    for value, expected in (("a ≪b", "a <[b"), ("a ⋘b", "a <<[b"),
                             ("<ā", "[ā"), ("<ı>x", "[ı>x"),
                             ("<⁄i>", "[⁄i>"), ("<​br>", "[​br>"),
                             ("<ｉ>x</i>", "[ｉ>x[/i>")):
@@ -148,12 +180,12 @@ def test_translit_compounds_and_unencodable_followers_are_tag_shaped():
 
 
 HTML_EXAMPLES = ("Uji <i>in vitro</i>", "p < 0.05 dan x ≤ 2", "Satu<br>Dua", "<b>x</i> y",
-                 "<i><img src=x></i>", "〈script>")
+                 "<i><img src=x></i>", "＜script>")
 COMPARISONS = ("p < 0.05 ≤ x", "IPK ≥ 3,5 → cum laude", "x <= y", "a <- b", "akhir <")
 ADVERSARIAL = ("<ā", "<ı>x", "<ｉ>x</i>", "<⁄i>", "<​br>", "a ≮b",
                "a ≹b", "\U0001f494", "a <<i>b</i>", "<<b>z</b>", "x<</i>y<i>",
                "<I>x</i>", "<b><i>x</b></i>", "<i >x</i>", "<i onclick=x>y</i>", "a </5 b",
-               "<i>x<⁄i>", "a ≪b", "〈b〉", "<été>",
+               "<i>x<⁄i>", "a ≪b", "﹤b﹥", "<été>",
                "<i>x</i><ı>", "<i>x</ı>",
                # a source character whose translit holds several '<'
                "≪i>x</i>", "⟪b>z</b>", "⋘i>x</i>", "a ≪i>x</i> b",
@@ -161,11 +193,12 @@ ADVERSARIAL = ("<ā", "<ı>x", "<ｉ>x</i>", "<⁄i>", "<​br>", "a ≮b",
 # What the validator accepts as-is, so html_literal must not touch it
 # ("a </5 b" is NOT here: PHP's /<[A-Za-z\/]/ refuses any '</').
 SAFE_AS_IS = ("Uji <i>in vitro</i>", "p < 0.05 dan x ≤ 2", "<I>x</i>", "<b><i>x</b></i>",
-              "<i>x<⁄i>", "<été>") + COMPARISONS
-# Accepted raw by PHP too (glibc makes 'ｉ'/'ı' into 'i', so the pair is
-# balanced there), but Python cannot reproduce letter translit and rewrites
-# the '<' before an unencodable character anyway: valid, not minimal.
-CONSERVATIVE = ("<ｉ>x</i>", "<i>x</ı>")
+              "<i>x<⁄i>", "<été>", "a ≮b", "a ≹b", "\U0001f494") + COMPARISONS
+# Accepted raw by production PHP too (glibc 2.31 makes '\uff49' into 'i', and
+# PdfSpecFormat::cp1252() keeps '\u0131' as glibc's '?' where TRANSLIT_LATIN's 'i'
+# would change the <i> count -- F5c), but Python cannot reproduce letter translit
+# and rewrites the '<' before an unencodable character anyway: valid, not minimal.
+CONSERVATIVE = ("<\u0131>x", "<\uff49>x</i>", "<i>x</i><\u0131>")
 
 
 def _recipe(literals):
@@ -178,7 +211,8 @@ def _recipe(literals):
 
 
 def test_judul_ta_literals_pass_the_validator(tmp_path):
-    """The Python rule and PdfSpecValidator (3b291403f7) agree on every example
+    """The Python rule and PdfSpecValidator under PRODUCTION glibc (F5d:
+    `validate_production`, the siakadv1-ai container) agree on every example
     and on the adversarial corpus: html_literal's output validates in ONE
     recipe, comparison signs come back byte-identical, and the raw unsafe
     inputs do not validate (so the round trip proves something)."""
@@ -193,13 +227,13 @@ def test_judul_ta_literals_pass_the_validator(tmp_path):
     assert [penutup.html_literal(value, []) for value in COMPARISONS] == list(COMPARISONS)
     path = tmp_path / "resep.json"
     path.write_text(json.dumps(_recipe(safe), ensure_ascii=False), encoding="utf-8")
-    result = validate(path)
+    result = validate_production(path)
     assert result.returncode == 0 and result.stdout == "VALID\n", result.stdout + result.stderr
 
     unsafe = [value for value in corpus if penutup.html_literal(value, []) != value]
     assert unsafe == [value for value in corpus if value not in SAFE_AS_IS]
     path.write_text(json.dumps(_recipe(unsafe), ensure_ascii=False), encoding="utf-8")
-    result = validate(path)
+    result = validate_production(path)
     assert result.returncode != 0
     # Two of them PHP accepts raw (translit makes them '<i>x</i>'); Python
     # cannot see that and rewrites them conservatively -- still valid.

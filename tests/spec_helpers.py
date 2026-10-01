@@ -10,8 +10,18 @@ import pytest
 
 from dockit.codegen.spec import units
 
-PDFSPEC_ROOT = Path(os.environ.get("PDFSPEC_ROOT", "/var/www/siakadv1-product"))
+PDFSPEC_ROOT = Path(os.environ.get("PDFSPEC_ROOT", "/var/www/siakadv1-ai"))
 HARNESS = PDFSPEC_ROOT / "devtools" / "rep-harness"
+# F5d: SIAKAD's production PHP (glibc 2.31, locale C) runs in this container, with the
+# SIAKAD checkout mounted at PRODUCTION_ROOT. iconv //TRANSLIT differs between glibc
+# versions, so a test about what the validator makes of a non-ASCII literal asks it there.
+PRODUCTION_CONTAINER = os.environ.get("DOCKIT_SIAKAD_CONTAINER", "siakadv1-ai")
+PRODUCTION_ROOT = os.environ.get("DOCKIT_SIAKAD_CONTAINER_ROOT", "/var/www/siakad-v1")
+_VALIDATE_PHP = (
+    "require $argv[1] . '/includes/customreport/pdfspec/PdfSpecFormat.php';"
+    "require $argv[1] . '/includes/customreport/pdfspec/PdfSpecValidator.php';"
+    "$g = PdfSpecValidator::validate(json_decode(stream_get_contents(STDIN), true));"
+    "echo $g ? implode(\"\\n\", $g) . \"\\n\" : \"VALID\\n\"; exit($g ? 1 : 0);")
 
 
 def run(x, y, text, *, w=None, h=10.0, size=9.0, style="", family="helvetica",
@@ -57,6 +67,24 @@ def php_or_skip():
 def validate(recipe_path) -> subprocess.CompletedProcess:
     php_or_skip()
     return subprocess.run(["php", str(HARNESS / "spec-validate.php"), str(recipe_path)],
+                          capture_output=True, text=True)
+
+
+def validate_production(recipe_path) -> subprocess.CompletedProcess:
+    """`spec-validate.php`'s verdict (stdout `VALID` or one error per line, exit 0/1)
+    under PRODUCTION glibc: PdfSpecValidator in the `siakadv1-ai` container, the
+    recipe on stdin. Skipped when docker or that container is not available --
+    the host's glibc is not production's (F5d: 2.43 turns U+3008 into '<', 2.31
+    into '?'), so the host is never asked instead."""
+    if shutil.which("docker") is None:
+        pytest.skip("docker not available (validate_production needs the siakadv1-ai container)")
+    probe = subprocess.run(["docker", "exec", PRODUCTION_CONTAINER, "php", "-r", "echo 1;"],
+                           capture_output=True, text=True)
+    if probe.returncode != 0 or probe.stdout != "1":
+        pytest.skip(f"container {PRODUCTION_CONTAINER} not running (production glibc)")
+    return subprocess.run(["docker", "exec", "-i", PRODUCTION_CONTAINER, "php", "-r", _VALIDATE_PHP,
+                           "--", PRODUCTION_ROOT],
+                          input=Path(recipe_path).read_text(encoding="utf-8"),
                           capture_output=True, text=True)
 
 
