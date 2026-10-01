@@ -146,3 +146,42 @@ def test_the_left_aligned_predicates_render_at_the_cell_margin(tmp_path):
         words = [w for w in pdf.pages[0].extract_words() if w["text"] == "Dengan"]
     x_cell = element["x"] + element["kolom"][0]["w"]
     assert words and abs(words[0]["x0"] / PT - (x_cell + units.CMARGIN_MM)) < 0.3
+
+
+# ---------- items 5-6: one face per body column (font_kolom) ----------
+
+def test_an_italic_body_column_is_font_kolom(tmp_path):
+    """example2: the EN course names are a column of their own, set italic;
+    before F5d the table's one upright font_isi drew them upright."""
+    tm = _build(tmp_path, F.make_mk2_column_faces_pdf, faces={2: ("I", 9)}).recipe["tabel_mk"]
+    assert tm["font_kolom"] == [None, None, ["Arial", "I", 9.0], None, None, None]
+    assert tm["font_isi"] == ["Arial", "", 9.0]
+
+
+def test_a_bigger_name_column_is_font_kolom_and_font_isi_fits_the_rest(tmp_path):
+    """The Transkrip Akademik: names 7pt among 6pt cells -- the pooled face was
+    the 6pt one for every column."""
+    tm = _build(tmp_path, F.make_mk2_column_faces_pdf, faces={2: ("", 11)}).recipe["tabel_mk"]
+    assert tm["font_kolom"] == [None, None, ["Arial", "", 11.0], None, None, None]
+    assert tm["font_isi"] == ["Arial", "", 9.0]
+
+
+def test_a_one_face_table_writes_no_font_kolom(tmp_path):
+    assert "font_kolom" not in _build(tmp_path, F.make_mk2_column_faces_pdf).recipe["tabel_mk"]
+
+
+def test_an_italic_column_of_an_unruled_table_is_font_kolom(tmp_path):
+    tm = _build(tmp_path, F.make_unruled_column_face_pdf).recipe["tabel_mk"]
+    assert tm["font_kolom"] == [None, None, None, None, ["Arial", "I", 9.0], None, None]
+
+
+def test_the_italic_column_renders_italic(tmp_path):
+    import pdfplumber
+    result = _build(tmp_path, F.make_mk2_column_faces_pdf, faces={2: ("I", 9)})
+    _render(tmp_path, result)
+    with pdfplumber.open(tmp_path / "out.pdf") as pdf:
+        words = pdf.pages[0].extract_words(extra_attrs=["fontname"])
+    italic = [w for w in words if w["text"] == "Kuliah" and "Oblique" in w["fontname"]]
+    codes = [w for w in words if w["text"].startswith("MK1")]
+    assert len(italic) == 12                      # every course name; the heading stays bold
+    assert len(codes) == 12 and not any("Oblique" in w["fontname"] for w in codes)

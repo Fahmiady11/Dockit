@@ -40,6 +40,8 @@ F5D_CHANGED: dict[str, set[str]] = {
                                      "[0].tabel_mk.align[3]", "[0].tabel_mk.align_header"},
     # item 7: the predicate column of the legend is left-aligned
     "make_legend_left_pdf:spec": {"[0].penutup.elemen[0].kolom[1].align"},
+    # items 5-6: the italic "Huruf" column of an unruled table
+    "make_unruled_column_face_pdf:spec": {"[0].tabel_mk.font_kolom"},
 }
 
 

@@ -935,7 +935,23 @@ def _table(chain: list[PageTable], kosakata, page_height_mm: float,
     table.consumed_runs = {t.page: t.consumed for t in chain}
     table.sample_pages = [t.page for t in chain for block in t.blocks for _ in block.courses]
     table.facts = _facts(chain, aligns, name, y_pertama, y_lanjutan, element["h_header"])
+    table.facts.faces = _column_faces(chain, name, f_isi, face)
     return table, value
+
+
+def _column_faces(chain: list[PageTable], name: int | None, f_isi: tuple, face) -> list | None:
+    """F5d items 5-6 (unruled): per column, the recipe face of the face most
+    of its text is set in (`_face`, `smallest` as `font_isi`'s), the name
+    column's italic EN chunks left out, where it differs from `f_isi`; None
+    where it does not, and None when no column differs."""
+    ncols = len(chain[0].blocks[0].regions)
+    out = []
+    for i in range(ncols):
+        chunks = [c for t in chain for b in t.blocks for c in _column_chunks(b, i)
+                  if not (i == name and c.runs and all("I" in (r.get("style") or "") for r in c.runs))]
+        found = _face(chunks, tuple(f_isi), smallest=True)
+        out.append(face(found) if tuple(found[:3]) != tuple(f_isi[:3]) else None)
+    return out if any(out) else None
 
 
 def _run_line(chunk: Chunk) -> mk2.Line:

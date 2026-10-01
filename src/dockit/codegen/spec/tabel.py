@@ -1074,7 +1074,33 @@ def _build(best, page_rules, page_height_mm, warnings) -> MkTable:
                             "non-final page dropped (tabel_mk repeats only its header)")
     table.facts = _facts(members, blocks, name, page_rules)
     table.facts.page_limit_mm = last_limit
+    table.facts.faces = _column_faces(members, blocks, name, f_isi, face)
     return table
+
+
+def _column_faces(members: list[Member], blocks: list[list[int]], name: int | None,
+                  f_isi: tuple, face) -> list | None:
+    """F5d items 5-6: per column position, the recipe face (`face`, i.e.
+    `units.font`) of the modal (family, style, size) of its body lines over
+    every block and page -- the name column's italic EN lines left out, as
+    `font_en` sets them -- where it differs from the table's modal body face
+    `f_isi`; None where it does not. None when no column differs (a one-face
+    table: `mk2.upgrade` writes no `font_kolom`)."""
+    per: list[list[tuple]] = [[] for _ in blocks[0]]
+    for member in members:
+        for block in blocks:
+            for position, c in enumerate(block):
+                for r in body_of(member, block):
+                    if c >= len(member.cells[r]):
+                        continue
+                    for record in _lines(member.cells[r][c]):
+                        if not (position == name and _italic(record)):
+                            per[position].append(_face(record)[:3])
+    out = []
+    for faces in per:
+        modal = _modal(faces, None)
+        out.append(face(modal) if modal is not None and modal != tuple(f_isi[:3]) else None)
+    return out if any(out) else None
 
 
 # ---------- F4b amendment: source geometry for tabel_mk@2 (mk2.Facts) ----------

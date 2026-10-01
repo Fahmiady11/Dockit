@@ -429,7 +429,7 @@ def _unruled_course(n: int) -> list[str]:
 
 
 def _unruled_table(pdf, top: float, first: int, count: int, *, cols=UNRULED_COLS,
-                   pitch: float = 4.4) -> float:
+                   pitch: float = 4.4, styles=None) -> float:
     """An unruled course table: a two-line header ("Nilai" over "Huruf" /
     "Angka"), then `count` one-line rows from course `first`, no rule
     anywhere. Returns the y under the last row (mm)."""
@@ -439,8 +439,8 @@ def _unruled_table(pdf, top: float, first: int, count: int, *, cols=UNRULED_COLS
             _text(pdf, x, top + 4, 4, sub, "B", 9, w=w, align="C")
     y = top + 9
     for n in range(first, first + count):
-        for (x, w, _, _, align), value in zip(cols, _unruled_course(n)):
-            _text(pdf, x, y, 4, value, "", 9, w=w, align=align)
+        for c, ((x, w, _, _, align), value) in enumerate(zip(cols, _unruled_course(n))):
+            _text(pdf, x, y, 4, value, (styles or {}).get(c, ""), 9, w=w, align=align)
         y += pitch
     return y
 
@@ -522,6 +522,16 @@ def _block_rows(n0: int, count: int, *, wrap_every: int) -> list[tuple[list[str]
         rows.append(([str(n + 1), f"MK{101 + n}", f"Mata Kuliah {n + 1:02d}", "2", grade],
                      second, (9, 10, 11)[n % 3]))
     return rows
+
+
+def make_unruled_column_face_pdf(path) -> Path:
+    """F5d items 5-6 (unruled path): one page, an unruled 20-course table whose
+    "Huruf" grades are italic."""
+    pdf = _pdf("P")
+    pdf.add_page()
+    y = _title_and_biodata(pdf, 12, 15)
+    _unruled_table(pdf, y + 4, 0, 20, styles={4: "I"})
+    return _finish(pdf, path)
 
 
 def make_unruled_two_block_pdf(path) -> Path:
@@ -676,7 +686,7 @@ def _mk2_table(pdf, left: float, top: float, first: int, count: int, *, header: 
                header_lines: str = "kotak", header_inner: bool = True, body_inner: bool = True,
                body_outer: str = "kotak", row_lines: bool = False, induk: bool = False,
                en_colour=None, value_colour=(0, 0, 0), row_h: float = 6.0,
-               widths=MK2_WIDTHS, long_names=None) -> float:
+               widths=MK2_WIDTHS, long_names=None, faces=None) -> float:
     """A ruled course table whose lines are drawn zone by zone (`garis_tabel`
     vocabulary): header box/top-bottom/none and inner lines, body verticals,
     body outline, a line under every course. With `induk`, "Nilai" spans
@@ -722,7 +732,8 @@ def _mk2_table(pdf, left: float, top: float, first: int, count: int, *, header: 
             colour = value_colour if c >= 4 else (0, 0, 0)
             line_h = 3.6 if en_colour is not None and c == 2 else 4.0
             dy = 0.7 if en_colour is not None and c == 2 else (row_h - 4.0) / 2
-            _text(pdf, xs[c], y + dy, line_h, value, "", 9, colour, w=widths[c], align=align)
+            style, size = (faces or {}).get(c, ("", 9))
+            _text(pdf, xs[c], y + dy, line_h, value, style, size, colour, w=widths[c], align=align)
         if en_colour is not None:
             _text(pdf, xs[2], y + 4.0, 3.2, f"Course {n + 1:02d}", "I", 8, en_colour, w=widths[2])
         y += row_h
@@ -763,6 +774,18 @@ def make_mk2_long_names_pdf(path) -> Path:
 
 
 LONG_NAME = "Praktik Klinik Keperawatan Medikal Bedah"
+
+
+def make_mk2_column_faces_pdf(path, *, faces=None) -> Path:
+    """F5d items 5-6: the 12-course table with body columns set in their own
+    face -- `faces` maps a column to (style, size): example2's italic EN
+    column is `{2: ("I", 9)}`, the Transkrip Akademik's bigger name column
+    `{2: ("", 11)}`."""
+    pdf = _pdf("P")
+    pdf.add_page()
+    y = _title_and_biodata(pdf, 12, 15)
+    _mk2_table(pdf, 12, y + 6, 0, 12, faces=faces)
+    return _finish(pdf, path)
 
 
 def make_mk2_header_induk_pdf(path) -> Path:
