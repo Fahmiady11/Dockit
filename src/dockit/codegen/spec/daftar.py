@@ -24,7 +24,7 @@ import re
 
 from .. import ops
 from . import kosakata as vocab
-from . import tabel, units
+from . import mk2, tabel, units
 
 RANGE = re.compile(r"^\s*(-?\d+(?:[.,]\d+)?)(\s*(?:-|–|—|s\.?\s?d\.?|sampai)\s*)(-?\d+(?:[.,]\d+)?)\s*$",
                    re.IGNORECASE)
@@ -155,9 +155,19 @@ def build(entry: dict, cells, rules: list[dict], *, kosakata, warnings: list[str
             warnings.append(warning)
         return result
 
+    def align(cells) -> str | None:
+        """F5d item 7: where the text sits in its own ruled cells (`mk2.align_of`)."""
+        return mk2.align_of([(float(r["bbox"][0]), float(r["bbox"][2]),
+                              float(cell["bbox"][0]), float(cell["bbox"][2]))
+                             for cell in cells for r in tabel._lines(cell)])
+
     kolom = []
     for i, c in enumerate(first):
         column = {"isi": isi[i], "w": widths[i]}
+        body_cells = [row[part[i]] for part in parts for row in rows[1:] if row[part[i]]]
+        measured = align(body_cells)
+        if measured and measured != "C":
+            column["align"] = measured      # SKEMA-v2 kolom_daftar: default C
         header, warning = units.literal(headers[i])
         if warning:
             warnings.append(warning)

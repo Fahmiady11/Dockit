@@ -637,6 +637,24 @@ def make_legends_pdf(path) -> Path:
     return _finish(pdf, path)
 
 
+def make_legend_left_pdf(path) -> Path:
+    """F5d item 7 / E2 (tes6's legend): under the mini transcript, a ruled
+    graduation-predicate legend whose ranges are bold and centred and whose
+    predicates are regular and left-aligned -- their heading left-aligned too."""
+    pdf = _pdf("P")
+    pdf.add_page()
+    bottom = _body(pdf, 12, 15)
+    x, y, widths, row_h = 12, bottom + 10, [22, 50], 4.6
+    rows = [["IPK", "Predikat"], ["3.51 - 4.00", "Dengan Pujian"], ["3.01 - 3.50", "Sangat Memuaskan"],
+            ["2.76 - 3.00", "Memuaskan"]]
+    _grid(pdf, x, y, widths, [["", ""] for _ in rows])
+    for r, (rentang, predikat) in enumerate(rows):
+        _text(pdf, x, y + r * row_h + 0.5, row_h - 1, rentang, "B", 8, w=widths[0], align="C")
+        _text(pdf, x + widths[0], y + r * row_h + 0.5, row_h - 1, predikat, "B" if r == 0 else "", 8,
+              w=widths[1], align="L")
+    return _finish(pdf, path)
+
+
 # -- F4b amendment fixtures (2026-09-27): tabel_mk@2, pages, text style -----
 #
 # Synthetic like everything above: courses "Mata Kuliah 01", codes "MK101",

@@ -117,3 +117,32 @@ def test_a_source_rule_on_the_edge_in_the_header_only_keeps_the_column():
     facts = _two_columns(rules=[rule])
     assert mk2._widen_prose(facts, blok, ["L", "C"]) is facts
     assert blok == [{"x": 35.6, "kolom": [45.3, 14.6]}]
+
+
+# ---------- item 7: tabel_daftar alignment per column ----------
+
+def _daftar(result) -> dict:
+    return next(e for e in spec._recipe_elements(result.recipe) if e["tipe"] == "tabel_daftar")
+
+
+def test_a_legend_column_set_left_is_align_l_and_a_centred_one_writes_nothing(tmp_path):
+    kolom = _daftar(_build(tmp_path, F.make_legend_left_pdf))["kolom"]
+    assert kolom[1]["align"] == "L"
+    assert "align" not in kolom[0]          # SKEMA-v2 kolom_daftar: default C
+
+
+def test_a_legend_of_centred_columns_is_unchanged(tmp_path):
+    for element in (e for e in spec._recipe_elements(_build(tmp_path, F.make_legends_pdf).recipe)
+                    if e["tipe"] == "tabel_daftar"):
+        assert all("align" not in k for k in element["kolom"])
+
+
+def test_the_left_aligned_predicates_render_at_the_cell_margin(tmp_path):
+    import pdfplumber
+    result = _build(tmp_path, F.make_legend_left_pdf)
+    element = _daftar(result)
+    _render(tmp_path, result)
+    with pdfplumber.open(tmp_path / "out.pdf") as pdf:
+        words = [w for w in pdf.pages[0].extract_words() if w["text"] == "Dengan"]
+    x_cell = element["x"] + element["kolom"][0]["w"]
+    assert words and abs(words[0]["x0"] / PT - (x_cell + units.CMARGIN_MM)) < 0.3

@@ -38,6 +38,8 @@ F5D_CHANGED: dict[str, set[str]] = {
     # the two headings are read against the new edge
     "make_mk2_long_names_pdf:spec": {"[0].tabel_mk.blok[0].kolom[2]", "[0].tabel_mk.blok[0].kolom[3]",
                                      "[0].tabel_mk.align[3]", "[0].tabel_mk.align_header"},
+    # item 7: the predicate column of the legend is left-aligned
+    "make_legend_left_pdf:spec": {"[0].penutup.elemen[0].kolom[1].align"},
 }
 
 
