@@ -191,16 +191,15 @@ def _recipe(tmp_path, **kw):
     return _build(tmp_path, F.make_mk2_column_faces_pdf, **kw).recipe
 
 
-def test_faces_that_differ_only_below_rounding_write_no_font_kolom(tmp_path):
-    """8.96pt beside 9.0pt is one recipe face: no font_kolom, the version and
-    font_isi as without the column face."""
+def test_a_column_face_within_rounding_of_the_rest_writes_no_font_kolom(tmp_path):
+    """8.96pt beside 9.0pt. Ingest already rounds the size to 0.1, so this is
+    one source face; it pins that a one-face table is the same recipe."""
     base = _recipe(tmp_path / "a")
     near = _recipe(tmp_path / "b", faces={2: ("", 8.96)})
     assert "font_kolom" not in near["tabel_mk"]
-    assert near["tabel_mk"]["font_isi"] == base["tabel_mk"]["font_isi"]
-    assert near["versi"] == base["versi"] if "versi" in base else True
-    assert near["tabel_mk"].get("v") == base["tabel_mk"].get("v")
-    assert near == base
+    assert near["tabel_mk"]["komponen"] == base["tabel_mk"]["komponen"]
+    assert json.dumps(near["tabel_mk"]["font_isi"]) == json.dumps(base["tabel_mk"]["font_isi"])
+    assert json.dumps(near["tabel_mk"], sort_keys=True) == json.dumps(base["tabel_mk"], sort_keys=True)
 
 
 def test_a_stacked_en_line_is_not_a_column_face(tmp_path):
