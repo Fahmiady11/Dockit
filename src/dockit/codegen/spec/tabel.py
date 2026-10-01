@@ -1113,15 +1113,18 @@ def block_footer(mk: MkTable, warnings: list[str]) -> tuple[dict | None, list[di
     under its last course and counted in `bagi_rata` -- and the footer cells
     they take (the rest stay `penutup`, as before).
 
-    Only footer cells inside the last block's x range count (a cell of
-    another block, or one across the table, stays penutup). A row (those
+    A footer cell wholly beside the last block (another block's, e.g. its
+    total row) is no part of the scan and stays penutup. A row (the other
     cells of one top, EDGE_TOL_PT) is a block footer row when it has at
     least two cells (a label and its value: one merged cell is a
     note, a judul_ta or a `label : value` line whose gap `text.elements`
     keeps), every cell lies inside the last block with both sides on its
-    column edges, and every cell holds at most one text line (a footer cell
-    is one Cell, never wrapped). Rows are taken from the top while they
-    qualify, at most MAKS_FOOTER. `garis` is true when the source rules the
+    column edges, no two cells share a column (PdfSpecValidator rejects an
+    overlap), and every cell holds at most one text line (a footer cell is
+    one Cell, never wrapped). Rows are taken from the top while they qualify,
+    at most MAKS_FOOTER: a row with a cell reaching outside the block (a note
+    across the table) ends the scan, so the footer is the block's contiguous
+    bottom rows. `garis` is true when the source rules the
     first row's top across the block (`mk2._side`); `font` is the rows'
     modal face; a cell's `align` is written when not L."""
     if mk.facts is None or not mk.footer_cells:
@@ -1134,19 +1137,30 @@ def block_footer(mk: MkTable, warnings: list[str]) -> tuple[dict | None, list[di
         best = min(range(len(candidates)), key=lambda i: abs(candidates[i] - x))
         return best if abs(candidates[best] - x) <= EDGE_TOL_PT else None
 
-    within = [c for c in mk.footer_cells if float(c["bbox"][0]) >= edges[0] - EDGE_TOL_PT
-              and float(c["bbox"][2]) <= edges[-1] + EDGE_TOL_PT]
+    def inside(c) -> bool:
+        return float(c["bbox"][0]) >= edges[0] - EDGE_TOL_PT and float(c["bbox"][2]) <= edges[-1] + EDGE_TOL_PT
+
+    # review fix 1: only a cell wholly beside the block is left out; one across it stops the scan
+    reaching = [c for c in mk.footer_cells if float(c["bbox"][2]) > edges[0] + EDGE_TOL_PT
+                and float(c["bbox"][0]) < edges[-1] - EDGE_TOL_PT]
     rows: list[list[dict]] = []
-    for cell in sorted(within, key=lambda c: (float(c["bbox"][1]), float(c["bbox"][0]))):
+    for cell in sorted(reaching, key=lambda c: (float(c["bbox"][1]), float(c["bbox"][0]))):
         if rows and abs(float(rows[-1][0]["bbox"][1]) - float(cell["bbox"][1])) <= EDGE_TOL_PT:
             rows[-1].append(cell)
         else:
             rows.append([cell])
     baris, taken, records = [], [], []
     for row in rows[:MAKS_FOOTER]:
+        if not all(inside(c) for c in row):
+            break
         placed = [(column(float(c["bbox"][0]), True), column(float(c["bbox"][2]), False), c) for c in row]
         if (len(row) < 2 or any(dari is None or sampai is None or sampai < dari for dari, sampai, _ in placed)
                 or any(len(_lines(c)) > 1 for c in row)):
+            break
+        # review fix 2: cells sharing a column are no footer row (PdfSpecValidator::footerMk)
+        if any(placed[i][0] <= placed[i - 1][1] for i in range(1, len(placed))):
+            warnings.append(f"tabel_mk: baris footer blok terakhir dengan sel bertumpuk ({len(baris) + 1}); "
+                            "baris ini dan di bawahnya tetap di penutup")
             break
         sel = []
         for dari, sampai, cell in placed:

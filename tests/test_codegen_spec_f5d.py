@@ -275,8 +275,15 @@ def test_the_right_blocks_label_value_rows_are_its_footer(tmp_path):
         "font": ["Arial", "B", 9.0], "garis": True}
     penutup = json.dumps(result.recipe["penutup"])
     assert "Jumlah SKS" not in penutup and "Keterangan" in penutup
-    # what the footer draws is not drawn again as penutup lines, and the penutup starts under it
-    assert all(e["tipe"] != "garis" or min(e["y1"], e["y2"]) >= 0 for e in result.recipe["penutup"]["elemen"])
+    # what the footer draws is not drawn again as penutup lines, and the penutup starts under it:
+    # its base is the source footer's bottom (the rule closing the IPK row, y 0), the note 1.2 mm
+    # under that rule as in the source (+ cell padding), nothing above the footer bottom
+    elemen = result.recipe["penutup"]["elemen"]
+    assert result.recipe["penutup"].get("jarak") == 0.0
+    assert elemen[0] == {"tipe": "garis", "x1": 12.0, "y1": 0.0, "x2": 188.0, "y2": 0.0}
+    note = next(e for e in elemen if e["tipe"] == "teks")
+    assert note["isi"].startswith("Keterangan") and note["y"] == 1.4
+    assert all(min(e.get("y", 0), e.get("y1", 0), e.get("y2", 0)) >= 0 for e in elemen)
     assert not any("clamped" in w for w in result.warnings)
 
 
@@ -355,3 +362,60 @@ def test_a_footer_the_validator_would_reject_stays_penutup(tmp_path, monkeypatch
     before = _build(tmp_path / "c", F.make_two_block_uneven_footer_pdf, n=5)
     assert result.recipe == before.recipe and "footer" in plain.recipe["tabel_mk"]
     _render(tmp_path / "b", result)
+
+
+# ---------- review fix round 1: block_footer's scan ----------
+
+def _footer_mk(rows):
+    """A fake MkTable: last block columns at x 100/120/140/160/180 pt; `rows`
+    is a list of rows, each a list of (x0, x1, text) cells at its top."""
+    from types import SimpleNamespace
+    from dockit.codegen.spec import tabel
+    cells = []
+    for k, row in enumerate(rows):
+        top = 300.0 + 20.0 * k
+        for x0, x1, text in row:
+            run = {"text": text, "font": {"family": "Arial", "bold": True, "italic": False, "size": 9.0},
+                   "words": [[x0 + 2.0, x0 + 12.0]]}
+            record = {"runs": [run], "bbox": [x0 + 2.0, top + 2.0, x0 + 12.0, top + 12.0]}
+            cells.append({"bbox": [x0, top, x1, top + 20.0], "line_records": [record]})
+    page = SimpleNamespace(page=1, cols=[(100.0, 120.0), (120.0, 140.0), (140.0, 160.0), (160.0, 180.0)])
+    mk = tabel.MkTable(element={}, members=[], sample=[], footer_cells=cells)
+    mk.facts = SimpleNamespace(pages=[[page]], rules={1: []})
+    return tabel, mk
+
+
+def test_a_note_across_the_table_ends_the_block_footer():
+    """A full-width note between two qualifying rows: only the first row is
+    the block footer (contiguous); the note and the row under it stay penutup."""
+    tabel, mk = _footer_mk([[(100.0, 140.0, "Jumlah"), (140.0, 180.0, "24")],
+                            [(10.0, 180.0, "Catatan")],
+                            [(100.0, 140.0, "IPK"), (140.0, 180.0, "3.25")]])
+    warnings: list[str] = []
+    footer, taken = tabel.block_footer(mk, warnings)
+    assert [[s["isi"] for s in b["sel"]] for b in footer["baris"]] == [["Jumlah", "24"]]
+    assert [c["line_records"][0]["runs"][0]["text"] for c in taken] == ["Jumlah", "24"]
+
+
+def test_another_blocks_cell_beside_a_footer_row_does_not_end_it():
+    """A cell wholly in another block (its own total, at the same top) is no
+    part of the scan: both right-block rows are the footer, that cell stays penutup."""
+    tabel, mk = _footer_mk([[(100.0, 140.0, "Jumlah"), (140.0, 180.0, "24")],
+                            [(20.0, 60.0, "Total"), (100.0, 140.0, "IPK"), (140.0, 180.0, "3.25")]])
+    footer, taken = tabel.block_footer(mk, [])
+    assert [[s["isi"] for s in b["sel"]] for b in footer["baris"]] == [["Jumlah", "24"], ["IPK", "3.25"]]
+    assert "Total" not in [c["line_records"][0]["runs"][0]["text"] for c in taken]
+
+
+def test_overlapping_footer_cells_end_the_block_footer_with_a_warning():
+    """Two cells of one row on the same column (PdfSpecValidator::footerMk
+    rejects an overlap): that row and those under it stay penutup."""
+    tabel, mk = _footer_mk([[(100.0, 140.0, "Jumlah"), (140.0, 180.0, "24")],
+                            [(100.0, 140.0, "IPK"), (120.0, 180.0, "3.25")]])
+    warnings: list[str] = []
+    footer, taken = tabel.block_footer(mk, warnings)
+    assert [[s["isi"] for s in b["sel"]] for b in footer["baris"]] == [["Jumlah", "24"]]
+    assert len(taken) == 2
+    assert any("sel bertumpuk" in w for w in warnings)
+    tabel, mk = _footer_mk([[(100.0, 140.0, "IPK"), (120.0, 180.0, "3.25")]])
+    assert tabel.block_footer(mk, []) == (None, [])
