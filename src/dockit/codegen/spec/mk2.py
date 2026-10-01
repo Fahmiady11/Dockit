@@ -171,6 +171,8 @@ class Facts:
     faces: list | None = None               # F5d: per column, the recipe face of its body lines when
                                             # the source set that column in another face than the
                                             # table's (`font_isi` before fitting); None where the same
+    footer_starts: list[tuple[int, float]] = field(default_factory=list)   # F5f: (dari, text left
+                                            # pt) of the last block's tabel_mk@2 footer cells
 
 
 _mm = units.mm_exact
@@ -553,9 +555,10 @@ def _widen_prose(facts: Facts, blok: list[dict], align: list[str]) -> Facts:
     is a fair grid but no wrap width: a name the source set on one line wraps
     in the recipe. An L-aligned column whose widest source line (every page
     of its block) plus the engine's two margins is wider than the column gets
-    room up to where the NEXT column's own text starts (its body lines and
-    its header cell's), less CMARGIN -- the room is taken from that neighbour,
-    whose text stays CMARGIN inside it (`tabel_runs._edges`'s rule for an
+    room up to where the NEXT column's own text starts (its body lines, its
+    header cell's and, F5f, in the last block its `tabel_mk@2` footer cells'
+    -- `facts.footer_starts`), less CMARGIN -- the room is taken from that
+    neighbour, whose text stays CMARGIN inside it (`tabel_runs._edges`'s rule for an
     L column). Never where a source vertical rule stands on the edge (the
     source drew the column there), never narrower. The moved edge is applied
     on every page whose block has the same edge (within EDGE_TOL_PT), header
@@ -576,6 +579,8 @@ def _widen_prose(facts: Facts, blok: list[dict], align: list[str]) -> Facts:
             nxt += [ln.x0 for cell in bp.cells if cell.dari == c + 1 for ln in cell.lines]
             if not own or not nxt:
                 continue
+            if b == len(facts.pages[0]) - 1:     # F5f: the footer is the last block's (block_footer)
+                nxt += [x for dari, x in work.footer_starts if dari == c + 1]
             x0, x1 = bp.cols[c]
             widest = max(ln.x1 - ln.x0 for ln in own)
             new = min(nxt) - margin
@@ -637,10 +642,11 @@ def drawn_lines(facts: Facts) -> dict:
 
 def footer_overflow(element: dict) -> str | None:
     """F5d: why `element`'s block footer breaks PdfSpecValidator's rule (one
-    course row of `h_baris_min`, 0 without it, plus the footer's
-    `baris[].tinggi` must fit the body space -- batas_y - y - geser_y - header
-    -- of the first and the continuation page), or None when it fits or there
-    is no footer."""
+    course row plus the footer's `baris[].tinggi` must fit the body space --
+    batas_y - y - geser_y - header -- of the first and the continuation
+    page), or None when it fits or there is no footer. F5f: that course row
+    is max(h_baris_min ?? 0, h_baris + h_pad) -- SKEMA-v2's row height for
+    one line, the validator's own formula (a non-numeric field counts 0)."""
     def num(value):
         return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
@@ -648,7 +654,8 @@ def footer_overflow(element: dict) -> str | None:
     h_foot = sum(num(b.get("tinggi")) or 0 for b in baris if isinstance(b, dict)) if isinstance(baris, list) else 0
     if h_foot <= 0:
         return None
-    h_min = num(element.get("h_baris_min")) or 0
+    h_min = max(num(element.get("h_baris_min")) or 0,
+                (num(element.get("h_baris")) or 0) + (num(element.get("h_pad")) or 0))
     h_header = num(element.get("h_header"))
     h_lanj = h_header if element.get("header_lanjutan", True) is True else 0
     for page, h in (("pertama", h_header), ("lanjutan", h_lanj)):
@@ -659,8 +666,8 @@ def footer_overflow(element: dict) -> str | None:
             continue
         space = batas - (y + max(geser, 0) + h)
         if h_foot + h_min > space + 0.0001:
-            return (f"{round(h_foot, 2)} mm + h_baris_min {h_min} mm > ruang isi halaman "
-                    f"{page} {round(space, 2)} mm")
+            return (f"{round(h_foot, 2)} mm + satu baris MK {round(h_min, 2)} mm (max(h_baris_min, h_baris + "
+                    f"h_pad)) > ruang isi halaman {page} {round(space, 2)} mm")
     return None
 
 

@@ -745,15 +745,17 @@ def _second_tables(mk, wanted: list[int], tambahan_pages: list[int], warnings: l
     that repeats the head page's first lines within NEW_DOCUMENT_MM, the PDF
     is several documents printed back to back (holdout31: two students'
     transcripts, the second's head 8.5mm lower -- past B4's HEAD_REPEAT_MM),
-    and the failure is DOKUMEN_GANDA."""
+    and the failure is DOKUMEN_GANDA.
+
+    F5f: so it is too when that page is a halaman.tambahan -- a second
+    document whose head B4 matched within HEAD_REPEAT_MM (`build`): drawn
+    as primitives, another student's grades would be frozen into every
+    printout. B5's warning stays for a tambahan page under another head."""
     for pages in mk.rivals:
         drawn = [n for n in pages if n in wanted]
         extra = [n for n in drawn if n in tambahan_pages]
-        for n in extra:
-            warnings.append(f"tabel_di_halaman_tambahan: halaman {n} memuat tabel MK kedua; tidak didukung, "
-                            "digambar sebagai primitif halaman.tambahan (B5)")
         clash = [n for n in drawn if n not in tambahan_pages]
-        if clash and _new_document(mk, pages[0], parts):
+        if (clash or extra) and _new_document(mk, pages[0], parts):
             raise DockitError(
                 "DOKUMEN_GANDA",
                 f"halaman {pages[0]}: tabel MK kedua (halaman {', '.join(map(str, pages))}) di bawah kepala "
@@ -761,6 +763,9 @@ def _second_tables(mk, wanted: list[int], tambahan_pages: list[int], warnings: l
                 "hanya untuk satu",
                 hint="PDF memuat lebih dari satu dokumen (mis. transkrip beberapa mahasiswa); unggah contoh "
                      "satu mahasiswa saja")
+        for n in extra:
+            warnings.append(f"tabel_di_halaman_tambahan: halaman {n} memuat tabel MK kedua; tidak didukung, "
+                            "digambar sebagai primitif halaman.tambahan (B5)")
         if clash:
             raise DockitError(
                 "TABEL_MK_GANDA",
@@ -994,6 +999,7 @@ def build(pack, *, pages: list[int] | None = None, jenis: str | None = None,
         drawn = mk2.drawn_lines(mk.facts)
         # F5d TP-3: footer rows of the last block go into tabel_mk@2 (`footer`); the rest stay penutup
         footer, inside = tabel.block_footer(mk, warnings) if _footer else (None, [])
+        mk.facts.footer_starts = tabel.footer_starts(footer, inside)   # F5f: mk2._widen_prose's bound
         mk.footer_cells = [c for c in mk.footer_cells if not any(c is x for x in inside)]
         mk.footer_rules = tabel.outside_footer(mk.footer_rules, inside)
         footer_bottom = max((units.mm(float(c["bbox"][3])) for c in inside), default=None)

@@ -118,14 +118,27 @@ def test_d2_repeated_header_continuation_is_one_chain(tmp_path):
     _valid(tmp_path, result)
 
 
+def _second_document(tmp_path, maker, **kw):
+    """F5f (B5): a page repeating page 1's head over a course table the
+    chain did not take is a second document -- DOKUMEN_GANDA, never
+    another student's (or a copy's) grades as halaman.tambahan primitives.
+    The error itself shows the page was not chained (a chained page holds
+    no second table)."""
+    import pytest
+
+    from dockit.errors import DockitError
+    with pytest.raises(DockitError) as err:
+        _build(tmp_path, maker, **kw)
+    assert err.value.code == "DOKUMEN_GANDA"
+    assert str(err.value).startswith("halaman 2: tabel MK kedua (halaman 2)")
+
+
 def test_d2_restarted_numbering_is_not_chained(tmp_path):
-    result = _build(tmp_path, F.make_repeated_header_continuation_pdf, restart=True)
-    assert len(result.sample["content"]) == 36
+    _second_document(tmp_path, F.make_repeated_header_continuation_pdf, restart=True)
 
 
 def test_d2_closed_first_page_is_not_chained(tmp_path):
-    result = _build(tmp_path, F.make_repeated_header_continuation_pdf, footer=True)
-    assert len(result.sample["content"]) == 36
+    _second_document(tmp_path, F.make_repeated_header_continuation_pdf, footer=True)
 
 
 def test_d2_code_table_with_new_codes_is_one_chain(tmp_path):
@@ -136,19 +149,13 @@ def test_d2_code_table_with_new_codes_is_one_chain(tmp_path):
 
 
 def test_d2_code_table_copy_is_not_chained(tmp_path):
-    result = _build(tmp_path, F.make_code_table_two_pages_pdf, copy=True)
-    assert len(result.sample["content"]) == 22
-    assert not any("menyambung" in w for w in result.warnings)
+    _second_document(tmp_path, F.make_code_table_two_pages_pdf, copy=True)
 
 
 def test_d2_page_closed_by_signature_is_not_chained(tmp_path):
-    """Review I-2: page 1 closed by its own ttd is a document of its own; its
-    signature is kept, never dropped as text under a non-final table page."""
-    result = _build(tmp_path, F.make_code_table_two_pages_pdf, ttd_first=True)
-    assert len(result.sample["content"]) == 22
-    assert not any("menyambung" in w for w in result.warnings)
-    assert not any("non-final" in w and "dropped" in w for w in result.warnings)
-    assert "Ketua Program Studi" in json.dumps(result.recipe, ensure_ascii=False)
+    """Review I-2: page 1 closed by its own ttd is a document of its own --
+    with page 2 under the same head, the PDF holds two (F5f: DOKUMEN_GANDA)."""
+    _second_document(tmp_path, F.make_code_table_two_pages_pdf, ttd_first=True)
 
 
 # ---------- D3/D4 (G0 items 5, 9, 10): rows per block, h_baris_min, susunan.bawah ----------

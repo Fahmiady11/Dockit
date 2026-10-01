@@ -1126,8 +1126,14 @@ def block_footer(mk: MkTable, warnings: list[str]) -> tuple[dict | None, list[di
     across the table) ends the scan, so the footer is the block's contiguous
     bottom rows. `garis` is true when the source rules the
     first row's top across the block (`mk2._side`); `font` is the rows'
-    modal face; a cell's `align` is written when not L."""
+    modal face; a cell's `align` is written when not L.
+
+    F5f: no footer when the last page does not hold every block (a B3
+    merged table whose last page fills fewer blocks): the engine draws the
+    footer in the LAST block, which that page's last block is not."""
     if mk.facts is None or not mk.footer_cells:
+        return None, []
+    if len(mk.facts.pages[-1]) != len(mk.facts.pages[0]):
         return None, []
     bp = mk.facts.pages[-1][-1]
     edges = [bp.cols[0][0]] + [x1 for _, x1 in bp.cols]
@@ -1221,6 +1227,17 @@ def block_footer(mk: MkTable, warnings: list[str]) -> tuple[dict | None, list[di
         footer["garis"] = True
     warnings.append(f"tabel_mk: {len(baris)} baris footer di blok terakhir (tabel_mk@2 footer)")
     return footer, taken
+
+
+def footer_starts(footer: dict | None, taken: list[dict]) -> list[tuple[int, float]]:
+    """F5f: (dari, left of its text, pt) of each `block_footer` cell that
+    holds text -- `taken` is in `footer`'s sel order, row by row -- for
+    `mk2._widen_prose`'s neighbour bound."""
+    if not footer:
+        return []
+    sel = [s for b in footer["baris"] for s in b["sel"]]
+    return [(s["dari"], min(float(r["bbox"][0]) for r in _lines(cell)))
+            for s, cell in zip(sel, taken) if _lines(cell)]
 
 
 def outside_footer(rules: list[dict], cells: list[dict]) -> list[dict]:
