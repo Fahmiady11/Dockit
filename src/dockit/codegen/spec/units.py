@@ -42,7 +42,7 @@ def mm_exact(pt) -> float:
 def mm(pt, digits: int = 1) -> float:
     """Points -> millimetres. One decimal: the recipe is read by people
     and by F3's AI mapper, and 0.05mm is below what either can see."""
-    return round(float(pt) / PT_PER_MM, digits)
+    return round(float(pt) / PT_PER_MM, digits) + 0.0     # + 0.0: no "-0.0"
 
 
 def font(family: str, style: str, size: float | None) -> tuple[list, str | None]:

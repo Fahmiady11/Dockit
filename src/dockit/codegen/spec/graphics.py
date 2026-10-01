@@ -101,7 +101,7 @@ def elements(ops: list[dict], *, warnings: list[str]) -> list[dict]:
                 out.append(element)
         elif op["op"] == "box":
             element = kotak(op, warnings=warnings)
-            if element:
+            if element and element not in out:    # a source that paints the same box twice
                 out.append(element)
     return out
 

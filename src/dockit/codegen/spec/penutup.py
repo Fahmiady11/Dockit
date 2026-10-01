@@ -713,7 +713,7 @@ def _compose(elements: list[dict], base_mm: float, *, warnings: list[str]) -> di
             leading.append(element)
         else:
             break
-    rest = ordered[len(leading):]
+    rest = graphics.latar_dulu(ordered[len(leading):])   # F5g: a fill lies under the text
     start = _top(ordered[0])
     penutup = {"jarak": _gap(start - base_mm, "jarak",
                              "first element starts above the table bottom", warnings)}

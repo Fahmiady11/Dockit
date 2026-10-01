@@ -59,6 +59,9 @@ def test_a_closed_path_that_repeats_its_last_corner_is_a_box():
                              (100.0, 150.0), (100.0, 50.0)])),
     ("thin (a rule)", _curve([(100.0, 50.0), (200.0, 50.0), (200.0, 52.0), (100.0, 52.0), (100.0, 50.0)])),
     ("two subpaths", _curve(FRAME, ops=[("m", FRAME[0]), ("l", FRAME[1]), ("m", FRAME[2]), ("l", FRAME[3]), ("h",)])),
+    ("open bracket", _curve(FRAME[:4], ops=[("m", FRAME[0]), ("l", FRAME[1]), ("l", FRAME[2]), ("l", FRAME[3])],
+                            stroke=True)),
+    ("degenerate L", _curve([(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (100.0, 0.0)])),
     ("no geometry", {"x0": 1, "top": 1, "x1": 2, "bottom": 2}),
 ])
 def test_anything_but_a_closed_axis_aligned_rectangle_stays_a_curve(name, item):
@@ -149,3 +152,31 @@ def test_fitur_v2_names_the_w1_fields():
               "penutup": {"elemen": [{"tipe": "grup", "elemen": [{"tipe": "kotak", "isi_warna": "#eeeeee"}]}]}}
     assert versi.fitur_v2(recipe) == ["halaman.pertama[0].isi_warna", "halaman.pertama[0].tepi",
                                       "halaman.pertama[1].tebal", "penutup.elemen[0].elemen[0].isi_warna"]
+
+
+def test_a_stroked_open_bracket_is_not_a_box_but_a_fill_only_one_is():
+    open_pts = FRAME[:4]
+    ops = [("m", open_pts[0]), ("l", open_pts[1]), ("l", open_pts[2]), ("l", open_pts[3])]
+    assert ingest_graphics.closed_box(_curve(open_pts, ops=ops, stroke=True)) is None
+    assert ingest_graphics.closed_box(_curve(open_pts, ops=ops, fill=True, stroke=False)) == [100.0, 50.0, 200.0, 150.0]
+
+
+def test_an_identical_kotak_painted_twice_is_written_once():
+    box = {"op": "box", "x": 28.35, "y": 56.69, "w": 283.46, "h": 28.35, "width": 0.0, "stroke": False,
+           "fill": "#eeeeee"}
+    assert len(graphics.elements([box, dict(box), dict(box, fill="#dddddd")], warnings=[])) == 2
+
+
+def test_a_full_page_box_has_no_negative_zero():
+    box = {"op": "box", "x": -0.01, "y": -0.02, "w": 595.28, "h": 841.89, "width": 0.0, "stroke": False,
+           "fill": "#fbe4d5"}
+    element = graphics.kotak(box, warnings=[])
+    assert str(element["x"]) == "0.0" and str(element["y"]) == "0.0"
+
+
+def test_a_filled_kotak_in_penutup_comes_before_the_text_on_it():
+    from dockit.codegen.spec import penutup
+    text = {"tipe": "teks", "x": 20.0, "y": 100.0, "isi": "a", "ukuran": 10}
+    fill = {"tipe": "kotak", "x": 10.0, "y": 98.0, "w": 100.0, "h": 10.0, "isi_warna": "#eeeeee", "tepi": False}
+    result = penutup._compose([text, fill], 90.0, warnings=[])
+    assert [e["tipe"] for e in result["elemen"]] == ["kotak", "teks"]

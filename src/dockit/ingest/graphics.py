@@ -264,10 +264,18 @@ def closed_box(item: dict, tol: float = RULE_BOX_TOL,
     first are exactly four corners, every side runs along x or y (within
     `tol`), and both sides are longer than `thick_max` (a thinner one is a rule
     and keeps today's path as a segment). A diagonal, a polygon of more
-    corners, an open path or a test double without `path`/`pts` is None.
+    corners, an open path or a test double without `path`/`pts` is None. Closed
+    means a `h`, a last point back on the first, or a fill-only path (a fill
+    closes its subpath itself); a stroked `m l l l` is a bracket, not a box.
     """
     path, pts = item.get("path"), item.get("pts")
     if not path or not pts or any(segment[0] not in ("m", "l", "h") for segment in path):
+        return None
+    first, last = pts[0], pts[-1]
+    closed = (any(segment[0] == "h" for segment in path)
+              or (abs(float(first[0]) - float(last[0])) <= tol and abs(float(first[1]) - float(last[1])) <= tol)
+              or (bool(item.get("fill")) and not item.get("stroke")))
+    if not closed:
         return None
     if sum(1 for segment in path if segment[0] == "m") != 1:
         return None
@@ -300,6 +308,12 @@ def closed_box(item: dict, tol: float = RULE_BOX_TOL,
     xs, ys = [p[0] for p in corners], [p[1] for p in corners]
     if max(xs) - min(xs) <= thick_max or max(ys) - min(ys) <= thick_max:
         return None
+    # the four corners are the four distinct corners of their bbox (a degenerate
+    # "L" that doubles back on itself is not a rectangle)
+    for bx in (min(xs), max(xs)):
+        for by in (min(ys), max(ys)):
+            if sum(1 for x, y in corners if abs(x - bx) <= tol and abs(y - by) <= tol) != 1:
+                return None
     return [min(xs), min(ys), max(xs), max(ys)]
 
 
@@ -401,6 +415,8 @@ def extract_graphics(page, page_no: int,
     boxes = []
     for item in raw_curves:
         # F5g TP-10: a closed axis-aligned path pdfminer reports as a curve is a box
+        if consumed and pattern_fill_name(item) in consumed:
+            continue
         corners = closed_box(item)
         if corners is None:
             segments.append(_segment(item))
