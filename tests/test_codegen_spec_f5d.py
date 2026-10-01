@@ -434,3 +434,16 @@ def test_a_footer_row_whose_cells_tops_differ_slightly_stays_in_x_order():
     assert [[(s["isi"], s["dari"], s["sampai"]) for s in b["sel"]] for b in footer["baris"]] == [
         [("Jumlah", 0, 1), ("24", 2, 3)], [("IPK", 0, 1), ("3.25", 2, 3)]]
     assert len(taken) == 4 and not any("bertumpuk" in w for w in warnings)
+
+
+def test_a_closing_note_under_the_footer_gives_no_warning():
+    """TA shape: the block's footer rows, then a note across the table with
+    nothing qualifying under it -- the normal case, no warning (warnings reach
+    the recipe report); content left out (note between rows) still warns."""
+    tabel, mk = _footer_mk([[(100.0, 140.0, "Jumlah"), (140.0, 180.0, "24")],
+                            [(100.0, 140.0, "IPK"), (140.0, 180.0, "3.25")],
+                            [(10.0, 180.0, "Catatan")]])
+    warnings: list[str] = []
+    footer, taken = tabel.block_footer(mk, warnings)
+    assert len(footer["baris"]) == 2 and len(taken) == 4
+    assert not any("menjangkau keluar blok" in w for w in warnings)

@@ -1149,23 +1149,39 @@ def block_footer(mk: MkTable, warnings: list[str]) -> tuple[dict | None, list[di
             rows[-1].append(cell)
         else:
             rows.append([cell])
-    baris, taken, records = [], [], []
-    for row in rows[:MAKS_FOOTER]:
+    def check(row: list[dict]) -> tuple[list, str | None]:
+        """The row's cells placed on the block's columns, in x order (review
+        round 2: tops within EDGE_TOL_PT group in y order), and why it is no
+        footer row: "keluar" (a cell reaches outside the block), "bentuk"
+        (one cell, a cell off the column edges, a wrapped cell), "bertumpuk"
+        (cells sharing a column, PdfSpecValidator::footerMk) -- None: it is."""
         if not all(inside(c) for c in row):
-            warnings.append(f"tabel_mk: baris footer ({len(baris) + 1}) dengan sel menjangkau keluar blok "
-                            "terakhir; baris ini dan di bawahnya tetap di penutup")
-            break
-        # review round 2: tops within EDGE_TOL_PT group in y order -- the cells read left to right
+            return [], "keluar"
         row = sorted(row, key=lambda c: float(c["bbox"][0]))
         placed = [(column(float(c["bbox"][0]), True), column(float(c["bbox"][2]), False), c) for c in row]
         if (len(row) < 2 or any(dari is None or sampai is None or sampai < dari for dari, sampai, _ in placed)
                 or any(len(_lines(c)) > 1 for c in row)):
-            break
-        # review fix 2: cells sharing a column are no footer row (PdfSpecValidator::footerMk)
+            return placed, "bentuk"
         if any(placed[i][0] <= placed[i - 1][1] for i in range(1, len(placed))):
+            return placed, "bertumpuk"
+        return placed, None
+
+    baris, taken, records = [], [], []
+    for k, row in enumerate(rows[:MAKS_FOOTER]):
+        placed, problem = check(row)
+        if problem == "keluar":
+            # only when a block row under it was left out of the footer (a note across the
+            # table between footer rows); a closing note under the footer is the normal case
+            if any(check(below)[1] is None for below in rows[k + 1:]):
+                warnings.append(f"tabel_mk: baris footer ({len(baris) + 1}) dengan sel menjangkau keluar blok "
+                                "terakhir; baris ini dan di bawahnya tetap di penutup")
+            break
+        if problem == "bertumpuk":
             warnings.append(f"tabel_mk: baris footer blok terakhir dengan sel bertumpuk ({len(baris) + 1}); "
                             "baris ini dan di bawahnya tetap di penutup")
+        if problem is not None:
             break
+        row = [cell for _, _, cell in placed]
         sel = []
         for dari, sampai, cell in placed:
             lines = _lines(cell)
