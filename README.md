@@ -543,7 +543,7 @@ dockit codegen DOCPACK --target {tcpdf,fpdf,spec}
 | `--fields SCHEMA` | No | None | Field schema JSON used to bind placeholders. Valid only with `--mode template`. |
 | `-o`, `--out OUT` | Yes for tcpdf/fpdf | `resep.json` for spec | Generated `.php` file, or the recipe. |
 | `--sample-data DATA` | No | None | `spec` only: the source's table rows as recipe data, keyed by the column slugs. |
-| `--jenis JENIS` | No | None | `spec` only: report type code (`transkrip`); turns on its vocabulary (`codegen/spec/kosakata/<jenis>.json`) for the course table and legends. A code with no vocabulary file behaves as without `--jenis`; a malformed code is `BAD_INPUT`. |
+| `--jenis JENIS` | No | None | `spec` only: report type code (`transkrip`, `khs`, `krs`); turns on its vocabulary (`codegen/spec/kosakata/<jenis>.json`) for the course table and legends. A code with no vocabulary file behaves as without `--jenis`; a malformed code is `BAD_INPUT`. |
 | `--pages PAGES` | No | All pages | One-based page selection such as `1-3,7`. |
 | `--lib-path PATH` | No | Auto-discovery | Local TCPDF or FPDF installation used by generated code and verification. |
 | `--verify` | No | Off | Execute the generated PHP and compare its render with the source PDF. Requires PHP and the matching PHP PDF library. |
@@ -894,6 +894,22 @@ suite (baseline-identical failures) are green after every step.
   range gets a warning stating the room left, in rows.
 - **Fitur v2.** `versi.fitur_v2` names a `teks_ganda` with no newline in any
   piece (SIAKAD FW-S).
+
+#### F5h (2026-10-02): KHS and KRS as recipe kinds
+
+- **khs.** `--jenis khs` reads SIAKAD's own KHS headings: NM is the grade
+  point, KN / Nilai SKS the weight x credits, Ket a new `keterangan` role.
+  The grade-scale legend is a `tabel_daftar` `skala_nilai` (SIAKAD's
+  validator allows it for khs); before, it read as a second course table and
+  the KHS was refused.
+- **krs.** "Dosen Pembina" is the `dosen` role; a KRS is one `tabel_mk` with
+  class and lecturer columns and no daftar.
+- **Advisor signature.** A signature scan in a Dosen Wali / Pembimbing
+  Akademik block of a khs or krs is the asset key `ttd:dosenwali`; every
+  other kind reads as before.
+- Column `isi` stays the heading slug; custom-report-ai maps it to the
+  SIAKAD DataProvider keys. Footer slots no rule recognises stay as the
+  source literal for the admin to map.
 
 #### F5g (2026-10-02): graphics, images and text layout of the spec target
 
