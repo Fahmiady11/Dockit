@@ -161,6 +161,7 @@ def build(entry: dict, cells, rules: list[dict], *, kosakata, warnings: list[str
                               float(cell["bbox"][0]), float(cell["bbox"][2]))
                              for cell in cells for r in tabel._lines(cell)])
 
+    table_face = face(body_records, ["Arial", "", 9.0])
     kolom = []
     for i, c in enumerate(first):
         column = {"isi": isi[i], "w": widths[i]}
@@ -168,18 +169,28 @@ def build(entry: dict, cells, rules: list[dict], *, kosakata, warnings: list[str
         measured = align(body_cells)
         if measured and measured != "C":
             column["align"] = measured      # SKEMA-v2 kolom_daftar: default C
+        # F5d item 7: the column's own face (modal over its cells) where it is not the table's
+        records = [r for cell in body_cells for r in tabel._lines(cell)]
+        modal = tabel._modal([tabel._face(r) for r in records], None)
+        if modal is not None:
+            own = face([next(r for r in records if tabel._face(r) == modal)], table_face)
+            if own != table_face:
+                column["font"] = own
         header, warning = units.literal(headers[i])
         if warning:
             warnings.append(warning)
         if header:
             column["header"] = [header]
+            head_align = align([rows[0][part[i]] for part in parts if rows[0][part[i]]])
+            if head_align and head_align != "C":
+                column["align_header"] = head_align     # E2: default C
         kolom.append(column)
     element = {
         "tipe": "tabel_daftar", "komponen": "tabel_daftar@1",
         "id": penutup_ident(f"daftar_{sumber}", taken),
         "y": units.mm(head_top), "sumber": sumber, "x": units.mm(x0),
         "kolom": kolom, "h_baris": h_baris, "h_header": units.mm(head_bottom - head_top),
-        "font": face(body_records, ["Arial", "", 9.0]),
+        "font": table_face,
         "font_header": face(head_records, ["Arial", "B", 9.0]),
         "garis": garis(rules, x0, [float(rows[0][c]["bbox"][2]) for c in first], head_top, head_bottom,
                        bottom, [float(row[first[0]]["bbox"][3]) for row in rows[1:-1] if row[first[0]]],

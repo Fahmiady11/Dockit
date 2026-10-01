@@ -227,3 +227,35 @@ def test_two_source_families_of_one_recipe_family_write_no_font_kolom():
     out, base = element("verdana"), element("helvetica")
     assert "font_kolom" not in out
     assert out == base
+
+
+# ---------- item 7 + E2: tabel_daftar face and heading alignment per column ----------
+
+def test_a_legend_column_in_another_face_is_kolom_font_and_its_heading_align(tmp_path):
+    """tes6: the table face is the first body cell's (a bold range); the
+    predicate column is regular, and its heading left-aligned."""
+    element = _daftar(_build(tmp_path, F.make_legend_left_pdf))
+    assert element["font"] == ["Arial", "B", 8.0]
+    assert element["kolom"][1]["font"] == ["Arial", "", 8.0]
+    assert element["kolom"][1]["align_header"] == "L"
+    assert "font" not in element["kolom"][0] and "align_header" not in element["kolom"][0]
+
+
+def test_a_one_face_centred_legend_writes_neither(tmp_path):
+    for element in (e for e in spec._recipe_elements(_build(tmp_path, F.make_legends_pdf).recipe)
+                    if e["tipe"] == "tabel_daftar"):
+        assert all("font" not in k and "align_header" not in k for k in element["kolom"])
+
+
+def test_the_predicates_render_regular_under_a_left_heading(tmp_path):
+    import pdfplumber
+    result = _build(tmp_path, F.make_legend_left_pdf)
+    element = _daftar(result)
+    _render(tmp_path, result)
+    with pdfplumber.open(tmp_path / "out.pdf") as pdf:
+        words = pdf.pages[0].extract_words(extra_attrs=["fontname"])
+    pujian = [w for w in words if w["text"] == "Pujian"]
+    heading = [w for w in words if w["text"] == "Predikat"]
+    assert pujian and "Bold" not in pujian[0]["fontname"]
+    x_cell = element["x"] + element["kolom"][0]["w"]
+    assert heading and abs(heading[0]["x0"] / PT - (x_cell + units.CMARGIN_MM)) < 0.3
