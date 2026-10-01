@@ -61,7 +61,10 @@
    "pengajar",
    "nama dosen",
    "lecturer",
-   "dosen pengampu"
+   "dosen pengampu",
+   "dosen pembina",
+   "dosen pembimbing",
+   "nama dosen pengajar"
   ],
   "jadwal": [
    "jadwal",

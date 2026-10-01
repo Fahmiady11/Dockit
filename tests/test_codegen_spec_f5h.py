@@ -6,6 +6,9 @@ W2. The khs vocabulary reads SIAKAD's own KHS headings (HM / NM / KN / Ket:
     (`skala_nilai`, the source SIAKAD's validator allows for khs), never a
     second course table. An advisor's signature (Dosen Wali / Pembimbing
     Akademik) is the asset key `ttd:dosenwali`.
+W3. The krs vocabulary reads SIAKAD's own KRS headings (Kelas, Dosen
+    Pembina): a KRS is one `tabel_mk` whose class and lecturer columns are
+    roles, with no daftar.
 
 Synthetic fixtures only (`tests.f5h_fixtures`)."""
 
@@ -107,3 +110,26 @@ def test_a_khs_advisor_signature_image_is_a_ttd_dosenwali_slot(tmp_path):
     slots = [e for e in spec._recipe_elements(result.recipe) if e["tipe"] == "gambar"]
     assert [e["sumber"] for e in slots] == ["ttd:dosenwali"]
     _valid_and_renders(tmp_path, result)
+
+
+# ---------- W3. KRS ----------
+
+@pytest.mark.parametrize("lines, role", [
+    (["Dosen Pembina"], "dosen"), (["Dosen Pengajar"], "dosen"), (["Kelas"], "kelas"), (["Kode MK"], "kode"),
+    (["Mata Kuliah"], "nama"), (["Jadwal Kuliah"], "jadwal"), (["Ruang"], "ruang"),
+])
+def test_the_krs_vocabulary_reads_siakads_own_krs_headings(lines, role):
+    assert kosakata.load("krs").role_of(lines) == role
+
+
+def test_a_krs_is_one_course_table_with_class_and_lecturer_and_no_daftar(tmp_path):
+    result = _build(tmp_path, H.make_krs_pdf, "krs")
+    recipe = result.recipe
+    assert (recipe["versi"], recipe["jenis"]) == (2, "krs")
+    assert recipe["tabel_mk"]["isi"] == ["no", "kode_mk", "mata_kuliah", "sks", "kelas", "dosen_pembina"]
+    assert not any(e["tipe"] == "tabel_daftar" for e in spec._recipe_elements(recipe))
+    assert set(result.sample) == {"content"} and len(result.sample["content"]) == 4
+
+
+def test_the_krs_recipe_validates_and_renders_with_its_sample(tmp_path):
+    _valid_and_renders(tmp_path, _build(tmp_path, H.make_krs_pdf, "krs"))
