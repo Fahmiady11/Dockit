@@ -40,13 +40,14 @@ DEPUTY = re.compile(r"\b(wakil|pembantu|puket|purek|warek|wadek)\b")
 JABATAN = (
     ("pembantu1", re.compile(r"\b((pembantu|wakil)\s+(ketua|rektor)\s+(i|1)|puket\s*(i|1)|purek\s*(i|1)|warek\s*(i|1))\b")),
     ("kaprodi", re.compile(r"\b((ketua|koordinator|kepala)\s+(program\s+studi|prodi|jurusan)|kaprodi)\b")),
-    # F5h: KHS/KRS -- the student's academic advisor (PdfSpecValidator::SUMBER_GAMBAR ttd:dosenwali)
+    # F5h: the student's academic advisor (PdfSpecValidator::SUMBER_GAMBAR ttd:dosenwali); only
+    # for the ADVISOR_JENIS kinds (jabatan_key), so other kinds read exactly as in F5g
     ("dosenwali", re.compile(r"\b(dosen\s+wali|(dosen\s+)?pembimbing\s+akademik|dosen\s+pa)\b")),
     ("dekan", re.compile(r"\bdekan\b")),
     ("rektor", re.compile(r"\brektor\b")),
     ("ketua", re.compile(r"\bketua\b")),
 )
-
+ADVISOR_JENIS = ("khs", "krs")      # the only kinds whose provider has an advisor (dosenwali)
 
 OUTSIDE = re.compile(r"\b(yayasan|senat|dewan|badan|komite|panitia)\b")
 MAKS_GAMBAR = 20            # PdfSpecValidator: gambar per recipe
@@ -61,18 +62,21 @@ PORTRAIT = (1.3, 1.37)      # h/w of a 3:4 photo; example4's 16x20 crest (1.25) 
 # Known limit: an image the PDF clips (a crop mask) is placed at its unclipped box.
 
 
-def jabatan_key(jabatan: str) -> str | None:
+def jabatan_key(jabatan: str, jenis: str | None = None) -> str | None:
     """`dekan` for "Dekan,", `kaprodi` for "Ketua Program Studi", `pembantu1`
     for "Wakil Ketua I". None when the title names an outside body (yayasan,
     senat), another deputy ("Wakil Dekan"), more than one official, or none.
     The words of one match are used up ("Ketua" in "Ketua Program Studi" or
     "Wakil Ketua I" is not a second official), but a "Dekan" or "Rektor" left
-    over after them is."""
+    over after them is. `dosenwali` exists only for khs/krs (`jenis`); for any
+    other kind (or none) that wording is read as before F5h."""
     text = re.sub(r"[^a-z0-9 ]+", " ", (jabatan or "").lower())
     if OUTSIDE.search(text):
         return None
     whole, keys = text, []
     for key, pattern in JABATAN:      # a wording one key matched is not read again by a later one
+        if key == "dosenwali" and jenis not in ADVISOR_JENIS:
+            continue
         if pattern.search(text):
             keys.append(key)
             text = pattern.sub(" ", text)
@@ -150,7 +154,7 @@ def _beside_biodata(op: dict, biodata: tuple[float, float] | None, runs: list[di
 
 def role(op: dict, *, page_h_pt: float, signatures: list[dict], frames: list[dict] | None = None,
          runs: list[dict] | None = None, biodata: tuple[float, float] | None = None,
-         closing: bool = False) -> str | None:
+         closing: bool = False, jenis: str | None = None) -> str | None:
     """The asset key an image op (pt, page-top origin) stands for, or None.
 
     A photo needs more than its shape: it must lie outside every ttd block and
@@ -174,7 +178,7 @@ def role(op: dict, *, page_h_pt: float, signatures: list[dict], frames: list[dic
         for block in signatures:
             inside_x = x0 < block["x"] + block["w"] and x0 + w_mm > block["x"]
             inside_y = block["y"] <= y0 <= block["y"] + TTD_NAME_MM
-            key = jabatan_key(block.get("jabatan", "")) if inside_x and inside_y else None
+            key = jabatan_key(block.get("jabatan", ""), jenis) if inside_x and inside_y else None
             if key is not None:
                 return "ttd:" + key
     return None

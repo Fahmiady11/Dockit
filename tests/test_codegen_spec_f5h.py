@@ -87,9 +87,23 @@ def test_the_khs_recipe_validates_and_renders_with_its_sample(tmp_path):
     _valid_and_renders(tmp_path, _build(tmp_path, H.make_khs_pdf, "khs"))
 
 
-@pytest.mark.parametrize("jabatan, key", [
-    ("Dosen Wali", "dosenwali"), ("Pembimbing Akademik", "dosenwali"), ("Dosen Pembimbing Akademik", "dosenwali"),
-    ("Dosen PA", "dosenwali"), ("Ketua Program Studi", "kaprodi"), ("Dosen Wali / Ketua Program Studi", None),
+@pytest.mark.parametrize("jabatan, jenis, key", [
+    ("Dosen Wali", "khs", "dosenwali"), ("Pembimbing Akademik", "khs", "dosenwali"),
+    ("Dosen Pembimbing Akademik", "krs", "dosenwali"), ("Dosen PA", "khs", "dosenwali"),
+    ("Ketua Program Studi", "khs", "kaprodi"), ("Dosen Wali / Ketua Program Studi", "khs", None),
+    # every other kind keeps the F5g reading: no advisor key
+    ("Pembimbing Akademik", "transkrip", None), ("Dosen Wali", "ijazah", None),
+    ("Pembimbing Akademik", None, None), ("Ketua Program Studi", "transkrip", "kaprodi"),
+    ("Dosen Wali / Ketua Program Studi", "transkrip", "kaprodi"),
 ])
-def test_the_academic_advisor_is_ttd_dosenwali(jabatan, key):
-    assert gambar.jabatan_key(jabatan) == key
+def test_the_academic_advisor_is_ttd_dosenwali_for_khs_and_krs_only(jabatan, jenis, key):
+    assert gambar.jabatan_key(jabatan, jenis) == key
+
+
+def test_a_khs_advisor_signature_image_is_a_ttd_dosenwali_slot(tmp_path):
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    ingest(H.make_khs_pdf(tmp_path / "t.pdf", advisor_signature=True), tmp_path / "dp")
+    result = spec.build(DocPack.open(tmp_path / "dp"), jenis="khs")
+    slots = [e for e in spec._recipe_elements(result.recipe) if e["tipe"] == "gambar"]
+    assert [e["sumber"] for e in slots] == ["ttd:dosenwali"]
+    _valid_and_renders(tmp_path, result)

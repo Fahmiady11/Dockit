@@ -1247,7 +1247,8 @@ def build(pack, *, pages: list[int] | None = None, jenis: str | None = None,
             probe = gambar.element(op, "logo_institusi", "")
             sumber = gambar.role(op, page_h_pt=float(page["height"]), signatures=signatures,
                                  frames=frames, runs=runs, biodata=bio_rows,
-                                 closing=where_of(probe) in ("closing", "spill", "beside"))
+                                 closing=where_of(probe) in ("closing", "spill", "beside"),
+                                 jenis=kosakata.jenis if kosakata is not None else jenis)
             if sumber is None:
                 warnings.append(f"page {n}: gambar {op['name']}: peran tidak dikenali (bukan logo/foto/ttd "
                                 "menurut posisi dan ukurannya); tidak masuk resep")

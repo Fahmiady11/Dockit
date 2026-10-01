@@ -7,8 +7,10 @@ Kept apart from `spec_fixtures` (the byte-for-byte locks digest every
 `spec_fixtures.make_*`). Every name and value is invented.
 """
 
+import io
 from pathlib import Path
 
+from tests.f5g_fixtures import _png
 from tests.fixtures import _finish
 from tests.spec_fixtures import _grid, _pdf, _text
 
@@ -32,7 +34,7 @@ def _identity(pdf, rows, top: float) -> float:
     return y
 
 
-def make_khs_pdf(path) -> Path:
+def make_khs_pdf(path, *, advisor_signature: bool = False) -> Path:
     """SIAKAD's KHS: title + period, identity, the ruled course table with a
     Jumlah row, IPS/IPK/beban lines, a grade-scale legend and two signatures
     (Ketua Program Studi, Pembimbing Akademik)."""
@@ -60,6 +62,9 @@ def make_khs_pdf(path) -> Path:
                              (155, "Pembimbing Akademik", "Contoh Dosen Wali, M.T.")):
         _text(pdf, x, y + 4, 4, "Kota Contoh, 20 Januari 2025" if x == 155 else "Mengetahui,", size=9)
         _text(pdf, x, y + 9, 4, jabatan, size=9)
-        _text(pdf, x, y + 30, 4, nama, "B", 9)
-        _text(pdf, x, y + 35, 4, "NIP. 000000000000000010", size=9)
+        gap = 3.9 if advisor_signature else 0.0   # ttd@1's jabatan -> nama distance (29.9)
+        _text(pdf, x, y + 30 + gap, 4, nama, "B", 9)
+        _text(pdf, x, y + 35 + gap, 4, "NIP. 000000000000000010", size=9)
+    if advisor_signature:   # a scanned signature over the Pembimbing Akademik block
+        pdf.image(io.BytesIO(_png((300, 150), (30, 30, 30))), x=170, y=y + 14, w=30, h=15)
     return _finish(pdf, path)
