@@ -43,7 +43,7 @@ from dataclasses import dataclass, field
 
 from ...errors import DockitError
 from .. import common, ops
-from . import biodata, daftar, gambar, graphics, mk2, penutup, tabel, tabel_runs, text, units, versi
+from . import biodata, daftar, gambar, graphics, mk2, paragraf, penutup, tabel, tabel_runs, text, units, versi
 from . import kosakata as vocab
 
 DEFAULT_MARGIN = [10.0, 10.0, 10.0]
@@ -1224,6 +1224,14 @@ def build(pack, *, pages: list[int] | None = None, jenis: str | None = None,
                 # and goes on under it is never band -- it opens the penutup instead
                 where = "beside"
             placed.append((where, element))
+
+        # F5g W3 (H14): a numbered legend justified with a hanging indent -> one teks_multi
+        # (never in the penutup: its elements keep fixed offsets from each other)
+        paragraphs, used = paragraf.detect(
+            [r for r in runs if id(r) not in consumed_runs
+             and run_where(r) in ("pertama", "lanjutan", "tambahan", "awal")], page=n, warnings=warnings)
+        consumed_runs |= used
+        placed += [(where_of(element), element) for element in paragraphs]
 
         # F5g W2: images -> gambar slots naming a SIAKAD asset key (never the image itself).
         # Known limit: an image the PDF clips is placed at its unclipped box.

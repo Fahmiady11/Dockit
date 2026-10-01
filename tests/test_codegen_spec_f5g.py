@@ -17,8 +17,8 @@ import json
 
 import pytest
 
-from dockit.codegen import spec
-from dockit.codegen.spec import gambar, graphics, units, versi
+from dockit.codegen import fit, spec
+from dockit.codegen.spec import gambar, graphics, paragraf, units, versi
 from dockit.docpack import DocPack
 from dockit.ingest import graphics as ingest_graphics
 from dockit.ingest import ingest
@@ -259,7 +259,7 @@ def test_a_photo_needs_a_frame_a_label_or_the_biodata():
 def test_a_stamp_in_the_ttd_block_or_a_qr_in_the_penutup_is_no_photo():
     stamp = _op(130, 205, 35, 35)
     assert _role(stamp, signatures=[TTD], frames=[dict(FRAME_BOX, x=125 * PT, y=200 * PT, w=50 * PT, h=50 * PT)],
-                 biodata=[(190.0, 260.0)]) is None
+                 biodata=(190.0, 260.0)) is None
     qr = _op(20, 230, 22, 22)
     assert _role(qr, frames=[dict(FRAME_BOX, x=18 * PT, y=228 * PT, w=26 * PT, h=26 * PT)], closing=True) is None
 
@@ -351,3 +351,99 @@ def test_a_label_beyond_25mm_is_too_far():
 ])
 def test_jabatan_with_two_officials_is_none(jabatan, key):
     assert gambar.jabatan_key(jabatan) == key
+
+
+# ---------- W3. letter spacing ----------
+
+def test_a_letter_spaced_title_keeps_its_spacing(tmp_path):
+    result = _build(tmp_path, G.make_heavy_rules_pdf)
+    lines = DocPack.open(tmp_path / "dp").page_lines(1)
+    spaced = [run for line in lines for run in line["runs"] if "spasi" in run]
+    assert [round(run["spasi"], 1) for run in spaced] == [1.5]
+    title = [e for e in result.recipe["halaman"]["pertama"] if e.get("spasi_huruf")]
+    assert len(title) == 1 and title[0]["tipe"] == "teks" and title[0]["spasi_huruf"] == 1.5
+    assert title[0]["isi"] == "UNIVERSITAS CONTOH"      # one-glyph words joined back
+    _valid_and_renders(tmp_path, result)
+
+
+def test_ordinary_type_carries_no_spacing(tmp_path):
+    from tests.spec_fixtures import make_mini_transkrip_pdf
+    _build(tmp_path, make_mini_transkrip_pdf)
+    lines = DocPack.open(tmp_path / "dp").page_lines(1)
+    assert not any("spasi" in run for line in lines for run in line["runs"])
+
+
+# ---------- W3. a numbered legend: justified, hanging indent ----------
+
+def test_the_numbered_legend_is_one_justified_teks_multi_with_its_hanging_indent(tmp_path):
+    result = _build(tmp_path, G.make_hanging_legend_pdf)
+    multi = [e for e in result.recipe["halaman"]["pertama"] if e["tipe"] == "teks_multi"]
+    assert len(multi) == 1
+    legend = multi[0]
+    assert (legend["align"], legend["inden_gantung"], legend["h"]) == ("J", 4.0, 3.0)
+    assert legend["isi"] == "\n".join(G.LEGEND)
+    assert abs(legend["x"] - 11.0) <= 0.1 and abs(legend["w"] - 122.0) <= 0.2
+    assert not any(e["tipe"] == "teks" and e["isi"].startswith(("1.", "2.", "3.")) for e in result.recipe["halaman"]["pertama"])
+    assert result.recipe["versi"] == 2
+    _valid_and_renders(tmp_path, result)
+
+
+def test_a_legend_without_a_hanging_indent_stays_teks_per_line(tmp_path):
+    result = _build(tmp_path, G.make_hanging_legend_pdf, indent=0.0)
+    assert not any(e["tipe"] == "teks_multi" for e in result.recipe["halaman"]["pertama"])
+
+
+def _line(x0, x1, baseline, text, *, size=7.0):
+    return {"runs": [{"text": text}], "face": ("helvetica", "", size, None), "text": text, "x0": x0, "x1": x1,
+            "baseline": baseline, "mark": bool(paragraf.LIST_MARK.match(text.split(" ")[0]))}
+
+
+def test_a_group_that_would_wrap_otherwise_is_not_built():
+    items = [[_line(34.0, 374.0, 100.0, "1. kata"), _line(45.3, 374.0, 108.5, "lain")]]
+    assert paragraf._wraps_back(items, 34.0, 374.0, 11.3, 7.0) is False     # "1. kata lain" is one line in 340pt
+    assert paragraf._wrap_size(items, 34.0, 374.0, 11.3) is None           # at any size up to 1.25 x
+
+
+def test_a_wider_source_face_is_matched_by_a_larger_size():
+    """A source line broke where Helvetica at the run's size would not: the
+    smallest size (0.1pt steps) that breaks it there is used."""
+    first = "1. " + " ".join(["kata"] * 12)
+    room = fit.width(first + " kata", "helvetica", "", 7.0) + 0.5    # at 7.0pt the item is ONE line
+    items = [[_line(0.0, room, 100.0, first), _line(11.3, room, 108.5, "kata")]]
+    assert paragraf._wraps_back(items, 0.0, room, 11.3, 7.0) is False
+    size = paragraf._wrap_size(items, 0.0, room, 11.3)
+    assert size is not None and 7.0 < size <= 7.2
+    assert paragraf._wraps_back(items, 0.0, room, 11.3, size)
+
+
+def test_fitur_v2_names_the_w3_fields():
+    recipe = {"halaman": {"pertama": [{"tipe": "teks", "spasi_huruf": 1.5, "isi": "x"},
+                                      {"tipe": "teks_multi", "align": "J", "inden_gantung": 4.0, "isi": "x"},
+                                      {"tipe": "teks_multi", "align": "C", "isi": "x"}]}}
+    assert versi.fitur_v2(recipe) == ["halaman.pertama[0].spasi_huruf", "halaman.pertama[1].align",
+                                      "halaman.pertama[1].inden_gantung"]
+
+
+# ---------- W3. what the SIAKAD engine refuses is never emitted ----------
+
+def _spaced_run(style):
+    return {"text": "ABC", "x": 30.0, "y": 50.0, "w": 80.0, "h": 10.0, "size": 12.0, "family": "helvetica",
+            "style": style, "baseline": 58.0, "spasi": 1.5, "spasi_text": "ABC", "spasi_size": 12.0}
+
+
+def test_letter_spacing_is_left_out_of_an_underlined_text():
+    from dockit.codegen.spec import text
+    warnings = []
+    plain = text.teks(_spaced_run(""), warnings=warnings)
+    assert plain["spasi_huruf"] == 1.5 and warnings == []
+    for style in ("U", "BU"):
+        warnings = []
+        element = text.teks(_spaced_run(style), warnings=warnings)
+        assert "spasi_huruf" not in element and any("garis bawah" in w for w in warnings)
+
+
+def test_a_hanging_indent_must_leave_room_for_the_text():
+    assert paragraf.hang_fits(4.0, 120.0)
+    assert not paragraf.hang_fits(14.0, 16.0)
+    assert not paragraf.hang_fits(10.0, 12.0)
+    assert paragraf.hang_fits(9.9, 12.0)

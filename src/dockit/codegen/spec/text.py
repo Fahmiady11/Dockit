@@ -23,6 +23,7 @@ JOIN_GAP_MM = 1.5
 
 # PdfSpecValidator::MAKS_DAFTAR: every list, `potongan` included.
 MAX_POTONGAN = 200
+SPASI_MAX_PT = 5.0      # PdfSpecValidator `spasi_huruf`: -2..5pt
 
 
 def visible(run: dict) -> bool:
@@ -161,13 +162,17 @@ def _stretches(run: dict) -> list[tuple[str, object]]:
 def teks(run: dict, *, align: str = "L", ident: str | None = None,
          warnings: list[str]) -> dict:
     """One run -> `teks`, its Cell box solved from the source baseline."""
-    face, warning = units.font(run["family"], run["style"], run["size"])
+    # F5g: a letter-spaced run prints its joined words (`ops.spaced_text`) with Tc,
+    # at the size that text fits at (`ops.spaced_size`)
+    spaced = run.get("spasi_text") if run.get("spasi") else None
+    size = run.get("spasi_size", run["size"]) if spaced else run["size"]
+    face, warning = units.font(run["family"], run["style"], size)
     if warning:
         warnings.append(warning)
-    text, warning = units.literal(run["text"].strip())
+    text, warning = units.literal((spaced or run["text"]).strip())
     if warning:
         warnings.append(warning)
-    h = units.text_height(run["size"])
+    h = units.text_height(size)
     element = {"tipe": "teks"}
     if ident:
         element["id"] = ident
@@ -176,7 +181,7 @@ def teks(run: dict, *, align: str = "L", ident: str | None = None,
     if x < 0.0:
         warnings.append(f"{label}: x {x}mm -> 0.0mm (off the left edge)")
         x = 0.0
-    y = units.cell_top(_baseline(run), h, run["size"])
+    y = units.cell_top(_baseline(run), h, size)
     if y < 0.0:
         warnings.append(f"{label}: y {y}mm -> 0.0mm (off the top edge)")
         y = 0.0
@@ -187,6 +192,17 @@ def teks(run: dict, *, align: str = "L", ident: str | None = None,
     })
     if align != "L":
         element["align"] = align
+    if run.get("spasi"):
+        # F5g: letter spacing as the engine's Tc (pt, recipe v2; PdfSpecValidator -2..5)
+        spacing = round(float(run["spasi"]), 1)
+        if spacing > SPASI_MAX_PT:
+            warnings.append(f"{label}: spasi huruf {spacing}pt -> {SPASI_MAX_PT}pt (batas resep)")
+            spacing = SPASI_MAX_PT
+        if "U" in str(face[1]).upper():
+            # the engine rejects spasi_huruf together with an underlined style
+            warnings.append(f"{label}: spasi huruf {spacing}pt dibuang (gaya {face[1]} bergaris bawah)")
+        else:
+            element["spasi_huruf"] = spacing
     tint = units.colour(colour_of(run))
     if tint:
         element["warna"] = tint
@@ -228,6 +244,8 @@ def chunk_element(chunk: list[dict], *, align: str, ident: str,
         extent = last["x"] + ink(last) - first["x"]
         run = dict(first, w=extent, ink_w=extent, text=pieces[0][0],
                    color=pieces[0][1]["color"], piece_color=None)
+        if len(chunk) > 1:
+            run.pop("spasi", None)      # F5g: one run's letter spacing is not the joined chunk's
         return teks(run, align=align, ident=ident, warnings=warnings)
 
     size = max(float(run["size"]) for run in chunk)

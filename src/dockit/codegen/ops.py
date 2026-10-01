@@ -7,6 +7,8 @@ degrade with a warning, because `codegen` has to leave a runnable .php
 behind whatever the docpack turns out to be missing.
 """
 
+import math
+
 from . import fit, geometry
 from ..convert.docx_layout import (CELL_LINE_AGREE_TOL, KV_COLON_TOL,
                                    WIDE_GAP_FACTOR, cell_alignment,
@@ -127,6 +129,15 @@ def _line_runs(lines, blocks, n) -> tuple[list[dict], list[str]]:
                     "baseline": (round(piece_baseline, 2)
                                  if piece_baseline is not None else None),
                 }
+                if isinstance(run.get("spasi"), (int, float)) and len(pieces) == 1:
+                    # F5g: the source's letter spacing (pt) and the run's text with the
+                    # letters of each spaced word joined again (ingest splits letter-
+                    # spaced type into one-glyph words) -- read by the spec target only
+                    # (`spec.text.teks`); the PHP emitters never read either.
+                    op["spasi"] = float(run["spasi"])
+                    op["spasi_text"] = spaced_text(text, words, op["spasi"], size)
+                    op["spasi_size"] = spaced_size(op["spasi_text"], family, style, size,
+                                                   op["spasi"], pieces[0][3])
                 if spans is not None:
                     # F4c: the piece's own colours, stretch by stretch --
                     # read by the spec target only (`spec.text.colour_of`,
@@ -162,6 +173,36 @@ def word_baselines(run, words) -> list | None:
 
 
 BASELINE_CUT_PT = 1.0    # F5d: words whose own baselines differ by more are two source lines
+SPACED_WORD_EM = 0.15    # F5g: a gap this much (x size) over the letter spacing parts two words
+
+
+def spaced_size(text: str, family: str, style: str, size: float, spasi: float, room: float) -> float:
+    """F5g: the run's size for the spec target's spaced text -- the source size
+    when the text plus its letter spacing fits `room`, else narrowed like
+    `fit.fitted_size` (never under `fit.MIN_SCALE`). `size` itself was fitted
+    to the run's text with a space between every letter, which is too wide."""
+    if not text or not fit.measurable(text) or size <= 0:
+        return size
+    natural = fit.width(text, family, style, size)
+    extra = len(text) * round(spasi, 1)     # Tc after every byte (the recipe keeps one decimal)
+    if natural + extra <= room + fit.TOLERANCE:
+        return size
+    scale = max((room - extra) / natural, fit.MIN_SCALE) if natural > 0 else 1.0
+    return round(math.floor(size * min(scale, 1.0) * 100) / 100, 2)
+
+
+def spaced_text(text: str, words: list, spasi: float, size: float) -> str:
+    """F5g: a letter-spaced run's text with its one-glyph "words" joined back:
+    tokens closer than `spasi` + SPACED_WORD_EM x size are one word. The text
+    as it is when `words` is not parallel to its tokens."""
+    tokens = text.strip().split(" ")
+    if len(tokens) != len(words):
+        return text.strip()
+    out = tokens[0]
+    for k in range(1, len(tokens)):
+        gap = float(words[k][0]) - float(words[k - 1][1])
+        out += ("" if gap <= spasi + SPACED_WORD_EM * size else " ") + tokens[k]
+    return out
 
 
 def colour_spans(tokens, colors) -> list[list]:

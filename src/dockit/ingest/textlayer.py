@@ -17,6 +17,10 @@ LINE_TOLERANCE = 4.1      # points of vertical wobble still counted one line
 # line stays one, and a word standing more than this far off the line's own
 # baseline keeps its own (`baselines`, see `_runs_of_line`).
 BASELINE_SPLIT_PT = 1.0
+# F5g: a run whose glyphs stand this far apart inside its words (the median
+# gap, over at least SPACING_MIN_GAPS gaps) was set with letter spacing (Tc)
+SPACING_MIN_PT = 0.3
+SPACING_MIN_GAPS = 3
 GUTTER_MIN_WIDTH = 18.0   # points of empty vertical band that marks a column
 MIXED_GUTTER_MIN_LINES = 2  # one wide word gap is not a column section
 MIXED_GUTTER_CENTER_RANGE = (1.0 / 3.0, 2.0 / 3.0)
@@ -526,6 +530,14 @@ def _runs_of_line(line: list[dict], chars: list[dict], baseline: float | None = 
     and font as before -- so no reader of runs sees another line; codegen
     ops stand each piece on its own baseline. A word nothing measurable
     lies in takes the line's baseline.
+
+    `spasi` (F5g) is the run's letter spacing in points -- the median gap
+    between consecutive non-space glyphs of the run (`_char_spacing`),
+    written only when it is at least SPACING_MIN_PT: pdfminer's glyph box is
+    the advance width without `Tc`, so in ordinary type the gap is ~0 and the
+    run is written exactly as before. Letter-spaced type usually reaches
+    here as one-glyph words (`x_tolerance_ratio` splits it), so the gaps are
+    read glyph to glyph across the whole run, not inside words.
     """
     grouped: list[tuple[tuple[str, float], list[dict]]] = []
     for word in line:
@@ -555,8 +567,32 @@ def _runs_of_line(line: list[dict], chars: list[dict], baseline: float | None = 
             bases = _word_baselines(words, chars)
             if any(b is not None and abs(b - baseline) > BASELINE_SPLIT_PT for b in bases):
                 run["baselines"] = [round(b if b is not None else baseline, 2) for b in bases]
+        spacing = _char_spacing(words, chars)
+        if spacing is not None:
+            run["spasi"] = spacing
         runs.append(run)
     return runs
+
+
+def _char_spacing(words: list[dict], chars: list[dict]) -> float | None:
+    """F5g: the median gap (pt) between consecutive non-space glyphs of the
+    run, when it is letter spacing (>= SPACING_MIN_PT over >= SPACING_MIN_GAPS
+    gaps), else None. A pair with a space glyph between is skipped; a word
+    gap with no space glyph is one gap among many and leaves the median."""
+    x0 = min(w["x0"] for w in words)
+    top = min(w["top"] for w in words)
+    x1 = max(w["x1"] for w in words)
+    bottom = max(w["bottom"] for w in words)
+    near = sorted((char for char in chars
+                   if x0 <= (char["x0"] + char["x1"]) / 2 <= x1
+                   and top <= (char["top"] + char["bottom"]) / 2 <= bottom),
+                  key=lambda c: c["x0"])
+    gaps = [b["x0"] - a["x1"] for a, b in zip(near, near[1:])
+            if (a.get("text") or "").strip() and (b.get("text") or "").strip()]
+    if len(gaps) < SPACING_MIN_GAPS:
+        return None
+    median = statistics.median(gaps)
+    return round(median, 2) if median >= SPACING_MIN_PT else None
 
 
 def _word_baselines(words: list[dict], chars: list[dict]) -> list[float | None]:

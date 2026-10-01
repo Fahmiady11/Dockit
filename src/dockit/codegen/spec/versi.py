@@ -7,7 +7,8 @@
 `tabel_keterangan` headers, `sebutan`/`sebutan_en` and cells -- a `teks_ganda`
 with no newline in any piece (FW-S I-1, SIAKAD 8b4ebdea6a), the new
 `biodata`/`rekap` style fields, a `tabel_daftar.garis` object, and F5g's fields --
-`kotak.isi_warna`/`tepi`, `garis.tebal`, every `gambar`). Empty means the recipe can stay
+`kotak.isi_warna`/`tepi`, `garis.tebal`, every `gambar`, `teks.spasi_huruf`,
+`teks_multi.inden_gantung` and `teks_multi.align` "J"). Empty means the recipe can stay
 `"versi": 1` and still print on a SIAKAD with the old engine.
 `tests/test_codegen_spec_versi.py` checks both twins on the same fixtures.
 """
@@ -18,7 +19,8 @@ BIODATA_V2 = ("gaya_label", "warna_label", "warna_isi")
 BARIS_BIODATA_V2 = ("gaya_label", "warna_isi", "en_offset_label")
 REKAP_V2 = ("warna_isi", "align_isi")
 # F5g: v2 fields of the primitives (PdfSpecValidator::$ELEMEN_V2)
-ELEMEN_V2 = {"kotak": ("isi_warna", "tepi"), "garis": ("tebal",)}
+ELEMEN_V2 = {"kotak": ("isi_warna", "tepi"), "garis": ("tebal",), "teks": ("spasi_huruf",),
+             "teks_multi": ("align", "inden_gantung")}
 BARIS_REKAP_V2 = ("warna_isi",)
 PAGE_VAR = re.compile(r"\{(halaman|jumlah_halaman)(\|[^{}]*)?\}")
 MAKS_GRUP = 3   # PdfSpecValidator::MAKS_GRUP: fitur_v2 does not descend deeper
@@ -80,7 +82,8 @@ def _walk(elements: list, path: str, in_halaman: bool, out: list[str], grup: int
         elif tipe == "gambar":
             out.append(p)       # F5g: the element exists in v2 only
         elif tipe in ELEMEN_V2:
-            out += [f"{p}.{k}" for k in ELEMEN_V2[tipe] if k in element]
+            # teks_multi.align is a v1 field: only "J" is v2
+            out += [f"{p}.{k}" for k in ELEMEN_V2[tipe] if k in element and (k != "align" or element[k] == "J")]
         elif tipe in ("biodata", "rekap"):
             new = BIODATA_V2 if tipe == "biodata" else REKAP_V2
             row_new = BARIS_BIODATA_V2 if tipe == "biodata" else BARIS_REKAP_V2

@@ -77,6 +77,11 @@ CASES = {
     "gambar_f5g": {"halaman": {"pertama": [{"tipe": "gambar", "sumber": "logo_institusi"}],
                                "tambahan": [{"elemen": [_grup({"tipe": "gambar", "sumber": "foto_mahasiswa"})]}]},
                    "penutup": {"elemen": [{"tipe": "gambar", "sumber": "ttd:dekan"}]}},
+    # F5g W3: teks.spasi_huruf, teks_multi.inden_gantung, teks_multi.align only when "J"; a page
+    # number in such a teks still counts after its field
+    "teks_f5g": {"halaman": {"pertama": [{"tipe": "teks", "spasi_huruf": 1.5, "isi": "Hal {halaman}"},
+                                         {"tipe": "teks_multi", "align": "J", "inden_gantung": 4, "isi": "x"},
+                                         {"tipe": "teks_multi", "align": "R", "isi": "y"}]}},
     "ganda": {"halaman": {"pertama": [GANDA, GANDA_NL, _grup(GANDA), {**GANDA, "potongan": [{"isi": 3}, {}]}],
                           "awal": [{"elemen": [GANDA]}], "tambahan": [{"elemen": [GANDA]}]},
               "penutup": {"elemen": [GANDA, _grup(GANDA), GANDA_NL]}},
@@ -104,6 +109,8 @@ EXPECTED = {
                    "halaman.pertama[2].tepi", "halaman.lanjutan[0].elemen[0].tebal"],
     "gambar_f5g": ["halaman.tambahan", "halaman.pertama[0]", "halaman.tambahan[0].elemen[0].elemen[0]",
                    "penutup.elemen[0]"],
+    "teks_f5g": ["halaman.pertama[0].spasi_huruf", "halaman.pertama[0].isi", "halaman.pertama[1].align",
+                 "halaman.pertama[1].inden_gantung"],
     "ganda": ["halaman.awal", "halaman.tambahan", "halaman.awal[0].elemen[0]", "halaman.pertama[0]",
               "halaman.pertama[2].elemen[0]", "halaman.pertama[3]", "halaman.tambahan[0].elemen[0]",
               "penutup.elemen[0]", "penutup.elemen[1].elemen[0]"],
