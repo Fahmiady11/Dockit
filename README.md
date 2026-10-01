@@ -891,6 +891,34 @@ suite (baseline-identical failures) are green after every step.
 - **Fitur v2.** `versi.fitur_v2` names a `teks_ganda` with no newline in any
   piece (SIAKAD FW-S).
 
+#### F5d (2026-09-30): layout accuracy of the spec target
+
+- **Production glibc.** `codegen/spec/penutup.py`'s PURE/TRANSLIT tables come
+  from `cp1252_tag.json`, SIAKAD's `includes/customreport/pdfspec/cp1252-tag.json`
+  verbatim (made in the `siakadv1-ai` container, glibc 2.31): what the
+  engine's own `cp1252()` turns into `<`, `>` or `/`. The judul_ta round trip
+  validates there (`tests/spec_helpers.validate_production`).
+- **Prose columns.** `mk2.upgrade` widens an L column whose widest source line
+  plus the engine's margins (it wraps at `kolom - 2`) does not fit, up to the
+  next column's text less `CMARGIN` -- never across a source rule; alignment is
+  then read on the new edge.
+- **Faces per column.** `tabel_mk@2.font_kolom` (a column the source set in its
+  own face), `tabel_daftar` `kolom[].font`, `kolom[].align` and
+  `kolom[].align_header`. A one-face table writes none of them.
+- **Block footer.** Footer rows of the last block (two or more one-line cells
+  on its column edges) are `tabel_mk@2.footer`, drawn by the engine inside the
+  block and counted in `bagi_rata`; other footer cells stay penutup, including
+  a row whose text cell cannot be measured as L/C/R (e.g. a label indented
+  inside a merged cell).
+- **A word's own baseline.** Ingest keeps `LINE_TOLERANCE` but writes an
+  optional `baselines` list, parallel to `words`, on a run whose words stand
+  more than 1pt off the line's baseline (the run is otherwise unchanged, so
+  DOCX/HTML are byte-identical; the docpack stays version 4). `ops` cuts such a
+  run where its baselines part and stands each piece on its own.
+
+`tests/test_codegen_spec_f4c_unchanged.py` allowlists what F5d changes on
+purpose (`F5D_CHANGED`), each entry proven to differ only where it says.
+
 #### F4c (2026-09-29): a word's own colour
 
 A label and its value set in one face on one line are one run in
