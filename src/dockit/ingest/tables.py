@@ -40,6 +40,34 @@ _STREAM_FILL_RATIO = 0.5
 # 0.242.
 PAGE_TOP_RATIO = 0.15
 
+# A page-wide rectangle that is only filled, never stroked, is a backdrop
+# painted behind the page's content, not a table frame: it draws no edge
+# of its own. pdfplumber's `lines` strategy makes edges from every rect,
+# fill-only ones included, so a backdrop whose sides coincide with a
+# table's outer rules carries every row rule out to its own top and bottom
+# and lattice reads the whole page as one grid.
+#
+# Measured on gelombang3's example6 (F4 page, 609.1 x 935.0pt), which
+# paints a white fill-only rect behind each page's content, as wide as its
+# course table:
+#   page 1: 42.7-567.7 x 42.7-893.2pt = 86.2% of the width, 91.0% of the
+#           height (the page inside its 15mm margins). With it, lattice
+#           found one 62-row table over the whole page and the course
+#           table was lost to primitives.
+#   page 2: 42.7-567.7 x 42.7-402.0pt = 86.2% x 38.4% (it stops under the
+#           closing lines). With it, the continuation table's bbox ran on
+#           over the closing lines to the backdrop's bottom edge.
+# The rules of that same table are fill-only rects too (0.7pt bars, 49% of
+# the width), so "fill-only" alone is no test; a rule is thin and a cell or
+# shaded header band is a row high, a few percent of the page. 0.8 of the
+# width sits below example6's 0.862 with room for wider margins; 0.3 of the
+# height below page 2's 0.384, and is some twenty of its course rows --
+# more than any band a table shades. The investigation's patch (fill-only rects over
+# 30% of the page's area) gave the same tables on both pages.
+# A stroked rect of any size is a real frame and still counts.
+BACKDROP_MIN_WIDTH = 0.8
+BACKDROP_MIN_HEIGHT = 0.3
+
 
 def is_continuation(entry: dict, page_height: float, prev_cols: int) -> bool:
     """True when `entry` (a page's first detected table) looks like it
@@ -1622,6 +1650,24 @@ def _is_key_value_region(texts) -> bool:
     return colons * 2 > len(texts)
 
 
+def _is_backdrop(obj, page_width: float, page_height: float) -> bool:
+    """A fill-only rect spanning the page -- see BACKDROP_MIN_WIDTH."""
+    return (obj.get("object_type") == "rect" and bool(obj.get("fill"))
+            and not obj.get("stroke")
+            and obj["x1"] - obj["x0"] >= BACKDROP_MIN_WIDTH * page_width
+            and obj["bottom"] - obj["top"] >= BACKDROP_MIN_HEIGHT * page_height)
+
+
+def _without_backdrops(page):
+    """`page` with its backdrop rects filtered out, for lattice detection;
+    `page` itself when it has none (or is a test double without rects)."""
+    rects = getattr(page, "rects", None) or []
+    width, height = getattr(page, "width", 0), getattr(page, "height", 0)
+    if not any(_is_backdrop(r, width, height) for r in rects):
+        return page
+    return page.filter(lambda obj: not _is_backdrop(obj, width, height))
+
+
 def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
     found: list[dict] = []
     warnings: list[str] = []
@@ -1664,7 +1710,10 @@ def extract_tables(page, page_no: int) -> tuple[list[dict], list[str]]:
                                                page_chars)
         else:
             try:
-                raw = page.find_tables(table_settings=settings)
+                # Lattice reads edges, so a page-size backdrop is left out
+                # of it (see BACKDROP_MIN_WIDTH); stream reads text only.
+                source = _without_backdrops(page) if strategy == "lattice" else page
+                raw = source.find_tables(table_settings=settings)
             except Exception as exc:
                 detail = str(exc)
                 if len(detail) > 200:
