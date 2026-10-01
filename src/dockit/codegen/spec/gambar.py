@@ -46,30 +46,93 @@ JABATAN = (
 )
 
 
+OUTSIDE = re.compile(r"\b(yayasan|senat|dewan|badan|komite|panitia)\b")
+SUBSUMES = {"pembantu1": ("ketua", "rektor", "dekan"), "kaprodi": ("ketua", "dekan")}
+MAKS_GAMBAR = 20            # PdfSpecValidator: gambar per recipe
+FOTO_LABEL = re.compile(r"\b(pas\s*)?(foto|photo)\b", re.I)
+LABEL_NEAR_MM = 40.0
+FRAME_SLACK_MM = 1.5
+PORTRAIT = (1.3, 1.37)      # h/w of a 3:4 photo; example4's 16x20 crest (1.25) is not one
+
+# Known limit: an image the PDF clips (a crop mask) is placed at its unclipped box.
+
+
 def jabatan_key(jabatan: str) -> str | None:
     """`dekan` for "Dekan,", `kaprodi` for "Ketua Program Studi", `pembantu1`
-    for "Wakil Ketua I"; None for anything else -- another deputy ("Wakil
-    Dekan"), two officials, or an unknown title."""
+    for "Wakil Ketua I". None when the title names an outside body (yayasan,
+    senat), another deputy ("Wakil Dekan"), more than one official, or none.
+    A key that another one's wording contains ("Ketua" in "Ketua Program
+    Studi" or "Wakil Ketua I") does not count as a second match."""
     text = re.sub(r"[^a-z0-9 ]+", " ", (jabatan or "").lower())
-    for key, pattern in JABATAN:
-        if pattern.search(text):
-            if key != "pembantu1" and DEPUTY.search(text):
-                return None
-            return key
-    return None
+    if OUTSIDE.search(text):
+        return None
+    keys = [key for key, pattern in JABATAN if pattern.search(text)]
+    covered = {c for key in keys for c in SUBSUMES.get(key, ())}
+    keys = [k for k in keys if k not in covered]
+    if len(keys) != 1:
+        return None
+    if keys[0] != "pembantu1" and DEPUTY.search(text):
+        return None
+    return keys[0]
 
 
-def role(op: dict, *, page_h_pt: float, signatures: list[dict]) -> str | None:
-    """The asset key an image op (pt, page-top origin) stands for, or None."""
+def _mm_box(op: dict) -> tuple[float, float, float, float]:
+    x, y = units.mm(op["x"]), units.mm(op["y"])
+    return x, y, x + units.mm(op["w"]), y + units.mm(op["h"])
+
+
+def _on_signature(op: dict, signatures: list[dict]) -> bool:
+    x0, y0, x1, y1 = _mm_box(op)
+    return any(x0 < b["x"] + b["w"] and x1 > b["x"] and y1 > b["y"] and y0 < b["y"] + TTD_NAME_MM + 10
+               for b in signatures)
+
+
+def _framed(op: dict, frames: list[dict]) -> bool:
+    """Inside, or coinciding with, a kotak frame (within FRAME_SLACK_MM)."""
+    x0, y0, x1, y1 = _mm_box(op)
+    for f in frames:
+        fx0, fy0 = units.mm(f["x"]), units.mm(f["y"])
+        fx1, fy1 = fx0 + units.mm(f["w"]), fy0 + units.mm(f["h"])
+        if (fx0 - FRAME_SLACK_MM <= x0 and fy0 - FRAME_SLACK_MM <= y0
+                and x1 <= fx1 + FRAME_SLACK_MM and y1 <= fy1 + FRAME_SLACK_MM):
+            return True
+    return False
+
+
+def _labelled(op: dict, runs: list[dict]) -> bool:
+    x0, y0, x1, y1 = _mm_box(op)
+    for r in runs:
+        if not FOTO_LABEL.search(r.get("text") or ""):
+            continue
+        rx, ry = units.mm(r["x"]), units.mm(r["y"])
+        if x0 - LABEL_NEAR_MM <= rx <= x1 + LABEL_NEAR_MM and y0 - LABEL_NEAR_MM <= ry <= y1 + LABEL_NEAR_MM:
+            return True
+    return False
+
+
+def role(op: dict, *, page_h_pt: float, signatures: list[dict], frames: list[dict] | None = None,
+         runs: list[dict] | None = None, biodata: list[tuple[float, float]] | None = None,
+         closing: bool = False) -> str | None:
+    """The asset key an image op (pt, page-top origin) stands for, or None.
+
+    A photo needs more than its shape: it must lie outside every ttd block and
+    outside the closing area, and sit in a kotak frame, beside a "foto" label,
+    or alongside the page's biodata (`biodata`: (top, bottom) mm of each
+    biodata element). `frames` are kotak ops, `runs` text runs (pt)."""
     w_mm, h_mm = units.mm(op["w"]), units.mm(op["h"])
     if w_mm <= 0 or h_mm <= 0:
         return None
-    if float(op["y"]) < LOGO_BAND * page_h_pt and max(w_mm, h_mm) <= LOGO_MAX_MM:
-        return "logo_institusi"
     ratio = h_mm / w_mm
+    portrait = PORTRAIT[0] <= ratio <= PORTRAIT[1]
+    if float(op["y"]) < LOGO_BAND * page_h_pt and max(w_mm, h_mm) <= LOGO_MAX_MM and not portrait:
+        return "logo_institusi"
     if (FOTO_MM[0] <= min(w_mm, h_mm) and max(w_mm, h_mm) <= FOTO_MM[1]
-            and any(low <= ratio <= high for low, high in FOTO_RATIOS)):
-        return "foto_mahasiswa"
+            and any(low <= ratio <= high for low, high in FOTO_RATIOS)
+            and not closing and not _on_signature(op, signatures)):
+        _, y0, _, y1 = _mm_box(op)
+        if (_framed(op, frames or []) or _labelled(op, runs or [])
+                or any(y1 >= top - 5 and y0 <= bottom + 5 for top, bottom in (biodata or []))):
+            return "foto_mahasiswa"
     if (w_mm / h_mm >= TTD_RATIO_MIN and TTD_W_MM[0] <= w_mm <= TTD_W_MM[1]
             and TTD_H_MM[0] <= h_mm <= TTD_H_MM[1]):
         x0, y0 = units.mm(op["x"]), units.mm(op["y"])
@@ -87,3 +150,30 @@ def element(op: dict, sumber: str, ident: str) -> dict:
     engine's default `muat` (the printed asset keeps its own proportions)."""
     return {"tipe": "gambar", "id": ident, "x": units.mm(op["x"]), "y": units.mm(op["y"]),
             "w": max(units.mm(op["w"]), 0.1), "h": max(units.mm(op["h"]), 0.1), "sumber": sumber}
+
+
+def choose(candidates: list[tuple[dict, str]], runs: list[dict]) -> tuple[list[tuple[dict, str]], list[tuple[dict, str]]]:
+    """At most one logo and one photo per page: the largest logo (a tie goes to
+    the one nearest a text run), the first photo. Returns (kept, dropped)."""
+    kept, dropped = [], []
+    logos = [c for c in candidates if c[1] == "logo_institusi"]
+    if len(logos) > 1:
+        def near(op):
+            x, y, _, _ = _mm_box(op)
+            return min((abs(units.mm(r["x"]) - x) + abs(units.mm(r["y"]) - y) for r in runs), default=0.0)
+        best = min(logos, key=lambda c: (-(units.mm(c[0]["w"]) * units.mm(c[0]["h"])), near(c[0])))
+    else:
+        best = logos[0] if logos else None
+    photo = None
+    for c in candidates:
+        if c[1] == "logo_institusi":
+            (kept if c is best else dropped).append(c)
+        elif c[1] == "foto_mahasiswa":
+            if photo is None:
+                photo = c
+                kept.append(c)
+            else:
+                dropped.append(c)
+        else:
+            kept.append(c)
+    return kept, dropped

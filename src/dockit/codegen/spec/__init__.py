@@ -1009,6 +1009,7 @@ def build(pack, *, pages: list[int] | None = None, jenis: str | None = None,
     tambahan: dict[int, list[dict]] = {n: [] for n in tambahan_pages}
     awal: dict[int, list[dict]] = {n: [] for n in awal_pages}
     daftar_sample: dict[str, list[dict]] = {}
+    gambar_total = 0                     # F5g: slots so far (gambar.MAKS_GAMBAR is per recipe)
     gambar_src: dict[str, str] = {}      # F5g: gambar id -> the docpack image it stands for (preview only)
 
     for page in ir["pages"]:
@@ -1224,14 +1225,32 @@ def build(pack, *, pages: list[int] | None = None, jenis: str | None = None,
                 where = "beside"
             placed.append((where, element))
 
-        # F5g W2: images -> gambar slots naming a SIAKAD asset key (never the image itself)
+        # F5g W2: images -> gambar slots naming a SIAKAD asset key (never the image itself).
+        # Known limit: an image the PDF clips is placed at its unclipped box.
+        frames = [g for g in graphic if g["op"] == "box"]
+        bio_rows = [(_top_mm(e), _bottom_mm(e)) for w_, e in placed if e["tipe"] == "biodata"]
+        candidates = []
         for k, op in enumerate(op for op in page["ops"] if op["op"] == "image"):
-            sumber = gambar.role(op, page_h_pt=float(page["height"]), signatures=signatures)
+            probe = gambar.element(op, "logo_institusi", "")
+            sumber = gambar.role(op, page_h_pt=float(page["height"]), signatures=signatures,
+                                 frames=frames, runs=runs, biodata=bio_rows,
+                                 closing=where_of(probe) in ("closing", "spill", "beside"))
             if sumber is None:
                 warnings.append(f"page {n}: gambar {op['name']}: peran tidak dikenali (bukan logo/foto/ttd "
                                 "menurut posisi dan ukurannya); tidak masuk resep")
                 continue
-            element = gambar.element(op, sumber, f"gambar_p{n}_{k + 1}")
+            candidates.append((dict(op, _k=k), sumber))
+        kept, extra = gambar.choose(candidates, runs)
+        for op, sumber in extra:
+            warnings.append(f"page {n}: gambar {op['name']}: {sumber} sudah ada di halaman ini "
+                            "(satu per halaman); tidak masuk resep")
+        for op, sumber in kept:
+            if gambar_total >= gambar.MAKS_GAMBAR:
+                warnings.append(f"page {n}: gambar {op['name']}: melebihi batas {gambar.MAKS_GAMBAR} "
+                                "gambar per resep; tidak masuk resep")
+                continue
+            gambar_total += 1
+            element = gambar.element(op, sumber, f"gambar_p{n}_{op['_k'] + 1}")
             gambar_src[element["id"]] = op["name"]
             placed.append((where_of(element), element))
 
@@ -1435,7 +1454,7 @@ def build(pack, *, pages: list[int] | None = None, jenis: str | None = None,
     recipe = versi.apply(recipe, kosakata.jenis if kosakata is not None else jenis)
     stats = {"target": "spec", "pages": len(ir["pages"]), "elements": _counts(recipe)}
     slots = [{"id": e["id"], "sumber": e["sumber"], "gambar": gambar_src[e["id"]]}
-             for e in _recipe_elements(recipe) if e["tipe"] == "gambar"]
+             for e in _recipe_elements(recipe) if e["tipe"] == "gambar" and e["id"] in gambar_src]
     if slots:
         # F5g: which docpack image each gambar slot was read from -- for a sandboxed
         # preview (custom-report-ai) and the corpus gate only, never part of the recipe

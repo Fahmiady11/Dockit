@@ -223,8 +223,8 @@ def test_the_jabatan_names_one_official_or_none(jabatan, key):
 @pytest.mark.parametrize("box, page_h, sumber", [
     ((95, 2, 20, 20), 297, "logo_institusi"),        # T1674 / tes3: top centre, 20mm
     ((12, 15, 16.3, 20), 330, "logo_institusi"),     # example4: 16x20mm, top left
-    ((144, 155, 30, 30), 210, "foto_mahasiswa"),     # holdout10: square, low on a landscape page
-    ((73, 54, 23.2, 30.7), 297, "foto_mahasiswa"),   # holdout14: 3:4 at 18%
+    ((144, 155, 30, 30), 210, None),                 # holdout10: square, but nothing says it is a photo
+    ((73, 54, 23.2, 30.7), 297, None),               # holdout14: 3:4 at 18%, same
     ((150, 100, 8, 8), 297, None),                   # too small for a photo
     ((10, 100, 60, 60), 297, None),                  # too big for a photo
     ((10, 100, 40, 15), 297, None),                  # a wide scan with no ttd block
@@ -232,6 +232,64 @@ def test_the_jabatan_names_one_official_or_none(jabatan, key):
 def test_roles_from_geometry(box, page_h, sumber):
     x, y, w, h = (v * PT for v in box)
     assert gambar.role({"x": x, "y": y, "w": w, "h": h}, page_h_pt=page_h * PT, signatures=[]) == sumber
+
+
+def _op(x, y, w, h):
+    return {"x": x * PT, "y": y * PT, "w": w * PT, "h": h * PT, "name": "i.png"}
+
+
+def _role(op, **kw):
+    return gambar.role(op, page_h_pt=297 * PT, signatures=kw.pop("signatures", []), **kw)
+
+
+TTD = {"x": 120.0, "y": 200.0, "w": 60.0, "jabatan": "Dekan"}
+FRAME_BOX = {"op": "box", "x": 158 * PT, "y": 28 * PT, "w": 34 * PT, "h": 44 * PT}
+
+
+def test_a_photo_needs_a_frame_a_label_or_the_biodata():
+    photo = _op(160, 30, 30, 40)
+    assert _role(photo) is None
+    assert _role(photo, frames=[FRAME_BOX]) == "foto_mahasiswa"
+    assert _role(photo, runs=[{"text": "Pas Foto 3x4", "x": 150 * PT, "y": 72 * PT}]) == "foto_mahasiswa"
+    assert _role(photo, runs=[{"text": "Nama", "x": 150 * PT, "y": 72 * PT}]) is None
+    assert _role(photo, biodata=[(20.0, 60.0)]) == "foto_mahasiswa"
+    assert _role(photo, biodata=[(100.0, 130.0)]) is None
+
+
+def test_a_stamp_in_the_ttd_block_or_a_qr_in_the_penutup_is_no_photo():
+    stamp = _op(130, 205, 35, 35)
+    assert _role(stamp, signatures=[TTD], frames=[dict(FRAME_BOX, x=125 * PT, y=200 * PT, w=50 * PT, h=50 * PT)],
+                 biodata=[(190.0, 260.0)]) is None
+    qr = _op(20, 230, 22, 22)
+    assert _role(qr, frames=[dict(FRAME_BOX, x=18 * PT, y=228 * PT, w=26 * PT, h=26 * PT)], closing=True) is None
+
+
+def test_at_most_one_logo_and_one_photo_per_page_and_a_portrait_is_no_logo():
+    small, big = _op(10, 5, 15, 15), _op(90, 5, 22, 22)
+    kept, dropped = gambar.choose([(small, "logo_institusi"), (big, "logo_institusi")], [])
+    assert kept == [(big, "logo_institusi")] and dropped == [(small, "logo_institusi")]
+    a, b = _op(10, 5, 20, 20), _op(150, 5, 20, 20)
+    kept, _ = gambar.choose([(a, "logo_institusi"), (b, "logo_institusi")],
+                            [{"x": 160 * PT, "y": 8 * PT}])
+    assert kept == [(b, "logo_institusi")]
+    kept, dropped = gambar.choose([(_op(1, 30, 30, 40), "foto_mahasiswa"), (_op(50, 30, 30, 40), "foto_mahasiswa")], [])
+    assert len(kept) == 1 and len(dropped) == 1
+    assert _role(_op(95, 2, 24, 32)) is None            # 3:4 in the kop band: not a logo
+
+
+@pytest.mark.parametrize("jabatan, key", [
+    ("Ketua Yayasan", None), ("Senat Universitas", None), ("Rektor dan Dekan", None),
+    ("Dekan Fakultas Ekonomi", "dekan"), ("Wakil Ketua I", "pembantu1"), ("Ketua Program Studi", "kaprodi"),
+])
+def test_jabatan_key_refuses_a_second_match_or_an_outside_body(jabatan, key):
+    assert gambar.jabatan_key(jabatan) == key
+
+
+def test_the_recipe_holds_at_most_twenty_gambar(tmp_path, monkeypatch):
+    monkeypatch.setattr(gambar, "MAKS_GAMBAR", 0)
+    result = _build(tmp_path, G.make_image_roles_pdf)
+    assert not [e for e in _walk_all(result.recipe) if e["tipe"] == "gambar"]
+    assert any("melebihi batas" in w for w in result.warnings)
 
 
 def test_fitur_v2_names_every_gambar():
