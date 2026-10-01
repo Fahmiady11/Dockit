@@ -1470,3 +1470,45 @@ def make_warna_rekap_pdf(path) -> Path:
         pdf.line(x, top, x, top + len(rows) * row_h)
     _ttd(pdf, 120, top + len(rows) * row_h + 8)
     return _finish(pdf, path)
+
+
+# -- F5d fixtures (2026-09-30): a word's own baseline (TP-9) -----------------
+
+def make_ttd_beside_row_pdf(path) -> Path:
+    """F5d TP-9 (the Transkrip Akademik): under the mini transcript's table,
+    rows "IPK : 3.51" and "PREDIKAT : Sangat Memuaskan" on the left; on the
+    right a signature block whose date line stands 1mm (2.84pt) ABOVE the
+    PREDIKAT row -- so ingest's `_lines` (LINE_TOLERANCE 4.1pt) joins the
+    two into one line -- and whose next lines follow at a 3mm pitch. A
+    full-width note under it keeps the two sides one column."""
+    pdf = _pdf("P")
+    pdf.add_page()
+    y = _body(pdf, 12, 15) + 8
+    _text(pdf, 12, y, 4, "IPK : 3.51", size=10)
+    _text(pdf, 12, y + 5, 4, "PREDIKAT : Sangat Memuaskan", size=10)
+    _text(pdf, 130, y + 4, 4, "Kota Contoh, 1 Januari 2026", size=10)
+    _text(pdf, 130, y + 7, 4, "Ketua Program Studi", size=10)
+    _text(pdf, 130, y + 10, 4, "Head of Study Program", "I", 10)
+    _text(pdf, 130, y + 28, 4, "Dr. Contoh Pejabat", "B", 10)
+    _text(pdf, 12, y + 40, 4, "Catatan: transkrip ini sah tanpa tanda tangan basah bila dicetak dari "
+          "sistem akademik contoh.", size=9)
+    return _finish(pdf, path)
+
+
+def make_reportlab_pair_pdf(path) -> Path:
+    """F5d TP-9, the case LINE_TOLERANCE was written for (tes2's ReportLab
+    form): a bilingual label pair and, between them, its value set 3.95pt
+    (1.39mm) below the ID label -- one visual row, one `_lines` line.
+    Full-width lines between the rows keep label and value one column."""
+    pdf = _pdf("P")
+    pdf.add_page()
+    _text(pdf, 20, 20, 6, "Formulir Contoh", "B", 12)
+    for k, (label, label_en, value) in enumerate((("Tanggal Lahir", "Date of Birth", "1 Januari 2000"),
+                                                  ("Tempat Lahir", "Place of Birth", "Kota Contoh"))):
+        y = 34 + 16 * k
+        _text(pdf, 20, y, 4, label, size=10)
+        _text(pdf, 20, y + 4.2, 4, label_en, "I", 9)
+        _text(pdf, 80, y + 1.39, 4, value, size=10)
+        _text(pdf, 20, y + 9.5, 4, "Isian ini diisi sesuai dokumen kependudukan yang berlaku di daerah asal.",
+              size=9)
+    return _finish(pdf, path)

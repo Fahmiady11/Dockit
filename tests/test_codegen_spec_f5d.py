@@ -10,7 +10,7 @@ import json
 import pytest
 from pypdf import PdfReader
 
-from dockit.codegen import spec
+from dockit.codegen import ops, spec
 from dockit.codegen.spec import mk2, units
 from dockit.docpack import DocPack
 from dockit.ingest import ingest
@@ -447,3 +447,73 @@ def test_a_closing_note_under_the_footer_gives_no_warning():
     footer, taken = tabel.block_footer(mk, warnings)
     assert len(footer["baris"]) == 2 and len(taken) == 4
     assert not any("menjangkau keluar blok" in w for w in warnings)
+
+
+# ---------- TP-9: a word's own baseline ----------
+
+def _lines_json(tmp_path, maker) -> list[dict]:
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    ingest(maker(tmp_path / "t.pdf"), tmp_path / "dp")
+    return json.loads((tmp_path / "dp" / "pages" / "0001.lines.json").read_text(encoding="utf-8"))
+
+
+def _line_with(lines, text) -> list[dict]:
+    return [line for line in lines if text in " ".join(r["text"] for r in line["runs"])]
+
+
+def test_a_signature_line_joined_to_a_row_keeps_its_own_baseline(tmp_path):
+    """The Transkrip Akademik: the date line 2.84pt above the PREDIKAT row is
+    still the SAME `_lines` line (LINE_TOLERANCE unchanged), but its words
+    carry their own baseline; every other line writes no `baselines`."""
+    lines = _lines_json(tmp_path, F.make_ttd_beside_row_pdf)
+    joined = _line_with(lines, "PREDIKAT")
+    assert len(joined) == 1
+    run = joined[0]["runs"][0]
+    assert run["text"] == "PREDIKAT : Sangat Memuaskan Kota Contoh, 1 Januari 2026"
+    predikat, kota = run["baselines"][0], run["baselines"][4]
+    assert run["baselines"] == [predikat] * 4 + [kota] * 5
+    assert predikat - kota == pytest.approx(2.84, abs=0.02)
+    assert not any("baselines" in r for line in lines if line is not joined[0] for r in line["runs"])
+
+
+def test_the_reportlab_value_stays_on_its_labels_line(tmp_path):
+    """tes2's shape, the reason LINE_TOLERANCE is 4.1pt: still one line, the
+    label and its value 3.94pt apart each on their own baseline."""
+    lines = _lines_json(tmp_path, F.make_reportlab_pair_pdf)
+    pair = _line_with(lines, "Tanggal Lahir")
+    assert len(pair) == 1 and pair[0]["runs"][0]["text"] == "Tanggal Lahir 1 Januari 2000"
+    bases = pair[0]["runs"][0]["baselines"]
+    assert bases[2] - bases[0] == pytest.approx(3.94, abs=0.05)
+
+
+def test_a_run_is_cut_where_its_words_baselines_part():
+    """Words close together (no gap cut) on two baselines: two pieces, each
+    on its own; without `baselines`, one piece as before."""
+    words = [[10.0, 30.0], [32.0, 50.0], [52.0, 70.0]]
+    pieces = ops._run_pieces("a b c", words, 0, None, 2.5, baselines=[100.0, 100.0, 97.2])
+    assert [(p[0], p[6]) for p in pieces] == [("a b", 100.0), ("c", 97.2)]
+    assert [(p[0], p[6]) for p in ops._run_pieces("a b c", words, 0, None, 2.5)] == [("a b c", None)]
+
+
+def test_each_piece_stands_on_its_own_baseline_at_its_own_size(tmp_path):
+    from dockit.codegen import common
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    ingest(F.make_ttd_beside_row_pdf(tmp_path / "t.pdf"), tmp_path / "dp")
+    lines = json.loads((tmp_path / "dp" / "pages" / "0001.lines.json").read_text(encoding="utf-8"))
+    predikat, kota = _line_with(lines, "PREDIKAT")[0]["runs"][0]["baselines"][3:5]
+    runs = {op["text"]: op for op in common.build_ir(DocPack.open(tmp_path / "dp"), mode="template")
+            ["pages"][0]["ops"] if op["op"] == "run"}
+    assert runs["PREDIKAT : Sangat Memuaskan"]["baseline"] == predikat
+    assert runs["Kota Contoh, 1 Januari 2026"]["baseline"] == kota
+    assert runs["Kota Contoh, 1 Januari 2026"]["size"] == 10.0
+
+
+def test_the_date_line_stands_a_pitch_above_the_next_signature_line(tmp_path):
+    """Before F5d the date line stood on the PREDIKAT row's baseline, 1mm low,
+    against the next signature line 3mm under it."""
+    result = _build(tmp_path, F.make_ttd_beside_row_pdf)
+    teks = {e["isi"]: e for e in spec._recipe_elements(result.recipe) if e["tipe"] == "teks"}
+    date, ketua = teks["Kota Contoh, 1 Januari 2026"], teks["Ketua Program Studi"]
+    assert ketua["y"] - date["y"] == pytest.approx(3.0, abs=0.15)
+    assert date["y"] < teks["PREDIKAT : Sangat Memuaskan"]["y"]
+    assert date["font"] == ["Arial", "", 10.0]

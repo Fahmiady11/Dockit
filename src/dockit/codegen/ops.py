@@ -75,7 +75,8 @@ def _line_runs(lines, blocks, n) -> tuple[list[dict], list[str]]:
             pieces = _run_pieces(text, words, index, shift,
                                  _space_width(family, style, size),
                                  _next_run_x(line_runs, index),
-                                 colors=word_colors(run, words))
+                                 colors=word_colors(run, words),
+                                 baselines=word_baselines(run, words))
             # `room` is the width this piece REALLY had on the page, in
             # the font the page used. `map_font` may have had to
             # substitute a core font for it, and the substitute's advance
@@ -95,10 +96,20 @@ def _line_runs(lines, blocks, n) -> tuple[list[dict], list[str]]:
             # for the run's last piece, to where the next RUN on the line
             # starts (`_next_run_x`, `_capped`) -- so a piece that would
             # overprint its neighbour shrinks instead of colliding with it.
-            fitted = min(_run_size(piece, family, style, size, room)
-                         for piece, _x0, _x1, room, _ink, _spans in pieces)
+            #
+            # F5d TP-9: "one stretch of type" is one SOURCE line -- pieces
+            # standing on their own baseline (`baselines`) are sized apart
+            # from the rest of the run, so a signature line joined to a
+            # table row keeps its own size.
+            fitted: dict = {}
+            for piece, _x0, _x1, room, _ink, _spans, own in pieces:
+                fitted[own] = min(fitted.get(own, size), _run_size(piece, family, style, size, room))
             baseline = line.get("baseline")
-            for piece, x0, x1, _room, ink, spans in pieces:
+            for piece, x0, x1, _room, ink, spans, own in pieces:
+                if own is not None:
+                    piece_baseline = own
+                else:
+                    piece_baseline = float(baseline) if baseline is not None else None
                 op = {
                     "op": "run", "x": round(x0, 2), "y": top,
                     "w": round(x1 - x0, 2), "h": height, "text": piece,
@@ -107,14 +118,14 @@ def _line_runs(lines, blocks, n) -> tuple[list[dict], list[str]]:
                     # The PHP emitters never read it.
                     "ink_w": round(max(ink - x0, 0.0), 2),
                     "family": family, "style": style,
-                    "size": fitted,
+                    "size": fitted[own],
                     "color": font.get("color"), "align": "L",
                     # The source's own baseline, when the line sidecar
                     # recorded one. `emit.page_ops` stands the type on it
                     # instead of letting each library centre the text in
                     # the box its own way -- see `emit.run_lines`.
-                    "baseline": (round(float(baseline), 2)
-                                 if baseline is not None else None),
+                    "baseline": (round(piece_baseline, 2)
+                                 if piece_baseline is not None else None),
                 }
                 if spans is not None:
                     # F4c: the piece's own colours, stretch by stretch --
@@ -138,6 +149,19 @@ def word_colors(run, words) -> list | None:
     if not isinstance(colors, list) or len(colors) != len(words):
         return None
     return colors
+
+
+def word_baselines(run, words) -> list | None:
+    """The run's per-word baselines (`lines.json` `baselines`, F5d TP-9), or
+    None -- for a run ingest wrote without them (every word on the line's
+    baseline) and for a list not parallel to `words`, as `word_colors`."""
+    baselines = run.get("baselines")
+    if not isinstance(baselines, list) or len(baselines) != len(words):
+        return None
+    return baselines
+
+
+BASELINE_CUT_PT = 1.0    # F5d: words whose own baselines differ by more are two source lines
 
 
 def colour_spans(tokens, colors) -> list[list]:
@@ -246,7 +270,7 @@ def _whole(text, words, limit=None):
     x0 = float(words[0][0])
     ink = float(words[-1][1])
     x1 = _capped(x0, ink, limit)
-    return (text, x0, x1, round(x1 - x0, 2), ink, None)
+    return (text, x0, x1, round(x1 - x0, 2), ink, None, None)
 
 
 def _capped(x0, edge, limit):
@@ -388,8 +412,14 @@ def _cut_points(tokens, words, index, shift, space):
     return cuts, pinned
 
 
-def _run_pieces(text, words, index, shift, space, limit=None, colors=None):
-    """``(text, x0, x1, room, ink_x1, spans)`` for each piece the run at `index` is drawn as.
+def _run_pieces(text, words, index, shift, space, limit=None, colors=None, baselines=None):
+    """``(text, x0, x1, room, ink_x1, spans, baseline)`` for each piece the run at `index` is drawn as.
+
+    `baseline` (F5d TP-9) is the piece's own baseline, from `baselines` --
+    the run's per-word baselines -- and None without them. The run is also
+    cut wherever two neighbouring words stand more than BASELINE_CUT_PT
+    apart: they are two source lines `_lines` joined, and a piece is drawn
+    on one baseline. Without `baselines` nothing here changes.
 
     `spans` (F4c) is the piece's text cut where its words' colour changes
     (`colour_spans`), from `colors` -- the run's per-word colours, parallel
@@ -437,6 +467,9 @@ def _run_pieces(text, words, index, shift, space, limit=None, colors=None):
         return [_whole(text, words, limit)]
 
     cuts, pinned = _cut_points(tokens, words, index, shift, space)
+    if baselines is not None:
+        cuts |= {i for i in range(1, len(tokens))
+                 if abs(float(baselines[i]) - float(baselines[i - 1])) > BASELINE_CUT_PT}
     # A cut at token 0 starts no new piece -- the run already starts
     # there -- but it can still PIN that piece, which is the case of a
     # colon that opens its run because the label ran out in the one
@@ -469,8 +502,9 @@ def _run_pieces(text, words, index, shift, space, limit=None, colors=None):
                 limit)
         spans = (colour_spans(tokens[start:stop], colors[start:stop])
                  if colors is not None else None)
+        own = float(baselines[start]) if baselines is not None else None
         pieces.append((" ".join(tokens[start:stop]), x0, edge,
-                       round(max(edge - x0, 0.0), 2), ink, spans))
+                       round(max(edge - x0, 0.0), 2), ink, spans, own))
     return pieces
 
 
@@ -1592,6 +1626,10 @@ def _deal_cell(cell, text, cuts, x1):
             piece_run["colors"] = run["colors"][start:stop]
         else:
             piece_run.pop("colors", None)
+        if word_baselines(run, words) is not None:
+            piece_run["baselines"] = run["baselines"][start:stop]     # F5d, as `colors`
+        else:
+            piece_run.pop("baselines", None)
         out.append((bounds[order], {
             **cell, "bbox": box,
             "lines": [[float(words[start][0]), records[0]["bbox"][1],

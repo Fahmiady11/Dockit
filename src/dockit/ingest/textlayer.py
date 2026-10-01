@@ -12,6 +12,11 @@ from .roles import (HEADING_MAX_LINES, HEADING_SIZE_RATIO,
 # even though their font boxes do not share a top.  Keep a small margin above
 # that observed offset without reaching the normal 9-12pt line pitch.
 LINE_TOLERANCE = 4.1      # points of vertical wobble still counted one line
+# F5d TP-9: one tolerance cannot tell a ReportLab value shifted 3.95pt onto its
+# label's row from two source lines 2.84pt apart that `_lines` joins -- so the
+# line stays one, and a word standing more than this far off the line's own
+# baseline keeps its own (`baselines`, see `_runs_of_line`).
+BASELINE_SPLIT_PT = 1.0
 GUTTER_MIN_WIDTH = 18.0   # points of empty vertical band that marks a column
 MIXED_GUTTER_MIN_LINES = 2  # one wide word gap is not a column section
 MIXED_GUTTER_CENTER_RANGE = (1.0 / 3.0, 2.0 / 3.0)
@@ -478,7 +483,7 @@ def _line_height(line) -> float:
     return max(w["bottom"] for w in line) - min(w["top"] for w in line)
 
 
-def _runs_of_line(line: list[dict], chars: list[dict]) -> list[dict]:
+def _runs_of_line(line: list[dict], chars: list[dict], baseline: float | None = None) -> list[dict]:
     """One line's words, grouped into runs of a single face.
 
     A run breaks wherever `(fontname, size)` changes, which is what makes a
@@ -511,6 +516,16 @@ def _runs_of_line(line: list[dict], chars: list[dict]) -> list[dict]:
     run's `font.color` is the dominant one and says everything about a
     run of one colour, so such a run -- every run of a one-colour
     document -- is written exactly as before. See `_word_colors`.
+
+    `baselines` (F5d, TP-9) is each word's own baseline, parallel to
+    `words`, written only when some word of the run stands more than
+    BASELINE_SPLIT_PT off the LINE's `baseline` (`_line_record` passes it):
+    `_lines` joins words whose tops lie within LINE_TOLERANCE, which is one
+    visual row for a ReportLab form but two source lines for a signature
+    block beside a table row. The run itself is unchanged -- text, words
+    and font as before -- so no reader of runs sees another line; codegen
+    ops stand each piece on its own baseline. A word nothing measurable
+    lies in takes the line's baseline.
     """
     grouped: list[tuple[tuple[str, float], list[dict]]] = []
     for word in line:
@@ -536,8 +551,26 @@ def _runs_of_line(line: list[dict], chars: list[dict]) -> list[dict]:
         colors = _word_colors(words, chars)
         if len({c for c in colors if c is not None}) > 1:
             run["colors"] = colors
+        if baseline is not None:
+            bases = _word_baselines(words, chars)
+            if any(b is not None and abs(b - baseline) > BASELINE_SPLIT_PT for b in bases):
+                run["baselines"] = [round(b if b is not None else baseline, 2) for b in bases]
         runs.append(run)
     return runs
+
+
+def _word_baselines(words: list[dict], chars: list[dict]) -> list[float | None]:
+    """Each word's own baseline (`fonts.baseline_in` over the word's box),
+    None where nothing measurable lies in it; `chars` narrowed to the run's
+    box once, as `_word_colors` does."""
+    x0 = min(w["x0"] for w in words)
+    top = min(w["top"] for w in words)
+    x1 = max(w["x1"] for w in words)
+    bottom = max(w["bottom"] for w in words)
+    near = [char for char in chars
+            if x0 <= (char["x0"] + char["x1"]) / 2 <= x1
+            and top <= (char["top"] + char["bottom"]) / 2 <= bottom]
+    return [fonts.baseline_in(near, (w["x0"], w["top"], w["x1"], w["bottom"])) for w in words]
 
 
 def _word_colors(words: list[dict], chars: list[dict]) -> list[str | None]:
@@ -572,11 +605,11 @@ def _line_record(line: list[dict], block_id: str, chars: list[dict]) -> dict:
             round(min(w["top"] for w in line), 2),
             round(max(w["x1"] for w in line), 2),
             round(max(w["bottom"] for w in line), 2)]
-    record = {"block": block_id, "bbox": bbox,
-              "runs": _runs_of_line(line, chars)}
     # Where the glyphs sit on the bbox -- see `fonts.baseline_in`. Only
     # when measurable; a consumer treats its absence as "use the bbox".
     baseline = fonts.baseline_in(chars, bbox)
+    record = {"block": block_id, "bbox": bbox,
+              "runs": _runs_of_line(line, chars, baseline)}
     if baseline is not None:
         record["baseline"] = baseline
     return record

@@ -32,8 +32,10 @@ F5A_CHANGED = {"make_zero_padded_page_numbers_pdf:spec"}
 
 # F5d: outputs that legitimately change since BASE, each with the JSON paths
 # (`_diff_paths` notation, `*` = any index) it may change -- and must change
-# at least one of (`test_f5d_each_allowlisted_output_differs_only_where_it_says`).
-F5D_CHANGED: dict[str, set[str]] = {
+# at least one of -- or "positions": only where its elements stand (their `y`,
+# and so their order and ids) may change (`_positions_dropped`). Checked by
+# `test_f5d_each_allowlisted_output_differs_only_where_it_says`.
+F5D_CHANGED: dict[str, set[str] | str] = {
     # item 4 + E1: the name column reaches the SKS heading, the SKS values and
     # the two headings are read against the new edge
     "make_mk2_long_names_pdf:spec": {"[0].tabel_mk.blok[0].kolom[2]", "[0].tabel_mk.blok[0].kolom[3]",
@@ -45,7 +47,28 @@ F5D_CHANGED: dict[str, set[str]] = {
     "make_unruled_column_face_pdf:spec": {"[0].tabel_mk.font_kolom"},
     # TP-3: the right block's label | value rows move from penutup into tabel_mk@2's footer
     "make_two_block_uneven_footer_pdf:spec": {"[0].tabel_mk.footer", "[0].penutup.elemen"},
+    # TP-9: the words off their line's baseline carry their own (`baselines`); the date line
+    # joined to the PREDIKAT row stands on its own baseline in the recipe
+    "make_ttd_beside_row_pdf:pages/0001.lines.json": {"[*].runs[*].baselines"},
+    "make_ttd_beside_row_pdf:spec": "positions",
+    "make_reportlab_pair_pdf:pages/0001.lines.json": {"[*].runs[*].baselines"},
+    "make_reportlab_pair_pdf:spec": "positions",
 }
+
+
+def _positions_dropped(value):
+    """A recipe payload with every element's `id` and `y` dropped and each
+    element list sorted: what is left when only where a line stands moved
+    (and with it the elements' reading order and so their ids)."""
+    if isinstance(value, list):
+        items = [_positions_dropped(v) for v in value]
+        if all(isinstance(v, dict) and "tipe" in v for v in value) and value:
+            items.sort(key=lambda v: json.dumps(v, sort_keys=True))
+        return items
+    if isinstance(value, dict):
+        drop = ("id", "y") if "tipe" in value else ()
+        return {k: _positions_dropped(v) for k, v in value.items() if k not in drop}
+    return value
 
 
 def _payload(src, name: str) -> dict:
@@ -140,6 +163,11 @@ def test_f5d_each_allowlisted_output_differs_only_where_it_says(base_src, key):
     names for it and nowhere else."""
     name, part = key.split(":", 1)
     before, after = _payload(base_src, name)[part], _payload(REPO / "src", name)[part]
+    if F5D_CHANGED[key] == "positions":
+        assert before != after, f"{key} no longer differs from {BASE}: drop it from F5D_CHANGED"
+        assert _positions_dropped(before) == _positions_dropped(after), \
+            f"{key} differs from {BASE} in more than where its elements stand"
+        return
     diff = _diff_paths(before, after)
     assert diff, f"{key} no longer differs from {BASE}: drop it from F5D_CHANGED"
     stray = sorted(p for p in diff if not _allowed(p, F5D_CHANGED[key]))
