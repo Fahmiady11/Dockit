@@ -20,6 +20,7 @@ BASELINE_SPLIT_PT = 1.0
 # F5g: a run whose glyphs stand this far apart inside its words (the median
 # gap, over at least SPACING_MIN_GAPS gaps) was set with letter spacing (Tc)
 SPACING_MIN_PT = 0.3
+SPACING_STEADY_PT = 0.2          # F5g: most gaps lie within this of their median
 SPACING_MIN_GAPS = 3
 GUTTER_MIN_WIDTH = 18.0   # points of empty vertical band that marks a column
 MIXED_GUTTER_MIN_LINES = 2  # one wide word gap is not a column section
@@ -592,7 +593,12 @@ def _char_spacing(words: list[dict], chars: list[dict]) -> float | None:
     if len(gaps) < SPACING_MIN_GAPS:
         return None
     median = statistics.median(gaps)
-    return round(median, 2) if median >= SPACING_MIN_PT else None
+    if median < SPACING_MIN_PT:
+        return None
+    # letter spacing is one gap repeated; a run whose gaps vary (a column gap, a
+    # tab leader) was merely set wide apart
+    steady = sum(1 for g in gaps if abs(g - median) <= SPACING_STEADY_PT)
+    return round(median, 2) if steady * 2 > len(gaps) else None
 
 
 def _word_baselines(words: list[dict], chars: list[dict]) -> list[float | None]:

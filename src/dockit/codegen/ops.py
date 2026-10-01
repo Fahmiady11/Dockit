@@ -137,7 +137,8 @@ def _line_runs(lines, blocks, n) -> tuple[list[dict], list[str]]:
                     op["spasi"] = float(run["spasi"])
                     op["spasi_text"] = spaced_text(text, words, op["spasi"], size)
                     op["spasi_size"] = spaced_size(op["spasi_text"], family, style, size,
-                                                   op["spasi"], pieces[0][3])
+                                                   op["spasi"], pieces[0][3],
+                                                   ink=pieces[0][4] - pieces[0][1])
                 if spans is not None:
                     # F4c: the piece's own colours, stretch by stretch --
                     # read by the spec target only (`spec.text.colour_of`,
@@ -176,15 +177,19 @@ BASELINE_CUT_PT = 1.0    # F5d: words whose own baselines differ by more are two
 SPACED_WORD_EM = 0.15    # F5g: a gap this much (x size) over the letter spacing parts two words
 
 
-def spaced_size(text: str, family: str, style: str, size: float, spasi: float, room: float) -> float:
+def spaced_size(text: str, family: str, style: str, size: float, spasi: float, room: float,
+                ink: float | None = None) -> float:
     """F5g: the run's size for the spec target's spaced text -- the source size
-    when the text plus its letter spacing fits `room`, else narrowed like
-    `fit.fitted_size` (never under `fit.MIN_SCALE`). `size` itself was fitted
-    to the run's text with a space between every letter, which is too wide."""
+    when the text plus its letter spacing fits the run's own ink (never more
+    than `room`), else narrowed like `fit.fitted_size` (never under
+    `fit.MIN_SCALE`). `size` is the SOURCE size the caller passes, not the
+    run's fitted one (which was fitted to a space between every letter)."""
     if not text or not fit.measurable(text) or size <= 0:
         return size
     natural = fit.width(text, family, style, size)
     extra = len(text) * round(spasi, 1)     # Tc after every byte (the recipe keeps one decimal)
+    if ink is not None:
+        room = min(room, ink + round(spasi, 1))     # the ink has no trailing Tc; the engine counts one
     if natural + extra <= room + fit.TOLERANCE:
         return size
     scale = max((room - extra) / natural, fit.MIN_SCALE) if natural > 0 else 1.0

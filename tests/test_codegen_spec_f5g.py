@@ -447,3 +447,37 @@ def test_a_hanging_indent_must_leave_room_for_the_text():
     assert not paragraf.hang_fits(14.0, 16.0)
     assert not paragraf.hang_fits(10.0, 12.0)
     assert paragraf.hang_fits(9.9, 12.0)
+
+
+# ---------- W3 hardening ----------
+
+def _glyphs(xs, width=5.0):
+    chars = [{"text": "a", "x0": x, "x1": x + width, "top": 10.0, "bottom": 20.0} for x in xs]
+    words = [{"x0": xs[0], "x1": xs[-1] + width, "top": 10.0, "bottom": 20.0}]
+    return words, chars
+
+
+def test_only_steady_gaps_are_letter_spacing():
+    from dockit.ingest import textlayer
+    steady = [i * 6.5 for i in range(8)]                        # 1.5pt between glyphs
+    assert textlayer._char_spacing(*_glyphs(steady)) == 1.5
+    column = [0.0, 5.0, 10.0, 15.0, 20.0, 60.0, 65.0, 70.0]    # one wide column gap among 0pt ones
+    assert textlayer._char_spacing(*_glyphs(column)) is None
+    ragged = [0.0, 7.0, 16.0, 22.0, 33.0, 38.0, 52.0, 58.0]     # every gap different
+    assert textlayer._char_spacing(*_glyphs(ragged)) is None
+
+
+def test_a_spacing_over_the_engine_range_is_dropped_not_clamped():
+    from dockit.codegen.spec import text
+    warnings = []
+    element = text.teks(dict(_spaced_run(""), spasi=17.35), warnings=warnings)
+    assert "spasi_huruf" not in element and any("melebihi batas" in w for w in warnings)
+    assert text.teks(_spaced_run(""), warnings=[])["spasi_huruf"] == 1.5
+
+
+def test_spaced_size_fits_the_ink_and_the_trailing_tc():
+    from dockit.codegen import ops
+    free = ops.spaced_size("ABC", "helvetica", "", 12.0, 1.0, 400.0)
+    assert free == 12.0
+    assert ops.spaced_size("ABC", "helvetica", "", 12.0, 1.0, 400.0, ink=20.0) < 12.0
+    assert ops.spaced_size("ABC", "helvetica", "", 12.0, 1.0, 400.0, ink=400.0) == 12.0

@@ -196,9 +196,9 @@ def teks(run: dict, *, align: str = "L", ident: str | None = None,
         # F5g: letter spacing as the engine's Tc (pt, recipe v2; PdfSpecValidator -2..5)
         spacing = round(float(run["spasi"]), 1)
         if spacing > SPASI_MAX_PT:
-            warnings.append(f"{label}: spasi huruf {spacing}pt -> {SPASI_MAX_PT}pt (batas resep)")
-            spacing = SPASI_MAX_PT
-        if "U" in str(face[1]).upper():
+            # more than the engine takes is not letter spacing but a wide gap: no field
+            warnings.append(f"{label}: spasi huruf {spacing}pt melebihi batas {SPASI_MAX_PT}pt; dibuang")
+        elif "U" in str(face[1]).upper():
             # the engine rejects spasi_huruf together with an underlined style
             warnings.append(f"{label}: spasi huruf {spacing}pt dibuang (gaya {face[1]} bergaris bawah)")
         else:

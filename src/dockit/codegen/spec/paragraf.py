@@ -34,16 +34,16 @@ from . import text, units
 
 LIST_MARK = re.compile(r"^(\(?\d{1,2}[.)]|[a-zA-Z][.)]|[-•–])$")
 HANG_MM = (1.5, 15.0)
+PITCH_TOL_PT = 0.6
+EDGE_TOL_PT = 2.0
+LEFT_TOL_PT = 1.5
+MAX_GROW = 1.25
 HANG_ROOM_MM = 2 * 1.000125      # PdfSpecValidator: inden_gantung < w - 2 x cMargin
 
 
 def hang_fits(indent_mm: float, w_mm: float) -> bool:
     """The engine refuses an indent that leaves no room for the text."""
     return indent_mm < w_mm - HANG_ROOM_MM
-PITCH_TOL_PT = 0.6
-EDGE_TOL_PT = 2.0
-LEFT_TOL_PT = 1.5
-MAX_GROW = 1.25
 
 
 def _line(chunk: list[dict]) -> dict | None:
