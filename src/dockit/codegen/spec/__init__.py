@@ -1228,7 +1228,12 @@ def build(pack, *, pages: list[int] | None = None, jenis: str | None = None,
         # F5g W2: images -> gambar slots naming a SIAKAD asset key (never the image itself).
         # Known limit: an image the PDF clips is placed at its unclipped box.
         frames = [g for g in graphic if g["op"] == "box"]
-        bio_rows = [(_top_mm(e), _bottom_mm(e)) for w_, e in placed if e["tipe"] == "biodata"]
+        bio = [(_top_mm(e), _bottom_mm(e)) for w_, e in placed if e["tipe"] == "biodata"]
+        # biodata counts as photo evidence on the table's first page only; no ttd block is
+        # looked for on a single/tambahan/awal page (its runs are never "closing"), so a
+        # photo there needs a tight frame or a label
+        bio_rows = ((min(b[0] for b in bio), max(b[1] for b in bio))
+                    if bio and section == "table" and n == head_page else None)
         candidates = []
         for k, op in enumerate(op for op in page["ops"] if op["op"] == "image"):
             probe = gambar.element(op, "logo_institusi", "")

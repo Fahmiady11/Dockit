@@ -193,7 +193,7 @@ def test_each_image_becomes_a_slot_by_its_role_and_never_carries_the_image(tmp_p
     slots = {e["sumber"]: e for e in _walk_all(result.recipe) if e["tipe"] == "gambar"}
     assert sorted(slots) == ["foto_mahasiswa", "logo_institusi", "ttd:kaprodi"]
     assert {k: (e["x"], e["w"], e["h"]) for k, e in slots.items()} == {
-        "logo_institusi": (95.0, 20.0, 20.0), "foto_mahasiswa": (160.0, 30.0, 40.0), "ttd:kaprodi": (120.0, 40.0, 15.0)}
+        "logo_institusi": (95.0, 20.0, 20.0), "foto_mahasiswa": (112.0, 30.0, 40.0), "ttd:kaprodi": (120.0, 40.0, 15.0)}
     assert set(slots["logo_institusi"]) == {"tipe", "id", "x", "y", "w", "h", "sumber"}
     text = json.dumps(result.recipe)
     assert ".png" not in text and "images/" not in text and "base64" not in text
@@ -252,8 +252,8 @@ def test_a_photo_needs_a_frame_a_label_or_the_biodata():
     assert _role(photo, frames=[FRAME_BOX]) == "foto_mahasiswa"
     assert _role(photo, runs=[{"text": "Pas Foto 3x4", "x": 150 * PT, "y": 72 * PT}]) == "foto_mahasiswa"
     assert _role(photo, runs=[{"text": "Nama", "x": 150 * PT, "y": 72 * PT}]) is None
-    assert _role(photo, biodata=[(20.0, 60.0)]) == "foto_mahasiswa"
-    assert _role(photo, biodata=[(100.0, 130.0)]) is None
+    assert _role(photo, biodata=(20.0, 60.0), runs=_rows(130, 140)) == "foto_mahasiswa"      # beside, level
+    assert _role(photo, biodata=(100.0, 130.0), runs=_rows(130, 140)) is None
 
 
 def test_a_stamp_in_the_ttd_block_or_a_qr_in_the_penutup_is_no_photo():
@@ -301,3 +301,53 @@ def test_fitur_v2_names_every_gambar():
 def _walk_all(recipe):
     from dockit.codegen.spec import _recipe_elements
     return list(_recipe_elements(recipe))
+
+
+def test_only_a_tight_frame_counts_not_a_page_border():
+    qr = _op(100, 100, 22, 22)
+    border = {"op": "box", "x": 10 * PT, "y": 10 * PT, "w": 190 * PT, "h": 277 * PT}
+    assert _role(_op(100, 100, 30, 40), frames=[border]) is None
+    assert _role(_op(100, 100, 30, 40), frames=[dict(border, x=98 * PT, y=98 * PT, w=34 * PT, h=44 * PT)]) \
+        == "foto_mahasiswa"
+    assert _role(qr, frames=[border]) is None
+
+
+def _rows(*ends):
+    """Biodata-like runs at y 30..80mm, each from x 12mm to `ends` mm (ink)."""
+    return [{"text": "Nama", "x": 12 * PT, "y": (30 + 10 * i) * PT, "w": (e - 12) * PT} for i, e in enumerate(ends)]
+
+
+def test_biodata_evidence_is_beside_level_and_near():
+    bio, rows = (30.0, 80.0), _rows(130, 140, 135)
+    assert _role(_op(160, 30, 30, 40), biodata=bio, runs=rows) == "foto_mahasiswa"
+    assert _role(_op(190, 40, 20, 20), biodata=bio, runs=rows) is None        # 70mm past the ink: far right
+    assert _role(_op(160, 5, 30, 40), biodata=bio, runs=rows) is None          # top right, above the rows
+    assert _role(_op(100, 30, 30, 40), biodata=bio, runs=rows) is None         # on top of the text
+    assert _role(_op(160, 30, 30, 40), biodata=None, runs=rows) is None        # not the first table page
+
+
+def test_a_stamp_on_a_page_without_a_table_needs_a_frame_or_a_label(tmp_path):
+    stamp = _op(160, 30, 30, 40)
+    assert _role(stamp, biodata=None) is None
+    assert _role(stamp, frames=[FRAME_BOX]) == "foto_mahasiswa"
+
+
+@pytest.mark.parametrize("text, near", [
+    ("Foto", True), ("PAS FOTO 3x4", True), ("Photo", True), ("Foto copy KTP", False),
+    ("fotokopi ijazah", False), ("Pas foto copy", False), ("Fotografer", False),
+])
+def test_the_label_is_a_whole_word_foto_and_not_a_copy(text, near):
+    photo = _op(160, 30, 30, 40)
+    assert (_role(photo, runs=[{"text": text, "x": 150 * PT, "y": 75 * PT}]) == "foto_mahasiswa") is near
+
+
+def test_a_label_beyond_25mm_is_too_far():
+    assert _role(_op(160, 30, 30, 40), runs=[{"text": "Foto", "x": 100 * PT, "y": 120 * PT}]) is None
+
+
+@pytest.mark.parametrize("jabatan, key", [
+    ("Dekan / Ketua Program Studi", None), ("Kaprodi / Dekan", None), ("Wakil Ketua I / Dekan", None),
+    ("Wakil Rektor I dan Rektor", None), ("Wakil Rektor I", "pembantu1"),
+])
+def test_jabatan_with_two_officials_is_none(jabatan, key):
+    assert gambar.jabatan_key(jabatan) == key

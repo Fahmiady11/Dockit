@@ -97,7 +97,7 @@ def make_image_roles_pdf(path, *, signature: bool = True) -> Path:
     pdf.add_page()
     pdf.image(io.BytesIO(_png((200, 200), (20, 60, 160))), x=95, y=2, w=20, h=20)
     bottom = _body(pdf, 12, 25)
-    pdf.image(io.BytesIO(_png((300, 400), (200, 200, 200))), x=160, y=30, w=30, h=40)
+    pdf.image(io.BytesIO(_png((300, 400), (200, 200, 200))), x=112, y=30, w=30, h=40)
     pdf.image(io.BytesIO(_png((50, 50), (0, 160, 0))), x=150, y=bottom - 20, w=8, h=8)
     _ttd(pdf, 120, bottom + 8)
     if signature:

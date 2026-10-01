@@ -47,10 +47,12 @@ JABATAN = (
 
 
 OUTSIDE = re.compile(r"\b(yayasan|senat|dewan|badan|komite|panitia)\b")
-SUBSUMES = {"pembantu1": ("ketua", "rektor", "dekan"), "kaprodi": ("ketua", "dekan")}
 MAKS_GAMBAR = 20            # PdfSpecValidator: gambar per recipe
-FOTO_LABEL = re.compile(r"\b(pas\s*)?(foto|photo)\b", re.I)
-LABEL_NEAR_MM = 40.0
+FOTO_LABEL = re.compile(r"\b(pas\s*)?(foto|photo)\b(?!\s*-?\s*(copy|kopi))", re.I)
+FOTO_COPY = re.compile(r"\b(copy|fotokopi|fotocopy|photocopy|kopi)\b", re.I)
+LABEL_NEAR_MM = 25.0
+BIODATA_BESIDE_MM = 30.0
+FRAME_MAX_RATIO = 1.5
 FRAME_SLACK_MM = 1.5
 PORTRAIT = (1.3, 1.37)      # h/w of a 3:4 photo; example4's 16x20 crest (1.25) is not one
 
@@ -61,17 +63,20 @@ def jabatan_key(jabatan: str) -> str | None:
     """`dekan` for "Dekan,", `kaprodi` for "Ketua Program Studi", `pembantu1`
     for "Wakil Ketua I". None when the title names an outside body (yayasan,
     senat), another deputy ("Wakil Dekan"), more than one official, or none.
-    A key that another one's wording contains ("Ketua" in "Ketua Program
-    Studi" or "Wakil Ketua I") does not count as a second match."""
+    The words of one match are used up ("Ketua" in "Ketua Program Studi" or
+    "Wakil Ketua I" is not a second official), but a "Dekan" or "Rektor" left
+    over after them is."""
     text = re.sub(r"[^a-z0-9 ]+", " ", (jabatan or "").lower())
     if OUTSIDE.search(text):
         return None
-    keys = [key for key, pattern in JABATAN if pattern.search(text)]
-    covered = {c for key in keys for c in SUBSUMES.get(key, ())}
-    keys = [k for k in keys if k not in covered]
+    whole, keys = text, []
+    for key, pattern in JABATAN:      # a wording one key matched is not read again by a later one
+        if pattern.search(text):
+            keys.append(key)
+            text = pattern.sub(" ", text)
     if len(keys) != 1:
         return None
-    if keys[0] != "pembantu1" and DEPUTY.search(text):
+    if keys[0] != "pembantu1" and DEPUTY.search(whole):
         return None
     return keys[0]
 
@@ -88,13 +93,16 @@ def _on_signature(op: dict, signatures: list[dict]) -> bool:
 
 
 def _framed(op: dict, frames: list[dict]) -> bool:
-    """Inside, or coinciding with, a kotak frame (within FRAME_SLACK_MM)."""
+    """Inside, or coinciding with, a TIGHT kotak frame: within FRAME_SLACK_MM
+    round the image and no side more than FRAME_MAX_RATIO times the image's
+    (a page border or a panel that happens to enclose it is no photo frame)."""
     x0, y0, x1, y1 = _mm_box(op)
     for f in frames:
         fx0, fy0 = units.mm(f["x"]), units.mm(f["y"])
-        fx1, fy1 = fx0 + units.mm(f["w"]), fy0 + units.mm(f["h"])
+        fw, fh = units.mm(f["w"]), units.mm(f["h"])
         if (fx0 - FRAME_SLACK_MM <= x0 and fy0 - FRAME_SLACK_MM <= y0
-                and x1 <= fx1 + FRAME_SLACK_MM and y1 <= fy1 + FRAME_SLACK_MM):
+                and x1 <= fx0 + fw + FRAME_SLACK_MM and y1 <= fy0 + fh + FRAME_SLACK_MM
+                and fw <= FRAME_MAX_RATIO * (x1 - x0) and fh <= FRAME_MAX_RATIO * (y1 - y0)):
             return True
     return False
 
@@ -102,7 +110,8 @@ def _framed(op: dict, frames: list[dict]) -> bool:
 def _labelled(op: dict, runs: list[dict]) -> bool:
     x0, y0, x1, y1 = _mm_box(op)
     for r in runs:
-        if not FOTO_LABEL.search(r.get("text") or ""):
+        text = r.get("text") or ""
+        if not FOTO_LABEL.search(text) or FOTO_COPY.search(text):
             continue
         rx, ry = units.mm(r["x"]), units.mm(r["y"])
         if x0 - LABEL_NEAR_MM <= rx <= x1 + LABEL_NEAR_MM and y0 - LABEL_NEAR_MM <= ry <= y1 + LABEL_NEAR_MM:
@@ -110,15 +119,41 @@ def _labelled(op: dict, runs: list[dict]) -> bool:
     return False
 
 
+def _beside_biodata(op: dict, biodata: tuple[float, float] | None, runs: list[dict]) -> bool:
+    """Level with the biodata rows and beside their ink: no run of those rows
+    crosses the image's x range, and the nearest one ends (or starts) within
+    BIODATA_BESIDE_MM of it. `biodata` is (top, bottom) mm of the block, given
+    on the table's first page only."""
+    if biodata is None:
+        return False
+    top, bottom = biodata
+    x0, y0, x1, y1 = _mm_box(op)
+    if not (y1 >= top and y0 <= bottom and y0 >= top - 5):
+        return False
+    left_end = right_start = None
+    for r in runs:
+        if not top - 1 <= units.mm(r["y"]) <= bottom + 1:
+            continue
+        rx0 = units.mm(r["x"])
+        rx1 = units.mm(float(r["x"]) + float(r.get("ink_w", r.get("w", 0.0))))
+        if rx1 > x0 and rx0 < x1:
+            return False
+        if rx1 <= x0:
+            left_end = max(left_end or 0.0, rx1)
+        else:
+            right_start = rx0 if right_start is None else min(right_start, rx0)
+    return ((left_end is not None and x0 - left_end <= BIODATA_BESIDE_MM)
+            or (right_start is not None and right_start - x1 <= BIODATA_BESIDE_MM))
+
+
 def role(op: dict, *, page_h_pt: float, signatures: list[dict], frames: list[dict] | None = None,
-         runs: list[dict] | None = None, biodata: list[tuple[float, float]] | None = None,
+         runs: list[dict] | None = None, biodata: tuple[float, float] | None = None,
          closing: bool = False) -> str | None:
     """The asset key an image op (pt, page-top origin) stands for, or None.
 
     A photo needs more than its shape: it must lie outside every ttd block and
     outside the closing area, and sit in a kotak frame, beside a "foto" label,
-    or alongside the page's biodata (`biodata`: (top, bottom) mm of each
-    biodata element). `frames` are kotak ops, `runs` text runs (pt)."""
+    or beside the biodata block (`biodata`, first table page only). `frames` are kotak ops, `runs` text runs (pt)."""
     w_mm, h_mm = units.mm(op["w"]), units.mm(op["h"])
     if w_mm <= 0 or h_mm <= 0:
         return None
@@ -129,9 +164,7 @@ def role(op: dict, *, page_h_pt: float, signatures: list[dict], frames: list[dic
     if (FOTO_MM[0] <= min(w_mm, h_mm) and max(w_mm, h_mm) <= FOTO_MM[1]
             and any(low <= ratio <= high for low, high in FOTO_RATIOS)
             and not closing and not _on_signature(op, signatures)):
-        _, y0, _, y1 = _mm_box(op)
-        if (_framed(op, frames or []) or _labelled(op, runs or [])
-                or any(y1 >= top - 5 and y0 <= bottom + 5 for top, bottom in (biodata or []))):
+        if _framed(op, frames or []) or _labelled(op, runs or []) or _beside_biodata(op, biodata, runs or []):
             return "foto_mahasiswa"
     if (w_mm / h_mm >= TTD_RATIO_MIN and TTD_W_MM[0] <= w_mm <= TTD_W_MM[1]
             and TTD_H_MM[0] <= h_mm <= TTD_H_MM[1]):
