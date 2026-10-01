@@ -368,13 +368,14 @@ def test_a_footer_the_validator_would_reject_stays_penutup(tmp_path, monkeypatch
 
 def _footer_mk(rows):
     """A fake MkTable: last block columns at x 100/120/140/160/180 pt; `rows`
-    is a list of rows, each a list of (x0, x1, text) cells at its top."""
+    is a list of rows, each a list of (x0, x1, text[, dy]) cells at its top
+    (+ dy pt)."""
     from types import SimpleNamespace
     from dockit.codegen.spec import tabel
     cells = []
     for k, row in enumerate(rows):
-        top = 300.0 + 20.0 * k
-        for x0, x1, text in row:
+        for x0, x1, text, *dy in row:
+            top = 300.0 + 20.0 * k + sum(dy)
             run = {"text": text, "font": {"family": "Arial", "bold": True, "italic": False, "size": 9.0},
                    "words": [[x0 + 2.0, x0 + 12.0]]}
             record = {"runs": [run], "bbox": [x0 + 2.0, top + 2.0, x0 + 12.0, top + 12.0]}
@@ -395,6 +396,7 @@ def test_a_note_across_the_table_ends_the_block_footer():
     footer, taken = tabel.block_footer(mk, warnings)
     assert [[s["isi"] for s in b["sel"]] for b in footer["baris"]] == [["Jumlah", "24"]]
     assert [c["line_records"][0]["runs"][0]["text"] for c in taken] == ["Jumlah", "24"]
+    assert any("menjangkau keluar blok" in w for w in warnings)
 
 
 def test_another_blocks_cell_beside_a_footer_row_does_not_end_it():
@@ -419,3 +421,16 @@ def test_overlapping_footer_cells_end_the_block_footer_with_a_warning():
     assert any("sel bertumpuk" in w for w in warnings)
     tabel, mk = _footer_mk([[(100.0, 140.0, "IPK"), (120.0, 180.0, "3.25")]])
     assert tabel.block_footer(mk, []) == (None, [])
+
+
+def test_a_footer_row_whose_cells_tops_differ_slightly_stays_in_x_order():
+    """Review round 2: a label 0.3 pt lower than its value (within
+    EDGE_TOL_PT) is one row; its cells in x order -- no false overlap."""
+    tabel, mk = _footer_mk([[(100.0, 140.0, "Jumlah", 0.3), (140.0, 180.0, "24")],
+                            [(100.0, 140.0, "IPK", 0.3), (140.0, 180.0, "3.25")]])
+    warnings: list[str] = []
+    footer, taken = tabel.block_footer(mk, warnings)
+    assert footer is not None
+    assert [[(s["isi"], s["dari"], s["sampai"]) for s in b["sel"]] for b in footer["baris"]] == [
+        [("Jumlah", 0, 1), ("24", 2, 3)], [("IPK", 0, 1), ("3.25", 2, 3)]]
+    assert len(taken) == 4 and not any("bertumpuk" in w for w in warnings)

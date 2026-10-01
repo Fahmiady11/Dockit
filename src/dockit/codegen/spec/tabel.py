@@ -1152,7 +1152,11 @@ def block_footer(mk: MkTable, warnings: list[str]) -> tuple[dict | None, list[di
     baris, taken, records = [], [], []
     for row in rows[:MAKS_FOOTER]:
         if not all(inside(c) for c in row):
+            warnings.append(f"tabel_mk: baris footer ({len(baris) + 1}) dengan sel menjangkau keluar blok "
+                            "terakhir; baris ini dan di bawahnya tetap di penutup")
             break
+        # review round 2: tops within EDGE_TOL_PT group in y order -- the cells read left to right
+        row = sorted(row, key=lambda c: float(c["bbox"][0]))
         placed = [(column(float(c["bbox"][0]), True), column(float(c["bbox"][2]), False), c) for c in row]
         if (len(row) < 2 or any(dari is None or sampai is None or sampai < dari for dari, sampai, _ in placed)
                 or any(len(_lines(c)) > 1 for c in row)):
