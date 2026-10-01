@@ -92,3 +92,28 @@ def test_the_long_names_render_on_one_line(tmp_path):
     result = _build(tmp_path, F.make_mk2_long_names_pdf)
     text = _render(tmp_path, result).pages[0].extract_text()
     assert text.count(F.LONG_NAME) == 2
+
+
+def test_a_centred_ragged_neighbour_stays_centred_so_the_edge_does_not_move():
+    """Widening would put the grade column's leftmost text 1mm inside its cell
+    and read the ragged, centred values as L (align_of): the edge stays."""
+    cols = [(35.6 * PT, 80.9 * PT), (80.9 * PT, 100.0 * PT)]
+    courses = [mk2.Course(top=59 * PT, bottom=64 * PT, cells=[[_line(38.0, 60.0, 60)], [_line(89.0, 91.0, 60)]]),
+               mk2.Course(top=64 * PT, bottom=69 * PT, cells=[[_line(38.0, 85.0, 65)], [_line(88.0, 92.0, 65)]]),
+               mk2.Course(top=69 * PT, bottom=74 * PT, cells=[[_line(38.0, 60.0, 70)], [_line(89.0, 91.0, 70)]])]
+    block = mk2.BlockPage(page=1, cols=cols, header_top=50 * PT, header_bottom=59 * PT, courses=courses)
+    # at 80.9 the grades read C; with the edge moved to 87 (88 - CMARGIN) they would read L
+    assert mk2.align_of([(89 * PT, 91 * PT, 80.9 * PT, 100 * PT), (88 * PT, 92 * PT, 80.9 * PT, 100 * PT)]) == "C"
+    assert mk2.align_of([(89 * PT, 91 * PT, 87 * PT, 100 * PT), (88 * PT, 92 * PT, 87 * PT, 100 * PT)]) == "L"
+    facts = mk2.Facts(pages=[[block]], rules={1: []})
+    blok = [{"x": 35.6, "kolom": [45.3, 19.1]}]
+    assert mk2._widen_prose(facts, blok, ["L", "C"]) is facts
+    assert blok == [{"x": 35.6, "kolom": [45.3, 19.1]}]
+
+
+def test_a_source_rule_on_the_edge_in_the_header_only_keeps_the_column():
+    rule = {"op": "rule", "x": 80.9 * PT, "y": 50 * PT, "w": 0.2, "h": 9 * PT, "width": 0.57, "dir": "v"}
+    blok = [{"x": 35.6, "kolom": [45.3, 14.6]}]
+    facts = _two_columns(rules=[rule])
+    assert mk2._widen_prose(facts, blok, ["L", "C"]) is facts
+    assert blok == [{"x": 35.6, "kolom": [45.3, 14.6]}]

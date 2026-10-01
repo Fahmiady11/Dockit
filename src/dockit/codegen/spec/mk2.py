@@ -550,18 +550,18 @@ def _widen_prose(facts: Facts, blok: list[dict], align: list[str]) -> Facts:
     cells included, and the two widths written into `blok` (in place); the
     facts are returned as a copy when anything moved, else as they came."""
     margin = units.CMARGIN_MM * units.PT_PER_MM
-    head = facts.pages[0]
-    moves: list[tuple[int, int, float, float]] = []      # (block, column, old edge, new edge)
-    for b, bp in enumerate(head):
-        for c in range(len(bp.cols) - 1):
+    work = facts
+    for b in range(len(facts.pages[0])):
+        for c in range(len(facts.pages[0][b].cols) - 1):
             if c >= len(align) or align[c] != "L":
                 continue
-            same = [page[b] for page in facts.pages if b < len(page)]
+            bp = work.pages[0][b]
+            same = [page[b] for page in work.pages if b < len(page)]
             own = [ln for p in same for course in p.courses for ln in course.cells[c]]
-            if c == facts.name:
+            if c == work.name:
                 own += [ln for p in same for course in p.courses for ln in course.en]
             nxt = [ln.x0 for p in same for course in p.courses for ln in course.cells[c + 1]]
-            nxt += [ln.x0 for cell in bp.cells if cell.dari == cell.sampai == c + 1 for ln in cell.lines]
+            nxt += [ln.x0 for cell in bp.cells if cell.dari == c + 1 for ln in cell.lines]
             if not own or not nxt:
                 continue
             x0, x1 = bp.cols[c]
@@ -571,30 +571,42 @@ def _widen_prose(facts: Facts, blok: list[dict], align: list[str]) -> Facts:
                 continue
             ruled = False
             for p in same:
-                rules = facts.rules.get(p.page, [])
+                rules = work.rules.get(p.page, [])
                 zones = [(p.body_top, p.body_bottom)] if p.courses else []
+                if p.header_top is not None:
+                    zones.append((p.header_top, p.header_bottom))
                 ruled = ruled or any(_side(rules, False, p.cols[c][1], a, z) for a, z in zones if z > a)
-            if not ruled:
-                moves.append((b, c, x1, new))
-    if not moves:
-        return facts
-    facts = copy.deepcopy(facts)
-    for b, c, old, new in moves:
-        for page in facts.pages:
-            if b >= len(page) or abs(page[b].cols[c][1] - old) > EDGE_TOL_PT:
+            if ruled:
                 continue
-            bp = page[b]
-            bp.cols[c] = (bp.cols[c][0], new)
-            bp.cols[c + 1] = (new, bp.cols[c + 1][1])
-            for cell in bp.cells:
-                if cell.sampai == c:
-                    cell.x1 = new
-                if cell.dari == c + 1:
-                    cell.x0 = new
-        cols = facts.pages[0][b].cols
-        for k in (c, c + 1):
-            blok[b]["kolom"][k] = round(round(_mm(cols[k][1]), 2) - round(_mm(cols[k][0]), 2), 1)
-    return facts
+            # a centred / right neighbour must stay so: only an L -> C/R re-reading (E1) is wanted
+            before = _neighbour_align(same, c + 1, x1)
+            if before in ("C", "R") and _neighbour_align(same, c + 1, new) != before:
+                continue
+            if work is facts:
+                work = copy.deepcopy(facts)
+            for page in work.pages:
+                if b >= len(page) or abs(page[b].cols[c][1] - x1) > EDGE_TOL_PT:
+                    continue
+                bq = page[b]
+                bq.cols[c] = (bq.cols[c][0], new)
+                bq.cols[c + 1] = (new, bq.cols[c + 1][1])
+                for cell in bq.cells:
+                    if cell.sampai == c:
+                        cell.x1 = new
+                    if cell.dari == c + 1:
+                        cell.x0 = new
+            cols = work.pages[0][b].cols
+            for k in (c, c + 1):
+                blok[b]["kolom"][k] = round(round(_mm(cols[k][1]), 2) - round(_mm(cols[k][0]), 2), 1)
+    return work
+
+
+def _neighbour_align(same: list, c: int, edge: float) -> str | None:
+    """`align_of` for body column `c` of these block pages as `upgrade` measures it
+    (first line of each course), with its left edge at `edge`."""
+    rows = [(ln.x0, ln.x1, edge, bp.cols[c][1]) for bp in same for course in bp.courses
+            for ln in course.cells[c][:1]]
+    return align_of(rows)
 
 
 def drawn_lines(facts: Facts) -> dict:
