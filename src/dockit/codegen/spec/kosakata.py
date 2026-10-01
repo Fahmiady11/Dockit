@@ -31,7 +31,7 @@ CODE = re.compile(r"[a-z0-9_]{1,30}")
 FILES = {"transkrip": "transkrip.json", "ijazah": "ijazah.json", "krs": "krs.json",
          "khs": "khs.json", "kartuujian": "kartu_ujian.json", "kartu_ujian": "kartu_ujian.json"}
 ROLES = ("nomor", "kode", "nama", "sks", "huruf", "angka", "bobot", "semester",
-         "kelas", "ruang", "dosen", "jadwal")
+         "kelas", "ruang", "dosen", "jadwal", "keterangan")
 NUMERIC_ROLES = ("nomor", "sks", "angka", "bobot", "semester")
 
 # Cell shapes used when there is no vocabulary (`--jenis` absent): the

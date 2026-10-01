@@ -40,6 +40,8 @@ DEPUTY = re.compile(r"\b(wakil|pembantu|puket|purek|warek|wadek)\b")
 JABATAN = (
     ("pembantu1", re.compile(r"\b((pembantu|wakil)\s+(ketua|rektor)\s+(i|1)|puket\s*(i|1)|purek\s*(i|1)|warek\s*(i|1))\b")),
     ("kaprodi", re.compile(r"\b((ketua|koordinator|kepala)\s+(program\s+studi|prodi|jurusan)|kaprodi)\b")),
+    # F5h: KHS/KRS -- the student's academic advisor (PdfSpecValidator::SUMBER_GAMBAR ttd:dosenwali)
+    ("dosenwali", re.compile(r"\b(dosen\s+wali|(dosen\s+)?pembimbing\s+akademik|dosen\s+pa)\b")),
     ("dekan", re.compile(r"\bdekan\b")),
     ("rektor", re.compile(r"\brektor\b")),
     ("ketua", re.compile(r"\bketua\b")),

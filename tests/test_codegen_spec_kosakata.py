@@ -57,9 +57,10 @@ def test_normalise_folds_case_accents_and_punctuation():
     assert kosakata.normalise("Nilaí/Grade") == "nilai grade"
 
 
-@pytest.mark.parametrize("code", ["ijazah", "krs", "khs", "kartuujian", "kartu_ujian"])
+@pytest.mark.parametrize("code", ["ijazah", "krs", "kartuujian", "kartu_ujian"])
 def test_the_amendment_kinds_have_a_vocabulary_without_daftar(code):
-    """§14.5 E: dockit-only vocabularies; no tabel_daftar source for them."""
+    """§14.5 E: no tabel_daftar source for them (F5h: khs has the grade scale,
+    test_codegen_spec_f5h.py)."""
     vocab = kosakata.load(code)
     assert vocab is not None and vocab.jenis == code and vocab.daftar == {}
 
