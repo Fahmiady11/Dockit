@@ -43,6 +43,8 @@ F5D_CHANGED: dict[str, set[str]] = {
                                   "[0].penutup.elemen[0].kolom[1].align_header"},
     # items 5-6: the italic "Huruf" column of an unruled table
     "make_unruled_column_face_pdf:spec": {"[0].tabel_mk.font_kolom"},
+    # TP-3: the right block's label | value rows move from penutup into tabel_mk@2's footer
+    "make_two_block_uneven_footer_pdf:spec": {"[0].tabel_mk.footer", "[0].penutup.elemen"},
 }
 
 

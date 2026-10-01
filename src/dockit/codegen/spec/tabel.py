@@ -1104,6 +1104,109 @@ def _column_faces(members: list[Member], blocks: list[list[int]], name: int | No
     return out if any(out) else None
 
 
+MAKS_FOOTER = 5          # PdfSpecValidator::MAKS_FOOTER -- footer.baris of tabel_mk@2 (F5d)
+
+
+def block_footer(mk: MkTable, warnings: list[str]) -> tuple[dict | None, list[dict]]:
+    """F5d TP-3: the footer rows of the table's last page that belong to its
+    LAST block -- `tabel_mk@2.footer`, drawn by the engine inside that block
+    under its last course and counted in `bagi_rata` -- and the footer cells
+    they take (the rest stay `penutup`, as before).
+
+    Only footer cells inside the last block's x range count (a cell of
+    another block, or one across the table, stays penutup). A row (those
+    cells of one top, EDGE_TOL_PT) is a block footer row when it has at
+    least two cells (a label and its value: one merged cell is a
+    note, a judul_ta or a `label : value` line whose gap `text.elements`
+    keeps), every cell lies inside the last block with both sides on its
+    column edges, and every cell holds at most one text line (a footer cell
+    is one Cell, never wrapped). Rows are taken from the top while they
+    qualify, at most MAKS_FOOTER. `garis` is true when the source rules the
+    first row's top across the block (`mk2._side`); `font` is the rows'
+    modal face; a cell's `align` is written when not L."""
+    if mk.facts is None or not mk.footer_cells:
+        return None, []
+    bp = mk.facts.pages[-1][-1]
+    edges = [bp.cols[0][0]] + [x1 for _, x1 in bp.cols]
+
+    def column(x: float, starts: bool) -> int | None:
+        candidates = edges[:-1] if starts else edges[1:]
+        best = min(range(len(candidates)), key=lambda i: abs(candidates[i] - x))
+        return best if abs(candidates[best] - x) <= EDGE_TOL_PT else None
+
+    within = [c for c in mk.footer_cells if float(c["bbox"][0]) >= edges[0] - EDGE_TOL_PT
+              and float(c["bbox"][2]) <= edges[-1] + EDGE_TOL_PT]
+    rows: list[list[dict]] = []
+    for cell in sorted(within, key=lambda c: (float(c["bbox"][1]), float(c["bbox"][0]))):
+        if rows and abs(float(rows[-1][0]["bbox"][1]) - float(cell["bbox"][1])) <= EDGE_TOL_PT:
+            rows[-1].append(cell)
+        else:
+            rows.append([cell])
+    baris, taken, records = [], [], []
+    for row in rows[:MAKS_FOOTER]:
+        placed = [(column(float(c["bbox"][0]), True), column(float(c["bbox"][2]), False), c) for c in row]
+        if (len(row) < 2 or any(dari is None or sampai is None or sampai < dari for dari, sampai, _ in placed)
+                or any(len(_lines(c)) > 1 for c in row)):
+            break
+        sel = []
+        for dari, sampai, cell in placed:
+            lines = _lines(cell)
+            isi, warning = units.literal(" ".join(_text(r) for r in lines))
+            if warning:
+                warnings.append(warning)
+            item = {"isi": isi, "dari": dari, "sampai": sampai}
+            align = mk2.align_of([(float(r["bbox"][0]), float(r["bbox"][2]),
+                                   float(cell["bbox"][0]), float(cell["bbox"][2])) for r in lines])
+            if align and align != "L":
+                item["align"] = align
+            sel.append(item)
+            records += lines
+        top = min(float(c["bbox"][1]) for c in row)
+        bottom = max(float(c["bbox"][3]) for c in row)
+        baris.append({"tinggi": round(units.mm(bottom - top, 2), 1), "sel": sel})
+        taken += row
+    if not baris:
+        return None, []
+    footer = {"baris": baris}
+    modal = _modal([_face(r) for r in records], None)
+    if modal is not None:
+        font, warning = units.font(modal[0], modal[1], modal[2])
+        if warning:
+            warnings.append(warning)
+        footer["font"] = font
+    top = min(float(c["bbox"][1]) for c in taken)
+    if mk2._side(mk.facts.rules.get(bp.page, []), True, top, edges[0], edges[-1]):
+        footer["garis"] = True
+    warnings.append(f"tabel_mk: {len(baris)} baris footer di blok terakhir (tabel_mk@2 footer)")
+    return footer, taken
+
+
+def outside_footer(rules: list[dict], cells: list[dict]) -> list[dict]:
+    """F5d TP-3: the table's footer rules less what the block footer (`cells`,
+    `block_footer`'s) draws itself: a horizontal rule inside the footer's box
+    goes, a vertical one keeps only its part under the footer (a side line
+    running on beside a note row under the table)."""
+    if not cells:
+        return rules
+    x0 = min(float(c["bbox"][0]) for c in cells) - EDGE_TOL_PT
+    x1 = max(float(c["bbox"][2]) for c in cells) + EDGE_TOL_PT
+    top = min(float(c["bbox"][1]) for c in cells) - EDGE_TOL_PT
+    bottom = max(float(c["bbox"][3]) for c in cells)
+    out = []
+    for rule in rules:
+        if rule.get("dir") == "v":
+            if not (x0 <= rule["x"] <= x1) or rule["y"] + rule["h"] <= top:
+                out.append(rule)
+            elif rule["y"] + rule["h"] - bottom > EDGE_TOL_PT:
+                out.append(dict(rule, y=bottom, h=rule["y"] + rule["h"] - bottom))
+            continue
+        centre = rule["y"] + rule["h"] / 2
+        inside = x0 <= rule["x"] and rule["x"] + rule["w"] <= x1 and top <= centre <= bottom + EDGE_TOL_PT
+        if not inside:
+            out.append(rule)
+    return out
+
+
 # ---------- F4b amendment: source geometry for tabel_mk@2 (mk2.Facts) ----------
 
 def _mk2_line(record) -> mk2.Line:

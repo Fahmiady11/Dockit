@@ -259,3 +259,99 @@ def test_the_predicates_render_regular_under_a_left_heading(tmp_path):
     assert pujian and "Bold" not in pujian[0]["fontname"]
     x_cell = element["x"] + element["kolom"][0]["w"]
     assert heading and abs(heading[0]["x0"] / PT - (x_cell + units.CMARGIN_MM)) < 0.3
+
+
+# ---------- TP-3: the last block's own footer rows (tabel_mk@2 footer) ----------
+
+def test_the_right_blocks_label_value_rows_are_its_footer(tmp_path):
+    result = _build(tmp_path, F.make_two_block_uneven_footer_pdf, n=5)
+    tm = result.recipe["tabel_mk"]
+    assert tm["komponen"] == "tabel_mk@2"
+    assert tm["footer"] == {
+        "baris": [{"tinggi": 8.2, "sel": [{"isi": "Jumlah SKS", "dari": 0, "sampai": 1},
+                                          {"isi": "24", "dari": 2, "sampai": 3, "align": "C"}]},
+                  {"tinggi": 8.2, "sel": [{"isi": "IPK", "dari": 0, "sampai": 1},
+                                          {"isi": "3.25", "dari": 2, "sampai": 3, "align": "C"}]}],
+        "font": ["Arial", "B", 9.0], "garis": True}
+    penutup = json.dumps(result.recipe["penutup"])
+    assert "Jumlah SKS" not in penutup and "Keterangan" in penutup
+    # what the footer draws is not drawn again as penutup lines, and the penutup starts under it
+    assert all(e["tipe"] != "garis" or min(e["y1"], e["y2"]) >= 0 for e in result.recipe["penutup"]["elemen"])
+    assert not any("clamped" in w for w in result.warnings)
+
+
+def test_a_one_cell_footer_row_stays_penutup(tmp_path):
+    """A merged `label : value` line (C5's gap), a note or a judul_ta is one
+    cell: it stays penutup, where text.elements keeps its inner layout."""
+    result = _build(tmp_path, F.make_label_value_gap_pdf)
+    assert "footer" not in result.recipe["tabel_mk"]
+    assert "Jumlah SKS" in json.dumps(result.recipe["penutup"])
+
+
+def test_the_footer_renders_inside_the_right_block_under_its_last_course(tmp_path):
+    import pdfplumber
+    result = _build(tmp_path, F.make_two_block_uneven_footer_pdf, n=5)
+    _render(tmp_path, result)
+    right_x = result.recipe["tabel_mk"]["blok"][1]["x"]
+    with pdfplumber.open(tmp_path / "out.pdf") as pdf:
+        words = pdf.pages[0].extract_words()
+    label = [w for w in words if w["text"] == "IPK"]
+    last_right = max((w for w in words if w["text"].startswith("MK1") and w["x0"] / PT >= right_x),
+                     key=lambda w: w["top"])
+    left_last = max((w for w in words if w["text"].startswith("MK1") and w["x0"] / PT < right_x),
+                    key=lambda w: w["top"])
+    assert len(label) == 1 and label[0]["x0"] / PT >= right_x
+    assert last_right["top"] < label[0]["top"] <= left_last["bottom"] + 8.2 * PT
+
+
+def _footer_element(tinggi, *, h_baris_min=None, header_lanjutan=None):
+    element = {"y_pertama": 50.0, "y_lanjutan": 20.0, "h_header": 8.0,
+               "batas_y": {"pertama": 250.0, "lanjutan": 270.0},
+               "blok": [{"x": 10.0}, {"x": 110.0, "geser_y": {"pertama": 2.0}}],
+               "footer": {"baris": [{"tinggi": t, "sel": []} for t in tinggi]}}
+    if h_baris_min is not None:
+        element["h_baris_min"] = h_baris_min
+    if header_lanjutan is not None:
+        element["header_lanjutan"] = header_lanjutan
+    return element
+
+
+def test_footer_overflow_mirrors_the_validators_body_space_rule():
+    # body space: pertama 250 - (50 + 2 + 8) = 190; lanjutan 270 - (20 + 8) = 242
+    assert mk2.footer_overflow({"y_pertama": 50.0}) is None
+    assert mk2.footer_overflow(_footer_element([95.0, 95.0])) is None
+    assert mk2.footer_overflow(_footer_element([95.0, 90.0], h_baris_min=5.0)) is None
+    assert "pertama" in mk2.footer_overflow(_footer_element([95.0, 90.0], h_baris_min=5.1))
+    # without a repeated header the lanjutan page has more room; pertama still decides
+    assert mk2.footer_overflow(_footer_element([191.0], header_lanjutan=False)) is not None
+    element = _footer_element([200.0])
+    element["batas_y"]["pertama"] = 270.0      # pertama 210, lanjutan 242 - fits both
+    assert mk2.footer_overflow(element) is None
+    element["y_lanjutan"] = 70.0               # lanjutan 270 - 78 = 192
+    assert "lanjutan" in mk2.footer_overflow(element)
+
+
+def test_a_footer_the_validator_would_reject_stays_penutup(tmp_path, monkeypatch):
+    """A block footer taller than a page's body space (Σ tinggi + h_baris_min,
+    PdfSpecValidator's F5d rule) is not emitted: the rows stay penutup, with
+    a warning, and the recipe validates."""
+    from dockit.codegen.spec import tabel
+    real = tabel.block_footer
+
+    def tall(mk, warnings):
+        footer, cells = real(mk, warnings)
+        if footer is not None:
+            footer = dict(footer, baris=[dict(b, tinggi=150.0) for b in footer["baris"]])
+        return footer, cells
+
+    plain = _build(tmp_path / "a", F.make_two_block_uneven_footer_pdf, n=5)
+    monkeypatch.setattr(tabel, "block_footer", tall)
+    result = _build(tmp_path / "b", F.make_two_block_uneven_footer_pdf, n=5)
+    assert "footer" not in result.recipe["tabel_mk"]
+    assert "Jumlah SKS" in json.dumps(result.recipe["penutup"])
+    assert any(w.startswith("tabel_mk: footer blok") and "penutup" in w for w in result.warnings)
+    # the fallback is the recipe as it was before TP-3 (the plain build less its footer)
+    monkeypatch.setattr(tabel, "block_footer", lambda mk, warnings: (None, []))
+    before = _build(tmp_path / "c", F.make_two_block_uneven_footer_pdf, n=5)
+    assert result.recipe == before.recipe and "footer" in plain.recipe["tabel_mk"]
+    _render(tmp_path / "b", result)

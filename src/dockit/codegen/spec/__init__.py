@@ -815,7 +815,8 @@ def _uses_page_count(recipe: dict) -> bool:
     return "{jumlah_halaman" in json.dumps(recipe["halaman"], ensure_ascii=False)
 
 
-def build(pack, *, pages: list[int] | None = None, jenis: str | None = None) -> SpecResult:
+def build(pack, *, pages: list[int] | None = None, jenis: str | None = None,
+          _footer: bool = True) -> SpecResult:
     kosakata = vocab.load(jenis)
     ir = common.build_ir(pack, pages=pages, mode="template")
     warnings: list[str] = [w for w in ir["warnings"] if _relevant(w)]
@@ -957,9 +958,15 @@ def build(pack, *, pages: list[int] | None = None, jenis: str | None = None) -> 
     # review-23 #1: which table lines the recipe's tabel_mk draws -- read now, from
     # the same facts `mk2.upgrade` reads later, so a line it does not draw is kept
     drawn = dict(mk2.V1_GARIS)
+    footer = None
     if mk is not None and mk.facts is not None:
         mk.facts.rules = {n: mk2.strokes(parts[n][1]) for n in parts}
         drawn = mk2.drawn_lines(mk.facts)
+        # F5d TP-3: footer rows of the last block go into tabel_mk@2 (`footer`); the rest stay penutup
+        footer, inside = tabel.block_footer(mk, warnings) if _footer else (None, [])
+        mk.footer_cells = [c for c in mk.footer_cells if not any(c is x for x in inside)]
+        mk.footer_rules = tabel.outside_footer(mk.footer_rules, inside)
+        footer_bottom = max((units.mm(float(c["bbox"][3])) for c in inside), default=None)
 
     pertama: list[dict] = []
     lanjutan: list[tuple[int, dict]] = []
@@ -1320,7 +1327,7 @@ def build(pack, *, pages: list[int] | None = None, jenis: str | None = None) -> 
             mk.facts.content_below = _content_below(mk, parts)
             # F4b amendment §14.5 A: tabel_mk@2 when the source needs it (lowest component otherwise)
             recipe["tabel_mk"] = mk2.upgrade(mk.element, mk.facts, warnings=warnings,
-                                             force=_uses_page_count(recipe))
+                                             force=_uses_page_count(recipe), footer=footer)
         # Task 23: the element as the recipe has it -- the upgrade may move the
         # unruled header zone (y_pertama/y_lanjutan)
         drawn_mk = recipe["tabel_mk"]
@@ -1340,6 +1347,8 @@ def build(pack, *, pages: list[int] | None = None, jenis: str | None = None) -> 
             table_part = [e for kind, _n, e in closing if kind == "table"]
             if mk.consumed_runs:
                 base = _run_table_base(mk, table_part)
+            if footer is not None and footer_bottom is not None:
+                base = max(base, footer_bottom)     # F5d: the table (its footer) ends there
             before = len(warnings)
             block = penutup.compose(table_part, base, warnings=warnings, spill=spill_part,
                                     y_lanjutan=recipe["tabel_mk"]["y_lanjutan"],
@@ -1382,5 +1391,13 @@ def build(pack, *, pages: list[int] | None = None, jenis: str | None = None) -> 
         stats["halaman_diabaikan"] = sorted(skipped, key=lambda item: item["halaman"])
     # B6: the source page each rendered page stands for, in render order
     stats["urutan_halaman"] = urutan
+    overflow = mk2.footer_overflow(recipe["tabel_mk"]) if "tabel_mk" in recipe else None
+    if overflow is not None:
+        # F5d: a footer PdfSpecValidator rejects is not emitted -- the recipe is
+        # built again with those rows as penutup (as before TP-3)
+        again = build(pack, pages=pages, jenis=jenis, _footer=False)
+        again.warnings.append(f"tabel_mk: footer blok terakhir tidak muat ({overflow}); "
+                              "baris footer tetap di penutup")
+        return again
     return SpecResult(recipe=recipe, sample={"content": mk.sample if mk else [], **daftar_sample},
                       warnings=common._dedupe(warnings), stats=stats)

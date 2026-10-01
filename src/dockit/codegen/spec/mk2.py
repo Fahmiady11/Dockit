@@ -626,7 +626,37 @@ def drawn_lines(facts: Facts) -> dict:
     return {**V1_GARIS, **{k: v for k, v in g.items() if k in V1_GARIS}}
 
 
-def upgrade(element: dict, facts: Facts, *, warnings: list[str], force: bool = False) -> dict:
+def footer_overflow(element: dict) -> str | None:
+    """F5d: why `element`'s block footer breaks PdfSpecValidator's rule (one
+    course row of `h_baris_min`, 0 without it, plus the footer's
+    `baris[].tinggi` must fit the body space -- batas_y - y - geser_y - header
+    -- of the first and the continuation page), or None when it fits or there
+    is no footer."""
+    def num(value):
+        return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+    baris = (element.get("footer") or {}).get("baris")
+    h_foot = sum(num(b.get("tinggi")) or 0 for b in baris if isinstance(b, dict)) if isinstance(baris, list) else 0
+    if h_foot <= 0:
+        return None
+    h_min = num(element.get("h_baris_min")) or 0
+    h_header = num(element.get("h_header"))
+    h_lanj = h_header if element.get("header_lanjutan", True) is True else 0
+    for page, h in (("pertama", h_header), ("lanjutan", h_lanj)):
+        geser = max((num((b.get("geser_y") or {}).get(page)) or 0 for b in element.get("blok", [])
+                     if isinstance(b, dict)), default=0)
+        y, batas = num(element.get(f"y_{page}")), num((element.get("batas_y") or {}).get(page))
+        if y is None or batas is None or h is None:
+            continue
+        space = batas - (y + max(geser, 0) + h)
+        if h_foot + h_min > space + 0.0001:
+            return (f"{round(h_foot, 2)} mm + h_baris_min {h_min} mm > ruang isi halaman "
+                    f"{page} {round(space, 2)} mm")
+    return None
+
+
+def upgrade(element: dict, facts: Facts, *, warnings: list[str], force: bool = False,
+            footer: dict | None = None) -> dict:
     """The `tabel_mk@1` element as `tabel_mk@2` when the source needs a field
     `@1` cannot show (or `force`: the recipe prints {jumlah_halaman}); else
     the element (a v1-align difference written in, otherwise unchanged).
@@ -898,6 +928,8 @@ def upgrade(element: dict, facts: Facts, *, warnings: list[str], force: bool = F
         reasons.append("susunan.bawah")
     if force:
         reasons.append("jumlah_halaman")
+    if footer:
+        reasons.append("footer")      # F5d TP-3: the last block's own footer rows (`tabel.block_footer`)
 
     if not reasons:
         if snapped is not None or blok != element["blok"]:
@@ -981,6 +1013,8 @@ def upgrade(element: dict, facts: Facts, *, warnings: list[str], force: bool = F
         susunan["bawah"] = bawah
     if susunan:
         out["susunan"] = susunan
+    if footer:
+        out["footer"] = footer
     warnings.append(f"tabel_mk: tabel_mk@2 ({', '.join(dict.fromkeys(reasons))})")
     return out
 

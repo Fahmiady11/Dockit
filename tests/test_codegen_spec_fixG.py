@@ -65,8 +65,11 @@ def test_d1_left_block_courses_beside_right_footer_stay_courses(tmp_path):
     for i in (n, n + 1):
         assert f"MK{100 + i}" not in footer_text
     assert "MK1" not in _texts(_static(result))
-    # the right block's merged cells and the full-width note stay in the penutup
-    assert "Jumlah SKS" in footer_text and "IPK" in footer_text
+    # F5d TP-3: the right block's merged label | value rows are that block's own
+    # footer (tabel_mk@2 `footer`); the full-width note stays in the penutup
+    footer = result.recipe["tabel_mk"]["footer"]
+    assert [sel["isi"] for row in footer["baris"] for sel in row["sel"]] == ["Jumlah SKS", "24", "IPK", "3.25"]
+    assert "Jumlah SKS" not in footer_text and "IPK" not in footer_text
     assert "Keterangan" in footer_text
     _valid(tmp_path, result)
 
@@ -83,7 +86,10 @@ def test_d1_unmerged_total_row_of_one_block_is_no_course(tmp_path):
 
 
 def test_d1_clamped_jarak_warning_names_its_cause(tmp_path):
-    result = _build(tmp_path, F.make_two_block_uneven_footer_pdf, n=5)
+    """F5d: the right block's footer rows went into tabel_mk@2; the left
+    block's own total row (`left_total`) is still penutup beside the longer
+    block's courses."""
+    result = _build(tmp_path, F.make_two_block_uneven_footer_pdf, n=5, left_total=True)
     clamped = [w for w in result.warnings if w.startswith("penutup: jarak") and "clamped" in w]
     assert clamped and all("blok" in w for w in clamped)
 
