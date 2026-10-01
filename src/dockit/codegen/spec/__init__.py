@@ -481,6 +481,7 @@ def _check_overlap(elements: list[dict], limit_mm: float, name: str, what: str,
     """Header content that reaches below where the table starts overprints it
     (content under the table's own limit, a page number in the bottom band,
     does not)."""
+    elements = [e for e in elements if not graphics.is_latar(e)]   # F5g: a background lies under the table by design
     if below_mm is not None:
         elements = [e for e in elements if _top_mm(e) < below_mm]
     if not elements:
@@ -1328,22 +1329,22 @@ def build(pack, *, pages: list[int] | None = None, jenis: str | None = None,
         "kop": "preprinted",
         "font_default": _font_default(ir["pages"], warnings),
         "halaman": {
-            "pertama": _cap_tree(sorted(pertama, key=_top_mm), "halaman.pertama",
+            "pertama": _cap_tree(graphics.latar_dulu(sorted(pertama, key=_top_mm)), "halaman.pertama",
                                  has_table=mk is not None),
-            "lanjutan": _cap_tree(_lanjutan(lanjutan, continuation, warnings),
+            "lanjutan": _cap_tree(graphics.latar_dulu(_lanjutan(lanjutan, continuation, warnings)),
                                   "halaman.lanjutan"),
         },
     }
     if awal_pages:
         recipe["halaman"]["awal"] = [
-            {"elemen": _cap_tree(sorted(awal[n], key=_top_mm), f"halaman.awal[{i}].elemen")}
+            {"elemen": _cap_tree(graphics.latar_dulu(sorted(awal[n], key=_top_mm)), f"halaman.awal[{i}].elemen")}
             for i, n in enumerate(awal_pages)]
         for i, n in enumerate(awal_pages):
             warnings.append(f"page {n}: halaman.awal[{i}] (sebelum tabel; digambar sebelum "
                             "halaman.pertama)")
     if tambahan_pages:
         recipe["halaman"]["tambahan"] = [
-            {"elemen": _cap_tree(sorted(tambahan[n], key=_top_mm), f"halaman.tambahan[{i}].elemen")}
+            {"elemen": _cap_tree(graphics.latar_dulu(sorted(tambahan[n], key=_top_mm)), f"halaman.tambahan[{i}].elemen")}
             for i, n in enumerate(tambahan_pages)]
         for i, n in enumerate(tambahan_pages):
             warnings.append(f"page {n}: halaman.tambahan[{i}] (B5)")

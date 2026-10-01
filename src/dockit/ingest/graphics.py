@@ -249,6 +249,60 @@ def _intrudes(rule: dict, x0: float, y0: float, x1: float, y1: float,
 MAX_SEGMENTS = 20000
 
 
+def closed_box(item: dict, tol: float = RULE_BOX_TOL,
+               thick_max: float = THICK_MAX) -> list[float] | None:
+    """F5g TP-10: the TOP-DOWN bbox of a curve that is really a closed,
+    axis-aligned rectangle, or None.
+
+    pdfminer reports `re` and a clean `m l l l h` as a rect, but a path that
+    repeats a point -- `holdout05`'s photo frame is `m l l l l l h` (its last
+    corner drawn twice) -- arrives as a CURVE, which this module judged by its
+    bbox alone: thin in neither axis, so dropped, and the frame was missing
+    from every converter. Promoted here only when the path is one subpath of
+    straight segments (`m`, `l`, `h`; any bezier is a real curve), its points
+    with consecutive repeats dropped and the closing point folded onto the
+    first are exactly four corners, every side runs along x or y (within
+    `tol`), and both sides are longer than `thick_max` (a thinner one is a rule
+    and keeps today's path as a segment). A diagonal, a polygon of more
+    corners, an open path or a test double without `path`/`pts` is None.
+    """
+    path, pts = item.get("path"), item.get("pts")
+    if not path or not pts or any(segment[0] not in ("m", "l", "h") for segment in path):
+        return None
+    if sum(1 for segment in path if segment[0] == "m") != 1:
+        return None
+    corners: list[tuple[float, float]] = []
+    for x, y in pts:
+        point = (float(x), float(y))
+        if corners and abs(point[0] - corners[-1][0]) <= tol and abs(point[1] - corners[-1][1]) <= tol:
+            continue
+        corners.append(point)
+    if (len(corners) > 1 and abs(corners[0][0] - corners[-1][0]) <= tol
+            and abs(corners[0][1] - corners[-1][1]) <= tol):
+        corners.pop()
+    # a point in the middle of a side is not a corner (holdout05's path starts
+    # half way along its bottom edge)
+    changed = True
+    while changed and len(corners) > 4:
+        changed = False
+        for i, point in enumerate(corners):
+            before, after = corners[i - 1], corners[(i + 1) % len(corners)]
+            if ((abs(before[0] - point[0]) <= tol and abs(after[0] - point[0]) <= tol)
+                    or (abs(before[1] - point[1]) <= tol and abs(after[1] - point[1]) <= tol)):
+                del corners[i]
+                changed = True
+                break
+    if len(corners) != 4:
+        return None
+    for a, b in zip(corners, corners[1:] + corners[:1]):
+        if abs(a[0] - b[0]) > tol and abs(a[1] - b[1]) > tol:
+            return None
+    xs, ys = [p[0] for p in corners], [p[1] for p in corners]
+    if max(xs) - min(xs) <= thick_max or max(ys) - min(ys) <= thick_max:
+        return None
+    return [min(xs), min(ys), max(xs), max(ys)]
+
+
 def _bbox(item: dict) -> list[float]:
     """A pdfplumber path object's TOP-DOWN bbox.
 
@@ -343,8 +397,21 @@ def extract_graphics(page, page_no: int,
                  f"borders will be absent from layout-aware conversions of "
                  f"this page"])
 
-    segments = [_segment(item) for item in raw_lines + raw_curves]
+    segments = [_segment(item) for item in raw_lines]
     boxes = []
+    for item in raw_curves:
+        # F5g TP-10: a closed axis-aligned path pdfminer reports as a curve is a box
+        corners = closed_box(item)
+        if corners is None:
+            segments.append(_segment(item))
+            continue
+        boxes.append({
+            "bbox": [round(v, 2) for v in corners],
+            "width": round(float(item.get("linewidth") or 0.0), 2),
+            "stroke": bool(item.get("stroke")),
+            "fill": (fonts.color_to_hex(item.get("non_stroking_color"))
+                     if item.get("fill") else None),
+        })
     for item in raw_rects:
         if consumed and pattern_fill_name(item) in consumed:
             continue

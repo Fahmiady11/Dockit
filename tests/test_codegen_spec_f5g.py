@@ -1,0 +1,151 @@
+"""F5g (spec 2026-10-02): what `--target spec` now writes for graphics,
+images and text layout.
+
+W1. TP-10: a closed axis-aligned path pdfminer reports as a curve is a box
+    (`ingest.graphics.closed_box`), so a photo frame drawn that way is a
+    `kotak`. A box filled with a colour is a `kotak` with `isi_warna`
+    (`tepi: false` when the source strokes no border), drawn first in its
+    list; a heavy rule carries `garis.tebal`.
+
+Synthetic fixtures only (`tests.f5g_fixtures`)."""
+
+import json
+
+import pytest
+
+from dockit.codegen import spec
+from dockit.codegen.spec import graphics, units, versi
+from dockit.docpack import DocPack
+from dockit.ingest import graphics as ingest_graphics
+from dockit.ingest import ingest
+from tests import f5g_fixtures as G
+from tests.spec_helpers import render, validate
+
+PT = units.PT_PER_MM
+
+
+def _build(tmp_path, maker, **kw):
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    ingest(maker(tmp_path / "t.pdf", **kw), tmp_path / "dp")
+    return spec.build(DocPack.open(tmp_path / "dp"), jenis="transkrip")
+
+
+def _valid_and_renders(tmp_path, result):
+    (tmp_path / "resep.json").write_text(json.dumps(result.recipe, ensure_ascii=False), encoding="utf-8")
+    (tmp_path / "data.json").write_text(json.dumps(result.sample, ensure_ascii=False), encoding="utf-8")
+    checked = validate(tmp_path / "resep.json")
+    assert checked.returncode == 0, checked.stdout + checked.stderr
+    assert render(tmp_path / "resep.json", tmp_path / "data.json", tmp_path / "out.pdf") == 0
+
+
+# ---------- W1. TP-10: a closed path reported as a curve ----------
+
+def _curve(pts, ops=None, **kw):
+    path = [("m", pts[0])] + [("l", p) for p in pts[1:]] + [("h",)] if ops is None else ops
+    return {"pts": pts, "path": path, **kw}
+
+
+FRAME = [(100.0, 50.0), (200.0, 50.0), (200.0, 150.0), (100.0, 150.0), (100.0, 50.0), (100.0, 50.0)]
+
+
+def test_a_closed_path_that_repeats_its_last_corner_is_a_box():
+    assert ingest_graphics.closed_box(_curve(FRAME)) == [100.0, 50.0, 200.0, 150.0]
+
+
+@pytest.mark.parametrize("name, item", [
+    ("bezier", _curve(FRAME[:4], ops=[("m", FRAME[0]), ("c", FRAME[1], FRAME[2], FRAME[3]), ("h",)])),
+    ("diagonal", _curve([(100.0, 50.0), (200.0, 60.0), (200.0, 150.0), (100.0, 150.0), (100.0, 50.0)])),
+    ("five corners", _curve([(100.0, 50.0), (150.0, 50.0), (150.0, 80.0), (200.0, 80.0), (200.0, 150.0),
+                             (100.0, 150.0), (100.0, 50.0)])),
+    ("thin (a rule)", _curve([(100.0, 50.0), (200.0, 50.0), (200.0, 52.0), (100.0, 52.0), (100.0, 50.0)])),
+    ("two subpaths", _curve(FRAME, ops=[("m", FRAME[0]), ("l", FRAME[1]), ("m", FRAME[2]), ("l", FRAME[3]), ("h",)])),
+    ("no geometry", {"x0": 1, "top": 1, "x1": 2, "bottom": 2}),
+])
+def test_anything_but_a_closed_axis_aligned_rectangle_stays_a_curve(name, item):
+    assert ingest_graphics.closed_box(item) is None, name
+
+
+def test_a_path_that_starts_half_way_along_a_side_is_a_box():
+    # holdout05: m at the middle of the bottom edge, round the corners, back to it
+    pts = [(150.0, 150.0), (100.0, 150.0), (100.0, 50.0), (200.0, 50.0), (200.0, 150.0), (150.0, 150.0)]
+    assert ingest_graphics.closed_box(_curve(pts)) == [100.0, 50.0, 200.0, 150.0]
+
+
+def test_the_photo_frame_is_ingested_as_a_box_and_becomes_a_kotak(tmp_path):
+    result = _build(tmp_path, G.make_photo_frame_curve_pdf)
+    boxes = DocPack.open(tmp_path / "dp").page_graphics(1)["boxes"]
+    frame = [b for b in boxes if abs(b["bbox"][0] - 160 * PT) < 0.5 and abs(b["bbox"][1] - 22 * PT) < 0.5]
+    assert len(frame) == 1
+    assert frame[0]["stroke"] is True and frame[0]["width"] == 0.25
+    kotak = [e for e in result.recipe["halaman"]["pertama"] if e["tipe"] == "kotak"]
+    assert [(e["x"], e["y"], e["w"], e["h"]) for e in kotak] == [(160.0, 22.0, 30.0, 40.0)]
+    assert "isi_warna" not in kotak[0]           # a white fill draws nothing on paper
+
+
+def test_a_frame_pdfminer_already_reads_as_a_rect_is_unchanged(tmp_path):
+    a = _build(tmp_path / "a", G.make_photo_frame_curve_pdf, repeat_last=True)
+    b = _build(tmp_path / "b", G.make_photo_frame_curve_pdf, repeat_last=False)
+    assert a.recipe == b.recipe
+
+
+# ---------- W1. filled boxes: background, band ----------
+
+def test_a_filled_box_becomes_a_kotak_with_its_fill_and_no_border_when_the_source_has_none():
+    box = {"op": "box", "x": 0.0, "y": 0.0, "w": 595.28, "h": 841.89, "width": 0.0, "stroke": False, "fill": "#fbe4d5"}
+    assert graphics.kotak(box, warnings=[]) == {"tipe": "kotak", "x": 0.0, "y": 0.0, "w": 210.0, "h": 297.0,
+                                                "isi_warna": "#fbe4d5", "tepi": False}
+    assert graphics.kotak(dict(box, stroke=True), warnings=[])["isi_warna"] == "#fbe4d5"
+    assert "tepi" not in graphics.kotak(dict(box, stroke=True), warnings=[])
+    assert graphics.kotak(dict(box, fill="#000000"), warnings=[])["isi_warna"] == "#000000"
+    assert graphics.kotak(dict(box, fill="#ffffff"), warnings=[]) is None
+    assert graphics.kotak(dict(box, fill=None), warnings=[]) is None
+
+
+def test_the_background_and_the_band_are_drawn_first_and_the_recipe_is_v2(tmp_path):
+    result = _build(tmp_path, G.make_background_band_pdf)
+    pertama = result.recipe["halaman"]["pertama"]
+    assert pertama[0] == {"tipe": "kotak", "x": 0.0, "y": 0.0, "w": 210.0, "h": 297.0,
+                          "isi_warna": "#fbe4d5", "tepi": False}
+    assert pertama[1] == {"tipe": "kotak", "x": 12.0, "y": 8.0, "w": 186.0, "h": 4.0,
+                          "isi_warna": "#800080", "tepi": False}
+    assert all(e["tipe"] != "kotak" or "isi_warna" not in e for e in pertama[2:])
+    assert result.recipe["versi"] == 2
+    assert not any("stroke-only" in w for w in result.warnings)
+    assert not any("halaman.pertama: content reaches" in w for w in result.warnings)
+    _valid_and_renders(tmp_path, result)
+
+
+def test_latar_dulu_keeps_the_rest_in_order():
+    a, b = {"tipe": "teks", "isi": "a"}, {"tipe": "garis"}
+    fill = {"tipe": "kotak", "isi_warna": "#eeeeee"}
+    assert graphics.latar_dulu([a, fill, b]) == [fill, a, b]
+
+
+# ---------- W1. heavy rules ----------
+
+def test_a_heavy_rule_carries_its_thickness():
+    rule = {"op": "rule", "x": 34.0, "y": 25.0, "w": 527.0, "h": 3.0, "width": 3.0, "dir": "h"}
+    assert graphics.garis(rule, warnings=[])["tebal"] == 1.06
+    assert graphics.garis(dict(rule, h=1.5, width=1.5), warnings=[])["tebal"] == 0.53
+    assert "tebal" not in graphics.garis(dict(rule, h=0.5, width=0.57), warnings=[])
+    warnings = []
+    assert graphics.garis(dict(rule, h=8.0, width=8.0), warnings=warnings)["tebal"] == 2.0
+    assert "garis.tebal maximum" in warnings[0]
+
+
+def test_the_masthead_rules_keep_their_thickness_in_the_recipe(tmp_path):
+    result = _build(tmp_path, G.make_heavy_rules_pdf)
+    tebal = sorted(e["tebal"] for e in result.recipe["halaman"]["pertama"] if e["tipe"] == "garis" and "tebal" in e)
+    assert tebal == [0.53, 1.06]
+    assert not any("recipe v1 has no line width" in w for w in result.warnings)
+    _valid_and_renders(tmp_path, result)
+
+
+# ---------- versi: the twin of fiturV2 ----------
+
+def test_fitur_v2_names_the_w1_fields():
+    recipe = {"halaman": {"pertama": [{"tipe": "kotak", "isi_warna": "#fbe4d5", "tepi": False},
+                                      {"tipe": "garis", "tebal": 1.06}, {"tipe": "kotak"}, {"tipe": "garis"}]},
+              "penutup": {"elemen": [{"tipe": "grup", "elemen": [{"tipe": "kotak", "isi_warna": "#eeeeee"}]}]}}
+    assert versi.fitur_v2(recipe) == ["halaman.pertama[0].isi_warna", "halaman.pertama[0].tepi",
+                                      "halaman.pertama[1].tebal", "penutup.elemen[0].elemen[0].isi_warna"]

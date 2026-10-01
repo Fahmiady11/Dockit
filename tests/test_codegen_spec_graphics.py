@@ -10,22 +10,24 @@ def test_rules_become_garis_on_their_centre_line():
                                               "x2": 8.6, "y2": 302.0}
 
 
-def test_a_heavy_rule_is_reported():
+def test_a_heavy_rule_carries_garis_tebal():
+    """F5g: no longer reported as drawn at 0.2mm -- the recipe says how thick."""
     warnings = []
-    graphics.garis({"op": "rule", "x": 0, "y": 100, "w": 200, "h": 2.2, "width": 0,
-                    "dir": "h"}, warnings=warnings)
-    assert warnings and "0.2mm" in warnings[0]
+    element = graphics.garis({"op": "rule", "x": 0, "y": 100, "w": 200, "h": 2.2, "width": 0,
+                              "dir": "h"}, warnings=warnings)
+    assert element["tebal"] == 0.78 and warnings == []
 
 
-def test_stroked_boxes_become_kotak_and_filled_ones_are_reported():
+def test_stroked_boxes_become_kotak_and_filled_ones_carry_their_fill():
     warnings = []
     stroked = {"op": "box", "x": 28.35, "y": 56.69, "w": 283.46, "h": 28.35,
                "width": 0.0, "stroke": True, "fill": None}
     filled = dict(stroked, fill="#dddddd")
     assert graphics.kotak(stroked, warnings=warnings) == {
         "tipe": "kotak", "x": 10.0, "y": 20.0, "w": 100.0, "h": 10.0}
-    assert graphics.kotak(filled, warnings=warnings) is None
-    assert "stroke-only" in warnings[0]
+    assert graphics.kotak(filled, warnings=warnings) == {
+        "tipe": "kotak", "x": 10.0, "y": 20.0, "w": 100.0, "h": 10.0, "isi_warna": "#dddddd"}
+    assert warnings == []
 
 
 def test_a_heavy_box_border_is_reported():

@@ -68,6 +68,11 @@ CASES = {
     # fiturV2 does not descend past MAKS_GRUP (3) nested grup, the validator's own limit
     "grup_dalam": {"halaman": {"pertama": [_grup(_grup(_grup(NOMOR))), _grup(_grup(_grup(_grup(NOMOR))))]}},
     # FW-S I-1 (SIAKAD 8b4ebdea6a): a teks_ganda with no "\n" in any piece is v2, everywhere the walk goes
+    # F5g W1: kotak.isi_warna/tepi, garis.tebal (a field present with any value counts, as PHP array_key_exists)
+    "grafis_f5g": {"halaman": {"pertama": [{"tipe": "kotak", "isi_warna": "#fbe4d5", "tepi": False},
+                                           {"tipe": "garis", "tebal": 1.06}, {"tipe": "kotak", "tepi": True}],
+                               "lanjutan": [_grup({"tipe": "garis", "tebal": None})]},
+                   "penutup": {"elemen": [{"tipe": "kotak"}, {"tipe": "garis"}]}},
     "ganda": {"halaman": {"pertama": [GANDA, GANDA_NL, _grup(GANDA), {**GANDA, "potongan": [{"isi": 3}, {}]}],
                           "awal": [{"elemen": [GANDA]}], "tambahan": [{"elemen": [GANDA]}]},
               "penutup": {"elemen": [GANDA, _grup(GANDA), GANDA_NL]}},
@@ -91,6 +96,8 @@ EXPECTED = {
     "awal": ["halaman.awal", "halaman.tambahan", "halaman.awal[0].elemen[0].isi"],
     "awal_grup": ["halaman.awal", "halaman.tambahan", "halaman.awal[0].elemen[0].elemen[0].isi"],
     "grup_dalam": ["halaman.pertama[0].elemen[0].elemen[0].elemen[0].isi"],
+    "grafis_f5g": ["halaman.pertama[0].isi_warna", "halaman.pertama[0].tepi", "halaman.pertama[1].tebal",
+                   "halaman.pertama[2].tepi", "halaman.lanjutan[0].elemen[0].tebal"],
     "ganda": ["halaman.awal", "halaman.tambahan", "halaman.awal[0].elemen[0]", "halaman.pertama[0]",
               "halaman.pertama[2].elemen[0]", "halaman.pertama[3]", "halaman.tambahan[0].elemen[0]",
               "penutup.elemen[0]", "penutup.elemen[1].elemen[0]"],

@@ -7,9 +7,12 @@ and template modes use; which of them a table owns is decided by
 
 from . import units
 
-# The engine draws every line at FPDF's default 0.2mm. A source rule
-# noticeably heavier than that is reported, not silently thinned.
+# The engine draws a line at FPDF's default 0.2mm unless the recipe says
+# otherwise. A source rule noticeably heavier than that carries its own
+# `garis.tebal` (F5g, recipe v2); a kotak border that heavy is still reported
+# (the recipe has no kotak line width).
 HEAVY_PT = 1.2
+TEBAL_MAX_MM = 2.0      # PdfSpecValidator `tebal_garis`: 0.05-2mm
 
 
 def garis(rule: dict, *, warnings: list[str]) -> dict | None:
@@ -37,22 +40,30 @@ def garis(rule: dict, *, warnings: list[str]) -> dict | None:
         cy = units.mm(y + h / 2)
         element = {"tipe": "garis", "x1": units.mm(x), "y1": cy,
                    "x2": units.mm(x + w), "y2": cy}
-    if max(float(rule.get("width") or 0), min(w, h)) > HEAVY_PT:
-        warnings.append(f"rule at y {units.mm(y)}mm: {max(rule.get('width') or 0, min(w, h)):.1f}pt "
-                        "drawn at the engine's 0.2mm (recipe v1 has no line width)")
+    heavy = max(float(rule.get("width") or 0), min(w, h))
+    if heavy > HEAVY_PT:
+        # F5g: the source's own thickness (a stroke's width, or a filled bar's height)
+        tebal = round(heavy / units.PT_PER_MM, 2)
+        if tebal > TEBAL_MAX_MM:
+            warnings.append(f"rule at y {units.mm(y)}mm: {tebal}mm thick -> {TEBAL_MAX_MM}mm "
+                            "(garis.tebal maximum)")
+            tebal = TEBAL_MAX_MM
+        element["tebal"] = tebal
     return element
 
 
 def kotak(box: dict, *, warnings: list[str]) -> dict | None:
-    """A stroked box -> `kotak`; a filled one has no v1 element."""
-    if box.get("fill") and not units.is_white(box.get("fill")):
-        warnings.append(f"filled box at y {units.mm(box['y'])}mm skipped "
-                        "(recipe v1 kotak is stroke-only)")
-        return None
-    if not box.get("stroke"):
+    """A stroked box -> `kotak`; a box filled with a colour (not white) ->
+    `kotak` with `isi_warna` (F5g: a page background, a coloured band), and
+    `tepi: false` when the source draws no border round it. A white fill
+    alone draws nothing on paper and stays out."""
+    fill = box.get("fill")
+    filled = isinstance(fill, str) and not units.is_white(fill)
+    stroked = bool(box.get("stroke"))
+    if not stroked and not filled:
         return None
     width = float(box.get("width") or 0)
-    if width > HEAVY_PT:
+    if stroked and width > HEAVY_PT:
         warnings.append(f"kotak border at y {units.mm(box['y'])}mm: {width:.1f}pt "
                         "drawn at the engine's 0.2mm (recipe v1 has no line width)")
     w_mm, h_mm = units.mm(box["w"]), units.mm(box["h"])
@@ -60,8 +71,25 @@ def kotak(box: dict, *, warnings: list[str]) -> dict | None:
     if floored_w != w_mm or floored_h != h_mm:
         warnings.append(f"kotak at y {units.mm(box['y'])}mm: {w_mm}x{h_mm}mm too small, "
                         "floored to 0.1mm (recipe v1 kotak has a minimum size)")
-    return {"tipe": "kotak", "x": units.mm(box["x"]), "y": units.mm(box["y"]),
-            "w": floored_w, "h": floored_h}
+    element = {"tipe": "kotak", "x": units.mm(box["x"]), "y": units.mm(box["y"]),
+               "w": floored_w, "h": floored_h}
+    if filled:
+        element["isi_warna"] = units.colour(fill) or "#000000"   # colour() leaves black out
+        if not stroked:
+            element["tepi"] = False
+    return element
+
+
+def is_latar(element: dict) -> bool:
+    """A filled kotak: drawn before the rest of its list (`latar_dulu`)."""
+    return element.get("tipe") == "kotak" and "isi_warna" in element
+
+
+def latar_dulu(elements: list[dict]) -> list[dict]:
+    """F5g: the filled kotak of a list first, the rest in their own order --
+    the engine draws in list order, so a background drawn later would cover
+    the text and rules on it."""
+    return [e for e in elements if is_latar(e)] + [e for e in elements if not is_latar(e)]
 
 
 def elements(ops: list[dict], *, warnings: list[str]) -> list[dict]:
