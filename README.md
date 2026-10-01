@@ -877,6 +877,10 @@ suite (baseline-identical failures) are green after every step.
   source student's own, so they are never printed as static text. On a
   `halaman.tambahan` page it stays primitives with B5's
   `tabel_di_halaman_tambahan` warning.
+  - F5e: when that second table's first page repeats page 1's head, the PDF
+    holds more than one document and codegen fails with `DOKUMEN_GANDA`
+    instead; upload a sample of one student. A page-size, fill-only backdrop
+    rect is no longer read as a table frame (ingest lattice edges).
 - **Bottom margin.** Spec B2: a two-page chain's `batas_y.lanjutan` equals
   `batas_y.pertama`. Every `batas_y` is also capped 1 mm above the highest
   text of its `halaman.*` part under the table header (page number, running
