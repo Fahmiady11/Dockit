@@ -43,7 +43,7 @@ from dataclasses import dataclass, field
 
 from ...errors import DockitError
 from .. import common, ops
-from . import biodata, daftar, graphics, mk2, penutup, tabel, tabel_runs, text, units, versi
+from . import biodata, daftar, gambar, graphics, mk2, penutup, tabel, tabel_runs, text, units, versi
 from . import kosakata as vocab
 
 DEFAULT_MARGIN = [10.0, 10.0, 10.0]
@@ -129,10 +129,6 @@ def _page_parts(pack, page: dict, warnings: list[str]):
                         f"{units.MIN_TEXT_PT:g}pt or white dropped")
     graphic, graphic_warnings = ops.graphic_ops(pack, page["n"])
     warnings.extend(graphic_warnings)
-    images = [op for op in page["ops"] if op["op"] == "image"]
-    if images:
-        warnings.append(f"page {page['n']}: {len(images)} image(s) skipped "
-                        "(gambar belum ada di v1; F4)")
     return runs, graphic
 
 
@@ -353,7 +349,7 @@ def _padding(elements) -> dict[str, int]:
     """F5a: the widest `|nol:N` each page variable prints across `elements`."""
     wide: dict[str, int] = {}
     for element in elements:
-        if element["tipe"] in ("garis", "kotak"):
+        if element["tipe"] in ("garis", "kotak", "gambar"):
             continue
         for value in _texts_of(element):
             for var, digits in NOL.findall(value):
@@ -365,7 +361,7 @@ def _pad_upgrade(element: dict, wide: dict[str, int]) -> dict:
     """The element with every page variable in `wide` carrying that padding: an
     unpadded "10" is consistent with nol:2, so padding is never lost because the
     page that survived into the recipe was 10 or more."""
-    if not wide or element["tipe"] in ("garis", "kotak"):
+    if not wide or element["tipe"] in ("garis", "kotak", "gambar"):
         return element
 
     def up(value):
@@ -389,6 +385,8 @@ def _signature(element) -> str:
     if tipe in ("garis", "kotak"):
         keys = ("x1", "y1", "x2", "y2") if tipe == "garis" else ("x", "y", "w", "h")
         return json.dumps([tipe] + [_half_mm(element[k]) for k in keys])
+    if tipe == "gambar":
+        return json.dumps([tipe, element["sumber"]] + [_half_mm(element[k]) for k in ("x", "y", "w", "h")])
     bare = lambda v: NOL.sub(r"{\1}", v)       # "|nol:N" is print format, not a difference
     pieces = ([[bare(p["isi"]), p.get("font"), p.get("warna")] for p in element["potongan"]]
               if tipe == "teks_ganda" else [[bare(_plain(element)), element.get("font"),
@@ -1011,6 +1009,7 @@ def build(pack, *, pages: list[int] | None = None, jenis: str | None = None,
     tambahan: dict[int, list[dict]] = {n: [] for n in tambahan_pages}
     awal: dict[int, list[dict]] = {n: [] for n in awal_pages}
     daftar_sample: dict[str, list[dict]] = {}
+    gambar_src: dict[str, str] = {}      # F5g: gambar id -> the docpack image it stands for (preview only)
 
     for page in ir["pages"]:
         n = page["n"]
@@ -1225,6 +1224,17 @@ def build(pack, *, pages: list[int] | None = None, jenis: str | None = None,
                 where = "beside"
             placed.append((where, element))
 
+        # F5g W2: images -> gambar slots naming a SIAKAD asset key (never the image itself)
+        for k, op in enumerate(op for op in page["ops"] if op["op"] == "image"):
+            sumber = gambar.role(op, page_h_pt=float(page["height"]), signatures=signatures)
+            if sumber is None:
+                warnings.append(f"page {n}: gambar {op['name']}: peran tidak dikenali (bukan logo/foto/ttd "
+                                "menurut posisi dan ukurannya); tidak masuk resep")
+                continue
+            element = gambar.element(op, sumber, f"gambar_p{n}_{k + 1}")
+            gambar_src[element["id"]] = op["name"]
+            placed.append((where_of(element), element))
+
         rest_runs = [r for r in runs if id(r) not in consumed_runs]
         for element in text.elements(rest_runs, page=n, align_of=_align_lookup(page),
                                      warnings=warnings):
@@ -1424,6 +1434,12 @@ def build(pack, *, pages: list[int] | None = None, jenis: str | None = None,
     # F4b amendment §14.2 item 4: "versi": 2 only when the recipe uses a v2 feature
     recipe = versi.apply(recipe, kosakata.jenis if kosakata is not None else jenis)
     stats = {"target": "spec", "pages": len(ir["pages"]), "elements": _counts(recipe)}
+    slots = [{"id": e["id"], "sumber": e["sumber"], "gambar": gambar_src[e["id"]]}
+             for e in _recipe_elements(recipe) if e["tipe"] == "gambar"]
+    if slots:
+        # F5g: which docpack image each gambar slot was read from -- for a sandboxed
+        # preview (custom-report-ai) and the corpus gate only, never part of the recipe
+        stats["gambar"] = slots
     if skipped:
         stats["halaman_diabaikan"] = sorted(skipped, key=lambda item: item["halaman"])
     # B6: the source page each rendered page stands for, in render order

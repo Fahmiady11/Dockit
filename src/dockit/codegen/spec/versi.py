@@ -7,7 +7,7 @@
 `tabel_keterangan` headers, `sebutan`/`sebutan_en` and cells -- a `teks_ganda`
 with no newline in any piece (FW-S I-1, SIAKAD 8b4ebdea6a), the new
 `biodata`/`rekap` style fields, a `tabel_daftar.garis` object, and F5g's fields --
-`kotak.isi_warna`/`tepi`, `garis.tebal`). Empty means the recipe can stay
+`kotak.isi_warna`/`tepi`, `garis.tebal`, every `gambar`). Empty means the recipe can stay
 `"versi": 1` and still print on a SIAKAD with the old engine.
 `tests/test_codegen_spec_versi.py` checks both twins on the same fixtures.
 """
@@ -77,6 +77,8 @@ def _walk(elements: list, path: str, in_halaman: bool, out: list[str], grup: int
             _walk(element["elemen"], p + ".elemen", in_halaman, out, grup + 1)
         elif tipe == "teks_ganda" and not _has_newline(element):
             out.append(p)       # FW-S I-1: only v2 keeps a long piece from wrapping to the page margin
+        elif tipe == "gambar":
+            out.append(p)       # F5g: the element exists in v2 only
         elif tipe in ELEMEN_V2:
             out += [f"{p}.{k}" for k in ELEMEN_V2[tipe] if k in element]
         elif tipe in ("biodata", "rekap"):

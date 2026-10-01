@@ -68,4 +68,5 @@ def test_khs_recipe_renders_at_the_gate(tmp_path):
     assert similarity[1] >= GATE, similarity
     assert result.recipe["tabel_mk"]["header"][0] == ["NO"]
     assert any("rows are ruled" in w for w in result.warnings)
-    assert any("image(s) skipped" in w for w in result.warnings)
+    # F5g: its image is a gambar slot (an asset key) or reported as of no known role
+    assert result.stats.get("gambar") or any("peran tidak dikenali" in w for w in result.warnings)

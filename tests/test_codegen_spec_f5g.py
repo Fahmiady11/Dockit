@@ -6,6 +6,10 @@ W1. TP-10: a closed axis-aligned path pdfminer reports as a curve is a box
     `kotak`. A box filled with a colour is a `kotak` with `isi_warna`
     (`tepi: false` when the source strokes no border), drawn first in its
     list; a heavy rule carries `garis.tebal`.
+W2. Every image is a `gambar` slot naming a SIAKAD asset key by its role
+    (logo in the letterhead band, square/3:4 photo, a signature scan inside
+    a ttd block), or left out with a warning; the docpack image a slot came
+    from is in `stats["gambar"]`, never in the recipe.
 
 Synthetic fixtures only (`tests.f5g_fixtures`)."""
 
@@ -14,7 +18,7 @@ import json
 import pytest
 
 from dockit.codegen import spec
-from dockit.codegen.spec import graphics, units, versi
+from dockit.codegen.spec import gambar, graphics, units, versi
 from dockit.docpack import DocPack
 from dockit.ingest import graphics as ingest_graphics
 from dockit.ingest import ingest
@@ -180,3 +184,62 @@ def test_a_filled_kotak_in_penutup_comes_before_the_text_on_it():
     fill = {"tipe": "kotak", "x": 10.0, "y": 98.0, "w": 100.0, "h": 10.0, "isi_warna": "#eeeeee", "tepi": False}
     result = penutup._compose([text, fill], 90.0, warnings=[])
     assert [e["tipe"] for e in result["elemen"]] == ["kotak", "teks"]
+
+
+# ---------- W2. images -> gambar slots ----------
+
+def test_each_image_becomes_a_slot_by_its_role_and_never_carries_the_image(tmp_path):
+    result = _build(tmp_path, G.make_image_roles_pdf)
+    slots = {e["sumber"]: e for e in _walk_all(result.recipe) if e["tipe"] == "gambar"}
+    assert sorted(slots) == ["foto_mahasiswa", "logo_institusi", "ttd:kaprodi"]
+    assert {k: (e["x"], e["w"], e["h"]) for k, e in slots.items()} == {
+        "logo_institusi": (95.0, 20.0, 20.0), "foto_mahasiswa": (160.0, 30.0, 40.0), "ttd:kaprodi": (120.0, 40.0, 15.0)}
+    assert set(slots["logo_institusi"]) == {"tipe", "id", "x", "y", "w", "h", "sumber"}
+    text = json.dumps(result.recipe)
+    assert ".png" not in text and "images/" not in text and "base64" not in text
+    assert sorted(s["sumber"] for s in result.stats["gambar"]) == sorted(slots)
+    assert all(s["gambar"].startswith("p0001_i") and s["gambar"].endswith(".png") for s in result.stats["gambar"])
+    assert sum("peran tidak dikenali" in w for w in result.warnings) == 1      # the small square
+    assert result.recipe["versi"] == 2
+    _valid_and_renders(tmp_path, result)
+
+
+def test_without_a_signature_block_around_it_a_wide_scan_is_no_slot(tmp_path):
+    result = _build(tmp_path, G.make_image_roles_pdf, signature=False)
+    assert sorted(e["sumber"] for e in _walk_all(result.recipe) if e["tipe"] == "gambar") == [
+        "foto_mahasiswa", "logo_institusi"]
+
+
+@pytest.mark.parametrize("jabatan, key", [
+    ("Dekan,", "dekan"), ("Ketua Program Studi", "kaprodi"), ("Koordinator Prodi", "kaprodi"),
+    ("Rektor", "rektor"), ("Ketua", "ketua"), ("Ketua STIKES Contoh", "ketua"), ("Wakil Ketua I", "pembantu1"),
+    ("Pembantu Rektor 1", "pembantu1"), ("Wakil Dekan I", None), ("Wakil Rektor II", None),
+    ("Kepala Bagian Akademik", None), ("", None),
+])
+def test_the_jabatan_names_one_official_or_none(jabatan, key):
+    assert gambar.jabatan_key(jabatan) == key
+
+
+@pytest.mark.parametrize("box, page_h, sumber", [
+    ((95, 2, 20, 20), 297, "logo_institusi"),        # T1674 / tes3: top centre, 20mm
+    ((12, 15, 16.3, 20), 330, "logo_institusi"),     # example4: 16x20mm, top left
+    ((144, 155, 30, 30), 210, "foto_mahasiswa"),     # holdout10: square, low on a landscape page
+    ((73, 54, 23.2, 30.7), 297, "foto_mahasiswa"),   # holdout14: 3:4 at 18%
+    ((150, 100, 8, 8), 297, None),                   # too small for a photo
+    ((10, 100, 60, 60), 297, None),                  # too big for a photo
+    ((10, 100, 40, 15), 297, None),                  # a wide scan with no ttd block
+])
+def test_roles_from_geometry(box, page_h, sumber):
+    x, y, w, h = (v * PT for v in box)
+    assert gambar.role({"x": x, "y": y, "w": w, "h": h}, page_h_pt=page_h * PT, signatures=[]) == sumber
+
+
+def test_fitur_v2_names_every_gambar():
+    recipe = {"halaman": {"pertama": [{"tipe": "gambar", "sumber": "logo_institusi"}]},
+              "penutup": {"elemen": [{"tipe": "grup", "elemen": [{"tipe": "gambar", "sumber": "ttd:dekan"}]}]}}
+    assert versi.fitur_v2(recipe) == ["halaman.pertama[0]", "penutup.elemen[0].elemen[0]"]
+
+
+def _walk_all(recipe):
+    from dockit.codegen.spec import _recipe_elements
+    return list(_recipe_elements(recipe))
