@@ -534,6 +534,69 @@ def _snap_edges(facts: Facts) -> list[list[float]] | None:
     return moved_head
 
 
+def _widen_prose(facts: Facts, blok: list[dict], align: list[str]) -> Facts:
+    """F5d item 4: the engine wraps a cell at `kolom - 2` (units.CMARGIN_MM a
+    side), and a column edge on a gutter midpoint (ingest's
+    `_region_column_edges`, `tabel_runs._edges` between an L and a C column)
+    is a fair grid but no wrap width: a name the source set on one line wraps
+    in the recipe. An L-aligned column whose widest source line (every page
+    of its block) plus the engine's two margins is wider than the column gets
+    room up to where the NEXT column's own text starts (its body lines and
+    its header cell's), less CMARGIN -- the room is taken from that neighbour,
+    whose text stays CMARGIN inside it (`tabel_runs._edges`'s rule for an
+    L column). Never where a source vertical rule stands on the edge (the
+    source drew the column there), never narrower. The moved edge is applied
+    on every page whose block has the same edge (within EDGE_TOL_PT), header
+    cells included, and the two widths written into `blok` (in place); the
+    facts are returned as a copy when anything moved, else as they came."""
+    margin = units.CMARGIN_MM * units.PT_PER_MM
+    head = facts.pages[0]
+    moves: list[tuple[int, int, float, float]] = []      # (block, column, old edge, new edge)
+    for b, bp in enumerate(head):
+        for c in range(len(bp.cols) - 1):
+            if c >= len(align) or align[c] != "L":
+                continue
+            same = [page[b] for page in facts.pages if b < len(page)]
+            own = [ln for p in same for course in p.courses for ln in course.cells[c]]
+            if c == facts.name:
+                own += [ln for p in same for course in p.courses for ln in course.en]
+            nxt = [ln.x0 for p in same for course in p.courses for ln in course.cells[c + 1]]
+            nxt += [ln.x0 for cell in bp.cells if cell.dari == cell.sampai == c + 1 for ln in cell.lines]
+            if not own or not nxt:
+                continue
+            x0, x1 = bp.cols[c]
+            widest = max(ln.x1 - ln.x0 for ln in own)
+            new = min(nxt) - margin
+            if widest + 2 * margin <= x1 - x0 or new <= x1:
+                continue
+            ruled = False
+            for p in same:
+                rules = facts.rules.get(p.page, [])
+                zones = [(p.body_top, p.body_bottom)] if p.courses else []
+                ruled = ruled or any(_side(rules, False, p.cols[c][1], a, z) for a, z in zones if z > a)
+            if not ruled:
+                moves.append((b, c, x1, new))
+    if not moves:
+        return facts
+    facts = copy.deepcopy(facts)
+    for b, c, old, new in moves:
+        for page in facts.pages:
+            if b >= len(page) or abs(page[b].cols[c][1] - old) > EDGE_TOL_PT:
+                continue
+            bp = page[b]
+            bp.cols[c] = (bp.cols[c][0], new)
+            bp.cols[c + 1] = (new, bp.cols[c + 1][1])
+            for cell in bp.cells:
+                if cell.sampai == c:
+                    cell.x1 = new
+                if cell.dari == c + 1:
+                    cell.x0 = new
+        cols = facts.pages[0][b].cols
+        for k in (c, c + 1):
+            blok[b]["kolom"][k] = round(round(_mm(cols[k][1]), 2) - round(_mm(cols[k][0]), 2), 1)
+    return facts
+
+
 def drawn_lines(facts: Facts) -> dict:
     """The body and header line sides the recipe's `tabel_mk` draws for these
     facts, whether or not `upgrade()` makes it `@2`: `garis()` over the same
@@ -575,6 +638,8 @@ def upgrade(element: dict, facts: Facts, *, warnings: list[str], force: bool = F
             b["x"] = round(_mm(edges[0]), 1)
             b["kolom"] = [round(round(_mm(edges[c + 1]), 2) - round(_mm(edges[c]), 2), 1)
                           for c in range(len(edges) - 1)]
+    # F5d item 4: an L prose column the engine would wrap where the source did not
+    facts = _widen_prose(facts, blok, element["align"])
     head = facts.pages[0]
     blocks = len(head)
     ncols = len(element["isi"])
@@ -804,7 +869,7 @@ def upgrade(element: dict, facts: Facts, *, warnings: list[str], force: bool = F
         reasons.append("jumlah_halaman")
 
     if not reasons:
-        if snapped is not None:
+        if snapped is not None or blok != element["blok"]:
             element = {**element, "blok": blok}
         if aligns != element["align"]:
             return {**element, "align": list(aligns)}

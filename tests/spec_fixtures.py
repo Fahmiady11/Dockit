@@ -658,7 +658,7 @@ def _mk2_table(pdf, left: float, top: float, first: int, count: int, *, header: 
                header_lines: str = "kotak", header_inner: bool = True, body_inner: bool = True,
                body_outer: str = "kotak", row_lines: bool = False, induk: bool = False,
                en_colour=None, value_colour=(0, 0, 0), row_h: float = 6.0,
-               widths=MK2_WIDTHS) -> float:
+               widths=MK2_WIDTHS, long_names=None) -> float:
     """A ruled course table whose lines are drawn zone by zone (`garis_tabel`
     vocabulary): header box/top-bottom/none and inner lines, body verticals,
     body outline, a line under every course. With `induk`, "Nilai" spans
@@ -697,6 +697,8 @@ def _mk2_table(pdf, left: float, top: float, first: int, count: int, *, header: 
         pdf.line(left, body_top, right, body_top)
     for n in range(first, first + count):
         values = _mk2_course(n)
+        if long_names and n in long_names:
+            values[2] = long_names[n]
         for c, value in enumerate(values):
             align = "L" if c == 2 else "C"
             colour = value_colour if c >= 4 else (0, 0, 0)
@@ -727,6 +729,22 @@ def make_mk2_lines_pdf(path, **lines) -> Path:
     y = _title_and_biodata(pdf, 12, 15)
     _mk2_table(pdf, 12, y + 6, 0, 12, **lines)
     return _finish(pdf, path)
+
+
+def make_mk2_long_names_pdf(path) -> Path:
+    """F5d item 4 / E1 (example7's shape): rules only over and under the header
+    and under the body, no verticals; two of 12 names run on to within 3mm of
+    the SKS column, so ingest's column edge lies on the gutter midpoint of the
+    short names -- 'Mata Kuliah' would wrap there where the source did not."""
+    pdf = _pdf("P")
+    pdf.add_page()
+    y = _title_and_biodata(pdf, 12, 15)
+    _mk2_table(pdf, 12, y + 6, 0, 12, header_lines="atas_bawah", header_inner=False,
+               body_inner=False, body_outer="bawah", long_names={3: LONG_NAME, 8: LONG_NAME})
+    return _finish(pdf, path)
+
+
+LONG_NAME = "Praktik Klinik Keperawatan Medikal Bedah"
 
 
 def make_mk2_header_induk_pdf(path) -> Path:

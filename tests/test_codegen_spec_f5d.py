@@ -1,0 +1,94 @@
+"""F5d (spec 2026-09-30): layout accuracy of `--target spec` -- a prose
+column wide enough not to wrap where the source did not (item 4) and its
+neighbour's alignment measured on the new edge (E1), one face per body
+column (`font_kolom`, items 5-6), a block footer inside the last block
+(`footer`, TP-3), `tabel_daftar` alignment and face per column (item 7,
+E2), and a word's own baseline (TP-9). Synthetic fixtures only."""
+
+import json
+
+import pytest
+from pypdf import PdfReader
+
+from dockit.codegen import spec
+from dockit.codegen.spec import mk2, units
+from dockit.docpack import DocPack
+from dockit.ingest import ingest
+from tests import spec_fixtures as F
+from tests.spec_helpers import render, validate
+
+PT = units.PT_PER_MM
+
+
+def _build(tmp_path, maker, jenis="transkrip", **kw):
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    ingest(maker(tmp_path / "t.pdf", **kw), tmp_path / "dp")
+    return spec.build(DocPack.open(tmp_path / "dp"), jenis=jenis)
+
+
+def _render(tmp_path, result) -> PdfReader:
+    recipe, data = tmp_path / "resep.json", tmp_path / "data.json"
+    recipe.write_text(json.dumps(result.recipe, ensure_ascii=False), encoding="utf-8")
+    data.write_text(json.dumps(result.sample, ensure_ascii=False), encoding="utf-8")
+    checked = validate(recipe)
+    assert checked.stdout == "VALID\n", checked.stdout
+    assert render(recipe, data, tmp_path / "out.pdf") == 0
+    return PdfReader(str(tmp_path / "out.pdf"))
+
+
+# ---------- item 4 + E1: a prose column the engine would wrap ----------
+
+def _line(x0, x1, top=60.0):
+    return mk2.Line(text="x" * 5, x0=x0 * PT, x1=x1 * PT, top=top * PT, bottom=(top + 3) * PT, size=9.0)
+
+
+def _two_columns(*, name_x1=85.0, next_x0=87.2, rules=()):
+    """One block, a name column 35.6-80.9mm (ingest's gutter midpoint) and a
+    grade column 80.9-95.5mm; one name line runs on to `name_x1`, the grade
+    column's text starts at `next_x0`."""
+    cols = [(35.6 * PT, 80.9 * PT), (80.9 * PT, 95.5 * PT)]
+    courses = [mk2.Course(top=59 * PT, bottom=64 * PT, cells=[[_line(38.0, 60.0, 60)], [_line(90.7, 92.3, 60)]]),
+               mk2.Course(top=64 * PT, bottom=69 * PT, cells=[[_line(38.0, name_x1, 65)], [_line(next_x0, 92.3, 65)]])]
+    block = mk2.BlockPage(page=1, cols=cols, header_top=50 * PT, header_bottom=59 * PT, courses=courses)
+    return mk2.Facts(pages=[[block]], rules={1: list(rules)})
+
+
+def test_a_prose_column_gets_room_up_to_the_next_columns_text():
+    blok = [{"x": 35.6, "kolom": [45.3, 14.6]}]
+    facts = mk2._widen_prose(_two_columns(), blok, ["L", "C"])
+    assert blok == [{"x": 35.6, "kolom": [50.6, 9.3]}]            # 86.2 = 87.2 - CMARGIN
+    assert facts.pages[0][0].cols[0][1] == pytest.approx(86.2 * PT)
+    assert facts.pages[0][0].cols[1][0] == pytest.approx(86.2 * PT)
+
+
+def test_a_column_that_already_fits_or_is_not_left_aligned_is_left_alone():
+    for facts, align in ((_two_columns(name_x1=78.0), ["L", "C"]), (_two_columns(), ["C", "C"])):
+        blok = [{"x": 35.6, "kolom": [45.3, 14.6]}]
+        assert mk2._widen_prose(facts, blok, align) is facts
+        assert blok == [{"x": 35.6, "kolom": [45.3, 14.6]}]
+
+
+def test_a_source_rule_on_the_edge_keeps_the_column():
+    rule = {"op": "rule", "x": 80.9 * PT, "y": 59 * PT, "w": 0.2, "h": 10 * PT, "width": 0.57, "dir": "v"}
+    blok = [{"x": 35.6, "kolom": [45.3, 14.6]}]
+    facts = _two_columns(rules=[rule])
+    assert mk2._widen_prose(facts, blok, ["L", "C"]) is facts
+    assert blok == [{"x": 35.6, "kolom": [45.3, 14.6]}]
+
+
+def test_the_long_names_fit_and_the_grade_column_is_centred(tmp_path):
+    """example7's shape: rules only over/under the header and under the body.
+    Before F5d the name column ended on ingest's gutter midpoint (60.3mm, the
+    engine wraps at 58.3 < 59.6) and the SKS column read `L` against it."""
+    tm = _build(tmp_path, F.make_mk2_long_names_pdf).recipe["tabel_mk"]
+    kolom = tm["blok"][0]["kolom"]
+    assert kolom[2:4] == [73.7, 10.3]
+    assert kolom[2] - 2 * units.CMARGIN_MM >= 59.6            # the long name's own width
+    assert round(sum(kolom), 1) == 140.0                      # the table keeps its width
+    assert tm["align"][3] == "C"                              # E1: the SKS values sit centred
+
+
+def test_the_long_names_render_on_one_line(tmp_path):
+    result = _build(tmp_path, F.make_mk2_long_names_pdf)
+    text = _render(tmp_path, result).pages[0].extract_text()
+    assert text.count(F.LONG_NAME) == 2

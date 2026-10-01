@@ -32,6 +32,25 @@ def one_colour_makers() -> list[str]:
     return [name for name in makers() if not name.startswith("make_warna_")]
 
 
+def payload(name: str) -> dict:
+    """F5d: what `digests()` hashes for one fixture, readable -- every page/table
+    sidecar (`"<folder>/<file>"`) and the `spec` payload `[recipe, sample]` --
+    so an allowlisted change can be shown to be exactly the change it claims
+    (`test_codegen_spec_f4c_unchanged`)."""
+    out = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        pdf = getattr(spec_fixtures, name)(tmp / "t.pdf")
+        with contextlib.redirect_stdout(io.StringIO()):
+            ingest(pdf, tmp / "dp")
+        for folder in ("pages", "tables"):
+            for path in sorted((tmp / "dp" / folder).glob("*.json")):
+                out[f"{folder}/{path.name}"] = json.loads(path.read_text(encoding="utf-8"))
+        result = spec.build(DocPack.open(tmp / "dp"), jenis="transkrip")
+        out["spec"] = [result.recipe, result.sample]
+    return out
+
+
 def digests() -> dict[str, str]:
     out = {}
     for name in one_colour_makers():
@@ -54,4 +73,8 @@ def digests() -> dict[str, str]:
 
 
 if __name__ == "__main__":
-    print(json.dumps(digests(), sort_keys=True))
+    import sys
+    if sys.argv[1:2] == ["--payload"]:
+        print(json.dumps(payload(sys.argv[2]), ensure_ascii=False, sort_keys=True))
+    else:
+        print(json.dumps(digests(), sort_keys=True))
