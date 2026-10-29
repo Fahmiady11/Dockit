@@ -1103,12 +1103,21 @@ def test_paragraph_indents_centre_clamps_the_trim_at_the_widest_line():
     # exactly what `text_column`'s docstring says a centred masthead
     # does. Here the block runs 40pt past the column's left edge, so the
     # 400pt column has 20pt to give against a 100pt trim -- less the
-    # `FIT_MARGIN_PT` the widest line keeps, because a box sized to a
+    # `fit_margin` the 380pt widest line keeps, because a box sized to a
     # bbox exactly is not a tight fit but no fit at all.
     lines = [[60.0, 10.0, 440.0, 22.0], [100.0, 24.0, 400.0, 36.0]]
     left, right, first = dl.paragraph_indents(
         "center", [60.0, 10.0, 440.0, 36.0], lines, [100.0, 500.0])
-    assert right == pytest.approx(20.0 - dl.FIT_MARGIN_PT, abs=0.01)
+    assert right == pytest.approx(20.0 - dl.fit_margin(380.0), abs=0.01)
+
+
+def test_fit_margin_grows_with_a_long_line():
+    """An ijazah's 808.23pt line wrapped in a box 0.52pt wider than it
+    and fits from 1.02pt: the margin is a share of the width, never less
+    than `FIT_MARGIN_PT`."""
+    assert dl.fit_margin(318.10) == dl.FIT_MARGIN_PT
+    assert dl.fit_margin(808.23) == pytest.approx(1.21, abs=0.01)
+    assert 1.02 <= dl.fit_margin(808.23)
 
 
 def test_paragraph_indents_never_narrows_the_box_past_its_widest_line():
@@ -2997,6 +3006,66 @@ def test_a_band_of_logos_and_text_is_one_row_of_five():
     assert list(rows) == [0]
     assert rows[0]["columns"] == ((logos[2],), (logos[1],), (motto,),
                                   (logos[0],), (logos[3],))
+
+
+def test_a_paragraph_touching_one_member_does_not_sink_the_row():
+    """Job fc3c8d6b, an ijazah, verbatim: 'DEAN', its QR and its signer
+    at x 70-312, a stamp (an annotation whose box is padded up to y 445)
+    and the photo in front of it at 390-512, 'RECTOR', its QR and its
+    signer at 573-786. The padding overlaps the line above, 'with all
+    rights ... / Awarded in Kolaka ...' (x 226-710, y 426-459), by 14pt;
+    that paragraph joined the band, spanned every column, and the nine
+    items were set one under another onto a second page. It shares a
+    band with the stamp alone and lies across members it shares none
+    with: the row is the other eight, three columns, and the paragraph
+    stays in the flow."""
+    from dockit.convert.layout_ir import LayoutItem
+
+    def image(box):
+        return LayoutItem(kind="image", bbox=box, payload={"image": {"bbox": list(box)}})
+    above = _ir_item("above", [226.0, 426.0, 710.0, 459.0])
+    stamp = image((390.0, 445.0, 468.0, 572.0))
+    photo = image((446.0, 470.0, 512.0, 559.0))
+    dean = _ir_item("dean", [70.0, 473.0, 116.0, 487.0])
+    rector = _ir_item("rector", [573.0, 473.0, 640.0, 487.0])
+    qr_left = image((71.0, 485.0, 129.0, 536.0))
+    qr_right = image((578.0, 485.0, 633.0, 536.0))
+    signer_left = _ir_item("signer_left", [70.0, 542.0, 312.0, 568.0])
+    signer_right = _ir_item("signer_right", [573.0, 542.0, 786.0, 568.0])
+    items = [above, stamp, photo, dean, rector, qr_left, qr_right,
+             signer_left, signer_right]
+
+    rows = dl._band_rows(items)
+
+    assert list(rows) == [1]
+    assert rows[1]["columns"] == ((dean, qr_left, signer_left),
+                                  (stamp, photo),
+                                  (rector, qr_right, signer_right))
+
+
+def test_a_paragraph_across_a_pair_still_keeps_them_in_the_flow():
+    """The bridge rule only drops a member that touches ONE other: a
+    page-wide line sharing a band with both partners is still no row."""
+    left = _ir_item("left", [20.0, 100.0, 200.0, 130.0])
+    right = _ir_item("right", [300.0, 100.0, 480.0, 130.0])
+    across = _ir_item("across", [10.0, 110.0, 500.0, 140.0])
+
+    assert dl._band_rows([left, right, across]) == {}
+
+
+def test_images_drawn_over_each_other_are_one_group():
+    """The ijazah's stamp and the photo in front of it overlap in x and
+    y: one group, set side by side. A picture under them is not."""
+    from dockit.convert.layout_ir import LayoutItem
+
+    def image(box):
+        return LayoutItem(kind="image", bbox=box, payload={"image": {"bbox": list(box)}})
+    stamp = image((390.0, 445.0, 468.0, 572.0))
+    photo = image((446.0, 470.0, 512.0, 559.0))
+    below = image((400.0, 580.0, 450.0, 620.0))
+
+    assert dl._layered_images([stamp, photo, below], 0) == [0, 1]
+    assert dl._layered_images([below, stamp], 0) == [0]
 
 
 def test_a_legend_table_with_a_signature_stack_beside_it_is_one_row():

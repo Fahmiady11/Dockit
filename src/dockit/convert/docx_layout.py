@@ -697,7 +697,7 @@ def _cell_insets(lines: list[list[float]], bbox: list[float],
         return 0.0, 0.0
     width = float(bbox[2]) - float(bbox[0])
     widest = max(line[2] - line[0] for line in lines)
-    room = max(0.0, width - widest - FIT_MARGIN_PT)
+    room = max(0.0, width - widest - fit_margin(widest))
     if align == "left":
         inset = min(line[0] - float(bbox[0]) for line in lines)
         return round(max(0.0, min(inset, room)), 2), 0.0
@@ -3013,6 +3013,23 @@ def page_edge_right_indent(alignment: str, block_bbox: list[float],
 FIT_MARGIN_PT = 0.5
 
 
+# ...and a long line needs more. The two engines' disagreement is per
+# glyph, so it adds up along the line: an ijazah's 'has successfully
+# completed ... Undergraduated education' (job fc3c8d6b) is a 808.23pt
+# line in DejaVu Serif 15pt that LibreOffice wraps in a 808.75pt box
+# (0.52pt of room) and sets on one line from 809.25pt up (1.02pt) --
+# swept 10 twips at a time. Its last word fell to a line of its own and
+# took the page's last line, a footer, onto a second page. 0.15% of the
+# width is 1.21pt there; under 333pt it is less than `FIT_MARGIN_PT`,
+# so every line `tes11` measured keeps the old margin exactly.
+FIT_MARGIN_SHARE = 0.0015
+
+
+def fit_margin(widest: float) -> float:
+    """The room a box keeps beyond a widest line of `widest` points."""
+    return max(FIT_MARGIN_PT, widest * FIT_MARGIN_SHARE)
+
+
 def fitting_right_indent(right: float, left: float,
                          line_bboxes: list[list[float]],
                          column: list[float], slack: float) -> float:
@@ -3057,7 +3074,7 @@ def fitting_right_indent(right: float, left: float,
         return 0.0
     widest = max((b[2] - b[0] for b in line_bboxes), default=0.0)
     box = (column[1] - column[0]) + slack - max(0.0, left)
-    return round(max(0.0, min(right, box - widest - FIT_MARGIN_PT)), 2)
+    return round(max(0.0, min(right, box - widest - fit_margin(widest))), 2)
 
 
 def _absorbed_left_indent(left: float, right: float,
@@ -3102,8 +3119,9 @@ def _absorbed_left_indent(left: float, right: float,
     if left <= 0 or right > 0:
         return round(max(0.0, left), 2)
     widest = max((b[2] - b[0] for b in line_bboxes), default=0.0)
-    short = widest + FIT_MARGIN_PT - ((column[1] - column[0]) + slack - left)
-    if short <= 0 or short > FIT_MARGIN_PT:
+    margin = fit_margin(widest)
+    short = widest + margin - ((column[1] - column[0]) + slack - left)
+    if short <= 0 or short > margin:
         return round(left, 2)
     return round(max(0.0, left - short), 2)
 
@@ -3138,7 +3156,7 @@ def _centre_indents(line_bboxes: list[list[float]], column: list[float],
     # `fitting_right_indent` clamps the right indent on, so a trim spent
     # on the left and a trim spent on the right cost the same width.
     widest = max((b[2] - b[0] for b in line_bboxes), default=0.0)
-    room = max(0.0, (column[1] - column[0]) + slack - widest - FIT_MARGIN_PT)
+    room = max(0.0, (column[1] - column[0]) + slack - widest - fit_margin(widest))
     trim = min(2.0 * abs(offset), room)
     if offset < 0:
         return (0.0, round(slack + trim, 2), 0.0)
@@ -5817,6 +5835,58 @@ def _emit_image(document, pack, record: dict, *,
         _zero_inline_padding(run)
 
 
+def _layered_images(items, index: int) -> list[int]:
+    """`index` and the images right after it in `items` that the page
+    drew ON each other -- each overlapping the group in x AND y -- or
+    `[index]` alone.
+
+    An ijazah (job fc3c8d6b) prints its seal at x 390-468, y 445-572
+    and the student's photo at 446-512, 470-559, partly in front of it.
+    A flowing document cannot lay one picture over another, and setting
+    them one under the other stacks 127 + 89pt where the page spent
+    127: the signature row they stand in grew past the page's foot and
+    moved, whole, to a second page. Side by side they take the taller
+    one's height, and 78 + 66pt of width that the row's middle cell has.
+    """
+    def overlaps(a, b) -> bool:
+        return (a[0] < b[2] and b[0] < a[2]
+                and a[1] < b[3] and b[1] < a[3])
+
+    group = [index]
+    for following in range(index + 1, len(items)):
+        item = items[following]
+        if item.kind != "image" or not any(
+                overlaps(item.bbox, items[member].bbox) for member in group):
+            break
+        group.append(following)
+    return group
+
+
+def _emit_images_abreast(document, pack, records: list[dict]) -> None:
+    """Layered images (`_layered_images`) as ONE centred paragraph, in
+    x order, each at its drawn size: the line is the tallest of them."""
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.shared import Pt
+
+    paragraph = document.add_paragraph()
+    paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    placed = [record for record in records
+              if record.get("bbox") is not None
+              and (pack.root / "images" / Path(record["name"]).name).is_file()]
+    for record in sorted(placed, key=lambda record: record["bbox"][0]):
+        x0, top, x1, bottom = record["bbox"]
+        run = paragraph.add_run()
+        run.add_picture(str(pack.root / "images" / Path(record["name"]).name),
+                        width=Pt(x1 - x0), height=Pt(bottom - top))
+        _zero_inline_padding(run)
+    # As `_emit_image`: no inherited spacing, and a single line so the
+    # tallest picture IS the line.
+    fmt = paragraph.paragraph_format
+    fmt.space_before = Pt(0)
+    fmt.space_after = Pt(0)
+    fmt.line_spacing = 1.0
+
+
 def _zero_inline_padding(run) -> None:
     """Write `distT/distB/distL/distR="0"` on the run's inline drawings.
 
@@ -6515,6 +6585,37 @@ def _band_rows(items, skip=frozenset(), extent=None) -> dict[int, dict]:
     boxes = {index: tuple(extent(item)) for index, item in enumerate(items)}
     candidates = [index for index, item in enumerate(items)
                   if index not in skip and item.kind in ROW_PARTNER_KINDS]
+
+    def shares(first, second) -> bool:
+        return _share_band((items[first].kind, boxes[first]),
+                           (items[second].kind, boxes[second]))
+
+    rows: dict[int, dict] = {}
+    for members in _band_groups(candidates, shares):
+        if len(members) < 2:
+            continue
+        row = _abreast(members, items, boxes)
+        if row is None:
+            # A row that fails may be a real one with a bridge on it:
+            # see `_bridges`. What is left is grouped again; the
+            # bridges themselves stay in the flow.
+            bridges = _bridges(members, boxes, shares)
+            if not bridges:
+                continue
+            for rest in _band_groups(
+                    [index for index in members if index not in bridges],
+                    shares):
+                row = _abreast(rest, items, boxes) if len(rest) >= 2 else None
+                if row is not None:
+                    rows[min(rest)] = row
+            continue
+        rows[min(members)] = row
+    return dict(sorted(rows.items()))
+
+
+def _band_groups(candidates, shares) -> list[list[int]]:
+    """`candidates` (indices) partitioned by band-sharing, transitively:
+    every group in first-index order, each group's indices ascending."""
     parent = {index: index for index in candidates}
 
     def root(index):
@@ -6525,33 +6626,69 @@ def _band_rows(items, skip=frozenset(), extent=None) -> dict[int, dict]:
 
     for position, first in enumerate(candidates):
         for second in candidates[position + 1:]:
-            if _share_band((items[first].kind, boxes[first]),
-                           (items[second].kind, boxes[second])):
+            if shares(first, second):
                 parent[root(second)] = root(first)
     groups: dict[int, list[int]] = {}
     for index in candidates:
         groups.setdefault(root(index), []).append(index)
-    rows: dict[int, dict] = {}
-    for members in groups.values():
-        if len(members) < 2:
+    return list(groups.values())
+
+
+def _abreast(members, items, boxes) -> dict | None:
+    """The `_band_rows` row `members` make, or None when they are not
+    one: fewer than two x-columns, or columns that overlap."""
+    columns = _x_columns(members, boxes)
+    if len(columns) < 2:
+        return None
+    edges = [(min(boxes[i][0] for i in col), max(boxes[i][2] for i in col))
+             for col in columns]
+    # Strictly overlapping columns are no row; two lattice tables
+    # that share their ruling at one x (`tes.pdf`'s two halves of a
+    # transcript, 31-309 and 309-587) touch, and are.
+    if any(a[1] > b[0] for a, b in zip(edges, edges[1:])):
+        return None
+    return {
+        "columns": tuple(tuple(items[i] for i in col) for col in columns),
+        "indices": tuple(sorted(members)),
+        "bbox": (edges[0][0], min(boxes[i][1] for i in members),
+                 edges[-1][1], max(boxes[i][3] for i in members)),
+    }
+
+
+def _bridges(members, boxes, shares) -> set[int]:
+    """Members of a failed band group that only joined it by touching
+    ONE other member, while standing across members they share no band
+    with.
+
+    An ijazah's signature row (job fc3c8d6b) is a real row: 'DEAN', its
+    QR and its signer at x 70-312, a stamp and the photo over it at
+    390-512, 'RECTOR', its QR and its signer at 573-786. But the stamp
+    is a PDF annotation whose box carries transparent padding up to
+    y 445, and that padding overlaps the paragraph above it ('with all
+    rights ... / Awarded in Kolaka ...', x 226-710, y 426-459) by 14pt
+    -- past `BAND_OVERLAP_MIN_PT`. The paragraph joins the group, spans
+    every column, and the whole group reads as one column: no row, and
+    the nine items were set one under another, onto a second page.
+
+    That paragraph shares a band with the stamp alone, and lies across
+    the photo, 'RECTOR' and its signer, which it shares none with: it
+    is no member of the row, it is the line above it. A member that
+    shares bands with two or more others is the row's own, however
+    wide; so is one that crosses nothing it does not share a band with.
+    """
+    bridges: set[int] = set()
+    for index in members:
+        others = [other for other in members if other != index]
+        partners = [other for other in others if shares(index, other)]
+        if len(partners) != 1:
             continue
-        columns = _x_columns(members, boxes)
-        if len(columns) < 2:
-            continue
-        edges = [(min(boxes[i][0] for i in col), max(boxes[i][2] for i in col))
-                 for col in columns]
-        # Strictly overlapping columns are no row; two lattice tables
-        # that share their ruling at one x (`tes.pdf`'s two halves of a
-        # transcript, 31-309 and 309-587) touch, and are.
-        if any(a[1] > b[0] for a, b in zip(edges, edges[1:])):
-            continue
-        rows[min(members)] = {
-            "columns": tuple(tuple(items[i] for i in col) for col in columns),
-            "indices": tuple(sorted(members)),
-            "bbox": (edges[0][0], min(boxes[i][1] for i in members),
-                     edges[-1][1], max(boxes[i][3] for i in members)),
-        }
-    return dict(sorted(rows.items()))
+        crossed = [other for other in others
+                   if other not in partners
+                   and boxes[other][0] < boxes[index][2]
+                   and boxes[index][0] < boxes[other][2]]
+        if crossed:
+            bridges.add(index)
+    return bridges
 
 
 def _item_extent(item, decorations: dict[str, dict]) -> tuple:
@@ -6970,10 +7107,31 @@ def _render_ir_column(
             prev_emitted_table = True
             continue
         if item.kind == "image":
+            layered = _layered_images(column.items, index)
+            if len(layered) > 1:
+                group = [column.items[i] for i in layered]
+                consumed.update(layered)
+                top = min(image.bbox[1] for image in group)
+                group_bbox = [min(image.bbox[0] for image in group), top,
+                              max(image.bbox[2] for image in group),
+                              top + max(image.bbox[3] - image.bbox[1]
+                                        for image in group)]
+                gap = infer_gaps(prev_block, {"bbox": group_bbox})
+                if gap > 0:
+                    _emit_table_separator(document, gap)
+                _emit_images_abreast(
+                    document, pack, [image.payload["image"] for image in group])
+                prev_block = {"bbox": group_bbox}
+                prev_emitted_table = False
+                continue
             gap = infer_gaps(prev_block, {"bbox": list(item.bbox)})
             if gap > 0:
                 _emit_table_separator(document, gap)
-            _emit_image(document, pack, item.payload["image"])
+            # In a cell the page is not there to centre on: the picture
+            # goes at its own x0, as in `_emit_image_row` (an ijazah's QR
+            # under 'DEAN', not in the middle of the signer's cell).
+            _emit_image(document, pack, item.payload["image"],
+                        origin=column_bounds[0] if confined else None)
             prev_block = {"bbox": list(item.bbox)}
             prev_emitted_table = False
             continue

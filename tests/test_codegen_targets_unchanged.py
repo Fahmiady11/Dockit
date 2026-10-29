@@ -44,10 +44,21 @@ def base_src(tmp_path_factory):
     return root / "src"
 
 
+# Outputs a later, deliberate docx-layout change moved, with why. Every
+# other output must still be byte-identical to the base.
+INTENDED_CHANGES = {
+    # `fit_margin` (long lines keep 0.15% of their width as room, job
+    # fc3c8d6b's 808pt ijazah line wrapped at 0.5pt): the IPK/PREDIKAT
+    # paragraph's left indent goes from 47 to 43 twips, 0.2pt.
+    "make_ttd_beside_row_pdf:docx-layout",
+}
+
+
 def test_every_other_target_is_byte_identical_to_the_base_revision(base_src):
     before = _digests(base_src)
     after = _digests(REPO / "src")
     assert sorted(before) == sorted(after)
-    changed = sorted(key for key in before if before[key] != after[key])
+    changed = sorted(key for key in before
+                     if before[key] != after[key] and key not in INTENDED_CHANGES)
     assert changed == [], f"{len(changed)} output(s) differ from {BASE}: {changed[:10]}"
     assert len(before) >= 4 * 19, len(before)   # 19 fixture makers x 4 targets at F4b
